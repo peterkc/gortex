@@ -78,3 +78,6 @@ docs/worktree-branch-overlays.md
 docs/specs/
 # Local Pi runtime state
 .atl/
+
+# bv (b9s) local config and caches
+.bv/
