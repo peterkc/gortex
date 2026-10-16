@@ -2755,6 +2755,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		}
 	}
 	shadowTaken := shadowLease != nil
+	idx.logger.Info("indexer: full index started",
+		zap.String("repo", idx.RepoPrefix()),
+		zap.Bool("first_index", firstIndex),
+		zap.Bool("shadow", shadowTaken),
+		zap.String("origin", indexOrigin(ctx)))
 	if shadowLease != nil {
 		// Registered before both the memory lease and shadow-drain defer below.
 		// Reverse defer order retains the shadow slot through all parsing, durable
