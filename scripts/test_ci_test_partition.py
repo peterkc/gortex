@@ -10,7 +10,6 @@ import re
 import subprocess
 import tempfile
 import unittest
-import zipfile
 from unittest import mock
 
 
@@ -25,7 +24,7 @@ class PartitionTests(unittest.TestCase):
         environment = mock.patch.dict(planner.os.environ)
         environment.start()
         self.addCleanup(environment.stop)
-        for name in ("TEST_RACE", "TEST_WINDOWS"):
+        for name in ("TEST_RACE", "TEST_WINDOWS", "TEST_SHARD_COUNT"):
             planner.os.environ.pop(name, None)
 
     def names(self, count=90):
@@ -73,13 +72,13 @@ class PartitionTests(unittest.TestCase):
     def test_family_counts_preserve_exhaustive_windows_and_race_plans(self):
         names = self.names(91) + ["ExampleFamily", "FuzzFamily"]
         names.sort()
-        self.assertEqual(planner.RACE_SHARDS,
+        self.assertEqual(planner.FALLBACK_RACE_SHARDS,
                          {"store": 6, "indexer": 12, "mcp": 3})
-        self.assertEqual(planner.PLAIN_SHARDS, {"indexer": 3})
-        self.assertEqual(planner.PLAIN_WINDOWS_SHARDS, {"indexer": 4})
-        modes = ((True, planner.RACE_SHARDS),
-                 (False, planner.PLAIN_SHARDS),
-                 (False, planner.PLAIN_WINDOWS_SHARDS))
+        self.assertEqual(planner.FALLBACK_PLAIN_SHARDS, {"indexer": 3})
+        self.assertEqual(planner.FALLBACK_WINDOWS_SHARDS, {"indexer": 4})
+        modes = ((True, planner.FALLBACK_RACE_SHARDS),
+                 (False, planner.FALLBACK_PLAIN_SHARDS),
+                 (False, planner.FALLBACK_WINDOWS_SHARDS))
         for (race, shards), windows in product(modes, (False, True)):
             for family, count in shards.items():
                 with self.subTest(race=race, family=family, windows=windows):
@@ -105,94 +104,32 @@ class PartitionTests(unittest.TestCase):
                             1)
         self.assertEqual(planner.TEST_EXECUTION_BUDGET_SECONDS, 2700)
 
-    def test_workflow_partitions_match_each_mode_once_per_os(self):
+    def test_workflow_uses_plan_matrices_and_keeps_job_names(self):
         workflow = (Path(__file__).parents[1]
                     / ".github/workflows/ci.yml").read_text()
-        modes = (
-            ("test", planner.RACE_PACKAGES, ["ubuntu-latest"]),
-            ("test-platform", planner.PLAIN_PACKAGES,
-             ["macos-latest", "windows-latest"]),
-        )
-        expected_plain = {
-            "windows-latest": {"remaining", "indexer-0", "indexer-1",
-                               "indexer-2", "indexer-3", "mcp"},
-            "macos-latest": {"remaining", "indexer-0", "indexer-1",
-                             "indexer-2", "mcp"},
-        }
-        for job_id, packages, operating_systems in modes:
-            with self.subTest(job=job_id):
-                jobs = re.findall(
-                    rf"^  {job_id}:\n(.*?)(?=^  [\w-]+:|\Z)",
-                    workflow, re.MULTILINE | re.DOTALL)
-                self.assertEqual(len(jobs), 1)
-                job = jobs[0]
-                matrix = {}
-                for key in ("partition", "os"):
-                    lists = re.findall(
-                        rf"^        {key}: \[(.*?)\]$", job, re.MULTILINE)
-                    self.assertEqual(len(lists), 1)
-                    values = [value.strip().strip("'\"")
-                              for value in lists[0].split(",")]
-                    matrix[key] = values
-                self.assertEqual(matrix["os"], operating_systems)
-                exclusions = re.findall(
-                    r"^          - os: (\S+)\n            partition: (\S+)$",
-                    job, re.MULTILINE)
-                self.assertEqual(exclusions, [("macos-latest", "indexer-3")]
-                                 if job_id == "test-platform" else [])
-                for os_name in operating_systems:
-                    shards = (planner.RACE_SHARDS if job_id == "test" else
-                              planner.PLAIN_WINDOWS_SHARDS
-                              if os_name == "windows-latest" else
-                              planner.PLAIN_SHARDS)
-                    valid = {"remaining"} | (packages.keys() - shards.keys())
-                    valid |= {f"{family}-{index}"
-                              for family, count in shards.items()
-                              for index in range(count)}
-                    realized = [partition for partition in matrix["partition"]
-                                if (os_name, partition) not in exclusions]
-                    with self.subTest(os=os_name):
-                        self.assertEqual(Counter(realized), Counter(valid))
-                        if job_id == "test-platform":
-                            self.assertEqual(valid, expected_plain[os_name])
-                self.assertRegex(job, r"(?m)^    timeout-minutes: 60$")
-                if job_id == "test":
-                    steps = re.split(r"(?m)^      - ", job)[1:]
-                    setup = [step for step in steps
-                             if "uses: actions/setup-go@" in step]
-                    self.assertEqual(len(setup), 1)
-                    self.assertRegex(setup[0], r"(?m)^          cache: false$")
-                    restore = [step for step in steps
-                               if "uses: actions/cache/restore@" in step]
-                    save = [step for step in steps
-                            if "uses: actions/cache/save@" in step]
-                    self.assertEqual(len(restore), 1)
-                    self.assertEqual(len(save), 1)
-                    conditions = re.findall(
-                        r"(?m)^        if: (.*)$", save[0])
-                    self.assertEqual(len(conditions), 1)
-                    self.assertIn("matrix.partition == 'remaining'",
-                                  conditions[0])
-                    warm = [step for step in steps
-                            if step.startswith("name: Warm race cache")]
-                    self.assertEqual(len(warm), 1)
-                    packages = " ".join(
-                        "./" + path.lstrip("/")
-                        for path in planner.RACE_PACKAGES.values())
-                    for flags in ("-race -c", "-race -cover -c"):
-                        self.assertRegex(
-                            warm[0], rf"(?m)go test {flags} -o \S+ "
-                            + re.escape(packages) + "$")
+        for job_id, matrix in (("test", "linux"),
+                               ("test-platform", "platform")):
+            body = re.search(rf"^  {job_id}:\n(.*?)(?=^  [\w-]+:|\Z)",
+                             workflow, re.MULTILINE | re.DOTALL).group(1)
+            self.assertIn("    needs: plan", body)
+            self.assertIn("fromJSON(needs.plan.outputs." + matrix + ")", body)
+            self.assertIn("name: " + job_id + " (${{ matrix.os }}, "
+                          "${{ matrix.go-version }}, ${{ matrix.partition }})",
+                          body)
+            self.assertIn("TEST_SHARD_COUNT: ${{ matrix.shard_count }}", body)
+            self.assertIn("name: ci-timings-used", body)
+        self.assertIn("needs: [plan, test, test-platform]", workflow)
+        self.assertNotIn("partition: [remaining", workflow)
 
     def test_committed_durations_balance_every_race_package(self):
         timings = json.loads(planner.RACE_TIMINGS_PATH.read_text())
-        for family in planner.RACE_SHARDS:
+        for family in planner.FALLBACK_RACE_SHARDS:
             package = "github.com/zzet/gortex" + planner.RACE_PACKAGES[family]
             entries = timings[package]
             names = sorted(entries)
             with self.subTest(family=family):
                 assignments, predicted = planner.plan_duration_shards(
-                    names, entries, planner.RACE_SHARDS[family])
+                    names, entries, planner.FALLBACK_RACE_SHARDS[family])
                 self.assertEqual(len(assignments),
                                  {"store": 6, "indexer": 12, "mcp": 3}[family])
                 weights = [max(0.005, seconds)
@@ -350,180 +287,6 @@ ok  \texample.org/b\t2.5s
             "example.org/b": {"TestB": 2.5},
         })
 
-    def timing_logs(self):
-        logs = {}
-        samples = {
-            "store": ("--- PASS: TestStore (1.25s)\n"
-                      "ok  \texample.org/gortex/internal/graph/store_sqlite"
-                      "\t1.3s\n"),
-            "indexer": ("--- PASS: TestZ (2.50s)\n"
-                        "--- PASS: TestA (0.00s)\n"
-                        "ok  \texample.org/gortex/internal/indexer\t2.5s\n"),
-            "mcp": ("--- PASS: TestMCP (3.00s)\n"
-                    "ok  \texample.org/gortex/internal/mcp\t3.0s\n"),
-        }
-        for family, count in planner.RACE_SHARDS.items():
-            for index in range(count):
-                name = f"{len(logs)}_test (ubuntu-latest, 1.27, "
-                name += f"{family}-{index}).txt"
-                logs[name] = samples[family]
-        for index in range(planner.PLAIN_WINDOWS_SHARDS["indexer"]):
-            name = f"{len(logs)}_test-platform (windows-latest, 1.27, "
-            name += f"indexer-{index}).txt"
-            logs[name] = ("--- PASS: TestPlain (0.20s)\n"
-                          "ok  \texample.org/gortex/internal/indexer\t0.2s\n")
-        return logs
-
-    def timing_coverage(self):
-        return {
-            "race": ["example.org/gortex/internal/graph/store_sqlite",
-                     "example.org/gortex/internal/indexer",
-                     "example.org/gortex/internal/mcp"],
-            "plain": ["example.org/gortex/internal/indexer"],
-        }
-
-    def test_refresh_selects_jobs_and_has_deterministic_json_format(self):
-        logs = self.timing_logs()
-        wrong = ("--- PASS: TestWrong (99.00s)\n"
-                 "ok  \texample.org/gortex/internal/indexer\t99s\n")
-        logs.update({
-            "test (ubuntu-latest, 1.27, indexer-0)/5_Test.txt": wrong,
-            "4_test-platform (macos-latest, 1.27, indexer-0).txt": wrong,
-            "5_benchmark.txt": wrong,
-        })
-        coverage = self.timing_coverage()
-        refreshed = planner.assemble_timing_refresh(logs, coverage)
-        self.assertIsInstance(refreshed, dict)
-        self.assertEqual(refreshed["plain"], (
-            '{\n  "example.org/gortex/internal/indexer": {\n'
-            '    "TestPlain": 0.2\n  }\n}\n'))
-        self.assertEqual(json.loads(refreshed["race"]), {
-            "example.org/gortex/internal/graph/store_sqlite": {
-                "TestStore": 1.25},
-            "example.org/gortex/internal/indexer": {
-                "TestA": 0.0, "TestZ": 2.5},
-            "example.org/gortex/internal/mcp": {"TestMCP": 3.0},
-        })
-        self.assertEqual(refreshed, planner.assemble_timing_refresh(
-            dict(reversed(list(logs.items()))), coverage))
-        self.assertEqual(coverage, self.timing_coverage())
-
-    def test_refresh_duplicate_passes_use_maximum_not_job_order(self):
-        logs = self.timing_logs()
-        name = next(name for name in logs
-                    if "test (" in name and "indexer-1)" in name)
-        logs[name] = (
-            "--- PASS: TestZ (1.00s)\n--- PASS: TestZ (4.25s)\n"
-            "ok  \texample.org/gortex/internal/indexer\t5.3s\n")
-        refreshed = planner.assemble_timing_refresh(
-            logs, self.timing_coverage())
-        self.assertEqual(json.loads(refreshed["race"])[
-            "example.org/gortex/internal/indexer"]["TestZ"], 4.25)
-
-    def test_refresh_requires_every_race_and_windows_plain_shard(self):
-        for job in ("test (", "test-platform ("):
-            with self.subTest(job=job):
-                logs = self.timing_logs()
-                del logs[next(name for name in logs
-                              if job in name and "indexer-1)" in name)]
-                result = planner.assemble_timing_refresh(
-                    logs, self.timing_coverage())
-                self.assertIsInstance(result, str)
-                self.assertIn("missing shard jobs: indexer-1", result)
-
-    def test_update_timings_reads_zip_and_writes_only_after_validation(self):
-        cases = ("valid", "no-plain-job", "no-race-job", "missing-race-shard",
-                 "missing-plain-shard", "no-summary", "zero-race-package",
-                 "invalid-zip")
-        for case in cases:
-            with self.subTest(case=case), \
-                    tempfile.TemporaryDirectory() as directory:
-                logs = self.timing_logs()
-                if case == "no-plain-job":
-                    logs = {name: output for name, output in logs.items()
-                            if "test-platform" not in name}
-                elif case == "no-race-job":
-                    logs = {name: output for name, output in logs.items()
-                            if "test-platform" in name}
-                elif case.startswith("missing-"):
-                    job = ("test (" if case == "missing-race-shard"
-                           else "test-platform (")
-                    del logs[next(name for name in logs
-                                  if job in name and "indexer-1)" in name)]
-                elif case == "no-summary":
-                    name = next(name for name in logs if "store-0)" in name)
-                    logs[name] = "--- PASS: TestStore (1.25s)\n"
-                elif case == "zero-race-package":
-                    for name in logs:
-                        if "mcp-" in name:
-                            logs[name] = (
-                                "--- SKIP: TestMCP (0.00s)\n"
-                                "ok  \texample.org/gortex/internal/mcp\t0s\n")
-                archive = io.BytesIO()
-                with zipfile.ZipFile(archive, "w") as zipped:
-                    for name, output in logs.items():
-                        encoded = output.replace("\n", "\r\n").encode("utf-8")
-                        zipped.writestr(
-                            name, b"\xff fixture noise\r\n" + encoded)
-                archive.seek(0)
-                if case == "invalid-zip":
-                    archive = io.BytesIO(b"not a zip")
-                paths = {mode: Path(directory) / (mode + ".json")
-                         for mode in ("race", "plain")}
-                original = {}
-                for mode, packages in self.timing_coverage().items():
-                    original[mode] = json.dumps({
-                        package: {"TestOld": 1.0} for package in packages})
-                    paths[mode].write_text(original[mode])
-                with mock.patch.object(planner, "RACE_TIMINGS_PATH",
-                                       paths["race"]), \
-                        mock.patch.object(planner, "PLAIN_TIMINGS_PATH",
-                                          paths["plain"]):
-                    if case == "valid":
-                        planner.update_timings(archive)
-                        self.assertEqual(json.loads(
-                            paths["plain"].read_text()), {
-                                "example.org/gortex/internal/indexer": {
-                                    "TestPlain": 0.2}})
-                        for path in paths.values():
-                            written = path.read_text()
-                            self.assertTrue(written.endswith("\n"))
-                            self.assertNotIn("TestOld", written)
-                    else:
-                        error = (zipfile.BadZipFile if case == "invalid-zip"
-                                 else ValueError)
-                        with self.assertRaises(error) as caught:
-                            planner.update_timings(archive)
-                        if case == "no-plain-job":
-                            self.assertIn("no needed plain",
-                                          str(caught.exception))
-                        elif case == "no-race-job":
-                            self.assertIn("no needed race",
-                                          str(caught.exception))
-                        elif case.startswith("missing-"):
-                            self.assertIn("missing shard jobs: indexer-1",
-                                          str(caught.exception))
-                        elif case == "no-summary":
-                            self.assertIn("store-0 has no ok summary",
-                                          str(caught.exception))
-                        elif case == "zero-race-package":
-                            self.assertIn("zero top-level PASS tests for "
-                                          "example.org/gortex/internal/mcp",
-                                          str(caught.exception))
-                        for mode, path in paths.items():
-                            self.assertEqual(path.read_text(), original[mode])
-
-    def test_main_update_mode_does_not_census_or_run_go(self):
-        argv = ["partition", "--update-timings", "logs.zip"]
-        with mock.patch.object(planner.sys, "argv", argv), \
-                mock.patch.object(planner, "update_timings") as update, \
-                mock.patch.object(planner, "capture") as capture, \
-                mock.patch.object(planner.subprocess, "run") as run:
-            planner.main()
-        update.assert_called_once_with(Path("logs.zip"))
-        capture.assert_not_called()
-        run.assert_not_called()
-
     def test_main_verbose_only_for_race_timing_shards(self):
         package = "example.org/gortex/internal/mcp"
         names = ["TestA", "TestB", "TestC"]
@@ -605,6 +368,216 @@ ok  \texample.org/b\t2.5s
         self.assertEqual(planner.parse_pass_durations(output), {
             "example.org/good": {"TestGood": 1.25},
         })
+
+    def committed_plan(self):
+        module = "github.com/zzet/gortex"
+        race = {family: planner.read_race_timings(
+            planner.RACE_TIMINGS_PATH, module + planner.RACE_PACKAGES[family])
+                for family in planner.FALLBACK_RACE_SHARDS}
+        plain = {"indexer": planner.read_race_timings(
+            planner.PLAIN_TIMINGS_PATH, module + "/internal/indexer")}
+        return planner.build_plan(race, plain, "1.27")
+
+    def test_committed_timings_produce_the_original_layout(self):
+        plan = self.committed_plan()
+        expected = {
+            "ubuntu-latest": {"store": 6, "indexer": 12, "mcp": 3},
+            "windows-latest": {"indexer": 4},
+            "macos-latest": {"indexer": 3},
+        }
+        rows = plan["linux"]["include"] + plan["platform"]["include"]
+        for platform, counts in expected.items():
+            selected = [row for row in rows if row["os"] == platform]
+            realized = {family: sum(row["partition"].startswith(family + "-")
+                                    for row in selected) for family in counts}
+            self.assertEqual(realized, counts)
+            self.assertEqual(len(selected), sum(counts.values())
+                             + (1 if platform == "ubuntu-latest" else 2))
+            self.assertTrue(all(row["go-version"] == "1.27"
+                                for row in selected))
+            self.assertEqual(len({row["partition"] for row in selected}),
+                             len(selected))
+        self.assertEqual(json.loads(json.dumps(plan)), plan)
+
+    def test_plan_caps_shards_and_mac_jobs_and_keeps_one_minimum(self):
+        race = {family: {"TestSlow": 10 ** 9}
+                for family in planner.FALLBACK_RACE_SHARDS}
+        plan = planner.build_plan(race, {"indexer": {"TestSlow": 10 ** 9}},
+                                  "1.27")
+        self.assertEqual(max(row["shard_count"]
+                             for row in plan["linux"]["include"]),
+                         planner.MAX_SHARDS)
+        self.assertEqual(sum(row["os"] == "macos-latest"
+                             for row in plan["platform"]["include"]), 5)
+        counts = planner.family_counts({"indexer": {"TestZero": 0.0}},
+                                       {"indexer": 4}, 1260)
+        self.assertEqual(counts, {"indexer": 1})
+
+    def test_plan_warns_and_uses_count_fallback_for_missing_or_bad_files(self):
+        for content in (None, "{", "[]", '{"wrong": {}}'):
+            with self.subTest(content=content), \
+                    tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                source = base / "race.json"
+                if content is not None:
+                    source.write_text(content)
+                stdout = io.StringIO()
+                with mock.patch.object(planner, "RACE_TIMINGS_PATH", source), \
+                        mock.patch.object(planner, "PLAIN_TIMINGS_PATH",
+                                          base / "plain.json"), \
+                        redirect_stdout(stdout):
+                    planner.write_plan(base / "used", "example.org/gortex",
+                                       "1.27", base / "outputs")
+                plan = json.loads((base / "used/plan.json").read_text())
+                self.assertEqual(len(plan["linux"]["include"]), 22)
+                self.assertEqual(len(plan["platform"]["include"]), 11)
+                self.assertIn("::warning::", stdout.getvalue())
+                self.assertIn("count split", stdout.getvalue())
+
+    def test_plan_uses_exact_cached_files_and_outputs_matrices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            used = base / "used"
+            used.mkdir()
+            module = "example.org/gortex"
+            race = {module + suffix: {"TestA": 2.0}
+                    for suffix in planner.RACE_PACKAGES.values()}
+            plain = {module + "/internal/indexer": {"TestB": 3.0}}
+            for filename, timings in (("ci-race-timings.json", race),
+                                      ("ci-plain-timings.json", plain)):
+                (used / filename).write_text(json.dumps(timings))
+            before = (used / "ci-race-timings.json").read_bytes()
+            with redirect_stdout(io.StringIO()):
+                planner.write_plan(used, module, "1.27", base / "outputs")
+            outputs = dict(line.split("=", 1) for line in
+                           (base / "outputs").read_text().splitlines())
+            self.assertEqual(set(outputs), {"linux", "platform"})
+            self.assertEqual(len(json.loads(outputs["linux"])["include"]), 4)
+            self.assertEqual((used / "ci-race-timings.json").read_bytes(),
+                             before)
+
+    def test_partition_count_override_and_index_validation(self):
+        self.assertEqual(planner.partition_shards(
+            "indexer-13", {"indexer": 3}, 14), {"indexer": 14})
+        for partition, count in (("indexer-3", 3), ("indexer--1", 3),
+                                 ("indexer-0", 0), ("indexer-0", 17),
+                                 ("remaining", 1)):
+            with self.subTest(partition=partition, count=count):
+                with self.assertRaises(ValueError):
+                    planner.partition_shards(partition, {"indexer": 3}, count)
+
+    def test_main_uses_supplied_shard_count_before_any_go_execution(self):
+        package = "example.org/gortex/internal/mcp"
+        names = ["TestA", "TestB", "TestC", "TestD"]
+        outputs = ["example.org/gortex", package, "\n".join(names)] + names
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "selection.json"
+            argv = ["partition", "--partition", "mcp-3", "--shard-count", "4",
+                    "--manifest", str(path), "--dry-run"]
+            with mock.patch.object(planner.sys, "argv", argv), \
+                    mock.patch.object(planner, "capture",
+                                      side_effect=outputs), \
+                    mock.patch.object(planner, "read_race_timings",
+                                      return_value=dict.fromkeys(names, 1.0)):
+                planner.main()
+            self.assertEqual(json.loads(path.read_text())["shard_count"], 4)
+            argv[5] = "3"
+            with mock.patch.object(planner.sys, "argv", argv), \
+                    mock.patch.object(planner, "capture") as capture, \
+                    mock.patch.object(planner.sys, "stderr"):
+                with self.assertRaises(SystemExit):
+                    planner.main()
+            capture.assert_not_called()
+
+    def test_timing_merge_averages_and_drops_only_for_complete_families(self):
+        old = {"TestA": 2.0, "TestGone": 9.0}
+        delivered = {"store-0": {"TestA": 4.02, "TestNew": 1.25}}
+        expected = {"store-0", "store-1"}
+        partial = planner.merge_family_timings(old, delivered, expected)
+        self.assertEqual(partial, {"TestA": 3.01, "TestGone": 9.0,
+                                   "TestNew": 1.25})
+        complete = {**delivered, "store-1": {"TestOther": 0.0}}
+        result = planner.merge_family_timings(old, complete, expected)
+        self.assertEqual(result, {"TestA": 3.01, "TestNew": 1.25,
+                                  "TestOther": 0.0})
+        self.assertEqual(result, planner.merge_family_timings(
+            old, dict(reversed(list(complete.items()))), expected))
+        self.assertEqual(old, {"TestA": 2.0, "TestGone": 9.0})
+
+    def test_merge_uses_counts_from_this_runs_plan(self):
+        plan = planner.build_plan(
+            {family: {"TestA": 1.0}
+             for family in planner.FALLBACK_RACE_SHARDS},
+            {"indexer": {"TestA": 1.0}}, "1.27")
+        module = "example.org/gortex"
+        package = module + "/internal/indexer"
+        old = {"race": {}, "plain": {package: {"TestA": 2.0, "TestOld": 3.0}}}
+        record = {"os": "windows-latest", "partition": "indexer-0",
+                  "shard_count": 4, "package": package,
+                  "timings": {"TestA": 6.0}}
+        merged = planner.merge_run_timings(plan, old, [record], module)
+        self.assertEqual(merged["plain"][package], old["plain"][package])
+        record = {**record, "shard_count": 1}
+        merged = planner.merge_run_timings(plan, old, [record], module)
+        self.assertEqual(merged["plain"][package], {"TestA": 4.0})
+
+    def test_merge_writes_json_and_preserves_missing_families(self):
+        module = "example.org/gortex"
+        race = {family: {"TestA": 1.0}
+                for family in planner.FALLBACK_RACE_SHARDS}
+        plan = planner.build_plan(race, {"indexer": {"TestA": 1.0}}, "1.27")
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            used, shards = base / "used", base / "shards"
+            used.mkdir()
+            shards.mkdir()
+            (used / "plan.json").write_text(json.dumps(plan))
+            old = {"TestA": 2.0, "TestGone": 9.0}
+            for source, paths in ((planner.RACE_TIMINGS_PATH,
+                                   planner.RACE_PACKAGES),
+                                  (planner.PLAIN_TIMINGS_PATH,
+                                   {"indexer": "/internal/indexer"})):
+                timings = {module + suffix: old for suffix in paths.values()}
+                (used / source.name).write_text(json.dumps(timings))
+            record = {"os": "ubuntu-latest", "partition": "store-0",
+                      "shard_count": 1,
+                      "package": module + "/internal/graph/store_sqlite",
+                      "timings": {"TestA": 4.0}}
+            (shards / "store.json").write_text(json.dumps(record))
+            planner.merge_timings(used, shards, module)
+            text = (used / "ci-race-timings.json").read_text()
+            merged = json.loads(text)
+            self.assertEqual(merged[record["package"]], {"TestA": 3.0})
+            self.assertEqual(merged[module + "/internal/indexer"], old)
+            self.assertEqual(merged[module + "/internal/mcp"], old)
+            self.assertEqual(text, json.dumps(merged, indent=2, sort_keys=True)
+                             + "\n")
+
+    def test_per_shard_writer_records_pass_results_without_go(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            log = base / "test.log"
+            log.write_bytes(
+                b"--- PASS: TestA (1.25s)\r\n"
+                b"    --- PASS: TestA/child (0.25s)\r\n"
+                b"ok  \tgithub.com/zzet/gortex/internal/mcp\t1.5s\r\n")
+            argv = ["partition", "--write-timings", str(log),
+                    "--partition", "mcp-1", "--shard-count", "2",
+                    "--shard-timings-dir", str(base / "shards")]
+            with mock.patch.object(planner.sys, "argv", argv), \
+                    mock.patch.dict(planner.os.environ,
+                                    {"TEST_OS": "ubuntu-latest"}), \
+                    mock.patch.object(planner, "capture") as capture:
+                planner.main()
+            path = base / "shards/ubuntu-latest-mcp-1.json"
+            record = json.loads(path.read_text())
+            self.assertEqual(record["timings"], {"TestA": 1.25})
+            self.assertEqual(record["shard_count"], 2)
+            capture.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "no completed PASS"):
+                planner.shard_timing_record("FAIL\tpkg\t1s", "ubuntu-latest",
+                                            "mcp-1", 2,
+                                            "github.com/zzet/gortex")
 
     def test_unknown_names_use_package_median_duration(self):
         timings = {"TestA": 8, "TestB": 4, "TestC": 2, "TestD": 6}

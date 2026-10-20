@@ -10,7 +10,7 @@ DATE      ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS   := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
 .PHONY: build build-onnx build-gomlx build-hugot build-windows \
-       test ci-timings bench bench-rpi bench-rpi-quick bench-rpi-profile bench-compare \
+       test bench bench-rpi bench-rpi-quick bench-rpi-profile bench-compare \
        lint fmt clean install dev-link tag-release \
        deps-onnx deps-gomlx deps-hugot deps-vectors \
        claude-plugin claude-plugin-check
@@ -35,22 +35,6 @@ build-hugot: deps-hugot
 
 test:
 	go test -race ./...
-
-# RUN overrides the latest successful CI push on main.
-ci-timings:
-	@set -eu; \
-	repo=$$(gh repo view --json nameWithOwner --jq .nameWithOwner); \
-	run="$${RUN:-}"; \
-	if [ -z "$$run" ]; then \
-		run=$$(gh run list --repo "$$repo" --workflow ci.yml --branch main \
-			--event push --status success --limit 1 \
-			--json databaseId --jq '.[0].databaseId'); \
-	fi; \
-	case "$$run" in ''|*[!0-9]*) echo "No valid CI run ID" >&2; exit 1;; esac; \
-	logs=$$(mktemp); \
-	trap 'rm -f "$$logs"' EXIT; \
-	gh api "repos/$$repo/actions/runs/$$run/logs" > "$$logs"; \
-	python3 scripts/ci-test-partition.py --update-timings "$$logs"
 
 bench:
 	go test -bench=. -benchmem -count=1 -benchtime=1s \
