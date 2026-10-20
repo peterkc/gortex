@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 from statistics import median
 
@@ -239,12 +240,93 @@ def guard_command(command):
     return units
 
 
+def parse_pass_durations(output):
+    """Group top-level PASS durations by package, taking duplicate maxima."""
+    packages = {}
+    pending = {}
+    for line in output.splitlines():
+        # Actions prefixes each output line with an RFC3339 timestamp.
+        text = re.sub(r"^\ufeff?\d{4}-\d\d-\d\dT\S+ +", "", line)
+        passed = re.fullmatch(
+            r"--- PASS: ((?:Test|Example|Fuzz)\w+) \((\d+(?:\.\d+)?)s\)",
+            text)
+        if passed:
+            name, seconds = passed.groups()
+            pending[name] = max(pending.get(name, 0.0), float(seconds))
+        summary = re.match(r"^ok\s+(\S+)(?:\s|$)", text)
+        if summary:
+            package = summary.group(1)
+            entries = packages.setdefault(package, {})
+            for name, seconds in pending.items():
+                entries[name] = max(entries.get(name, 0.0), seconds)
+            pending = {}
+    return packages
+
+
+def assemble_timing_refresh(logs, package_groups):
+    """Use Linux race and Windows plain jobs; return JSON or an error."""
+    jobs = {"race": [], "plain": []}
+    for path, output in sorted(logs.items()):
+        # Step folders duplicate the numbered, top-level full job logs.
+        match = re.fullmatch(
+            r"\d+_(test|test-platform) "
+            r"\((ubuntu-latest|windows-latest), [^,]+, "
+            r"[a-z]+(?:-\d+)?\)\.txt", path)
+        if not match:
+            continue
+        job_id, platform = match.groups()
+        if (job_id, platform) == ("test", "ubuntu-latest"):
+            jobs["race"].append(output)
+        elif (job_id, platform) == ("test-platform", "windows-latest"):
+            jobs["plain"].append(output)
+
+    refreshed = {}
+    for mode, coverage in package_groups.items():
+        selected = jobs[mode]
+        if not selected:
+            return f"logs zip has no needed {mode} test jobs"
+        packages = {package: {} for package in coverage}
+        for output in selected:
+            for package, entries in parse_pass_durations(output).items():
+                if package not in packages:
+                    continue
+                for name, seconds in entries.items():
+                    previous = packages[package].get(name, 0.0)
+                    packages[package][name] = max(previous, seconds)
+        for package, entries in packages.items():
+            if not entries:
+                return f"{mode}: zero top-level PASS tests for {package}"
+        refreshed[mode] = json.dumps(
+            packages, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    return refreshed
+
+
+def update_timings(logs_path):
+    paths = {"race": RACE_TIMINGS_PATH, "plain": PLAIN_TIMINGS_PATH}
+    coverage = {mode: json.loads(path.read_text(encoding="utf-8"))
+                for mode, path in paths.items()}
+    with zipfile.ZipFile(logs_path) as archive:
+        logs = {name: archive.read(name).decode("utf-8-sig")
+                for name in archive.namelist()
+                if "/" not in name and name.endswith(".txt")}
+    refreshed = assemble_timing_refresh(logs, coverage)
+    if isinstance(refreshed, str):
+        raise ValueError(refreshed)
+    # Assemble and validate both files before writing either one.
+    for mode, path in paths.items():
+        path.write_text(refreshed[mode], encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--partition", default=os.environ.get("TEST_PARTITION"), required=False)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--manifest", type=Path, default=Path("test-selection.json"))
+    parser.add_argument("--update-timings", type=Path, metavar="LOGS.zip")
     args = parser.parse_args()
+    if args.update_timings is not None:
+        update_timings(args.update_timings)
+        return
     windows = os.environ.get("TEST_WINDOWS", "false") == "true"
     race = (os.environ.get("TEST_RACE", "false" if windows else "true")
             == "true")
@@ -273,6 +355,8 @@ def main():
         command += ["-race", "-timeout=45m", "-coverprofile=coverage.out"]
     else:
         command += (["-v"] if windows else []) + ["-timeout=45m"]
+    if race and family in shards:
+        command += ["-v"]
     if family in shards:
         if len(selected) != 1:
             raise ValueError("a test shard must own exactly one package")
@@ -330,6 +414,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+    except (ValueError, OSError, zipfile.BadZipFile,
+            subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         print(f"CI test partition failed: {error}", file=sys.stderr)
         sys.exit(1)

@@ -14,6 +14,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test-partition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 -m unittest scripts/test_ci_test_partition.py
+
   # Linux runs 22 duration-balanced race/coverage partitions. macOS runs
   # five and Windows six duration-balanced plain partitions, with the full
   # compiled test set.
