@@ -114,6 +114,7 @@ jobs:
       - name: Build
         run: go build -o gortex ./cmd/gortex/
 
+      # Windows -v output is required by the plain timing refresh.
       - name: Test
         shell: bash
         env:

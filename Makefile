@@ -37,7 +37,6 @@ test:
 	go test -race ./...
 
 # RUN overrides the latest successful CI push on main.
-ci-timings: export RUN := $(RUN)
 ci-timings:
 	@set -eu; \
 	repo=$$(gh repo view --json nameWithOwner --jq .nameWithOwner); \

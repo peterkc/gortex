@@ -133,11 +133,15 @@ def read_race_timings(path, package):
 
 def plan_duration_shards(names, timings, shard_count):
     default_seconds = median(timings.values())
-    weights = {name: timings.get(name, default_seconds) for name in names}
+    # Go reports centiseconds; rounded-zero cases still need a weight.
+    weights = {name: max(0.005, timings.get(name, default_seconds))
+               for name in names}
     assignments = [[] for _ in range(shard_count)]
     predicted = [0.0] * shard_count
     for name in sorted(names, key=lambda name: (-weights[name], name)):
-        index = min(range(shard_count), key=lambda index: predicted[index])
+        index = min(range(shard_count),
+                    key=lambda index: (predicted[index],
+                                       len(assignments[index])))
         assignments[index].append(name)
         predicted[index] += weights[name]
     if any(not assignment for assignment in assignments):
@@ -237,6 +241,13 @@ def guard_command(command):
     units = command_units(command)
     if os.name == "nt" and units > WINDOWS_COMMAND_BUDGET:
         raise ValueError(f"factored test command exceeds Windows budget: {units}")
+    # Leave headroom below Linux's 128 KiB single-argument limit.
+    if os.name != "nt" and "-run" in command:
+        pattern = command[command.index("-run") + 1]
+        size = len(os.fsencode(pattern))
+        if size > 120 * 1024:
+            raise ValueError(
+                f"test -run argument exceeds 120 KiB budget: {size} bytes")
     return units
 
 
@@ -246,53 +257,64 @@ def parse_pass_durations(output):
     pending = {}
     for line in output.splitlines():
         # Actions prefixes each output line with an RFC3339 timestamp.
-        text = re.sub(r"^\ufeff?\d{4}-\d\d-\d\dT\S+ +", "", line)
+        text = re.sub(r"^\ufeff?\d{4}-\d\d-\d\dT\S+ ", "", line)
         passed = re.fullmatch(
             r"--- PASS: ((?:Test|Example|Fuzz)\w+) \((\d+(?:\.\d+)?)s\)",
             text)
         if passed:
             name, seconds = passed.groups()
             pending[name] = max(pending.get(name, 0.0), float(seconds))
-        summary = re.match(r"^ok\s+(\S+)(?:\s|$)", text)
+        summary = re.match(r"^(ok|FAIL)[ \t]+(\S+)\t", text)
         if summary:
-            package = summary.group(1)
-            entries = packages.setdefault(package, {})
-            for name, seconds in pending.items():
-                entries[name] = max(entries.get(name, 0.0), seconds)
+            status, package = summary.groups()
+            if status == "ok":
+                entries = packages.setdefault(package, {})
+                for name, seconds in pending.items():
+                    entries[name] = max(entries.get(name, 0.0), seconds)
             pending = {}
     return packages
 
 
 def assemble_timing_refresh(logs, package_groups):
     """Use Linux race and Windows plain jobs; return JSON or an error."""
-    jobs = {"race": [], "plain": []}
+    jobs = {"race": {}, "plain": {}}
     for path, output in sorted(logs.items()):
         # Step folders duplicate the numbered, top-level full job logs.
         match = re.fullmatch(
             r"\d+_(test|test-platform) "
             r"\((ubuntu-latest|windows-latest), [^,]+, "
-            r"[a-z]+(?:-\d+)?\)\.txt", path)
+            r"([a-z]+(?:-\d+)?)\)\.txt", path)
         if not match:
             continue
-        job_id, platform = match.groups()
+        job_id, platform, partition = match.groups()
         if (job_id, platform) == ("test", "ubuntu-latest"):
-            jobs["race"].append(output)
+            jobs["race"][partition] = output
         elif (job_id, platform) == ("test-platform", "windows-latest"):
-            jobs["plain"].append(output)
+            jobs["plain"][partition] = output
 
     refreshed = {}
     for mode, coverage in package_groups.items():
         selected = jobs[mode]
         if not selected:
             return f"logs zip has no needed {mode} test jobs"
+        shards = RACE_SHARDS if mode == "race" else PLAIN_WINDOWS_SHARDS
+        paths = RACE_PACKAGES if mode == "race" else PLAIN_PACKAGES
+        expected = {f"{family}-{index}": paths[family]
+                    for family, count in shards.items()
+                    for index in range(count)}
+        missing = expected.keys() - selected.keys()
+        if missing:
+            return f"{mode}: missing shard jobs: {', '.join(sorted(missing))}"
         packages = {package: {} for package in coverage}
-        for output in selected:
-            for package, entries in parse_pass_durations(output).items():
-                if package not in packages:
-                    continue
-                for name, seconds in entries.items():
-                    previous = packages[package].get(name, 0.0)
-                    packages[package][name] = max(previous, seconds)
+        for partition, suffix in expected.items():
+            parsed = parse_pass_durations(selected[partition])
+            package = next(
+                (name for name in coverage if name.endswith(suffix)), None)
+            if package not in parsed:
+                return f"{mode}: {partition} has no ok summary for {package}"
+            for name, seconds in parsed[package].items():
+                previous = packages[package].get(name, 0.0)
+                packages[package][name] = max(previous, seconds)
         for package, entries in packages.items():
             if not entries:
                 return f"{mode}: zero top-level PASS tests for {package}"
@@ -306,7 +328,7 @@ def update_timings(logs_path):
     coverage = {mode: json.loads(path.read_text(encoding="utf-8"))
                 for mode, path in paths.items()}
     with zipfile.ZipFile(logs_path) as archive:
-        logs = {name: archive.read(name).decode("utf-8-sig")
+        logs = {name: archive.read(name).decode("utf-8-sig", errors="replace")
                 for name in archive.namelist()
                 if "/" not in name and name.endswith(".txt")}
     refreshed = assemble_timing_refresh(logs, coverage)

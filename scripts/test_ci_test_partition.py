@@ -195,9 +195,11 @@ class PartitionTests(unittest.TestCase):
                     names, entries, planner.RACE_SHARDS[family])
                 self.assertEqual(len(assignments),
                                  {"store": 6, "indexer": 12, "mcp": 3}[family])
-                self.assertAlmostEqual(sum(predicted), sum(entries.values()))
+                weights = [max(0.005, seconds)
+                           for seconds in entries.values()]
+                self.assertAlmostEqual(sum(predicted), sum(weights))
                 self.assertLessEqual(
-                    max(predicted) - min(predicted), max(entries.values()))
+                    max(predicted) - min(predicted), max(weights))
                 self.assertEqual(
                     Counter(name for shard in assignments for name in shard),
                     Counter(names))
@@ -211,9 +213,11 @@ class PartitionTests(unittest.TestCase):
                 assignments, predicted = planner.plan_duration_shards(
                     names, entries, count)
                 self.assertEqual(len(assignments), count)
-                self.assertAlmostEqual(sum(predicted), sum(entries.values()))
+                weights = [max(0.005, seconds)
+                           for seconds in entries.values()]
+                self.assertAlmostEqual(sum(predicted), sum(weights))
                 self.assertLessEqual(
-                    max(predicted) - min(predicted), max(entries.values()))
+                    max(predicted) - min(predicted), max(weights))
                 self.assertEqual(
                     Counter(name for shard in assignments for name in shard),
                     Counter(names))
@@ -347,30 +351,41 @@ ok  \texample.org/b\t2.5s
         })
 
     def timing_logs(self):
-        return {
-            "0_test (ubuntu-latest, 1.27, store-0).txt": (
-                "2026-10-20T01:00:00Z --- PASS: TestStore (1.25s)\n"
-                "2026-10-20T01:00:00Z ok  \texample.org/store\t1.3s\n"),
-            "1_test (ubuntu-latest, 1.27, indexer-0).txt": (
-                "--- PASS: TestZ (2.50s)\n--- PASS: TestA (0.00s)\n"
-                "ok  \texample.org/indexer\t2.5s\n"),
-            "2_test (ubuntu-latest, 1.27, mcp-0).txt": (
-                "--- PASS: TestMCP (3.00s)\n"
-                "ok  \texample.org/mcp\t3.0s\n"),
-            "3_test-platform (windows-latest, 1.27, indexer-0).txt": (
-                "--- PASS: TestPlain (0.20s)\n"
-                "ok  \texample.org/indexer\t0.2s\n"),
+        logs = {}
+        samples = {
+            "store": ("--- PASS: TestStore (1.25s)\n"
+                      "ok  \texample.org/gortex/internal/graph/store_sqlite"
+                      "\t1.3s\n"),
+            "indexer": ("--- PASS: TestZ (2.50s)\n"
+                        "--- PASS: TestA (0.00s)\n"
+                        "ok  \texample.org/gortex/internal/indexer\t2.5s\n"),
+            "mcp": ("--- PASS: TestMCP (3.00s)\n"
+                    "ok  \texample.org/gortex/internal/mcp\t3.0s\n"),
         }
+        for family, count in planner.RACE_SHARDS.items():
+            for index in range(count):
+                name = f"{len(logs)}_test (ubuntu-latest, 1.27, "
+                name += f"{family}-{index}).txt"
+                logs[name] = samples[family]
+        for index in range(planner.PLAIN_WINDOWS_SHARDS["indexer"]):
+            name = f"{len(logs)}_test-platform (windows-latest, 1.27, "
+            name += f"indexer-{index}).txt"
+            logs[name] = ("--- PASS: TestPlain (0.20s)\n"
+                          "ok  \texample.org/gortex/internal/indexer\t0.2s\n")
+        return logs
 
     def timing_coverage(self):
-        return {"race": ["example.org/store", "example.org/indexer",
-                         "example.org/mcp"],
-                "plain": ["example.org/indexer"]}
+        return {
+            "race": ["example.org/gortex/internal/graph/store_sqlite",
+                     "example.org/gortex/internal/indexer",
+                     "example.org/gortex/internal/mcp"],
+            "plain": ["example.org/gortex/internal/indexer"],
+        }
 
     def test_refresh_selects_jobs_and_has_deterministic_json_format(self):
         logs = self.timing_logs()
         wrong = ("--- PASS: TestWrong (99.00s)\n"
-                 "ok  \texample.org/indexer\t99s\n")
+                 "ok  \texample.org/gortex/internal/indexer\t99s\n")
         logs.update({
             "test (ubuntu-latest, 1.27, indexer-0)/5_Test.txt": wrong,
             "4_test-platform (macos-latest, 1.27, indexer-0).txt": wrong,
@@ -380,12 +395,14 @@ ok  \texample.org/b\t2.5s
         refreshed = planner.assemble_timing_refresh(logs, coverage)
         self.assertIsInstance(refreshed, dict)
         self.assertEqual(refreshed["plain"], (
-            '{\n  "example.org/indexer": {\n'
+            '{\n  "example.org/gortex/internal/indexer": {\n'
             '    "TestPlain": 0.2\n  }\n}\n'))
         self.assertEqual(json.loads(refreshed["race"]), {
-            "example.org/store": {"TestStore": 1.25},
-            "example.org/indexer": {"TestA": 0.0, "TestZ": 2.5},
-            "example.org/mcp": {"TestMCP": 3.0},
+            "example.org/gortex/internal/graph/store_sqlite": {
+                "TestStore": 1.25},
+            "example.org/gortex/internal/indexer": {
+                "TestA": 0.0, "TestZ": 2.5},
+            "example.org/gortex/internal/mcp": {"TestMCP": 3.0},
         })
         self.assertEqual(refreshed, planner.assemble_timing_refresh(
             dict(reversed(list(logs.items()))), coverage))
@@ -393,35 +410,61 @@ ok  \texample.org/b\t2.5s
 
     def test_refresh_duplicate_passes_use_maximum_not_job_order(self):
         logs = self.timing_logs()
-        logs["4_test (ubuntu-latest, 1.27, indexer-1).txt"] = (
+        name = next(name for name in logs
+                    if "test (" in name and "indexer-1)" in name)
+        logs[name] = (
             "--- PASS: TestZ (1.00s)\n--- PASS: TestZ (4.25s)\n"
-            "ok  \texample.org/indexer\t5.3s\n")
+            "ok  \texample.org/gortex/internal/indexer\t5.3s\n")
         refreshed = planner.assemble_timing_refresh(
             logs, self.timing_coverage())
         self.assertEqual(json.loads(refreshed["race"])[
-            "example.org/indexer"]["TestZ"], 4.25)
+            "example.org/gortex/internal/indexer"]["TestZ"], 4.25)
+
+    def test_refresh_requires_every_race_and_windows_plain_shard(self):
+        for job in ("test (", "test-platform ("):
+            with self.subTest(job=job):
+                logs = self.timing_logs()
+                del logs[next(name for name in logs
+                              if job in name and "indexer-1)" in name)]
+                result = planner.assemble_timing_refresh(
+                    logs, self.timing_coverage())
+                self.assertIsInstance(result, str)
+                self.assertIn("missing shard jobs: indexer-1", result)
 
     def test_update_timings_reads_zip_and_writes_only_after_validation(self):
-        cases = ("valid", "no-plain-job", "no-race-job",
-                 "zero-race-package", "invalid-zip")
+        cases = ("valid", "no-plain-job", "no-race-job", "missing-race-shard",
+                 "missing-plain-shard", "no-summary", "zero-race-package",
+                 "invalid-zip")
         for case in cases:
             with self.subTest(case=case), \
                     tempfile.TemporaryDirectory() as directory:
                 logs = self.timing_logs()
                 if case == "no-plain-job":
-                    del logs[next(name for name in logs
-                                  if "test-platform" in name)]
+                    logs = {name: output for name, output in logs.items()
+                            if "test-platform" not in name}
                 elif case == "no-race-job":
                     logs = {name: output for name, output in logs.items()
                             if "test-platform" in name}
+                elif case.startswith("missing-"):
+                    job = ("test (" if case == "missing-race-shard"
+                           else "test-platform (")
+                    del logs[next(name for name in logs
+                                  if job in name and "indexer-1)" in name)]
+                elif case == "no-summary":
+                    name = next(name for name in logs if "store-0)" in name)
+                    logs[name] = "--- PASS: TestStore (1.25s)\n"
                 elif case == "zero-race-package":
-                    logs[next(name for name in logs if "mcp-0" in name)] = (
-                        "--- SKIP: TestMCP (0.00s)\n"
-                        "ok  \texample.org/mcp\t0s\n")
+                    for name in logs:
+                        if "mcp-" in name:
+                            logs[name] = (
+                                "--- SKIP: TestMCP (0.00s)\n"
+                                "ok  \texample.org/gortex/internal/mcp\t0s\n")
                 archive = io.BytesIO()
                 with zipfile.ZipFile(archive, "w") as zipped:
                     for name, output in logs.items():
-                        zipped.writestr(name, output)
+                        encoded = output.replace("\n", "\r\n").encode("utf-8")
+                        zipped.writestr(
+                            name, b"\xff fixture noise\r\n" + encoded)
                 archive.seek(0)
                 if case == "invalid-zip":
                     archive = io.BytesIO(b"not a zip")
@@ -440,7 +483,8 @@ ok  \texample.org/b\t2.5s
                         planner.update_timings(archive)
                         self.assertEqual(json.loads(
                             paths["plain"].read_text()), {
-                                "example.org/indexer": {"TestPlain": 0.2}})
+                                "example.org/gortex/internal/indexer": {
+                                    "TestPlain": 0.2}})
                         for path in paths.values():
                             written = path.read_text()
                             self.assertTrue(written.endswith("\n"))
@@ -456,9 +500,15 @@ ok  \texample.org/b\t2.5s
                         elif case == "no-race-job":
                             self.assertIn("no needed race",
                                           str(caught.exception))
+                        elif case.startswith("missing-"):
+                            self.assertIn("missing shard jobs: indexer-1",
+                                          str(caught.exception))
+                        elif case == "no-summary":
+                            self.assertIn("store-0 has no ok summary",
+                                          str(caught.exception))
                         elif case == "zero-race-package":
                             self.assertIn("zero top-level PASS tests for "
-                                          "example.org/mcp",
+                                          "example.org/gortex/internal/mcp",
                                           str(caught.exception))
                         for mode, path in paths.items():
                             self.assertEqual(path.read_text(), original[mode])
@@ -500,6 +550,61 @@ ok  \texample.org/b\t2.5s
         self.assertEqual(
             sorted(name for shard in assignments for name in shard), names)
         self.assertEqual(sum(predicted), 5.0)
+
+    def test_zero_and_tiny_timings_spread_tests_evenly(self):
+        names = [f"Test{index:03}" for index in range(31)]
+        for seconds in (0.0, 0.00001):
+            with self.subTest(seconds=seconds):
+                timings = {name: seconds for name in names}
+                assignments, predicted = planner.plan_duration_shards(
+                    names, timings, 3)
+                counts = [len(shard) for shard in assignments]
+                self.assertLessEqual(max(counts) - min(counts), 1)
+                self.assertEqual(sorted(name for shard in assignments
+                                        for name in shard), names)
+                self.assertAlmostEqual(sum(predicted), 31 * 0.005)
+
+    def test_posix_run_pattern_budget_counts_bytes_and_allows_boundary(self):
+        with mock.patch.object(planner.os, "name", "posix"):
+            planner.guard_command(["go", "test", "-run", "A" * (120 * 1024)])
+            for pattern in ("A" * (120 * 1024 + 1), "組" * 42000):
+                with self.subTest(bytes=len(pattern.encode("utf-8"))):
+                    with self.assertRaisesRegex(ValueError,
+                                                "exceeds 120 KiB budget"):
+                        planner.guard_command(["go", "test", "-run", pattern])
+
+    def test_main_rejects_oversized_pattern_before_matcher_or_execution(self):
+        package = "example.org/gortex/internal/mcp"
+        names = ["TestA", "TestB", "TestC"]
+        outputs = ["example.org/gortex", package, "\n".join(names)]
+        plan = ([[name] for name in names],
+                [["A" * (120 * 1024 + 1)], ["TestB"], ["TestC"]],
+                None, [1.0, 1.0, 1.0])
+        argv = ["partition", "--partition", "mcp-0"]
+        with mock.patch.object(planner.sys, "argv", argv), \
+                mock.patch.object(planner, "capture",
+                                  side_effect=outputs) as capture, \
+                mock.patch.object(planner, "read_race_timings", return_value={
+                    name: 1.0 for name in names}), \
+                mock.patch.object(planner, "plan_shard_commands",
+                                  return_value=plan), \
+                mock.patch.object(planner.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "exceeds 120 KiB budget"):
+                planner.main()
+        self.assertEqual(capture.call_count, 3)
+        run.assert_not_called()
+
+    def test_parser_resets_failed_package_and_preserves_indentation(self):
+        output = (
+            "2026-10-20T01:00:00Z --- PASS: TestFailedPackage (9.00s)\r\n"
+            "2026-10-20T01:00:00Z FAIL\texample.org/failed\t9.0s\r\n"
+            "2026-10-20T01:00:00Z --- PASS: TestGood (1.25s)\r\n"
+            "2026-10-20T01:00:00Z     --- PASS: TestIndented (7.00s)\r\n"
+            "2026-10-20T01:00:00Z     ok  \texample.org/other\t7.0s\r\n"
+            "2026-10-20T01:00:00Z ok  \texample.org/good\t1.3s\r\n")
+        self.assertEqual(planner.parse_pass_durations(output), {
+            "example.org/good": {"TestGood": 1.25},
+        })
 
     def test_unknown_names_use_package_median_duration(self):
         timings = {"TestA": 8, "TestB": 4, "TestC": 2, "TestD": 6}
