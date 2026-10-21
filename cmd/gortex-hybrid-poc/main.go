@@ -88,7 +88,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: gortex-hybrid-poc extract|link|compare|load [flags]")
+		return errors.New("usage: gortex-hybrid-poc extract|link|compare|load|link-reduced|link-sqlite|identity|master|post [flags]")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	source := fs.String("root", "/tmp/gxh/src", "read-only source checkout")
@@ -117,6 +117,16 @@ func run(args []string) error {
 		return compare(*reference, *linked)
 	case "load":
 		return load(*linked, *destination)
+	case "link-reduced":
+		return linkReduced(*dir, *linked)
+	case "link-sqlite":
+		return linkSQLite(*dir, *destination, *linked)
+	case "identity":
+		return compareArtifacts(*reference, *linked)
+	case "post":
+		return postLink(*reference, *linked, *prefix)
+	case "master":
+		return buildMaster(*source, *reference, *destination)
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
@@ -231,14 +241,20 @@ func readArtifact(path string) (artifact, error) {
 		return a, err
 	}
 	defer gz.Close()
-	if err := gob.NewDecoder(gz).Decode(&a); err != nil {
+	decoder := gob.NewDecoder(gz)
+	if err := decoder.Decode(&a); err != nil {
 		return a, err
 	}
-	// Consume the trailer, which checks the compressed stream's checksum.
-	if _, err := io.Copy(io.Discard, gz); err != nil {
-		return a, err
+	for {
+		var chunk artifact
+		if err := decoder.Decode(&chunk); err == io.EOF {
+			return a, nil // Reaching EOF also checks the gzip trailer.
+		} else if err != nil {
+			return a, err
+		}
+		a.Nodes = append(a.Nodes, chunk.Nodes...)
+		a.Edges = append(a.Edges, chunk.Edges...)
 	}
-	return a, nil
 }
 
 func finishMetrics(stage string, start time.Time, details map[string]any) (metrics, error) {
