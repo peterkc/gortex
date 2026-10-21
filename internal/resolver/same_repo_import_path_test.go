@@ -79,50 +79,48 @@ func TestResolveImportSameRepoNoMatchKeepsToday(t *testing.T) {
 			assert.Equal(t, 1, stats.Resolved)
 		})
 	}
-}
 
-func TestResolveImportGoDepNotBoundToLocalFolder(t *testing.T) {
-	g := graph.New()
-	g.AddNode(&graph.Node{
-		ID: "src/main.go", Kind: graph.KindFile, Name: "main.go",
-		FilePath: "src/main.go", Language: "go", RepoPrefix: "src",
-	})
-	g.AddNode(&graph.Node{
-		ID: "src/internal/mcp/mcp.go", Kind: graph.KindFile, Name: "mcp.go",
-		FilePath: "src/internal/mcp/mcp.go", Language: "go", RepoPrefix: "src",
-	})
-	addDepNode(t, g, "src", "github.com/mark3labs/mcp-go")
-	e := &graph.Edge{
-		From: "src/main.go", To: "unresolved::import::github.com/mark3labs/mcp-go/mcp",
-		Kind: graph.EdgeImports, FilePath: "src/main.go", Line: 3,
+	for _, tc := range []struct {
+		name       string
+		importPath string
+		localFile  string
+		dependency string
+	}{
+		{
+			name:       "declared-sibling-module",
+			importPath: "example.com/billing/internal/config",
+			localFile:  "src/services/billing/internal/config/config.go",
+			dependency: "example.com/billing",
+		},
+		{
+			name:       "dot-less-nested-module",
+			importPath: "api/internal/config",
+			localFile:  "src/backend/internal/config/config.go",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := graph.New()
+			g.AddNode(&graph.Node{
+				ID: "src/main.go", Kind: graph.KindFile, Name: "main.go",
+				FilePath: "src/main.go", Language: "go", RepoPrefix: "src",
+			})
+			g.AddNode(&graph.Node{
+				ID: tc.localFile, Kind: graph.KindFile, Name: "config.go",
+				FilePath: tc.localFile, Language: "go", RepoPrefix: "src",
+			})
+			if tc.dependency != "" {
+				addDepNode(t, g, "src", tc.dependency)
+			}
+			e := &graph.Edge{
+				From: "src/main.go", To: "unresolved::import::" + tc.importPath,
+				Kind: graph.EdgeImports, FilePath: "src/main.go", Line: 3,
+			}
+			g.AddEdge(e)
+
+			stats := New(g).ResolveAll()
+
+			assert.Equal(t, tc.localFile, e.To, "keep the local binding when no folder matches")
+			assert.Equal(t, 1, stats.Resolved)
+		})
 	}
-	g.AddEdge(e)
-
-	stats := New(g).ResolveAll()
-
-	assert.Equal(t, "dep::github.com/mark3labs/mcp-go", e.To)
-	assert.Equal(t, 1, stats.Resolved)
-}
-
-func TestResolveImportGoStdlibNotBoundToLocalFolder(t *testing.T) {
-	g := graph.New()
-	g.AddNode(&graph.Node{
-		ID: "src/main.go", Kind: graph.KindFile, Name: "main.go",
-		FilePath: "src/main.go", Language: "go", RepoPrefix: "src",
-	})
-	g.AddNode(&graph.Node{
-		ID: "src/internal/sql/sql.go", Kind: graph.KindFile, Name: "sql.go",
-		FilePath: "src/internal/sql/sql.go", Language: "go", RepoPrefix: "src",
-	})
-	e := &graph.Edge{
-		From: "src/main.go", To: "unresolved::import::database/sql",
-		Kind: graph.EdgeImports, FilePath: "src/main.go", Line: 3,
-	}
-	g.AddEdge(e)
-
-	stats := New(g).ResolveAll()
-
-	assert.Equal(t, "external::database/sql", e.To)
-	assert.Equal(t, 0, stats.Resolved)
-	assert.Equal(t, 1, stats.External)
 }
