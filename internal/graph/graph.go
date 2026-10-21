@@ -755,14 +755,27 @@ func (g *Graph) refreshEdgeIdentity(e *Edge, oldFrom, oldTo string, oldKind Edge
 	stored := sFrom.outEdges[e.From][pos]
 
 	if oldKey != newKey || oldTo != e.To {
-		delete(fromIdx, oldKey)
-		fromIdx[newKey] = pos
-		if keys := sFrom.outEdgeKeys[e.From]; pos < len(keys) {
-			keys[pos] = newKey
+		*stored = *e
+		if _, duplicate := fromIdx[newKey]; duplicate {
+			// Match the incoming bucket's replacement rule while retaining the
+			// refreshed pointer and removing the redundant outgoing slot.
+			removeEdgeFromBucket(sFrom.outEdges, sFrom.outEdgeKeys, sFrom.outEdgeIdx, e.From, oldKey)
+			addEdgeToBucket(sFrom.outEdges, sFrom.outEdgeKeys, sFrom.outEdgeIdx, e.From, stored)
+			var srcRepo string
+			if src := sFrom.nodes[e.From]; src != nil {
+				srcRepo = src.RepoPrefix
+			}
+			sFrom.repoEdgeRemove(srcRepo, stored)
+			g.edgeMutGen.Add(1)
+		} else {
+			delete(fromIdx, oldKey)
+			fromIdx[newKey] = pos
+			if keys := sFrom.outEdgeKeys[e.From]; pos < len(keys) {
+				keys[pos] = newKey
+			}
 		}
 		sOld := g.shardFor(oldTo)
 		removeEdgeFromBucket(sOld.inEdges, sOld.inEdgeKeys, sOld.inEdgeIdx, oldTo, oldKey)
-		*stored = *e
 		sNew := g.shardFor(e.To)
 		addEdgeToBucket(sNew.inEdges, sNew.inEdgeKeys, sNew.inEdgeIdx, e.To, stored)
 		g.edgeIdentityRevisions.Add(1)
