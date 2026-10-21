@@ -5,6 +5,9 @@ package graph
 type ReceiverMutationMethod struct {
 	ID       string
 	Receiver string
+	FilePath string
+	Language string
+	ScopePkg string
 }
 
 // ReceiverMutationField is the compact field declaration needed by the
@@ -13,6 +16,9 @@ type ReceiverMutationField struct {
 	ID       string
 	Name     string
 	Receiver string
+	FilePath string
+	Language string
+	ScopePkg string
 }
 
 // ReceiverMutationWrite is the compact direct-write seed for the
