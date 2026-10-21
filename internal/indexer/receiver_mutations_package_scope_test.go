@@ -104,6 +104,28 @@ func TestReceiverMutationsScopePkgAndLanguage(t *testing.T) {
 	}
 }
 
+func TestReceiverMutationsOtherLanguageKeepsReceiverMatch(t *testing.T) {
+	nodes := []*graph.Node{
+		receiverScopeNode("set", graph.KindMethod, "Set", "main/Node.swift", "swift", ""),
+		receiverScopeNode("wrap", graph.KindMethod, "Wrap", "extensions/Node.swift", "swift", ""),
+		receiverScopeNode("append", graph.KindMethod, "Append", "extensions/Node.swift", "swift", ""),
+		receiverScopeNode("field", graph.KindField, "inner", "main/Node.swift", "swift", ""),
+	}
+	for _, node := range nodes {
+		delete(node.Meta, "scope_pkg")
+	}
+	edges := []*graph.Edge{
+		{From: "set", To: "field", Kind: graph.EdgeWrites},
+		{From: "wrap", To: "set", Kind: graph.EdgeCalls, Meta: map[string]any{"recv_self": true}},
+		{From: "append", To: "external::Lock", Kind: graph.EdgeCalls, Meta: map[string]any{"recv_field": "inner"}},
+	}
+	want := []indirectMutSpec{
+		{from: "wrap", to: "field", via: "Set"},
+		{from: "append", to: "field", via: "Lock"},
+	}
+	checkReceiverScopePaths(t, nodes, edges, want)
+}
+
 func TestReceiverMutationsNoScopeNoEdge(t *testing.T) {
 	for _, methodFile := range []string{"type.go", ""} {
 		t.Run("method-file="+methodFile, func(t *testing.T) {

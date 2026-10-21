@@ -13,6 +13,7 @@ func TestResolveFieldRefSameReceiverPackageScope(t *testing.T) {
 	}{
 		{"other-folder", "a/type.go", "b/type.go", "go", "go", "", "", false},
 		{"same-folder", "a/type.go", "a/field.go", "go", "go", "", "", true},
+		{"swift-other-folder", "extensions/Node.swift", "main/Node.swift", "swift", "swift", "", "", true},
 		{"shared-jvm-package", "test/Node.java", "main/Node.java", "java", "java", "com.example", "com.example", true},
 		{"other-jvm-package", "test/Node.java", "main/Node.java", "java", "java", "com.example", "com.other", false},
 		{"other-language", "test/Node.java", "main/Node.kt", "java", "kotlin", "com.example", "com.example", false},
@@ -23,6 +24,12 @@ func TestResolveFieldRefSameReceiverPackageScope(t *testing.T) {
 				Meta: map[string]any{"receiver": "Node", "scope_pkg": tc.scope}}
 			field := &graph.Node{ID: "field", Kind: graph.KindField, Name: "inner", FilePath: tc.fieldFile, Language: tc.fieldLanguage,
 				Meta: map[string]any{"receiver": "Node", "scope_pkg": tc.fieldScope}}
+			if tc.scope == "" {
+				delete(caller.Meta, "scope_pkg")
+			}
+			if tc.fieldScope == "" {
+				delete(field.Meta, "scope_pkg")
+			}
 			g.AddBatch([]*graph.Node{caller, field}, nil)
 			edge := &graph.Edge{From: caller.ID, To: "unresolved::inner", Kind: graph.EdgeWrites, FilePath: caller.FilePath}
 			stats := &ResolveStats{}

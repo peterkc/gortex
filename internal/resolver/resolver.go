@@ -4315,16 +4315,17 @@ func (r *Resolver) resolveFieldRef(e *graph.Edge, fieldName string, stats *Resol
 			if scope := scopePkgOf(n); scope != "" {
 				return scope
 			}
-			if n.FilePath != "" {
+			if n.Language == "go" && n.FilePath != "" {
 				return r.dirFor(n.FilePath)
 			}
 			return ""
 		}
 		callerScope := packageScope(callerNode)
-		if callerRecv != "" && callerScope != "" {
+		if callerRecv != "" && (callerNode.Language != "go" || callerNode.FilePath != "") {
 			for _, c := range candidates {
 				if c.Kind == graph.KindField && nodeReceiverType(c) == callerRecv &&
-					c.Language == callerNode.Language && packageScope(c) == callerScope {
+					c.Language == callerNode.Language && packageScope(c) == callerScope &&
+					(c.Language != "go" || c.FilePath != "") {
 					e.To = c.ID
 					e.Confidence = 0.85
 					stats.Resolved++
