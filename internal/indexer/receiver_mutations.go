@@ -53,11 +53,11 @@ type receiverMutationOwnerKey struct {
 }
 
 func receiverMutationOwner(language, file, scope, receiver string) receiverMutationOwnerKey {
-	if scope == "" && file != "" {
-		scope = path.Dir(filepath.ToSlash(file))
-	}
-	if scope == "" || receiver == "" {
+	if receiver == "" || (language == "go" && file == "") {
 		return receiverMutationOwnerKey{}
+	}
+	if scope == "" && language == "go" {
+		scope = path.Dir(filepath.ToSlash(file))
 	}
 	return receiverMutationOwnerKey{language: language, scope: scope, receiver: receiver}
 }
