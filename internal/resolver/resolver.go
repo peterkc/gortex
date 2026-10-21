@@ -3811,14 +3811,6 @@ func (r *Resolver) resolveImport(e *graph.Edge, importPath string, stats *Resolv
 		}
 	}
 
-	if sameRepoFound && !sameRepoMatched {
-		// Like externalNpmDep, a Go dependency or stdlib import must not
-		// bind to a local folder based only on its final path component.
-		if caller := r.cachedGetNode(e.From); caller != nil && caller.Language == "go" &&
-			(r.lookupDepModule(callerRepo, importPath) != "" || isStdlibLike(importPath)) {
-			sameRepoFound = false
-		}
-	}
 	if sameRepoFound {
 		// Name-collision tie-break: when several same-repo files match
 		// a bare import name, prefer the one in the importing file's
