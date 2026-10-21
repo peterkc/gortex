@@ -27,10 +27,11 @@ func (idx *Indexer) indexStateTarget(diskTarget graph.Store) graph.Store {
 }
 
 // persistRepoIndexState records the per-repo freshness provenance at the
-// end of a (re)index. diskTarget is the durable store when indexing
-// streams to disk; nil falls back to idx.graph. Backends without durable
-// state (the in-memory graph) do not implement RepoIndexStateWriter, so
-// the write is skipped — exactly like the file-mtime ledger.
+// end of a successful (re)index, after draining any in-memory shadow.
+// diskTarget is the shadow's durable destination; nil falls back to idx.graph.
+// Backends without durable state (the in-memory graph) do not implement
+// RepoIndexStateWriter, so the write is skipped — exactly like the file-mtime
+// ledger.
 func (idx *Indexer) persistRepoIndexState(diskTarget graph.Store, rootAbs, workspaceFP string, nodes, edges int) {
 	target := idx.indexStateTarget(diskTarget)
 	w, ok := target.(graph.RepoIndexStateWriter)
