@@ -4311,9 +4311,20 @@ func (r *Resolver) resolveFieldRef(e *graph.Edge, fieldName string, stats *Resol
 	// Pass 3: caller is a method on type T, prefer a same-T field.
 	if callerNode := r.cachedGetNode(e.From); callerNode != nil && callerNode.Kind == graph.KindMethod {
 		callerRecv := nodeReceiverType(callerNode)
-		if callerRecv != "" {
+		packageScope := func(n *graph.Node) string {
+			if scope := scopePkgOf(n); scope != "" {
+				return scope
+			}
+			if n.FilePath != "" {
+				return r.dirFor(n.FilePath)
+			}
+			return ""
+		}
+		callerScope := packageScope(callerNode)
+		if callerRecv != "" && callerScope != "" {
 			for _, c := range candidates {
-				if c.Kind == graph.KindField && nodeReceiverType(c) == callerRecv {
+				if c.Kind == graph.KindField && nodeReceiverType(c) == callerRecv &&
+					c.Language == callerNode.Language && packageScope(c) == callerScope {
 					e.To = c.ID
 					e.Confidence = 0.85
 					stats.Resolved++
