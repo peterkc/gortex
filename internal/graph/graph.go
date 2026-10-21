@@ -2936,9 +2936,9 @@ func (g *Graph) reindexEdge(e *Edge, oldTo string, oldKind EdgeKind) {
 	newKey := hashEdgeKey(keyOf(e))
 
 	sFrom := g.shardFor(e.From)
-	// outEdges slot position doesn't move — only the key under which
-	// the sidecar records it changes. Avoid a churn of slice growth by
-	// swapping the sidecar entry in place.
+	// Convergence replaces the existing identity, matching the incoming
+	// bucket's rule, and removes the redundant outgoing slot. Otherwise
+	// only the sidecar key changes, avoiding slice growth.
 	//
 	// The parallel outEdgeKeys slice MUST be updated alongside
 	// outEdgeIdx. removeEdgeFromBucket reads outEdgeKeys[pos] to
@@ -2951,10 +2951,21 @@ func (g *Graph) reindexEdge(e *Edge, oldTo string, oldKind EdgeKind) {
 	// of edges via ReindexEdge.
 	if fromIdx, ok := sFrom.outEdgeIdx[e.From]; ok {
 		if pos, exists := fromIdx[oldKey]; exists {
-			delete(fromIdx, oldKey)
-			fromIdx[newKey] = pos
-			if keys, ok := sFrom.outEdgeKeys[e.From]; ok && pos < len(keys) {
-				keys[pos] = newKey
+			if _, duplicate := fromIdx[newKey]; duplicate {
+				removeEdgeFromBucket(sFrom.outEdges, sFrom.outEdgeKeys, sFrom.outEdgeIdx, e.From, oldKey)
+				addEdgeToBucket(sFrom.outEdges, sFrom.outEdgeKeys, sFrom.outEdgeIdx, e.From, e)
+				var srcRepo string
+				if src := sFrom.nodes[e.From]; src != nil {
+					srcRepo = src.RepoPrefix
+				}
+				sFrom.repoEdgeRemove(srcRepo, e)
+				g.edgeMutGen.Add(1)
+			} else {
+				delete(fromIdx, oldKey)
+				fromIdx[newKey] = pos
+				if keys, ok := sFrom.outEdgeKeys[e.From]; ok && pos < len(keys) {
+					keys[pos] = newKey
+				}
 			}
 		}
 	}
@@ -2964,9 +2975,9 @@ func (g *Graph) reindexEdge(e *Edge, oldTo string, oldKind EdgeKind) {
 	removeEdgeFromBucket(sOld.inEdges, sOld.inEdgeKeys, sOld.inEdgeIdx, oldTo, oldKey)
 	sNew := g.shardFor(e.To)
 	addEdgeToBucket(sNew.inEdges, sNew.inEdgeKeys, sNew.inEdgeIdx, e.To, e)
-	// No edgeMutGen bump here: outEdges retains the same *Edge slot,
-	// and the cached AllEdges slice holds pointers — readers see the
-	// already-mutated e.To via that pointer. The cache stays valid.
+	// Without convergence, outEdges retains the same *Edge slot and the
+	// cached AllEdges slice sees e.To through its pointer. Convergence
+	// invalidates that cache above because an outgoing slot was removed.
 }
 
 // GetNode returns a node by ID, or nil if not found.
