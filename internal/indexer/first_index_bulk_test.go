@@ -212,8 +212,16 @@ func (r firstIndexCancelReporter) Report(stage string, _, _ int) {
 	}
 }
 
+type firstIndexPanicReporter struct{}
+
+func (firstIndexPanicReporter) Report(stage string, _, _ int) {
+	if stage == "building search index" {
+		panic("injected body panic")
+	}
+}
+
 func TestFirstIndexFailureRestoresStore(t *testing.T) {
-	for _, mode := range []string{"drain error", "cancel before drain", "panic in drain"} {
+	for _, mode := range []string{"drain error", "cancel before drain", "panic in body", "panic in drain"} {
 		t.Run(mode, func(t *testing.T) {
 			probe, db := newFirstIndexBulkFixture(t)
 			indexes := firstIndexSchemaIndexes(t, db)
@@ -227,13 +235,19 @@ func TestFirstIndexFailureRestoresStore(t *testing.T) {
 				probe.panicDrain = true
 			case "cancel before drain":
 				ctx = progress.WithReporter(ctx, firstIndexCancelReporter{cancel: cancel})
+			case "panic in body":
+				ctx = progress.WithReporter(ctx, firstIndexPanicReporter{})
 			}
 			probe.duringDrain = func() {
 				assert.True(t, firstIndexBulkActive(t, probe.Store), "failure fixture must exercise an engaged bulk window")
 			}
 			idx := newFirstIndexBulkIndexer(t, probe, "repo")
 			dir := firstIndexFixtureRepo(t)
-			if mode == "panic in drain" {
+			if mode == "panic in body" {
+				assert.PanicsWithValue(t, "injected body panic", func() { _, _ = idx.IndexCtx(ctx, dir) })
+				assert.Zero(t, probe.NodeCount(), "body panic must not drain shadow nodes")
+				assert.Zero(t, probe.EdgeCount(), "body panic must not drain shadow edges")
+			} else if mode == "panic in drain" {
 				require.PanicsWithValue(t, "injected drain panic", func() { _, _ = idx.IndexCtx(ctx, dir) })
 			} else {
 				_, err := idx.IndexCtx(ctx, dir)
@@ -243,7 +257,7 @@ func TestFirstIndexFailureRestoresStore(t *testing.T) {
 					require.ErrorIs(t, err, context.Canceled)
 				}
 			}
-			if mode == "cancel before drain" {
+			if mode == "cancel before drain" || mode == "panic in body" {
 				assert.Zero(t, probe.begins)
 				assert.Zero(t, probe.batches)
 			} else {

@@ -2922,7 +2922,7 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					deferredVectorPlan = nil
 				}
 			}()
-			if retErr != nil {
+			if retErr != nil || result == nil {
 				return
 			}
 			reporter.Report("persisting bulk graph", 0, 0)
@@ -3113,6 +3113,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					deferredVectorPlan = nil
 				}
 			}
+			// The drain batches do not report cancellation, so a cancelled
+			// context may have left the shadow partly written. Publish no
+			// state then; the next pass indexes again.
 			if retErr == nil {
 				retErr = ctx.Err()
 			}
