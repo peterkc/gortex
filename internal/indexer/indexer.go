@@ -3113,7 +3113,7 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					deferredVectorPlan = nil
 				}
 			}
-			// FR-009: a cancel during publication counts as a failed attempt.
+			// A cancel during publication counts as a failed attempt.
 			// The drain itself ignores ctx, so its rows are complete, but no
 			// state is saved and the next pass indexes the repository again.
 			if retErr == nil {
