@@ -3113,9 +3113,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					deferredVectorPlan = nil
 				}
 			}
-			// The drain batches do not report cancellation, so a cancelled
-			// context may have left the shadow partly written. Publish no
-			// state then; the next pass indexes again.
+			// FR-009: a cancel during publication counts as a failed attempt.
+			// The drain itself ignores ctx, so its rows are complete, but no
+			// state is saved and the next pass indexes the repository again.
 			if retErr == nil {
 				retErr = ctx.Err()
 			}
