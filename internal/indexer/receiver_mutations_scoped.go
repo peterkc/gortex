@@ -31,13 +31,6 @@ func indirectMutationEdgesForRoots(
 	if g == nil || len(seedMethods) == 0 {
 		return nil, nil
 	}
-	receiverOf := func(node *graph.Node) string {
-		if node == nil || node.Meta == nil {
-			return ""
-		}
-		receiver, _ := node.Meta["receiver"].(string)
-		return receiver
-	}
 	receiverCall := func(edge *graph.Edge) (field string, self bool) {
 		if edge == nil || edge.Kind != graph.EdgeCalls || edge.Meta == nil {
 			return "", false
@@ -50,7 +43,7 @@ func indirectMutationEdgesForRoots(
 	impacted := make(map[string]*graph.Node)
 	frontier := make([]string, 0, len(seedMethods))
 	for _, method := range seedMethods {
-		if method == nil || method.Kind != graph.KindMethod || receiverOf(method) == "" {
+		if method == nil || method.Kind != graph.KindMethod || receiverMutationNodeOwner(method) == (receiverMutationOwnerKey{}) {
 			continue
 		}
 		if _, seen := impacted[method.ID]; seen {
@@ -90,7 +83,7 @@ func indirectMutationEdgesForRoots(
 		next := make([]string, 0, len(candidates))
 		for _, id := range candidateIDs {
 			method := candidates[id]
-			if method == nil || method.Kind != graph.KindMethod || receiverOf(method) == "" {
+			if method == nil || method.Kind != graph.KindMethod || receiverMutationNodeOwner(method) == (receiverMutationOwnerKey{}) {
 				continue
 			}
 			impacted[id] = method
@@ -137,7 +130,7 @@ func indirectMutationEdgesForRoots(
 		next := make([]string, 0, len(targets))
 		for _, id := range targetIDs {
 			method := targets[id]
-			if method == nil || method.Kind != graph.KindMethod || receiverOf(method) == "" {
+			if method == nil || method.Kind != graph.KindMethod || receiverMutationNodeOwner(method) == (receiverMutationOwnerKey{}) {
 				continue
 			}
 			analysisMethods[id] = method
@@ -171,24 +164,14 @@ func indirectMutationEdgesForRoots(
 	}
 	writeTargets := g.GetNodesByIDs(writeTargetIDs)
 	fieldsByName := receiverFieldsByName(g, analysisMethods, fieldNames)
-	// ownerOf is the receiver type a method or field belongs to, qualified by
-	// its package directory (receiverOwnerKey) exactly as the whole-graph
-	// fixpoint keys it, so a per-save re-derivation binds the field a whole
-	// index binds.
-	ownerOf := func(node *graph.Node) string {
-		if node == nil {
-			return ""
-		}
-		return receiverOwnerKey(node.ID, receiverOf(node))
-	}
 	fieldFor := func(method *graph.Node, name string) *graph.Node {
-		owner := ownerOf(method)
-		if owner == "" {
+		owner := receiverMutationNodeOwner(method)
+		if owner == (receiverMutationOwnerKey{}) {
 			return nil
 		}
 		var found *graph.Node
 		for _, field := range fieldsByName[name] {
-			if field == nil || field.Kind != graph.KindField || ownerOf(field) != owner {
+			if field == nil || field.Kind != graph.KindField || receiverMutationNodeOwner(field) != owner {
 				continue
 			}
 			if found == nil || field.ID < found.ID {
@@ -218,7 +201,7 @@ func indirectMutationEdgesForRoots(
 				continue
 			}
 			field := writeTargets[edge.To]
-			if field == nil || field.Kind != graph.KindField || ownerOf(field) != ownerOf(method) {
+			if field == nil || field.Kind != graph.KindField || receiverMutationNodeOwner(field) != receiverMutationNodeOwner(method) {
 				continue
 			}
 			addMutation(id, field.ID)
@@ -267,7 +250,7 @@ func indirectMutationEdgesForRoots(
 			case call.recvSelf:
 				caller := analysisMethods[call.from]
 				callee := analysisMethods[call.calleeID]
-				if !calleeMutates || caller == nil || callee == nil || ownerOf(caller) != ownerOf(callee) {
+				if !calleeMutates || caller == nil || callee == nil || receiverMutationNodeOwner(caller) != receiverMutationNodeOwner(callee) {
 					continue
 				}
 				for fieldID := range mutators[call.calleeID] {
@@ -299,7 +282,7 @@ func indirectMutationEdgesForRoots(
 		case call.recvSelf:
 			caller := analysisMethods[call.from]
 			callee := analysisMethods[call.calleeID]
-			if !calleeMutates || caller == nil || callee == nil || ownerOf(caller) != ownerOf(callee) {
+			if !calleeMutates || caller == nil || callee == nil || receiverMutationNodeOwner(caller) != receiverMutationNodeOwner(callee) {
 				continue
 			}
 			for fieldID := range mutators[call.calleeID] {
@@ -321,8 +304,8 @@ func indirectMutationEdgesForRoots(
 }
 
 // receiverFieldsByName reads the fields named by receiver calls. A field
-// binds only to a method of the same receiver in the same package directory
-// (receiverOwnerKey), so when every method evaluated lives in one repository
+// binds only to a method with the same scoped receiver owner, so when every
+// method evaluated lives in one repository
 // the read is scoped to it: on a store of many repositories the global name
 // read of names like store, mu or logger returned thousands of rows (one
 // capability pass measured 4.4 s in that read), and a delta answers the
