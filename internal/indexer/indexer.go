@@ -2940,6 +2940,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			// this handle's generation after the replacement parse succeeds and
 			// before its first disk write. Immutable payload generations sharing
 			// the prefix remain queryable through their catalog pointers.
+			if err := resetShadowCloneCorpus(diskTarget, idx.RepoPrefix()); err != nil {
+				retErr = fmt.Errorf("indexer: reset compact shadow clone corpus: %w", err)
+				return
+			}
 			if n, e := evictRepoCurrentGeneration(diskTarget, idx.RepoPrefix()); n > 0 || e > 0 {
 				idx.logger.Info("indexer: evicted stale generation rows before shadow drain",
 					zap.String("repo", idx.RepoPrefix()),
@@ -3826,6 +3830,12 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 				// for files the cancelled dispatch did not parse.
 				idx.graph = streamingDisk
 				return nil, err
+			}
+			if chunkStart == 0 {
+				if err := resetShadowCloneCorpus(streamingDisk, idx.RepoPrefix()); err != nil {
+					idx.graph = streamingDisk
+					return nil, fmt.Errorf("indexer: reset streaming shadow clone corpus: %w", err)
+				}
 			}
 			// Flush the chunk to disk through the same explicit caps as the
 			// admitted whole-repository shadow. Node and edge buffers never

@@ -96,19 +96,26 @@ func (b *parseSidecarBatch) persist(payload compactSidecarPayload) {
 	persistConstantValueRows(b.target, b.idx.repoPrefix, payload.constFiles, payload.constRows)
 }
 
-// persistShadowCompactSidecars transfers authoritative compact projections in
-// bounded batches after the graph is durable. The repo-wide empty replacement
-// happens once; subsequent writes append chunks and never replay per file.
-func persistShadowCompactSidecars(
-	shadow *graph.Graph,
-	disk graph.Store,
-	repoPrefix string,
-) error {
+// resetShadowCloneCorpus runs once before a full replacement's first node
+// drain: SQLite AddBatch extracts pending shingles from those nodes, so a
+// post-drain reset would delete the corpus before deferred clone detection.
+func resetShadowCloneCorpus(disk graph.Store, repoPrefix string) error {
 	if writer, ok := disk.(graph.CloneCorpusRepoReplacer); ok {
 		if err := writer.ReplaceCloneCorpus(repoPrefix, nil); err != nil {
 			return fmt.Errorf("reset clone corpus: %w", err)
 		}
 	}
+	return nil
+}
+
+// persistShadowCompactSidecars transfers authoritative compact projections in
+// bounded batches after the graph is durable. The clone corpus must already
+// have been reset before the node drain; preserve rows extracted by AddBatch.
+func persistShadowCompactSidecars(
+	shadow *graph.Graph,
+	disk graph.Store,
+	repoPrefix string,
+) error {
 	if writer, ok := disk.(graph.FileMetaRepoReplacer); ok {
 		if err := writer.ReplaceFileMetas(repoPrefix, nil); err != nil {
 			return fmt.Errorf("reset file metadata: %w", err)
