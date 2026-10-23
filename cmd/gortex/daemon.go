@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/pflag"
 	"go.uber.org/zap"
 
+	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/daemon"
 	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/llm/conversationlog"
@@ -33,6 +34,7 @@ import (
 
 var (
 	daemonDetach     bool
+	daemonServiceLog bool
 	daemonTail       int
 	daemonEmbeddings bool
 	// daemonEmbeddingsChanged records whether `--embeddings` was given
@@ -128,6 +130,10 @@ func init() {
 
 	daemonStartCmd.Flags().BoolVar(&daemonDetach, "detach", false,
 		"fork to background after starting (logs to the daemon log file — see `gortex daemon logs`)")
+	// Installed scheduled tasks pass --service-log, so it must stay accepted.
+	daemonStartCmd.Flags().BoolVar(&daemonServiceLog, "service-log", false,
+		"capture Windows scheduled-task output in the daemon log files (no-op on Unix)")
+	_ = daemonStartCmd.Flags().MarkHidden("service-log")
 	daemonStartCmd.Flags().BoolVar(&daemonEmbeddings, "embeddings", false,
 		"load a semantic embedding provider (opt-in — adds ~87 MB model download on first use and ~60 ms/symbol warmup)")
 	daemonStartCmd.Flags().StringVar(&daemonEmbeddingsURL, "embeddings-url", "",
@@ -135,13 +141,13 @@ func init() {
 	daemonStartCmd.Flags().StringVar(&daemonEmbeddingsModel, "embeddings-model", "",
 		"embedding model for --embeddings-url (default: auto-detect — text-embedding-3-small for OpenAI, nomic-embed-text for Ollama)")
 	daemonStartCmd.Flags().StringVar(&daemonHTTPAddr, "http-addr", "",
-		"also expose the MCP 2026 Streamable HTTP transport on this TCP address (e.g. 127.0.0.1:7411); empty disables")
+		"also expose /mcp and /v1 on this TCP address (e.g. 127.0.0.1:7411); non-empty overrides $GORTEX_DAEMON_HTTP_ADDR and daemon.http_addr config; unset in all three disables HTTP")
 	daemonStartCmd.Flags().StringVar(&daemonHTTPAuthToken, "http-auth-token", "",
 		"bearer token required on every Streamable HTTP request (default: read $GORTEX_DAEMON_HTTP_TOKEN; empty allows unauthenticated localhost binds)")
 	daemonStartCmd.Flags().StringSliceVar(&daemonHTTPAllowedOrigins, "http-allowed-origin", nil,
-		"web origin permitted to call /mcp cross-origin (e.g. https://ui.example); repeatable. Empty refuses every browser origin — a loopback bind is reachable from any page the user visits")
-	daemonStartCmd.Flags().StringVar(&daemonHTTPCORSOrigin, "cors-origin", "*",
-		"allowed CORS origin for the HTTP surface (use '*' for any); applies to both /mcp and /v1 when --http-addr is set")
+		"web origin permitted to call /mcp and /v1 cross-origin (e.g. https://ui.example); repeatable. Empty refuses every browser origin — a loopback bind is reachable from any page the user visits")
+	daemonStartCmd.Flags().StringVar(&daemonHTTPCORSOrigin, "cors-origin", "",
+		"CORS response origin for /mcp and /v1 (default: disabled); browser access also requires --http-allowed-origin, even with '*'")
 	daemonStartCmd.Flags().StringSliceVar(&daemonHTTPConversationAllow, "conversation-host", nil,
 		"extra Host values (beyond loopback) the conversation-log inspector accepts without a token; repeatable")
 	daemonStartCmd.Flags().StringVar(&daemonBackend, "backend", "sqlite",
@@ -174,6 +180,20 @@ func init() {
 	rootCmd.AddCommand(daemonCmd)
 }
 
+// resolveDaemonHTTPAddr selects the startup listen address: flag, env, then config.
+func resolveDaemonHTTPAddr(flag, env string, gc *config.GlobalConfig) string {
+	if flag != "" {
+		return flag
+	}
+	if env != "" {
+		return env
+	}
+	if gc != nil {
+		return gc.Daemon.HTTPAddr
+	}
+	return ""
+}
+
 // runDaemonStart starts the daemon in foreground (default) or detached
 // (when --detach is passed). Detach does a self-exec: re-runs this binary
 // with GORTEX_DAEMON_CHILD=1 set, which the inner exec picks up and runs
@@ -203,7 +223,16 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 	if daemonDetach && os.Getenv("GORTEX_DAEMON_CHILD") != "1" {
 		return spawnDetachedDaemon(detachedDaemonArgs(cmd.Flags(), daemonStartAcceptedFlags()))
 	}
-	logger := newLogger()
+	gc, configErr := config.LoadGlobal()
+	var logPolicy config.DaemonConfig
+	if gc != nil {
+		logPolicy = gc.Daemon
+	}
+	logger, closeLog := configureDaemonLogger(newLogger(), logPolicy, daemon.LogFilePath(), &os.Stderr, &os.Stdout)
+	defer closeLog()
+	if configErr != nil {
+		logger.Warn("daemon: could not read log policy — using defaults", zap.Error(configErr))
+	}
 	startupReporter := newDaemonStartupReporter(logger)
 	defer startupReporter.Stop()
 
@@ -389,7 +418,7 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 	var v1EventHub *hub.Hub
 
 	// Optional MCP 2026 Streamable HTTP transport. Off by default
-	// (--http-addr unset) so a fresh `gortex daemon start` keeps
+	// (flag, env and config unset) so a fresh `gortex daemon start` keeps
 	// the unix-socket-only behaviour every existing client already
 	// expects. When set, the daemon mounts /mcp on the supplied
 	// TCP address using the in-process streamable.Transport;
@@ -398,12 +427,13 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 	// it. The auth token is mandatory for non-localhost binds —
 	// exposing an unauthenticated MCP server on an external
 	// interface is a footgun, not a feature.
-	if daemonHTTPAddr != "" {
+	httpAddr := resolveDaemonHTTPAddr(daemonHTTPAddr, os.Getenv("GORTEX_DAEMON_HTTP_ADDR"), state.configManager.Global())
+	if httpAddr != "" {
 		token := daemonHTTPAuthToken
 		if token == "" {
 			token = os.Getenv("GORTEX_DAEMON_HTTP_TOKEN")
 		}
-		if err := httpTokenRequirementError(daemonHTTPAddr, token); err != nil {
+		if err := httpTokenRequirementError(httpAddr, token); err != nil {
 			return err
 		}
 		// Resolve the expected token per request so $GORTEX_DAEMON_HTTP_TOKEN
@@ -448,7 +478,7 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 		// Wire a graph-change event hub so /v1/events streams real events.
 		// The hub is fed from the MultiWatcher once warmup attaches it
 		// below; until then it has no source and /v1/events keepalives.
-		v1EventHub = hub.New()
+		v1EventHub = hub.NewWithLogger(logger)
 		v1.SetEventHub(v1EventHub)
 		// Conversation-log inspector. The /v1/conversations* routes read
 		// the opt-in sink's JSONL (raw LLM I/O), so they carry a
@@ -460,9 +490,9 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 		v1.SetConversationGuard(daemonHTTPConversationAllow, tokenFn)
 
 		srv.HTTPHandler = composeDaemonHTTPHandler(streamH, v1, tokenFn, daemonHTTPCORSOrigin)
-		srv.HTTPAddr = daemonHTTPAddr
+		srv.HTTPAddr = httpAddr
 		logger.Info("daemon: HTTP surface configured (/mcp + /v1)",
-			zap.String("addr", daemonHTTPAddr),
+			zap.String("addr", httpAddr),
 			zap.Bool("authenticated", token != ""),
 			zap.String("cors_origin", daemonHTTPCORSOrigin))
 	}
@@ -545,7 +575,11 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 		// stopped resumes where it was, it does not restart the wait), and
 		// any teardown interrupted by the stop is resumed.
 		if state.lifecycle != nil {
-			if err := state.lifecycle.Seed(context.Background()); err != nil {
+			finishSeed := startWarmupStep(logger, "checkout_catalog_seed",
+				zap.Int("repos", len(state.configManager.Global().Repos)))
+			err := state.lifecycle.Seed(context.Background())
+			finishSeed(zap.Error(err))
+			if err != nil {
 				logger.Warn("daemon: seeding the checkout catalog was incomplete", zap.Error(err))
 			}
 		}
@@ -840,10 +874,10 @@ func spawnDetachedDaemon(childArgs []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
-	if err := daemon.EnsureParentDir(daemon.LogFilePath()); err != nil {
+	if err := daemon.EnsureParentDir(daemon.StderrLogFilePath()); err != nil {
 		return err
 	}
-	logFile, err := os.OpenFile(daemon.LogFilePath(),
+	logFile, err := os.OpenFile(daemon.StderrLogFilePath(),
 		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("open log file: %w", err)
@@ -894,8 +928,8 @@ func spawnDetachedDaemon(childArgs []string) error {
 				sp.Done()
 				emitDaemonStartSummary(os.Stderr, child.Process.Pid, elapsed)
 			} else {
-				fmt.Fprintf(os.Stderr, "[gortex daemon] detached (pid %d, log: %s)\n",
-					child.Process.Pid, daemon.LogFilePath())
+				fmt.Fprintf(os.Stderr, "[gortex daemon] detached (pid %d, log: %s, stderr: %s)\n",
+					child.Process.Pid, daemon.LogFilePath(), daemon.StderrLogFilePath())
 			}
 			return nil
 		}
@@ -910,8 +944,8 @@ func spawnDetachedDaemon(childArgs []string) error {
 		// waiting for an exited process's heartbeat to expire.
 		select {
 		case werr := <-exited:
-			failMsg := fmt.Errorf("daemon exited during startup (%v); check %s",
-				werr, daemon.LogFilePath())
+			failMsg := fmt.Errorf("daemon exited during startup (%v); check %s and %s",
+				werr, daemon.LogFilePath(), daemon.StderrLogFilePath())
 			if sp != nil {
 				sp.Fail(failMsg)
 			}
@@ -920,7 +954,7 @@ func spawnDetachedDaemon(childArgs []string) error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	timeoutErr := fmt.Errorf("daemon startup made no progress for 60s; check %s", daemon.LogFilePath())
+	timeoutErr := fmt.Errorf("daemon startup made no progress for 60s; check %s and %s", daemon.LogFilePath(), daemon.StderrLogFilePath())
 	if sp != nil {
 		sp.Fail(timeoutErr)
 	}
@@ -979,6 +1013,7 @@ func emitDaemonStartSummary(w io.Writer, pid int, elapsed time.Duration) {
 	fmt.Fprintln(w, "     "+progress.StatStrip(stats...))
 	fmt.Fprintln(w, "     "+progress.Row("socket", daemon.SocketPath(), 8))
 	fmt.Fprintln(w, "     "+progress.Row("log", daemon.LogFilePath(), 8))
+	fmt.Fprintln(w, "     "+progress.Row("stderr", daemon.StderrLogFilePath(), 8))
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "     "+progress.Heading("next"))
 	fmt.Fprintln(w, "     "+progress.NumberedStep(1, "track a repo:    gortex track <path>"))
@@ -1005,6 +1040,16 @@ func runDaemonStop(cmd *cobra.Command, _ []string) error {
 			return serviceStop(w)
 		}
 	}
+	return stopRunningDaemon(w)
+}
+
+// stopRunningDaemon is the unsupervised stop: shut the daemon down over its
+// control socket (or by PID when the socket is gone or won't answer) and
+// block until the process has exited and released the store lock. It records
+// no stop intent, so callers that start a replacement right after — `daemon
+// restart`, and autostart replacing a daemon older than this binary — leave
+// autostart enabled.
+func stopRunningDaemon(w io.Writer) error {
 	if !daemon.IsRunning() {
 		// The socket is gone, but a process may still be alive and holding
 		// the store lock — a daemon mid-shutdown, or one whose socket wedged.
@@ -1573,13 +1618,13 @@ func renderDaemonRepos(w io.Writer, st daemon.StatusResponse) {
 		}
 	}
 
-	// The state column appears only once a repo is in trouble — its
+	// The state column appears only once a repo is in trouble or loading — its
 	// directory is gone, the daemon holds no index for it, or it indexed
 	// nothing at all. On a healthy workspace every row would read "ok",
 	// so it stays hidden.
 	showState := false
 	for _, r := range rows {
-		if r.Missing || r.Unloaded || r.FailedFiles > 0 || r.IndexHealthError != "" || repoIndexIsEmpty(r) {
+		if r.Missing || r.Loading || r.Unloaded || r.FailedFiles > 0 || r.IndexHealthError != "" || repoIndexIsEmpty(r) {
 			showState = true
 			break
 		}
@@ -1661,6 +1706,8 @@ func repoStateLabel(r daemon.TrackedRepoStatus) string {
 	switch {
 	case r.Missing:
 		return "MISSING"
+	case r.Loading:
+		return "loading"
 	case r.Unloaded:
 		return "not indexed"
 	case r.FailedFiles > 0 || r.IndexHealthError != "":
@@ -1679,7 +1726,7 @@ func repoStateLabel(r daemon.TrackedRepoStatus) string {
 // it answered "no callers" with full confidence. A repo still waiting for
 // its first index (LastIndex unset) is not yet empty, only pending.
 func repoIndexIsEmpty(r daemon.TrackedRepoStatus) bool {
-	return !r.Missing && !r.Unloaded && r.Files == 0 && r.LastIndex > 0
+	return !r.Missing && !r.Loading && !r.Unloaded && r.Files == 0 && r.LastIndex > 0
 }
 
 // renderEmptyIndexWarning prints the remediation block for every tracked
@@ -1876,6 +1923,10 @@ func renderDaemonServers(w io.Writer, st daemon.StatusResponse) {
 }
 
 func runDaemonLogs(cmd *cobra.Command, _ []string) error {
+	stderrPath := daemon.StderrLogFilePath()
+	if info, err := os.Stat(stderrPath); err == nil && info.Size() > 0 {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Crash output and raw stderr: %s\n", stderrPath)
+	}
 	path := daemon.LogFilePath()
 	f, err := os.Open(path)
 	if err != nil {

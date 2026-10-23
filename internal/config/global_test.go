@@ -115,6 +115,23 @@ projects:
 	assert.Equal(t, "work", proj.Repos[0].Ref)
 }
 
+func TestLoadGlobal_DaemonHTTPAddr(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("daemon:\n  http_addr: 127.0.0.1:7411\n"), 0644))
+
+	gc, err := LoadGlobal(path)
+	require.NoError(t, err)
+	assert.Equal(t, "127.0.0.1:7411", gc.Daemon.HTTPAddr)
+}
+
+func TestUnknownGlobalKeysRecognizesDaemon(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := []byte("daemon:\n  memory_limit: 4GiB\ntypo: true\n")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	require.Equal(t, []string{"typo"}, UnknownGlobalKeys(path))
+}
+
 func TestLoadGlobal_MalformedYAML(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -720,4 +737,44 @@ func TestPropertyDuplicatePrefixValidation(t *testing.T) {
 			assert.NoError(rt, err, "expected no error when all prefixes are unique")
 		}
 	})
+}
+
+func TestLoadGlobal_DaemonLogLimits(t *testing.T) {
+	missing, err := LoadGlobal(filepath.Join(t.TempDir(), "missing.yaml"))
+	require.NoError(t, err)
+	assert.Nil(t, missing.Daemon.LogMaxSize)
+	assert.Nil(t, missing.Daemon.LogMaxBackups)
+	for _, tt := range []struct {
+		name  string
+		yaml  string
+		size  *int
+		count *int
+	}{
+		{"default", "daemon: {}\n", nil, nil},
+		{"custom", "daemon:\n  log_max_size: 10\n  log_max_backups: 2\n", new(10), new(2)},
+		{"zero", "daemon:\n  log_max_size: 0\n  log_max_backups: 0\n", new(0), new(0)},
+		{"negative", "daemon:\n  log_max_size: -1\n  log_max_backups: -1\n", new(-1), new(-1)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.yaml), 0600))
+			gc, err := LoadGlobal(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.size, gc.Daemon.LogMaxSize)
+			assert.Equal(t, tt.count, gc.Daemon.LogMaxBackups)
+			assert.Empty(t, UnknownGlobalKeys(path))
+			require.NoError(t, gc.Save())
+			reloaded, err := LoadGlobal(path)
+			require.NoError(t, err)
+			assert.Equal(t, gc.Daemon, reloaded.Daemon)
+		})
+	}
+}
+
+func TestLoadGlobal_DaemonLogLimitsInvalidType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("daemon:\n  log_max_size: many\n"), 0600))
+	_, err := LoadGlobal(path)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "parsing global config")
 }

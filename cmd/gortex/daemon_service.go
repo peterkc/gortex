@@ -10,11 +10,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"text/template"
 
 	"github.com/spf13/cobra"
 
+	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/daemon"
 )
 
@@ -71,6 +73,9 @@ type serviceEnvVar struct{ Key, Value string }
 // xdgServiceEnv captures the XDG base-directory overrides in effect when
 // the service unit is written, so the supervised daemon resolves the
 // same config / data / cache locations as the shell that installed it.
+// It also captures GORTEX_DAEMON_LOGFILE, as the absolute logFile from
+// serviceLogFile, so the daemon's log path matches the stderr path baked
+// into the unit.
 //
 // launchd and systemd --user start the daemon with a near-empty
 // environment — they do NOT inherit the XDG_* variables a user exports
@@ -79,19 +84,58 @@ type serviceEnvVar struct{ Key, Value string }
 // (see internal/platform/xdg.go), silently splitting their state across
 // two trees. Re-run install-service to re-capture changed values.
 //
-// Only absolute values are propagated — the rule platform.unifiedDir
+// Only absolute XDG values are propagated — the rule platform.unifiedDir
 // itself applies when honouring an override (a relative XDG path is
 // ignored per the XDG Base Directory spec). XDG_RUNTIME_DIR is
 // deliberately excluded: the init system sets it per session, so pinning
 // an install-time value would point the daemon socket at a stale dir.
-func xdgServiceEnv() []serviceEnvVar {
+func xdgServiceEnv(logFile string) []serviceEnvVar {
 	var out []serviceEnvVar
 	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
 		if v := os.Getenv(name); v != "" && filepath.IsAbs(v) {
 			out = append(out, serviceEnvVar{Key: name, Value: v})
 		}
 	}
+	if os.Getenv("GORTEX_DAEMON_LOGFILE") != "" {
+		out = append(out, serviceEnvVar{Key: "GORTEX_DAEMON_LOGFILE", Value: logFile})
+	}
 	return out
+}
+
+// serviceLogFile returns the daemon log path to bake into a launchd or
+// systemd unit. Neither unit sets a working directory, so a relative
+// GORTEX_DAEMON_LOGFILE is resolved against the installing shell's
+// directory here.
+func serviceLogFile() (string, error) {
+	path, err := filepath.Abs(daemon.LogFilePath())
+	if err != nil {
+		return "", fmt.Errorf("resolve daemon log path: %w", err)
+	}
+	return path, nil
+}
+
+// servicePath captures the installing shell's PATH so supervised language
+// servers can be found outside the standard locations. Re-run install-service
+// to re-capture changed values. Only absolute entries are kept: relative and
+// empty entries would resolve against the service's working directory. An
+// entry containing CR or LF is dropped, because it would split a systemd
+// Environment= line. Entries need not exist yet; duplicates are removed without
+// changing the shell's order.
+// Missing defaults are appended for launchd; systemd keeps its default when the
+// captured PATH is empty.
+func servicePath(defaults []string) string {
+	var entries []string
+	for _, entry := range strings.Split(os.Getenv("PATH"), string(os.PathListSeparator)) {
+		if filepath.IsAbs(entry) && !strings.ContainsAny(entry, "\r\n") && !slices.Contains(entries, entry) {
+			entries = append(entries, entry)
+		}
+	}
+	for _, entry := range defaults {
+		if !slices.Contains(entries, entry) {
+			entries = append(entries, entry)
+		}
+	}
+	return strings.Join(entries, string(os.PathListSeparator))
 }
 
 // xmlEscape renders s safe for an XML text node (the launchd plist) so a
@@ -105,17 +149,20 @@ func xmlEscape(s string) string {
 	return b.String()
 }
 
-// systemdEnvValue renders a value safe for a systemd Environment= line.
+// systemdEnvValue renders a KEY=value assignment safe for a systemd
+// Environment= line.
 // `%` is escaped to `%%` because systemd treats it as a specifier
 // introducer across the whole unit file (systemd.unit(5)) — an
 // unescaped `%d` in a path would expand to a directory specifier and
-// silently change the value the daemon sees. Values containing
-// whitespace are additionally double-quoted (with embedded quotes /
-// backslashes escaped) per systemd's quoting rules. Plain paths (the
-// common case) pass through unchanged.
+// silently change the value the daemon sees. An assignment containing
+// whitespace, a backslash or a quote is additionally double-quoted as a whole
+// (with embedded quotes / backslashes escaped): systemd.syntax(7) recognizes
+// a quote only at the start of an item, so `KEY="a b"` would not be unquoted,
+// and systemd applies C-style escapes such as `\t` to unquoted text too.
+// Plain paths (the common case) pass through unchanged.
 func systemdEnvValue(v string) string {
 	v = strings.ReplaceAll(v, "%", "%%")
-	if !strings.ContainsAny(v, " \t") {
+	if !strings.ContainsAny(v, " \t\\\"'") {
 		return v
 	}
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
@@ -155,7 +202,12 @@ func runDaemonInstallService(cmd *cobra.Command, _ []string) error {
 	case "linux":
 		return installSystemd(w, exe)
 	case "windows":
-		return installWindowsTask(w, exe)
+		gc, _ := config.LoadGlobal() // The daemon also uses defaults on config errors.
+		var policy config.DaemonConfig
+		if gc != nil {
+			policy = gc.Daemon
+		}
+		return installWindowsTask(w, exe, policy, runCmd)
 	default:
 		return fmt.Errorf("service install is not supported on %s — run 'gortex daemon start --detach' to keep the daemon running in the background", runtime.GOOS)
 	}
@@ -197,13 +249,12 @@ func runDaemonServiceStatus(cmd *cobra.Command, _ []string) error {
 // explicit `gortex daemon stop` (which exits 0) stays down instead of being
 // resurrected by KeepAlive. RunAtLoad starts on login.
 //
-// StandardOutPath / StandardErrorPath redirect logs into the same file
-// `gortex daemon logs` tails, so users don't need to remember two paths.
+// StandardOutPath / StandardErrorPath capture crashes and stray output in
+// daemon.stderr.log. The daemon owns its separate rotating JSON log.
 //
-// EnvironmentVariables carries PATH (so a Homebrew-installed binary is
-// found in launchd's minimal environment) plus any XDG_* overrides that
-// were in effect at install time — see xdgServiceEnv for why that
-// capture is necessary.
+// EnvironmentVariables carries the installing shell's PATH with missing
+// Homebrew / system defaults appended, plus any XDG_* overrides in effect at
+// install time, and GORTEX_DAEMON_LOGFILE — see servicePath and xdgServiceEnv.
 const launchdPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -230,7 +281,7 @@ const launchdPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+        <string>{{.Path}}</string>
 {{- range .EnvVars}}
         <key>{{.Key}}</key>
         <string>{{.Value}}</string>
@@ -245,12 +296,13 @@ const launchdPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 // malformed, unloadable plist.
 func renderLaunchdPlist(label, exe, logPath string, env []serviceEnvVar) (string, error) {
 	data := struct {
-		Label, Exe, LogPath string
-		EnvVars             []serviceEnvVar
+		Label, Exe, LogPath, Path string
+		EnvVars                   []serviceEnvVar
 	}{
 		Label:   xmlEscape(label),
 		Exe:     xmlEscape(exe),
 		LogPath: xmlEscape(logPath),
+		Path:    xmlEscape(servicePath([]string{"/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"})),
 		EnvVars: make([]serviceEnvVar, len(env)),
 	}
 	for i, e := range env {
@@ -280,7 +332,12 @@ func installLaunchd(w io.Writer, exe string) error {
 		return fmt.Errorf("ensure LaunchAgents dir: %w", err)
 	}
 
-	plist, err := renderLaunchdPlist(daemonServiceName, exe, daemon.LogFilePath(), xdgServiceEnv())
+	logFile, err := serviceLogFile()
+	if err != nil {
+		return err
+	}
+	stderrLog := daemon.StderrLogPath(logFile)
+	plist, err := renderLaunchdPlist(daemonServiceName, exe, stderrLog, xdgServiceEnv(logFile))
 	if err != nil {
 		return fmt.Errorf("render plist: %w", err)
 	}
@@ -293,7 +350,7 @@ func installLaunchd(w io.Writer, exe string) error {
 		return fmt.Errorf("launchctl load: %w", err)
 	}
 	fmt.Fprintf(w, "[gortex daemon] service installed at %s\n", path)
-	fmt.Fprintf(w, "  logs: %s\n", daemon.LogFilePath())
+	fmt.Fprintf(w, "  logs: %s (stderr: %s)\n", logFile, stderrLog)
 	fmt.Fprintf(w, "  check: gortex daemon service-status\n")
 	return nil
 }
@@ -564,9 +621,10 @@ func noteRunningDaemon(w io.Writer, daemonRunning func() bool) {
 // systemdUnitTemplate renders a user-level systemd service. Type=simple
 // because `gortex daemon start` (without --detach) runs in the
 // foreground; Restart=on-failure covers the crash-restart case without
-// pounding on successful exits. Environment= lines carry any XDG_*
-// overrides that were in effect at install time so the supervised daemon
-// resolves the same paths as the installing shell — see xdgServiceEnv.
+// pounding on successful exits. Environment= lines carry a non-empty captured
+// PATH, XDG_* overrides, and GORTEX_DAEMON_LOGFILE at install time so the
+// daemon resolves the same paths as the installing shell — see servicePath
+// and xdgServiceEnv.
 const systemdUnitTemplate = `[Unit]
 Description=Gortex code intelligence daemon
 Documentation=https://github.com/zzet/gortex
@@ -576,7 +634,7 @@ After=network.target
 Type=simple
 ExecStart={{.Exe}} daemon start
 {{- range .EnvVars}}
-Environment={{.Key}}={{.Value}}
+Environment={{.}}
 {{- end}}
 Restart=on-failure
 RestartSec=2
@@ -588,14 +646,23 @@ WantedBy=default.target
 `
 
 // renderSystemdUnit fills systemdUnitTemplate, quoting Environment=
-// values that need it.
+// assignments that need it.
 func renderSystemdUnit(exe, logPath string, env []serviceEnvVar) (string, error) {
+	if path := servicePath(nil); path != "" {
+		env = append([]serviceEnvVar{{Key: "PATH", Value: path}}, env...)
+	}
 	data := struct {
 		Exe, LogPath string
-		EnvVars      []serviceEnvVar
-	}{Exe: exe, LogPath: logPath, EnvVars: make([]serviceEnvVar, len(env))}
+		EnvVars      []string
+	}{
+		Exe: exe,
+		// systemd expands % specifiers in StandardOutput= and StandardError=
+		// paths too, so escape them as systemdEnvValue does.
+		LogPath: strings.ReplaceAll(logPath, "%", "%%"),
+		EnvVars: make([]string, len(env)),
+	}
 	for i, e := range env {
-		data.EnvVars[i] = serviceEnvVar{Key: e.Key, Value: systemdEnvValue(e.Value)}
+		data.EnvVars[i] = systemdEnvValue(e.Key + "=" + e.Value)
 	}
 	var buf bytes.Buffer
 	if err := template.Must(template.New("unit").Parse(systemdUnitTemplate)).Execute(&buf, data); err != nil {
@@ -621,7 +688,12 @@ func installSystemd(w io.Writer, exe string) error {
 		return fmt.Errorf("ensure systemd user dir: %w", err)
 	}
 
-	unit, err := renderSystemdUnit(exe, daemon.LogFilePath(), xdgServiceEnv())
+	logFile, err := serviceLogFile()
+	if err != nil {
+		return err
+	}
+	stderrLog := daemon.StderrLogPath(logFile)
+	unit, err := renderSystemdUnit(exe, stderrLog, xdgServiceEnv(logFile))
 	if err != nil {
 		return fmt.Errorf("render unit: %w", err)
 	}
@@ -637,7 +709,7 @@ func installSystemd(w io.Writer, exe string) error {
 		return fmt.Errorf("systemctl enable --now: %w", err)
 	}
 	fmt.Fprintf(w, "[gortex daemon] service installed at %s\n", path)
-	fmt.Fprintf(w, "  logs: %s (or `journalctl --user -u %s -f`)\n", daemon.LogFilePath(), daemonServiceName)
+	fmt.Fprintf(w, "  logs: %s (stderr: %s; or `journalctl --user -u %s -f`)\n", logFile, stderrLog, daemonServiceName)
 	fmt.Fprintf(w, "  check: gortex daemon service-status\n")
 	return nil
 }
@@ -708,28 +780,35 @@ const windowsTaskName = "GortexDaemon"
 
 // windowsTaskCreateArgs builds the schtasks argv that registers the logon
 // autostart task. Split out so the arg vector is unit-testable without a
-// Windows host: the task runs `"<exe>" daemon start` at each logon (ONLOGON)
+// Windows host: the task runs `"<exe>" daemon start --service-log` at logon (ONLOGON)
 // under the current limited user (RL LIMITED), replacing any existing task (F).
+// This command passes no environment overrides; GORTEX_DAEMON_LOGFILE must
+// be set in the task user's environment, not only in the installing shell.
 func windowsTaskCreateArgs(taskName, exe string) []string {
 	return []string{
 		"/Create",
 		"/TN", taskName,
-		"/TR", fmt.Sprintf(`"%s" daemon start`, exe),
+		"/TR", fmt.Sprintf(`"%s" daemon start --service-log`, exe),
 		"/SC", "ONLOGON",
 		"/RL", "LIMITED",
 		"/F",
 	}
 }
 
-func installWindowsTask(w io.Writer, exe string) error {
-	if err := runCmd(w, "schtasks", windowsTaskCreateArgs(windowsTaskName, exe)...); err != nil {
+func installWindowsTask(w io.Writer, exe string, policy config.DaemonConfig, run func(io.Writer, string, ...string) error) error {
+	if err := run(w, "schtasks", windowsTaskCreateArgs(windowsTaskName, exe)...); err != nil {
 		return fmt.Errorf("schtasks create: %w", err)
 	}
 	// Start it now so the user gets a running daemon in one command — the
 	// Windows analogue of systemd `enable --now` / launchd RunAtLoad.
-	_ = runCmd(w, "schtasks", "/Run", "/TN", windowsTaskName)
+	_ = run(w, "schtasks", "/Run", "/TN", windowsTaskName)
 	fmt.Fprintf(w, "[gortex daemon] logon task installed (%s)\n", windowsTaskName)
-	fmt.Fprintf(w, "  logs: %s\n", daemon.LogFilePath())
+	maxSize, _ := resolveDaemonLogLimit(policy.LogMaxSize, 50, 0)
+	if maxSize == 0 {
+		fmt.Fprintf(w, "  logs: %s (JSON and raw output; rotation disabled per current config)\n", daemon.StderrLogFilePath())
+	} else {
+		fmt.Fprintf(w, "  logs: %s (rotating JSON; raw output: %s; per current config)\n", daemon.LogFilePath(), daemon.StderrLogFilePath())
+	}
 	fmt.Fprintf(w, "  check: gortex daemon service-status\n")
 	return nil
 }

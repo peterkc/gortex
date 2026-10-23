@@ -106,7 +106,20 @@ func (s *Server) resolveFilePath(ctx context.Context, rawPath string) (absPath, 
 		// create.
 		prefix := matchedRepoPrefix(s.multiIndexer, rawPath)
 		if prefix == "" {
-			if soleRepo, root, ok := soleTrackedRepo(s.multiIndexer); ok {
+			// Infer bare paths only within the session's workspace. Keep
+			// checkout-family lookups intact so their ambiguity guards still
+			// apply; unbound control clients retain the global lookup.
+			var inferredRepos multiRepoLookup = s.multiIndexer
+			if allowed, bound := s.sessionWorkspaceRepoSet(ctx); bound {
+				prefixes := make([]string, 0, len(allowed))
+				for _, candidate := range s.multiIndexer.RepoPrefixes() {
+					if allowed[candidate] {
+						prefixes = append(prefixes, candidate)
+					}
+				}
+				inferredRepos = filePathRepoScope{s.multiIndexer, prefixes}
+			}
+			if soleRepo, root, ok := soleTrackedRepo(inferredRepos); ok {
 				abs := filepath.Clean(filepath.Join(root, rawPath))
 				if !pathContainedIn(abs, root) {
 					return "", "", fmt.Errorf("%w: %q resolves to %q, outside repo root %q", errPathEscape, rawPath, abs, root)
@@ -137,7 +150,7 @@ func (s *Server) resolveFilePath(ctx context.Context, rawPath string) (absPath, 
 			// learning the prefix. A brand-new file (matches == 0) still
 			// requires an explicit prefix; a path present in several
 			// repos (matches > 1) is reported as such.
-			abs, rel, matches, anchorErr := anchorUnprefixedExisting(s.multiIndexer, requestViewPathRoot(ctx), rawPath)
+			abs, rel, matches, anchorErr := anchorUnprefixedExisting(inferredRepos, requestViewPathRoot(ctx), rawPath)
 			if anchorErr != nil {
 				return "", "", anchorErr
 			}
@@ -145,9 +158,9 @@ func (s *Server) resolveFilePath(ctx context.Context, rawPath string) (absPath, 
 				return abs, rel, nil
 			} else if matches > 1 {
 				return "", "", fmt.Errorf("%w: path %q names a file in multiple tracked repos; prefix it with one of: %s/",
-					errPathUnresolved, rawPath, strings.Join(s.multiIndexer.RepoPrefixes(), "/, "))
+					errPathUnresolved, rawPath, strings.Join(inferredRepos.RepoPrefixes(), "/, "))
 			}
-			prefixes := s.multiIndexer.RepoPrefixes()
+			prefixes := inferredRepos.RepoPrefixes()
 			return "", "", fmt.Errorf("%w: path %q does not start with a known repo prefix; expected one of: %s/, or an absolute path",
 				errPathUnresolved, rawPath, strings.Join(prefixes, "/, "))
 		}
@@ -254,6 +267,15 @@ type multiRepoLookup interface {
 	// checkout at the given path.
 	LinkedWorktreeRoots(mainRepoPath string) []string
 }
+
+// filePathRepoScope limits inferred anchors without changing checkout-family
+// resolution or explicit repository selection.
+type filePathRepoScope struct {
+	multiRepoLookup
+	prefixes []string
+}
+
+func (scope filePathRepoScope) RepoPrefixes() []string { return scope.prefixes }
 
 // worktreeRootedPath re-roots an edit target into the linked git
 // worktree the file actually belongs to. All worktrees of one repo
@@ -752,6 +774,29 @@ func (s *Server) recordFileBaselineSavings(ctx context.Context, tool, relPath, l
 	stats.record(s.fileAttributionNode(relPath, language), tool, returned, fullFile)
 }
 
+// pendingSavings is one source-read observation assembled before an
+// if_none_match gate. Flush only after a not-modified return is ruled
+// out — otherwise a warm poll mints a whole-file baseline for a
+// transfer of nothing.
+type pendingSavings struct {
+	node     *graph.Node
+	absPath  string
+	tool     string
+	returned int64
+	fullFile int64
+}
+
+func (s *Server) recordPendingSavings(ctx context.Context, pending []pendingSavings) {
+	if len(pending) == 0 {
+		return
+	}
+	stats := s.tokenStatsFor(ctx)
+	for _, obs := range pending {
+		stats.creditFile(obs.absPath)
+		stats.record(s.savingsAttributionNode(obs.node), obs.tool, obs.returned, obs.fullFile)
+	}
+}
+
 // repoRelative converts an absolute path to a repo-prefixed or root-relative
 // string if it falls under any indexed repo, otherwise returns the absolute
 // path unchanged.
@@ -897,6 +942,13 @@ func (s *Server) handleEditFile(ctx context.Context, req mcp.CallToolRequest) (*
 	content, err := os.ReadFile(absPath)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("could not read file: %v", err)), nil
+	}
+	// Refuse before any match attempt: a UTF-16 file's text is
+	// NUL-interleaved, so the failure mode below this point is
+	// "old_string not found", which sends the agent to the read tools
+	// — which serve the decoded text — a loop with no exit (#846).
+	if indexer.LooksUTF16Source(content) {
+		return mcp.NewToolResultError(refuseUTF16Edit("edit_file", relPath).Error()), nil
 	}
 	// Drift guard: when the caller observed the file at base_sha,
 	// refuse to apply on top of a divergent on-disk SHA. Match the
@@ -1463,6 +1515,7 @@ func (s *Server) handleReadFile(ctx context.Context, req mcp.CallToolRequest) (*
 		diskContent       []byte
 		physicalEvidence  physicalReadEvidence
 		servedFromOverlay bool
+		utf16Decoded      bool
 	)
 
 	if files := refViewFilesFor(ctx); files != nil {
@@ -1478,6 +1531,7 @@ func (s *Server) handleReadFile(ctx context.Context, req mcp.CallToolRequest) (*
 		if viewErr != nil {
 			return mcp.NewToolResultError(viewErr.Error()), nil
 		}
+		bytes, utf16Decoded = decodedSourceForRead(bytes)
 		content = bytes
 		relPath = files.graphPath(rel)
 		viewURI = files.uri(rel)
@@ -1547,6 +1601,11 @@ func (s *Server) handleReadFile(ctx context.Context, req mcp.CallToolRequest) (*
 			if rerr != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("could not read file: %v", rerr)), nil
 			}
+			// Decode a UTF-16 source so the served text matches what the
+			// indexer extracted (#846); the indexer holds symbols from the
+			// decoded file, so serving raw NUL-interleaved bytes makes
+			// discovery and reads disagree.
+			b, utf16Decoded = decodedSourceForRead(b)
 			content = b
 		}
 	}
@@ -1681,7 +1740,7 @@ func (s *Server) handleReadFile(ctx context.Context, req mcp.CallToolRequest) (*
 		}
 	}
 	if physicalEvidenceRequested {
-		contentAltered := servedFromOverlay || isBinary || bodiesElided || salienceTruncated || windowed || secretsRedacted || contentTruncated || !utf8.Valid(content)
+		contentAltered := servedFromOverlay || isBinary || bodiesElided || salienceTruncated || windowed || secretsRedacted || contentTruncated || utf16Decoded || !utf8.Valid(content)
 		contentSource := "disk"
 		if servedFromOverlay {
 			contentSource = "overlay"
@@ -1721,6 +1780,9 @@ func (s *Server) handleReadFile(ctx context.Context, req mcp.CallToolRequest) (*
 	if contentTruncated {
 		omissions = append(omissions, omission("content_truncated",
 			fmt.Sprintf("content limited to max_chars=%d encoded bytes at a valid UTF-8 boundary", maxChars)))
+	}
+	if utf16Decoded {
+		omissions = append(omissions, utf16DecodedOmission())
 	}
 	if windowed {
 		omissions = append(omissions, omission("windowed",

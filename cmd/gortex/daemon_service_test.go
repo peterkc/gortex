@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/xml"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/daemon"
 )
 
 // assertWellFormedXML fails if s is not parseable XML — a stronger
@@ -35,7 +39,7 @@ func TestRenderLaunchdPlist_NoXDG(t *testing.T) {
 	out, err := renderLaunchdPlist(
 		"com.zzet.gortex",
 		"/usr/local/bin/gortex",
-		"/Users/testuser/.gortex/cache/daemon.log",
+		"/Users/testuser/.gortex/cache/daemon.stderr.log",
 		nil,
 	)
 	require.NoError(t, err)
@@ -46,7 +50,8 @@ func TestRenderLaunchdPlist_NoXDG(t *testing.T) {
 	assert.Contains(t, out, "<string>start</string>")
 	assert.Contains(t, out, "<key>RunAtLoad</key>")
 	assert.Contains(t, out, "<key>KeepAlive</key>")
-	assert.Contains(t, out, "/Users/testuser/.gortex/cache/daemon.log")
+	assert.Contains(t, out, "<key>StandardOutPath</key>\n    <string>/Users/testuser/.gortex/cache/daemon.stderr.log</string>")
+	assert.Contains(t, out, "<key>StandardErrorPath</key>\n    <string>/Users/testuser/.gortex/cache/daemon.stderr.log</string>")
 	// Homebrew paths must be on PATH so launchd can find a Homebrew-
 	// installed gortex binary even when the LaunchAgent env is minimal.
 	assert.Contains(t, out, "/opt/homebrew/bin")
@@ -67,7 +72,7 @@ func TestRenderLaunchdPlist_PropagatesXDG(t *testing.T) {
 	out, err := renderLaunchdPlist(
 		"com.zzet.gortex",
 		"/usr/local/bin/gortex",
-		"/Users/testuser/.config/gortex/daemon.log",
+		"/Users/testuser/.config/gortex/daemon.stderr.log",
 		env,
 	)
 	require.NoError(t, err)
@@ -96,9 +101,10 @@ func TestRenderLaunchdPlist_EscapesXML(t *testing.T) {
 // contract and that no Environment= line is emitted when nothing was
 // captured.
 func TestRenderSystemdUnit_NoXDG(t *testing.T) {
+	t.Setenv("PATH", "")
 	out, err := renderSystemdUnit(
 		"/home/u/.local/bin/gortex",
-		"/home/u/.gortex/cache/daemon.log",
+		"/home/u/.gortex/cache/daemon.stderr.log",
 		nil,
 	)
 	require.NoError(t, err)
@@ -106,7 +112,8 @@ func TestRenderSystemdUnit_NoXDG(t *testing.T) {
 	assert.Contains(t, out, "ExecStart=/home/u/.local/bin/gortex daemon start")
 	assert.Contains(t, out, "Type=simple")
 	assert.Contains(t, out, "Restart=on-failure")
-	assert.Contains(t, out, "StandardOutput=append:/home/u/.gortex/cache/daemon.log")
+	assert.Contains(t, out, "StandardOutput=append:/home/u/.gortex/cache/daemon.stderr.log")
+	assert.Contains(t, out, "StandardError=append:/home/u/.gortex/cache/daemon.stderr.log")
 	assert.Contains(t, out, "WantedBy=default.target")
 	assert.NotContains(t, out, "Environment=", "no env line when none captured")
 }
@@ -121,14 +128,15 @@ func TestRenderSystemdUnit_PropagatesXDG(t *testing.T) {
 	}
 	out, err := renderSystemdUnit(
 		"/home/u/.local/bin/gortex",
-		"/home/u/.cache/gortex/daemon.log",
+		"/home/u/.cache/gortex/daemon.stderr.log",
 		env,
 	)
 	require.NoError(t, err)
 
 	assert.Contains(t, out, "Environment=XDG_CACHE_HOME=/home/u/.cache")
-	// A value containing whitespace is double-quoted per systemd rules.
-	assert.Contains(t, out, `Environment=XDG_DATA_HOME="/home/u/has space"`)
+	// An assignment containing whitespace is double-quoted as a whole,
+	// because systemd recognizes a quote only at the start of an item.
+	assert.Contains(t, out, `Environment="XDG_DATA_HOME=/home/u/has space"`)
 
 	// Environment lines must sit inside [Service], ahead of [Install].
 	svcStart := strings.Index(out, "[Service]")
@@ -152,7 +160,7 @@ func TestXDGServiceEnv_OnlyAbsoluteSet(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", "")                               // ignored — empty/unset
 
 	got := map[string]string{}
-	for _, e := range xdgServiceEnv() {
+	for _, e := range xdgServiceEnv(daemon.LogFilePath()) {
 		got[e.Key] = e.Value
 	}
 
@@ -163,9 +171,130 @@ func TestXDGServiceEnv_OnlyAbsoluteSet(t *testing.T) {
 	assert.False(t, hasCache, "empty XDG_CACHE_HOME must be ignored")
 }
 
+func TestServicePath(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	root := t.TempDir()
+	first := filepath.Join(root, "go", "bin")
+	second := filepath.Join(root, "dotnet")
+	require.NoDirExists(t, first, "PATH entries need not exist at install time")
+	defaults := []string{"/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"}
+
+	for _, tt := range []struct {
+		name     string
+		path     string
+		defaults []string
+		want     string
+	}{
+		{
+			name: "absolute entries only, first occurrence and order kept",
+			path: strings.Join([]string{"", ".", second, "relative/bin", first, second, ""}, sep),
+			want: second + sep + first,
+		},
+		{
+			name:     "launchd appends missing defaults without changing precedence",
+			path:     strings.Join([]string{second, first, second}, sep),
+			defaults: []string{first, second, filepath.Join(root, "default")},
+			want:     strings.Join([]string{second, first, filepath.Join(root, "default")}, sep),
+		},
+		{
+			name: "systemd has no appended defaults",
+			path: first,
+			want: first,
+		},
+		{
+			name:     "empty launchd PATH preserves the old defaults",
+			defaults: defaults,
+			want:     strings.Join(defaults, sep),
+		},
+		{name: "empty systemd PATH stays empty"},
+		{name: "all relative systemd PATH stays empty", path: sep + "." + sep + "relative/bin"},
+		{
+			name: "entries containing CR or LF are dropped",
+			path: strings.Join([]string{first + "\nExecStartPre=/bin/false", second + "\r", first}, sep),
+			want: first,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PATH", tt.path)
+			assert.Equal(t, tt.want, servicePath(tt.defaults))
+		})
+	}
+}
+
+func TestRenderLaunchdPlist_CapturesPATH(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	custom := filepath.Join(t.TempDir(), "a&b", "100% tools")
+	t.Setenv("PATH", custom)
+	t.Setenv("GORTEX_DAEMON_HTTP_TOKEN", "must-not-be-captured")
+	out, err := renderLaunchdPlist("com.zzet.gortex", "/bin/gortex", "/log", nil)
+	require.NoError(t, err)
+
+	want := strings.ReplaceAll(custom, "&", "&amp;") + sep +
+		strings.Join([]string{"/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"}, sep)
+	assert.Contains(t, out, "<key>PATH</key>\n        <string>"+want+"</string>")
+	assert.NotContains(t, out, "a&b")
+	assert.NotContains(t, out, "GORTEX_")
+	assert.NotContains(t, out, "must-not-be-captured")
+	assertWellFormedXML(t, out)
+}
+
+func TestRenderLaunchdPlist_EmptyPATH(t *testing.T) {
+	t.Setenv("PATH", "")
+	out, err := renderLaunchdPlist("com.zzet.gortex", "/bin/gortex", "/log", nil)
+	require.NoError(t, err)
+
+	// This is exactly the old PATH on launchd's Unix host; adapt only the
+	// path-list separator when these render tests run on Windows.
+	want := strings.ReplaceAll("/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", ":", string(os.PathListSeparator))
+	assert.Contains(t, out, "<key>PATH</key>\n        <string>"+want+"</string>")
+	assert.Equal(t, 1, strings.Count(out, "<key>PATH</key>"))
+	assertWellFormedXML(t, out)
+}
+
+func TestRenderSystemdUnit_CapturesPATH(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	root := t.TempDir()
+	first := filepath.Join(root, "a&b", "100% tools")
+	second := filepath.Join(root, "bin")
+	t.Setenv("PATH", first+sep+second)
+	t.Setenv("GORTEX_DAEMON_HTTP_TOKEN", "must-not-be-captured")
+	out, err := renderSystemdUnit("/bin/gortex", "/log", nil)
+	require.NoError(t, err)
+
+	// systemd quotes whitespace and escapes backslashes within a quoted
+	// value (relevant to this native fixture when tests run on Windows).
+	want := strings.ReplaceAll(first+sep+second, "\\", "\\\\")
+	want = strings.ReplaceAll(want, "%", "%%")
+	assert.Contains(t, out, "\nEnvironment=\"PATH="+want+"\"\n")
+	assert.Equal(t, 1, strings.Count(out, "PATH="))
+	assert.NotContains(t, out, "/opt/homebrew/bin")
+	assert.NotContains(t, out, "GORTEX_")
+	assert.NotContains(t, out, "must-not-be-captured")
+}
+
+func TestRenderSystemdUnit_EmptyPATH(t *testing.T) {
+	for _, path := range []string{"", ".", string(os.PathListSeparator) + "relative/bin"} {
+		t.Run(path, func(t *testing.T) {
+			t.Setenv("PATH", path)
+			out, err := renderSystemdUnit("/bin/gortex", "/log", nil)
+			require.NoError(t, err)
+			assert.NotContains(t, out, "PATH=")
+		})
+	}
+}
+
 func TestSystemdEnvValue_QuotesWhitespace(t *testing.T) {
 	assert.Equal(t, "/home/u/.config", systemdEnvValue("/home/u/.config"))
 	assert.Equal(t, `"/home/u/my data"`, systemdEnvValue("/home/u/my data"))
+}
+
+// TestSystemdEnvValue_QuotesEscapesAndQuotes covers characters systemd
+// interprets in unquoted text: a backslash starts a C-style escape (`\t`
+// would become a tab), and a quote starts a quoted section.
+func TestSystemdEnvValue_QuotesEscapesAndQuotes(t *testing.T) {
+	assert.Equal(t, `"PATH=/opt/a\\tools"`, systemdEnvValue(`PATH=/opt/a\tools`))
+	assert.Equal(t, `"PATH=/opt/\"q\"/bin"`, systemdEnvValue(`PATH=/opt/"q"/bin`))
+	assert.Equal(t, `"PATH=/opt/it's/bin"`, systemdEnvValue(`PATH=/opt/it's/bin`))
 }
 
 // TestSystemdEnvValue_EscapesPercent guards the systemd specifier escape:
@@ -224,5 +353,85 @@ func TestWindowsTaskCreateArgs(t *testing.T) {
 	assert.Contains(t, joined, "/F")
 	// The run action quotes the exe (so a Program Files path with spaces is one
 	// token) and appends the daemon subcommand.
-	assert.Contains(t, joined, `"C:\Users\x\scoop\apps\gortex\current\gortex.exe" daemon start`)
+	assert.Contains(t, joined, `"C:\Users\x\scoop\apps\gortex\current\gortex.exe" daemon start --service-log`)
+}
+
+func TestWindowsTaskInstallLogs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.log")
+	t.Setenv("GORTEX_DAEMON_LOGFILE", path)
+	for _, tt := range []struct {
+		name string
+		size *int
+		logs string
+	}{
+		{"default", nil, path + " (rotating JSON; raw output: " + daemon.StderrLogPath(path) + "; per current config)"},
+		{"disabled", new(0), daemon.StderrLogPath(path) + " (JSON and raw output; rotation disabled per current config)"},
+		{"negative", new(-1), path + " (rotating JSON; raw output: " + daemon.StderrLogPath(path) + "; per current config)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var output bytes.Buffer
+			var calls [][]string
+			run := func(_ io.Writer, name string, args ...string) error {
+				calls = append(calls, append([]string{name}, args...))
+				return nil
+			}
+			exe := `C:\Program Files\gortex\gortex.exe`
+			require.NoError(t, installWindowsTask(&output, exe, config.DaemonConfig{LogMaxSize: tt.size}, run))
+			assert.Equal(t, [][]string{
+				{"schtasks", "/Create", "/TN", "GortexDaemon", "/TR", `"C:\Program Files\gortex\gortex.exe" daemon start --service-log`, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"},
+				{"schtasks", "/Run", "/TN", "GortexDaemon"},
+			}, calls)
+			assert.Equal(t, "[gortex daemon] logon task installed (GortexDaemon)\n"+
+				"  logs: "+tt.logs+"\n"+
+				"  check: gortex daemon service-status\n", output.String())
+		})
+	}
+}
+
+func TestRenderLaunchdPlist_DaemonLogOverride(t *testing.T) {
+	for _, value := range []string{"", "/custom/a&b/daemon.log"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("GORTEX_DAEMON_LOGFILE", value)
+			out, err := renderLaunchdPlist("com.zzet.gortex", "/bin/gortex", daemon.StderrLogFilePath(), xdgServiceEnv(daemon.LogFilePath()))
+			require.NoError(t, err)
+			assertWellFormedXML(t, out)
+			if value == "" {
+				assert.NotContains(t, out, "GORTEX_DAEMON_LOGFILE")
+			} else {
+				assert.Contains(t, out, "<key>GORTEX_DAEMON_LOGFILE</key>\n        <string>/custom/a&amp;b/daemon.log</string>")
+				assert.Contains(t, out, "<key>StandardErrorPath</key>\n    <string>/custom/a&amp;b/daemon.stderr.log</string>")
+			}
+		})
+	}
+}
+
+func TestRenderSystemdUnit_DaemonLogOverride(t *testing.T) {
+	for _, value := range []string{"", "/custom/100% logs/daemon.log"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("GORTEX_DAEMON_LOGFILE", value)
+			out, err := renderSystemdUnit("/bin/gortex", daemon.StderrLogFilePath(), xdgServiceEnv(daemon.LogFilePath()))
+			require.NoError(t, err)
+			if value == "" {
+				assert.NotContains(t, out, "GORTEX_DAEMON_LOGFILE")
+			} else {
+				assert.Contains(t, out, "\nEnvironment=\"GORTEX_DAEMON_LOGFILE=/custom/100%% logs/daemon.log\"\n")
+				assert.Contains(t, out, "\nStandardOutput=append:/custom/100%% logs/daemon.stderr.log\n")
+				assert.Contains(t, out, "\nStandardError=append:/custom/100%% logs/daemon.stderr.log\n")
+			}
+		})
+	}
+}
+
+func TestServiceLogFileAnchorsRelativeOverride(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GORTEX_DAEMON_LOGFILE", filepath.Join("logs", "daemon.log"))
+	got, err := serviceLogFile()
+	require.NoError(t, err)
+	assert.True(t, filepath.IsAbs(got), got)
+	want, err := filepath.Abs(filepath.Join("logs", "daemon.log"))
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+	env := xdgServiceEnv(got)
+	assert.Contains(t, env, serviceEnvVar{Key: "GORTEX_DAEMON_LOGFILE", Value: got})
 }

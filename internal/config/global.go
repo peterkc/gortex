@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/google/renameio"
+	"github.com/go-viper/mapstructure/v2"
 	"gopkg.in/yaml.v3"
 
 	"github.com/zzet/gortex/internal/llm"
@@ -111,6 +112,20 @@ type DaemonConfig struct {
 	// to a sane band). The GORTEX_DAEMON_MEMLIMIT env var overrides this,
 	// and a runtime-honored GOMEMLIMIT overrides both.
 	MemoryLimit string `mapstructure:"memory_limit" yaml:"memory_limit,omitempty"`
+
+	// HTTPAddr is the TCP listen address for the daemon HTTP surface
+	// (/mcp + /v1), resolved at startup. Empty leaves HTTP disabled unless
+	// overridden by GORTEX_DAEMON_HTTP_ADDR; a non-empty --http-addr flag
+	// overrides both. Non-loopback binds require an auth token.
+	HTTPAddr string `mapstructure:"http_addr" yaml:"http_addr,omitempty"`
+
+	// LogMaxSize is the daemon log rotation threshold in MB (default 50).
+	// Zero disables rotation and keeps logging to stderr. Pointers distinguish
+	// an omitted value from an explicit zero.
+	LogMaxSize *int `mapstructure:"log_max_size" yaml:"log_max_size,omitempty"`
+	// LogMaxBackups is the number of rotated logs to retain (default 3,
+	// minimum 1). Smaller values warn and use the default.
+	LogMaxBackups *int `mapstructure:"log_max_backups" yaml:"log_max_backups,omitempty"`
 }
 
 // GlobalMCPConfig is the `mcp:` block in ~/.gortex/config.yaml. It contains
@@ -186,6 +201,7 @@ func (gc *GlobalConfig) MergeEmbeddingInto(local EmbeddingConfig) EmbeddingConfi
 var knownGlobalTopLevelKeys = map[string]bool{
 	"projects": true, "repos": true, "active_project": true,
 	"exclude": true, "llm": true, "embedding": true, "mcp": true,
+	"daemon": true,
 }
 
 // UnknownGlobalKeys returns the top-level keys present in the global config file
@@ -198,6 +214,56 @@ func UnknownGlobalKeys(configPath ...string) []string {
 	if len(configPath) > 0 && configPath[0] != "" {
 		path = configPath[0]
 	}
+	return unknownTopLevelKeysIn(path, knownGlobalTopLevelKeys)
+}
+
+// UnknownWorkspaceKeys returns the dotted paths of keys present in the
+// repo-level `.gortex.yaml` at path that gortex does not recognise — at
+// any depth, so `index.ignore` (a typo for the real index.exclude) is
+// caught, not just a misplaced top-level block. The key set is not
+// maintained by hand: it is the mapstructure tag tree of config.Config,
+// validated via mapstructure metadata. It never fails: a missing
+// or unparseable file yields no keys, so forward compatibility is
+// preserved and the parse failure is reported through the
+// malformed-config warning instead.
+func UnknownWorkspaceKeys(path string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var raw map[string]any
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil
+	}
+	md := &mapstructure.Metadata{}
+	dec, derr := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		Result:   Default(),
+		Metadata: md,
+		TagName:  "mapstructure",
+	})
+	if derr != nil {
+		return nil
+	}
+	if err := dec.Decode(raw); err != nil && len(md.Unused) == 0 {
+		// The decode failed (e.g. a type error such as
+		// `index: {workers: lots, ignore: [x]}`) before unused-key
+		// accounting produced anything — yield no keys and let the
+		// malformed-config warning report the file instead of guessing
+		// at a partial key list.
+		return nil
+	}
+	if len(md.Unused) == 0 {
+		return nil
+	}
+	sort.Strings(md.Unused)
+	return md.Unused
+}
+
+// unknownTopLevelKeysIn reads the YAML file at path and returns its
+// top-level keys that are not in the known set, sorted. Read and parse
+// errors yield no keys — the caller is expected to report the parse
+// failure through its own channel.
+func unknownTopLevelKeysIn(path string, known map[string]bool) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
@@ -208,7 +274,7 @@ func UnknownGlobalKeys(configPath ...string) []string {
 	}
 	var unknown []string
 	for k := range top {
-		if !knownGlobalTopLevelKeys[k] {
+		if !known[k] {
 			unknown = append(unknown, k)
 		}
 	}

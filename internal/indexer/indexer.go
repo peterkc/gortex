@@ -84,10 +84,12 @@ type IndexResult struct {
 	QuarantinedFiles int `json:"quarantined_files,omitempty"`
 	// SkippedFiles is the number of files skipped by the size cap
 	// (MaxFileSize), the per-file extraction timeout (MaxExtractMillis),
-	// or the content-admission policy (index.content — oversized documents
-	// and, by default, binary/vector data assets). Each is recorded in the
-	// graph as a synthetic file node carrying skipped_due_to_size /
-	// skipped_due_to_timeout / skipped_due_to_content telemetry. Zero
+	// a binary-content sniff (a NUL byte in the prefix — a tool cache or
+	// object file claimed by a language extension), or the content-admission
+	// policy (index.content — oversized documents and, by default, binary/
+	// vector data assets). Each is recorded in the graph as a synthetic file
+	// node carrying skipped_due_to_size / skipped_due_to_timeout /
+	// skipped_due_to_binary / skipped_due_to_content telemetry. Zero
 	// unless one of those gates fires.
 	SkippedFiles int `json:"skipped_files,omitempty"`
 	// DeletedFileCount is the number of previously-indexed files that
@@ -266,6 +268,12 @@ type Indexer struct {
 	// extractionLifecycle rejects new parses once Close begins and waits for
 	// every admitted in-process, crash-worker, streaming, and overlay request.
 	extractionLifecycle extractionLifecycle
+	// silentZero queues files whose extraction reported success but minted
+	// zero symbols from a partial parse (#812 defense in depth). Drained
+	// into the failure ledger at pass end, after the version receipts that
+	// clear ledger entries, so the diagnostic survives.
+	silentZeroMu sync.Mutex
+	silentZero   map[string]struct{}
 	// extractionOptions is loaded once after the repository root is established.
 	// The pointed-to value is immutable for the Indexer's lifetime.
 	extractionOptionsOnce sync.Once
@@ -567,7 +575,7 @@ func New(g graph.Store, reg *parser.Registry, cfg config.IndexConfig, logger *za
 		// store already spends on the graph itself.
 		search:        search.NewSwappable(initialSearchBackend(g)),
 		config:        cfg,
-		transforms:    newTransformPipeline(cfg.Transforms, logger),
+		transforms:    newTransformPipeline(cfg.Transforms, reg, logger),
 		logger:        logger,
 		fileMtimes:    make(map[string]int64),
 		contractCache: make(map[string]*contractCacheEntry),
@@ -2574,7 +2582,7 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			return nil
 		})
 	} else {
-		err = filepath.WalkDir(absRoot, func(path string, d os.DirEntry, err error) error {
+		err = idx.walkDisk(absRoot, absRoot, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				if !os.IsNotExist(err) && !idx.shouldExclude(path, absRoot, d != nil && d.IsDir()) {
 					recordFileOutcome(path, err)
@@ -2583,9 +2591,6 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 				return nil
 			}
 			if d.IsDir() {
-				if idx.admitWalkEntry(absRoot, path, -1, true).pruneDir {
-					return filepath.SkipDir
-				}
 				recordFileOutcome(path, nil)
 				return nil
 			}
@@ -2618,7 +2623,7 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 				}
 				return nil
 			}
-			if adm.lang == "" && idx.isIncrementalContractManifest(path) && !idx.shouldExclude(path, absRoot, false) {
+			if adm.manifest {
 				idx.captureColdManifest(&coldManifests, ctx, path, nil)
 			}
 			if !adm.admit {
@@ -2798,6 +2803,13 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 	if err != nil {
 		return nil, err
 	}
+	// Logged after both admissions so a request cancelled while it waits
+	// is not reported as a started index.
+	idx.logger.Info("indexer: full index started",
+		zap.String("repo", idx.RepoPrefix()),
+		zap.Bool("first_index", firstIndex),
+		zap.Bool("shadow", shadowTaken),
+		zap.String("origin", indexOrigin(ctx)))
 	var releaseIndexMemoryAdmission func(reason string)
 	if memoryLease != nil {
 		memoryAdmittedAt := time.Now()
@@ -3312,6 +3324,7 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 	var fileCount int64
 	var skippedByTimeout int64
 	var skippedByMinified int64
+	var skippedByBinary int64
 	// Parse-subphase instrumentation. The per-stage numbers are SUMMED
 	// worker nanoseconds — read/extract/batch overlap across the pool, so
 	// their sum legitimately exceeds the critical-path wall emitted beside
@@ -3612,6 +3625,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 						}
 						if _, ok := result.Nodes[0].Meta["skipped_due_to_minified"]; ok {
 							atomic.AddInt64(&skippedByMinified, 1)
+						}
+						if _, ok := result.Nodes[0].Meta["skipped_due_to_binary"]; ok {
+							atomic.AddInt64(&skippedByBinary, 1)
 						}
 					}
 
@@ -4219,7 +4235,7 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		EdgeCount:        edges,
 		FileCount:        int(fileCount),
 		QuarantinedFiles: quarantine.Len(),
-		SkippedFiles:     len(skippedBySize) + len(skippedByContent) + int(skippedByTimeout) + int(skippedByMinified),
+		SkippedFiles:     len(skippedBySize) + len(skippedByContent) + int(skippedByTimeout) + int(skippedByMinified) + int(skippedByBinary),
 		DurationMs:       time.Since(start).Milliseconds(),
 		Errors:           errors,
 	}
@@ -5626,32 +5642,59 @@ func (idx *Indexer) shouldExclude(path, root string, isDir bool) bool {
 // shouldExcludeRules applies the lexical and per-directory ignore rules.
 // Callers must first establish that a file is not an escaping symlink.
 func (idx *Indexer) shouldExcludeRules(path, root string, isDir bool) bool {
-	// .claude/ and .kiro/ are Builtin-excluded wholesale, but may hold an
-	// MCP server config the MCP-config-as-graph feature targets (the
-	// extractor's own docs name .kiro/mcp.json). Descend those subtrees
-	// and index only the MCP config files within them — everything else
-	// stays excluded, so the agent-state noise never reaches the graph.
-	if rel, err := filepath.Rel(root, path); err == nil && excludes.InAgentConfigDir(rel) {
-		if isDir {
-			return false
-		}
-		return !excludes.IsMCPConfigFile(rel)
+	return shouldExcludeRules(path, root, isDir, idx.excludeMatcher(), idx.perFolderIgnores(root))
+}
+
+// perFolderIgnores returns the per-directory ignore matcher the exclusion
+// rules apply, or nil when the index reads a content source.
+//
+// Per-directory ignore files are a working-tree fact: the hierarchical
+// matcher reads them off disk, while a snapshot source serves a revision
+// whose ignore files may differ from the checkout's — or not be on disk at
+// all. A snapshot is therefore admitted by the layered config excludes
+// alone, and an index built from one should declare that omission in its
+// producer state rather than claim per-directory ignore coverage it never
+// had. The watcher uses the same matcher, so both read and cache each
+// ignore file once and agree on when per-directory rules apply.
+func (idx *Indexer) perFolderIgnores(root string) *excludes.Hierarchical {
+	if idx.contentSource() != nil {
+		return nil
 	}
-	if m := idx.excludeMatcher(); m != nil && m.MatchAbsDir(path, root, isDir) {
+	return idx.dirIgnoreMatcher(root)
+}
+
+func shouldExcludeRules(path, root string, isDir bool, flat *excludes.Matcher, perFolder *excludes.Hierarchical) bool {
+	rel, relErr := filepath.Rel(root, path)
+	// Git's own data is never source, whatever the ignore rules say: no
+	// re-include reaches into a .git folder. See warnGitNegations.
+	if relErr == nil && inGitDir(rel) {
 		return true
 	}
-	if idx.contentSource() != nil {
-		// Per-directory ignore files are a working-tree fact: the
-		// hierarchical matcher reads them off disk, while a snapshot
-		// source serves a revision whose ignore files may differ from the
-		// checkout's — or not be on disk at all. A snapshot is therefore
-		// admitted by the layered config excludes alone, and an index
-		// built from one should declare that omission in its producer
-		// state rather than claim per-directory ignore coverage it never
-		// had.
-		return false
+	// .claude/ and .kiro/ are Builtin-excluded wholesale, but may hold an
+	// MCP server config the MCP-config-as-graph feature targets
+	// (.kiro/settings/mcp.json). Only the folders where an agent keeps that
+	// config stay open, and only the MCP config files in them are admitted;
+	// agent state such as the checkouts under .claude/worktrees/ never
+	// reaches the graph or the watcher.
+	if relErr == nil && excludes.InAgentConfigDir(rel) {
+		open := excludes.IsAgentConfigMCPFile(rel)
+		if isDir {
+			open = excludes.IsAgentConfigMCPDir(rel)
+		}
+		if !open {
+			return true
+		}
+		// The exception lifts only the Builtin line for the agent-config
+		// root; the user's excludes and per-folder ignore files still apply.
+		if excludes.ExcludesAgentConfigPath(flat, path, root, isDir) {
+			return true
+		}
+		return perFolder.Match(path, isDir)
 	}
-	return idx.dirIgnoreMatcher(root).Match(path, isDir)
+	if flat != nil && flat.MatchAbsDir(path, root, isDir) {
+		return true
+	}
+	return perFolder.Match(path, isDir)
 }
 
 // emptyWalkProbeCap bounds the diagnostic re-walk below. It only ever
@@ -5773,21 +5816,55 @@ func (idx *Indexer) warnIfWalkAdmittedNothing(absRoot string, admitted int) {
 // reaches the child. Mirroring git, we keep descending such a directory
 // and let the per-file shouldExclude check filter its contents.
 func (idx *Indexer) shouldPruneDir(path, root string) bool {
-	if !idx.shouldExclude(path, root, true) {
+	return shouldPruneDir(path, root, idx.excludeMatcher(), idx.perFolderIgnores(root), false)
+}
+
+func shouldPruneDir(path, root string, flat *excludes.Matcher, perFolder *excludes.Hierarchical, anchoredOnly bool) bool {
+	// Checked before the negation checks below, which keep an excluded
+	// folder open whenever a re-include might reach into it.
+	if rel, err := filepath.Rel(root, path); err == nil && inGitDir(rel) {
+		return true
+	}
+	if !shouldExcludeRules(path, root, true, flat, perFolder) {
 		return false
 	}
-	if m := idx.excludeMatcher(); m != nil {
-		if rel, err := filepath.Rel(root, path); err == nil && m.HasNegatedDescendant(filepath.ToSlash(rel)) {
+	// No re-include reaches a file under a closed agent-config folder (see
+	// shouldExcludeRules), so the negation checks below do not apply.
+	if rel, err := filepath.Rel(root, path); err == nil && excludes.InAgentConfigDir(rel) && !excludes.IsAgentConfigMCPDir(rel) {
+		return true
+	}
+	if flat != nil {
+		hasNegatedDescendant := flat.HasNegatedDescendant
+		if anchoredOnly {
+			hasNegatedDescendant = flat.HasAnchoredNegatedDescendant
+		}
+		if rel, err := filepath.Rel(root, path); err == nil && hasNegatedDescendant(filepath.ToSlash(rel)) {
 			return false
 		}
 	}
-	// Same bypass as shouldExclude: under a snapshot source the
-	// per-directory ignore files are not part of the decision, so the
-	// matcher is not built at all.
-	if idx.contentSource() == nil && idx.dirIgnoreMatcher(root).HasNegatedDescendant(path) {
+	hasNegatedDescendant := perFolder.HasNegatedDescendant
+	if anchoredOnly {
+		hasNegatedDescendant = perFolder.HasAnchoredNegatedDescendant
+	}
+	if hasNegatedDescendant(path) {
 		return false
 	}
 	return true
+}
+
+// inGitDir reports whether a root-relative path names a .git folder or
+// lies inside one, at any depth and in any letter case: case-insensitive
+// filesystems resolve ".Git" to the same folder.
+func inGitDir(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	for rel != "" {
+		seg, rest, _ := strings.Cut(rel, "/")
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+		rel = rest
+	}
+	return false
 }
 
 // dirIgnoreMatcher returns the per-directory ignore matcher, built lazily
@@ -5808,9 +5885,35 @@ func (idx *Indexer) excludeMatcher() *excludes.Matcher {
 	if m := idx.excludes.Load(); m != nil {
 		return m
 	}
-	m := excludes.New(effectiveExcludePatterns(idx.config.Exclude))
+	m := idx.newExcludeMatcher(idx.config.Exclude)
 	idx.excludes.Store(m)
 	return m
+}
+
+// newExcludeMatcher compiles the effective ignore list and warns about
+// re-includes the hard .git rule in shouldExcludeRules overrides.
+func (idx *Indexer) newExcludeMatcher(patterns []string) *excludes.Matcher {
+	patterns = effectiveExcludePatterns(patterns)
+	idx.warnGitNegations(patterns)
+	return excludes.New(patterns)
+}
+
+// warnGitNegations logs each re-include ("!") pattern that names a .git
+// folder. Such a pattern once indexed files under .git; the walks now skip
+// every .git folder, so its files would leave the graph without notice.
+func (idx *Indexer) warnGitNegations(patterns []string) {
+	if idx.logger == nil {
+		return
+	}
+	for _, p := range patterns {
+		p = strings.TrimSpace(p)
+		if !strings.HasPrefix(p, "!") || !inGitDir(strings.Trim(p[1:], "/")) {
+			continue
+		}
+		idx.logger.Warn("indexer: ignoring a re-include under .git; Git's own data is never indexed",
+			zap.String("repo", idx.repoPrefix),
+			zap.String("pattern", p))
+	}
 }
 
 // SetExcludePatterns installs a new effective ignore list on a live
@@ -5823,7 +5926,7 @@ func (idx *Indexer) SetExcludePatterns(patterns []string) {
 	idx.excludeMu.Lock()
 	defer idx.excludeMu.Unlock()
 	idx.config.Exclude = patterns
-	idx.excludes.Store(excludes.New(effectiveExcludePatterns(patterns)))
+	idx.excludes.Store(idx.newExcludeMatcher(patterns))
 }
 
 // effectiveExcludePatterns falls back to the builtin baseline when the
@@ -6205,7 +6308,7 @@ func (idx *Indexer) incrementalReindexPathsMode(
 		}
 
 		if info.IsDir() {
-			walkErr := filepath.WalkDir(absPath, func(path string, d os.DirEntry, err error) error {
+			walkErr := idx.walkDisk(absRoot, absPath, func(path string, d os.DirEntry, err error) error {
 				if err != nil {
 					if !os.IsNotExist(err) && !idx.shouldExclude(path, absRoot, d != nil && d.IsDir()) {
 						idx.noteFileIndexFailure(path, err)
@@ -6214,9 +6317,6 @@ func (idx *Indexer) incrementalReindexPathsMode(
 					return nil
 				}
 				if d.IsDir() {
-					if idx.admitWalkEntry(absRoot, path, -1, true).pruneDir {
-						return filepath.SkipDir
-					}
 					idx.noteFileIndexFailure(path, nil)
 					walkedDirs = append(walkedDirs, path)
 					return nil
@@ -8991,20 +9091,16 @@ func (idx *Indexer) HasChangesSinceMtimes(root string) bool {
 
 	diskFiles := make(map[string]bool)
 	errStop := errors.New("stop-walk")
-	walkErr := filepath.WalkDir(absRoot, func(path string, d os.DirEntry, werr error) error {
+	walkErr := idx.walkDisk(absRoot, absRoot, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if idx.shouldPruneDir(path, absRoot) {
-				return filepath.SkipDir
-			}
 			return nil
 		}
-		if _, ok := idx.effectiveLanguage(path, nil); !ok {
-			return nil
-		}
-		if idx.shouldExclude(path, absRoot, false) {
+		// Same file set as the census, root go.mod and go.work included.
+		adm := idx.admitWalkFileKnownType(absRoot, path, -1, d.Type())
+		if !adm.admit && !adm.manifest {
 			return nil
 		}
 		rel := idx.relKey(path)
@@ -9139,23 +9235,18 @@ func (idx *Indexer) changedSinceMtimesCensus(root string) (
 
 	diskFiles := make(map[string]bool)
 	projectionCandidates := make([]string, 0, 1)
-	walkErr := filepath.WalkDir(absRoot, func(path string, d os.DirEntry, werr error) error {
+	walkErr := idx.walkDisk(absRoot, absRoot, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil {
 			return werr
 		}
 		if d.IsDir() {
-			if idx.shouldPruneDir(path, absRoot) {
-				return filepath.SkipDir
-			}
 			return nil
 		}
-		lang, supported := idx.effectiveLanguage(path, nil)
-		if !supported && !idx.isIncrementalContractManifest(path) {
+		adm := idx.admitWalkFileKnownType(absRoot, path, -1, d.Type())
+		if !adm.admit && !adm.manifest {
 			return nil
 		}
-		if idx.shouldExclude(path, absRoot, false) {
-			return nil
-		}
+		lang, supported := adm.lang, adm.admit
 		rel := idx.relKey(path)
 		diskFiles[rel] = true
 		if filepath.Base(filepath.FromSlash(rel)) == "parser.c" {

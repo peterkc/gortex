@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -162,7 +163,9 @@ type CheckoutCoordinatorConfig struct {
 	// Debounce is the quiet window; <= 0 takes defaultCheckoutQuietWindow.
 	Debounce time.Duration
 	// PollInterval is how often the coordinator signals itself; < 0 disables
-	// the self-signal and 0 takes defaultCheckoutPollInterval.
+	// the self-signal and 0 takes defaultCheckoutPollInterval. Missing roots are
+	// probed with exponential backoff up to five minutes (or PollInterval if
+	// longer); lifecycle reconciliation owns retirement.
 	PollInterval time.Duration
 	// Retain bounds the commit generations kept for re-routing; <= 0 takes
 	// defaultRetainedCommitLayers.
@@ -500,6 +503,7 @@ func (c *CheckoutCoordinator) run() {
 	stopTimer(quiet)
 	defer stopTimer(quiet)
 
+	pollDelay := c.poll
 	var pollC <-chan time.Time
 	var pollTimer *time.Timer
 	if c.poll > 0 {
@@ -526,8 +530,21 @@ func (c *CheckoutCoordinator) run() {
 			quiet.Reset(c.quiet)
 			armed = quiet.C
 		case <-pollC:
-			c.Signal("poll")
-			pollTimer.Reset(c.poll)
+			// Absence is not removal evidence. Keep the coordinator available
+			// for explicit demand and leave clocks, routes and leases to the
+			// lifecycle, but do not fork git against a missing directory.
+			if _, err := os.Stat(c.root); errors.Is(err, os.ErrNotExist) {
+				limit := max(c.poll, 5*time.Minute)
+				if pollDelay > limit/2 {
+					pollDelay = limit
+				} else {
+					pollDelay *= 2
+				}
+			} else {
+				pollDelay = c.poll
+				c.Signal("poll")
+			}
+			pollTimer.Reset(pollDelay)
 		case <-armed:
 			armed = nil
 			if admitted != nil {
@@ -1147,7 +1164,7 @@ func (c *CheckoutCoordinator) resolveCommitLayer(
 		return cached, true, nil
 	}
 	started := time.Now()
-	generationID, report, err := c.builder.BuildCommitLayer(ctx, CommitLayerRequest{
+	generationID, report, err := c.builder.BuildCommitLayer(WithIndexOrigin(ctx, "checkout_coordinator"), CommitLayerRequest{
 		Identity:      identity,
 		Base:          c.store.AtGeneration(base.generationID),
 		RepoDir:       c.root,
@@ -1358,7 +1375,7 @@ func (c *CheckoutCoordinator) buildDirtyLayerOver(
 	identity := c.dirtyIdentity(graphID, commitGeneration)
 	for attempt := 0; attempt < 2; attempt++ {
 		started := time.Now()
-		generationID, _, err := c.builder.BuildDirtyLayer(ctx, DirtyLayerRequest{
+		generationID, _, err := c.builder.BuildDirtyLayer(WithIndexOrigin(ctx, "checkout_coordinator"), DirtyLayerRequest{
 			Identity:     identity,
 			Base:         dirtyBase,
 			CheckoutRoot: c.root,
