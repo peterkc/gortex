@@ -722,7 +722,7 @@ func (mi *MultiIndexer) resolveDeferredGoModules(idx *Indexer) error {
 }
 
 func (mi *MultiIndexer) resolveIncomingGoModules(repo string) error {
-	if mi.crossWorkspaceRepoCount() < 2 || mi.trackedGoModules()[repo] == "" {
+	if mi.crossWorkspaceRepoCount() < 2 || len(mi.trackedGoModules()) == 0 {
 		return nil
 	}
 	cr := mi.newCrossRepoResolver()
