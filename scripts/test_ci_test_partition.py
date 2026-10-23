@@ -1195,7 +1195,9 @@ ok  \texample.org/b\t2.5s
         packages = [module + suffix for suffix in (
             "/cmd/gortex", "/internal/graph/store_sqlite",
             "/internal/indexer", "/internal/mcp", "/internal/parser")]
-        names = ["TestA", "TestB"]
+        # Enough names for any planned shard count up to MAX_SHARDS.
+        names = [f"Test{index:02d}"
+                 for index in range(2 * planner.MAX_SHARDS)]
 
         def capture(command):
             if command == ["go", "list", "-m"]:
@@ -1253,8 +1255,12 @@ ok  \texample.org/b\t2.5s
     def test_plan_store_mode_depends_on_event(self):
         push = self.committed_plan("push")
         pull_request = self.committed_plan("pull_request")
+        store_shards = sum(row["partition"].startswith("store-")
+                           for row in push["linux"]["include"])
+        self.assertGreater(store_shards, 1)
         for event, plan, partitions in (
-                ("push", push, ["store-0", "store-1", "store-2"]),
+                ("push", push,
+                 [f"store-{index}" for index in range(store_shards)]),
                 ("pull_request", pull_request, ["store"])):
             with self.subTest(event=event):
                 rows = [row for row in plan["linux"]["include"]
