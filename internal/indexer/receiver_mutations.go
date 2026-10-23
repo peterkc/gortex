@@ -36,29 +36,6 @@ var stdlibMutators = map[string]bool{
 
 func isStdlibMutator(name string) bool { return stdlibMutators[name] }
 
-// receiverOwnerKey identifies the type a method or field belongs to: its
-// receiver type name qualified by the package directory of the declaring file
-// (the file part of the node ID). The receiver-call facts this fixpoint reads
-// are Go's, where a method's receiver type and that type's fields are always
-// declared in the method's own package, so the directory makes the owner exact
-// where the bare name is not: two packages each declaring a type Server with a
-// field store must never share one owner, or which package's field a call binds
-// to would depend on scan order. Empty when the receiver is.
-func receiverOwnerKey(nodeID, receiver string) string {
-	if receiver == "" {
-		return ""
-	}
-	file := nodeID
-	if i := strings.Index(file, "::"); i >= 0 {
-		file = file[:i]
-	}
-	dir := ""
-	if i := strings.LastIndex(file, "/"); i >= 0 {
-		dir = file[:i]
-	}
-	return dir + "\x00" + receiver
-}
-
 // receiverCallLess is the order the fixpoint visits receiver calls in: by
 // caller, then site, then callee. The emitted edge of a (caller, field, via)
 // triple carries the site of the first call visited, so the order has to be a

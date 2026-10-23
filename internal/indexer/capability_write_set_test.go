@@ -256,8 +256,7 @@ func TestCapabilityPassReadsOnlyTheChangedSourcesInputs(t *testing.T) {
 	for _, node := range store.GetFileNodes(file) {
 		prior.priorIDs[node.ID] = struct{}{}
 		if node.Kind == graph.KindMethod {
-			receiver, _ := node.Meta["receiver"].(string)
-			prior.receivers[node.ID] = receiver
+			prior.receivers[node.ID] = receiverMutationNodeOwner(node)
 		}
 		prior.writes[node.ID] = capabilityFieldWrites(store.GetOutEdges(node.ID))
 	}

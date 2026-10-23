@@ -210,8 +210,7 @@ func synthesizeCapabilityEdgesForFilesWithPrior(
 				expand[root.ID] = struct{}{}
 				continue
 			}
-			receiver, _ := root.Meta["receiver"].(string)
-			if prior.receivers[root.ID] != receiver {
+			if prior.receivers[root.ID] != receiverMutationNodeOwner(root) {
 				expand[root.ID] = struct{}{}
 				continue
 			}

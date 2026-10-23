@@ -17,7 +17,7 @@ import (
 //   - writes: every prior node of the files -> the targets of its
 //     accesses_field edges with access=write (direct and indirect); these rows
 //     are deleted with their source when the file is evicted;
-//   - receivers: every prior method -> its receiver;
+//   - receivers: every prior method -> its scoped receiver;
 //   - restoration: every node OUTSIDE the files that had an accesses_field edge
 //     INTO a prior node of the files that the eviction deletes (the target's ID
 //     or contract changed, so restubIncomingRefsFromView did not carry it) ->
@@ -30,7 +30,7 @@ import (
 type capabilityPrior struct {
 	files       map[string]struct{}
 	priorIDs    map[string]struct{}
-	receivers   map[string]string
+	receivers   map[string]receiverMutationOwnerKey
 	writes      map[string]map[string]struct{}
 	restoration map[string]map[string]struct{}
 	// inputs is every prior method's capability-input signature
@@ -63,7 +63,7 @@ func newCapabilityPrior() *capabilityPrior {
 	return &capabilityPrior{
 		files:        make(map[string]struct{}),
 		priorIDs:     make(map[string]struct{}),
-		receivers:    make(map[string]string),
+		receivers:    make(map[string]receiverMutationOwnerKey),
 		writes:       make(map[string]map[string]struct{}),
 		restoration:  make(map[string]map[string]struct{}),
 		inputs:       make(map[string]string),
@@ -126,8 +126,7 @@ func capabilityInputSignature(out []*graph.Edge, node func(string) *graph.Node) 
 		case graph.EdgeWrites:
 			owner := ""
 			if target := node(edge.To); target != nil {
-				receiver, _ := target.Meta["receiver"].(string)
-				owner = string(target.Kind) + "\x00" + receiverOwnerKey(target.ID, receiver)
+				owner = fmt.Sprintf("%s\x00%q", target.Kind, receiverMutationNodeOwner(target))
 			}
 			rows = append(rows, "w\x00"+edge.To+"\x00"+owner)
 		case graph.EdgeCalls:
@@ -166,12 +165,9 @@ func isCapabilityEdgeKind(kind graph.EdgeKind) bool {
 // types a line above a method moves every site in it by the same amount, and
 // its rows are the prior ones moved by that amount (reusableIndirectRows).
 func capabilityFullInputSignature(node *graph.Node, out []*graph.Edge) string {
-	receiver, start := "", 0
+	start := 0
 	if node != nil {
 		start = node.StartLine
-		if node.Meta != nil {
-			receiver, _ = node.Meta["receiver"].(string)
-		}
 	}
 	rows := make([]string, 0, len(out)+1)
 	for _, edge := range out {
@@ -191,7 +187,7 @@ func capabilityFullInputSignature(node *graph.Node, out []*graph.Edge) string {
 		rows = append(rows, fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%s\x00%t", edge.Kind, edge.To, edge.FilePath, edge.Line-start, field, self))
 	}
 	sort.Strings(rows)
-	return receiver + "\x02" + strings.Join(rows, "\x01")
+	return fmt.Sprintf("%q\x02%s", receiverMutationNodeOwner(node), strings.Join(rows, "\x01"))
 }
 
 func capabilityAccessIsWrite(edge *graph.Edge) bool {
@@ -242,8 +238,7 @@ func captureCapabilityPrior(
 				continue
 			}
 			if node.Kind == graph.KindMethod {
-				receiver, _ := node.Meta["receiver"].(string)
-				prior.receivers[node.ID] = receiver
+				prior.receivers[node.ID] = receiverMutationNodeOwner(node)
 				prior.inputs[node.ID] = capabilityInputSignature(view.outByNode[node.ID], func(id string) *graph.Node {
 					return view.nodesByID[id]
 				})

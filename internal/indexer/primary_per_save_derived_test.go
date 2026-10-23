@@ -429,8 +429,7 @@ func TestCapabilityPriorRestoresDeletedIncomingAccesses(t *testing.T) {
 	for _, node := range store.GetFileNodes("repo/pkg/state.go") {
 		prior.priorIDs[node.ID] = struct{}{}
 		if node.Kind == graph.KindMethod {
-			receiver, _ := node.Meta["receiver"].(string)
-			prior.receivers[node.ID] = receiver
+			prior.receivers[node.ID] = receiverMutationNodeOwner(node)
 		}
 		writes := map[string]struct{}{}
 		for _, edge := range store.GetOutEdges(node.ID) {
