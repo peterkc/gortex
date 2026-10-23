@@ -3439,8 +3439,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			// FlushBulk is a no-op under an outer coordinated window. Otherwise
 			// it must also restore the standalone window if a drain write panics.
 			bulkFlushPending := true
+			bulkFlushInProgress := false
 			defer func() {
-				if bulkFlushPending {
+				// A FlushBulk panic may leave the store's writer lock held.
+				// Do not re-enter it; let the panic unwind the earlier defers.
+				if bulkFlushPending && !bulkFlushInProgress {
 					if err := bl.FlushBulk(); err != nil && retErr == nil {
 						retErr = fmt.Errorf("indexer: persist bulk graph: %w", err)
 					}
@@ -3586,9 +3589,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 				zap.String("repo", idx.RepoPrefix()),
 				zap.Duration("drain_elapsed", flushStart.Sub(drainStart)),
 			)
-			// Clear the backstop only after FlushBulk returns, so a panic
-			// inside it still restores the standalone window.
+			bulkFlushInProgress = true
 			ferr := bl.FlushBulk()
+			bulkFlushInProgress = false
 			bulkFlushPending = false
 			if ferr != nil && retErr == nil {
 				retErr = fmt.Errorf("indexer: persist bulk graph: %w", ferr)

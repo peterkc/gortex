@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +30,7 @@ type firstIndexBulkProbe struct {
 	ftsErr      error
 	panicDrain  bool
 	panicFlush  bool
+	flushMu     sync.Mutex
 	begins      int
 	flushes     int
 	batches     int
@@ -61,7 +64,9 @@ func (s *firstIndexBulkProbe) BatchUpsertSymbolFTS(items []graph.SymbolFTSItem) 
 
 func (s *firstIndexBulkProbe) FlushBulk() error {
 	s.flushes++
-	if s.panicFlush && s.flushes == 1 {
+	if s.panicFlush {
+		// Model a FlushBulk panic that leaves its writer lock held.
+		s.flushMu.Lock()
 		panic("injected flush panic")
 	}
 	return s.Store.FlushBulk()
@@ -135,11 +140,9 @@ func assertFirstIndexRestored(t *testing.T, store *store_sqlite.Store, db *sql.D
 	t.Helper()
 	require.False(t, firstIndexBulkActive(t, store), "standalone window must be closed before restoration probes")
 	assert.Equal(t, indexes, firstIndexSchemaIndexes(t, db))
-	// This pooled read runs only after closure. The store package's own tests
-	// separately check restoration on the actual pinned writer connection.
-	var synchronous int
-	require.NoError(t, db.QueryRow("PRAGMA synchronous").Scan(&synchronous))
-	assert.Equal(t, 1, synchronous, "synchronous must be NORMAL after window closure")
+	// PRAGMA synchronous is connection-local, so this read-only pool cannot
+	// check writer restoration. TestBulkLoadDropsAndRebuildsIndexes in
+	// store_sqlite checks the actual writer connection instead.
 }
 
 func TestFirstIndexDrainUsesBulkWindow(t *testing.T) {
@@ -225,7 +228,7 @@ func (firstIndexPanicReporter) Report(stage string, _, _ int) {
 }
 
 func TestFirstIndexFailureRestoresStore(t *testing.T) {
-	for _, mode := range []string{"drain error", "cancel before drain", "panic in body", "panic in drain", "panic in flush"} {
+	for _, mode := range []string{"drain error", "cancel before drain", "panic in body", "panic in drain"} {
 		t.Run(mode, func(t *testing.T) {
 			probe, db := newFirstIndexBulkFixture(t)
 			indexes := firstIndexSchemaIndexes(t, db)
@@ -241,8 +244,6 @@ func TestFirstIndexFailureRestoresStore(t *testing.T) {
 				ctx = progress.WithReporter(ctx, firstIndexCancelReporter{cancel: cancel})
 			case "panic in body":
 				ctx = progress.WithReporter(ctx, firstIndexPanicReporter{})
-			case "panic in flush":
-				probe.panicFlush = true
 			}
 			probe.duringDrain = func() {
 				assert.True(t, firstIndexBulkActive(t, probe.Store), "failure fixture must exercise an engaged bulk window")
@@ -256,9 +257,6 @@ func TestFirstIndexFailureRestoresStore(t *testing.T) {
 				assert.Zero(t, probe.EdgeCount(), "body panic must not drain shadow edges")
 			case "panic in drain":
 				require.PanicsWithValue(t, "injected drain panic", func() { _, _ = idx.IndexCtx(ctx, dir) })
-			case "panic in flush":
-				require.PanicsWithValue(t, "injected flush panic", func() { _, _ = idx.IndexCtx(ctx, dir) })
-				assert.Equal(t, 2, probe.flushes, "the deferred backstop must flush after a FlushBulk panic")
 			case "drain error":
 				_, err := idx.IndexCtx(ctx, dir)
 				require.ErrorIs(t, err, injected)
@@ -276,6 +274,85 @@ func TestFirstIndexFailureRestoresStore(t *testing.T) {
 			assertFirstIndexRestored(t, probe.Store, db, indexes)
 			assertFirstIndexNoReceipts(t, probe.Store, "repo")
 			assert.Same(t, probe, idx.graph, "panic and error paths must restore disk target")
+		})
+	}
+}
+
+func TestFirstIndexFlushPanicPropagates(t *testing.T) {
+	// Given a FlushBulk implementation that panics while holding its writer lock.
+	probe, _ := newFirstIndexBulkFixture(t)
+	probe.panicFlush = true
+	idx := newFirstIndexBulkIndexer(t, probe, "repo")
+	idx.indexMemoryAdmission = newIndexMemoryAdmissionBudget(defaultIndexMemoryAdmissionBytes)
+	// The probe's lock is independent of Store; close the real bulk window at cleanup.
+	t.Cleanup(func() { require.NoError(t, probe.Store.FlushBulk()) })
+
+	// When the completed shadow drain flushes, it must not retry that locked call.
+	require.PanicsWithValue(t, "injected flush panic", func() {
+		_, _ = idx.IndexCtx(context.Background(), firstIndexFixtureRepo(t))
+	})
+
+	// Then the panic propagates and the backstop does not re-enter FlushBulk.
+	// This fixture has no failure-ledger rows, so it does not cover a real
+	// store whose FlushBulk panics with writeMu held while the ledger is dirty.
+	assert.Equal(t, 1, probe.flushes)
+	assert.Same(t, probe, idx.graph)
+	assert.Positive(t, idx.indexMemoryAdmission.snapshot().peak, "fixture must acquire the memory lease")
+	assert.Zero(t, idx.indexMemoryAdmission.snapshot().used, "earlier defers must release the memory lease")
+	assertFirstIndexNoReceipts(t, probe.Store, "repo")
+}
+
+type firstIndexDrainPanicReporter struct{}
+
+func (firstIndexDrainPanicReporter) Report(stage string, _, _ int) {
+	if stage == "building symbol fts" {
+		panic("injected drain reporter panic")
+	}
+}
+
+func TestFirstIndexFailureRestoresSQLiteReplacement(t *testing.T) {
+	for _, mode := range []string{"drain error", "panic after eviction"} {
+		t.Run(mode, func(t *testing.T) {
+			// Given an interrupted replacement with old graph rows and a Merkle baseline.
+			probe, db := newFirstIndexBulkFixture(t)
+			probe.Store.AddBatch([]*graph.Node{{
+				ID: "repo::stale", Name: "stale", Kind: graph.KindFunction,
+				RepoPrefix: "repo", FilePath: "removed.py", Language: "python",
+			}}, nil)
+			require.NoError(t, probe.SetRepoIndexState(graph.RepoIndexState{RepoPrefix: "repo", NodeCount: 1}))
+			indexes := firstIndexSchemaIndexes(t, db)
+			dir := firstIndexFixtureRepo(t)
+			baseline := merkleTreeFile(dir)
+			require.NoError(t, os.MkdirAll(filepath.Dir(baseline), 0o755))
+			writeFile(t, baseline, "old replacement baseline")
+			ctx := context.Background()
+			if mode == "drain error" {
+				writer, err := sql.Open("sqlite", "file:"+filepath.ToSlash(probe.Path()))
+				require.NoError(t, err)
+				_, err = writer.Exec(`CREATE TRIGGER fail_first_index_fts BEFORE INSERT ON symbol_fts_rowid
+BEGIN SELECT RAISE(ABORT, 'injected drain FTS error'); END`)
+				require.NoError(t, err)
+				require.NoError(t, writer.Close())
+			} else {
+				ctx = progress.WithReporter(ctx, firstIndexDrainPanicReporter{})
+			}
+			idx := newFirstIndexBulkIndexer(t, probe.Store, "repo")
+
+			// When the drain fails after retiring replacement provenance.
+			if mode == "drain error" {
+				_, err := idx.IndexCtx(ctx, dir)
+				require.ErrorContains(t, err, "injected drain FTS error")
+			} else {
+				require.PanicsWithValue(t, "injected drain reporter panic", func() { _, _ = idx.IndexCtx(ctx, dir) })
+			}
+
+			// Then the bulk window closes and the interrupted baseline cannot be reused.
+			_, err := os.Stat(baseline)
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			assertFirstIndexRestored(t, probe.Store, db, indexes)
+			assertFirstIndexNoReceipts(t, probe.Store, "repo")
+			assert.Same(t, probe.Store, idx.graph)
+			assert.Nil(t, probe.GetNode("repo::stale"), "replacement must evict stale graph rows")
 		})
 	}
 }
