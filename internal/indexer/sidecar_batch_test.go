@@ -126,6 +126,7 @@ func TestPersistShadowCompactSidecarsReplacesSQLiteProjection(t *testing.T) {
 		{NodeID: "repo/a.go::A", Shingles: []uint64{1, 2}, Signature: "sig-a", TokenCount: 12, Finalized: true},
 		{NodeID: "repo/b.go::B", Shingles: []uint64{3, 4}, Signature: "sig-b", TokenCount: 14, Finalized: true},
 	}))
+	require.NoError(t, resetShadowCloneCorpus(disk, "repo"))
 	require.NoError(t, persistShadowCompactSidecars(shadow, disk, "repo"))
 
 	fileRows, err := disk.FileMetasForRepo("repo")
@@ -150,6 +151,7 @@ func TestPersistShadowCompactSidecarsReplacesSQLiteProjection(t *testing.T) {
 	require.Equal(t, "repo/b.go::B", cloneRows[1].NodeID)
 
 	// An authoritative empty shadow must clear, not preserve, old rows.
+	require.NoError(t, resetShadowCloneCorpus(disk, "repo"))
 	require.NoError(t, persistShadowCompactSidecars(graph.New(), disk, "repo"))
 	fileRows, err = disk.FileMetasForRepo("repo")
 	require.NoError(t, err)
