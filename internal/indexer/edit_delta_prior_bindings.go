@@ -260,20 +260,28 @@ func pruneBuiltinReuse(reuse map[reuseKey]*reuseVal) {
 // edge (semantic.ConfirmEdge).
 var reuseSemanticMetaKeys = []string{"confirmed_from_origin", "semantic_source"}
 
-// Reuse must retain importer-owned binding stubs even without confirmation reuse.
+// reuseBindingMetaKeys are importer-owned binding stubs a reused bind keeps
+// even without confirmation reuse; applyReuseSemanticMeta rewrites each to the
+// fresh call spelling.
 var reuseBindingMetaKeys = []string{"cargo_call_stub", "python_call_stub"}
 
-// reuseSemanticMeta retains confirmation provenance and exact bridge call stubs.
-// It returns nil when the captured bind carries neither.
-// A confirmed bind's origin is LSP-grade, and a later confirmation of an edge that already carries an LSP-grade origin leaves it
-// as it is, so a reuse that restored the origin without this provenance would
-// leave the edge different from the one a whole index confirms.
+// reuseCarriedMetaKeys are importer-owned binding markers a reused bind keeps
+// verbatim, even when its confirmation provenance is dropped. go_import lets a
+// parked cross-module Go call relink when its provider returns.
+var reuseCarriedMetaKeys = []string{"go_import"}
+
+// reuseSemanticMeta is the confirmation provenance and binding markers of a
+// captured bind, nil when it carries none. A confirmed bind's origin is
+// LSP-grade, and a later confirmation of an edge that already carries an
+// LSP-grade origin leaves it as it is, so a reuse that restored the origin
+// without this provenance would leave the edge different from the one a whole
+// index confirms.
 func reuseSemanticMeta(edge *graph.Edge) map[string]any {
 	if edge == nil || len(edge.Meta) == 0 {
 		return nil
 	}
 	var out map[string]any
-	for _, keys := range [][]string{reuseSemanticMetaKeys, reuseBindingMetaKeys} {
+	for _, keys := range [][]string{reuseSemanticMetaKeys, reuseBindingMetaKeys, reuseCarriedMetaKeys} {
 		for _, key := range keys {
 			if value, ok := edge.Meta[key]; ok {
 				if out == nil {
@@ -286,7 +294,8 @@ func reuseSemanticMeta(edge *graph.Edge) map[string]any {
 	return out
 }
 
-// applyReuseSemanticMeta restores provenance and the fresh call spelling.
+// applyReuseSemanticMeta restores provenance, carried markers and the fresh
+// call spelling of binding stubs.
 func applyReuseSemanticMeta(edge *graph.Edge, meta map[string]any, originalTarget string) {
 	if len(meta) == 0 {
 		return
