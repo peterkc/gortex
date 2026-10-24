@@ -140,6 +140,7 @@ func (mi *MultiIndexer) runWarmCargoResolve(ctx context.Context, files []string,
 			if cr := mi.newCrossRepoResolver(); cr != nil {
 				cr.SetCargoImportRetargetRepo(repos...)
 				_, admission := cr.ResolveMutationFrontiersBounded(files, files, files)
+				mi.synthesizeDemotedGoModuleCalls(cr.TakeDemotedGoModuleCallFiles())
 				mi.reconcileRetargetedTestCalls(cr.TakeRetargetedTestCallFiles())
 				err = admission.Refusal
 			}

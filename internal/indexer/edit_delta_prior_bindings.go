@@ -261,7 +261,7 @@ func pruneBuiltinReuse(reuse map[reuseKey]*reuseVal) {
 var reuseSemanticMetaKeys = []string{"confirmed_from_origin", "semantic_source"}
 
 // Reuse must retain importer-owned binding stubs even without confirmation reuse.
-var reuseBindingMetaKeys = []string{"cargo_call_stub"}
+var reuseBindingMetaKeys = []string{"cargo_call_stub", "python_call_stub"}
 
 // reuseSemanticMeta retains confirmation provenance and exact bridge call stubs.
 // It returns nil when the captured bind carries neither.

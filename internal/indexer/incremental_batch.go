@@ -516,6 +516,9 @@ func (idx *Indexer) reindexIncrementalFallback(
 	if markerBatch != nil && len(fallback.priorNodes) == 0 && strings.HasSuffix(fallback.graphPath, ".rs") {
 		markerBatch.cargoAddedFile = true
 	}
+	if markerBatch != nil && len(fallback.priorNodes) == 0 && strings.HasSuffix(fallback.graphPath, ".py") {
+		markerBatch.pythonAddedFiles = append(markerBatch.pythonAddedFiles, fallback.graphPath)
+	}
 	freshNodes := idx.graph.GetFileNodesByPaths([]string{fallback.graphPath})[fallback.graphPath]
 	freshDerived := storedDerivedFingerprints(freshNodes)
 	if fallback.probeOK && fallback.probe.derived.complete() {
@@ -1070,6 +1073,9 @@ func (idx *Indexer) commitStructuralIncrementalBatch(
 	var edges []*graph.Edge
 	var priorPending []*graph.Edge
 	for _, stage := range stages {
+		if markerBatch != nil && len(stage.priorNodes) == 0 && strings.HasSuffix(stage.graphPath, ".py") {
+			markerBatch.pythonAddedFiles = append(markerBatch.pythonAddedFiles, stage.graphPath)
+		}
 		paths = append(paths, stage.graphPath)
 		nodes = append(nodes, stage.result.Nodes...)
 		edges = append(edges, stage.result.Edges...)
@@ -1095,10 +1101,11 @@ func (idx *Indexer) commitStructuralIncrementalBatch(
 		markerBatch.recordDeferredPriorBindings(stagePriorBindings(idx.graph, stages, view))
 	}
 	idx.applyLap("prior_bindings")
-	carried, npmConsumers, cargoConsumers := restubIncomingRefsFromView(idx.graph, stages, view)
+	carried, npmConsumers, cargoConsumers, pythonConsumers := restubIncomingRefsFromView(idx.graph, stages, view)
 	if markerBatch != nil {
 		markerBatch.npmConsumerFiles = appendUniqueSorted(markerBatch.npmConsumerFiles, npmConsumers...)
 		markerBatch.cargoConsumerFiles = appendUniqueSorted(markerBatch.cargoConsumerFiles, cargoConsumers...)
+		markerBatch.pythonConsumerFiles = appendUniqueSorted(markerBatch.pythonConsumerFiles, pythonConsumers...)
 		for _, stage := range stages {
 			if strings.HasSuffix(stage.graphPath, ".rs") && len(stage.priorNodes) == 0 {
 				markerBatch.cargoAddedFile = true
@@ -1361,11 +1368,12 @@ func restubIncomingRefsFromView(
 	g graph.Store,
 	stages []*incrementalBatchStage,
 	view incrementalPriorView,
-) ([]*graph.Edge, []string, []string) {
+) ([]*graph.Edge, []string, []string, []string) {
 	evicted := structuralPriorIDs(stages)
 	reparsed := reparsedPaths(stages)
 	npmConsumers := restubTrackedNpmImportsFromView(g, evicted, view.inByNode)
 	cargoConsumers := restubTrackedCargoImportsFromView(g, evicted, view.inByNode, false)
+	pythonConsumers := restubTrackedPythonImportsFromView(g, evicted, view.inByNode, false)
 	var reindexes []graph.EdgeReindex
 	var carried []*graph.Edge
 	carriedSeen := make(map[*graph.Edge]struct{})
@@ -1518,6 +1526,9 @@ func restubIncomingRefsFromView(
 				if original, _ := edge.Meta[resolver.CargoCallStubMeta].(string); edge.Kind == graph.EdgeCalls && edge.CrossRepo && original != "" {
 					edge.To, edge.CrossRepo, edge.ConfidenceLabel = original, false, ""
 				}
+				if original, _ := edge.Meta[resolver.PythonCallStubMeta].(string); edge.Kind == graph.EdgeCalls && edge.CrossRepo && original != "" {
+					edge.To, edge.CrossRepo, edge.ConfidenceLabel = original, false, ""
+				}
 				reindexes = append(reindexes, graph.EdgeReindex{Edge: edge, OldTo: oldTo})
 			}
 		}
@@ -1525,7 +1536,7 @@ func restubIncomingRefsFromView(
 	if len(reindexes) > 0 {
 		g.ReindexEdges(reindexes)
 	}
-	return carried, npmConsumers, cargoConsumers
+	return carried, npmConsumers, cargoConsumers, pythonConsumers
 }
 
 // dataflowSourceSite is a reference's site: the file that records it and its
@@ -2503,9 +2514,10 @@ func (idx *Indexer) evictDeletedFilesBatched(deleted []string, plan *DerivedInva
 		// carry therefore means a deletion stage stopped being conservative,
 		// which would destroy those edges with no compile error to show for
 		// it — so the assumption is checked, not just documented.
-		carried, _, cargoConsumers := restubIncomingRefsFromView(idx.graph, stages, view)
+		carried, _, cargoConsumers, pythonConsumers := restubIncomingRefsFromView(idx.graph, stages, view)
 		if markerBatch != nil {
 			markerBatch.cargoConsumerFiles = appendUniqueSorted(markerBatch.cargoConsumerFiles, cargoConsumers...)
+			markerBatch.pythonConsumerFiles = appendUniqueSorted(markerBatch.pythonConsumerFiles, pythonConsumers...)
 		}
 		if len(carried) > 0 {
 			idx.logger.Error("indexer: deletion restub carried in-edges with no re-state path",
