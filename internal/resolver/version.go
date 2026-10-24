@@ -35,6 +35,8 @@ import (
 // Raising it re-keys every stored generation once: nothing an older binary
 // published matches, every layer rebuilds on first contact, and from then on
 // the cache is keyed by the contract that produced it.
+// Same-repository folder matching changes import bindings for an unchanged corpus.
+// Package-scoped same-receiver field fallback changes edges for an unchanged corpus.
 // Go module binding changes candidate order, cross-repo provenance and import identity.
 const ResolutionSemanticsVersion = 3
 
