@@ -5960,12 +5960,12 @@ func (idx *Indexer) restubIncomingRefs(graphPath string) ([]string, []string, []
 	pythonConsumers := restubTrackedPythonImportsFromView(idx.graph, evicted, inEdges, false)
 	var batch []graph.EdgeReindex
 	for _, n := range nodes {
-		if n == nil || n.Name == "" || !graph.IsReferenceableSymbol(n.Kind) {
+		if n == nil || n.Name == "" || !graph.IsReferenceableSymbol(n.Kind) && n.Kind != graph.KindFile {
 			continue
 		}
 		stub := graph.UnresolvedMarker + n.Name
 		for _, e := range inEdges[n.ID] {
-			if e == nil || !graph.IsResolvableRefEdge(e.Kind) {
+			if e == nil || !graph.IsResolvableRefEdge(e.Kind) && !(e.Kind == graph.EdgeImports && e.Meta["go_import"] != nil) {
 				continue
 			}
 			if _, fromEvicted := evicted[e.From]; fromEvicted {
@@ -5987,6 +5987,9 @@ func (idx *Indexer) restubIncomingRefs(graphPath string) ([]string, []string, []
 			}
 			if original, _ := e.Meta[resolver.PythonCallStubMeta].(string); e.Kind == graph.EdgeCalls && e.CrossRepo && original != "" {
 				e.To, e.CrossRepo, e.ConfidenceLabel = original, false, ""
+			}
+			if e.Kind == graph.EdgeImports {
+				e.CrossRepo, e.ConfidenceLabel = false, ""
 			}
 			batch = append(batch, graph.EdgeReindex{Edge: e, OldTo: oldTo})
 		}
