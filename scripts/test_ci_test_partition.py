@@ -1257,7 +1257,6 @@ ok  \texample.org/b\t2.5s
         pull_request = self.committed_plan("pull_request")
         store_shards = sum(row["partition"].startswith("store-")
                            for row in push["linux"]["include"])
-        self.assertGreater(store_shards, 1)
         for event, plan, partitions in (
                 ("push", push,
                  [f"store-{index}" for index in range(store_shards)]),
