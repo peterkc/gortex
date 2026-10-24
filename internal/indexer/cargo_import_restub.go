@@ -137,8 +137,16 @@ func (mi *MultiIndexer) runWarmCargoResolve(ctx context.Context, files []string,
 			files = appendUniqueSorted(files, mi.cargoConsumerFilesForRepo(repo, true)...)
 		}
 		if err = context.Cause(ctx); err == nil {
-			mi.runCrossRepoResolveFiles(files, repos...)
-			err = context.Cause(ctx)
+			if cr := mi.newCrossRepoResolver(); cr != nil {
+				cr.SetCargoImportRetargetRepo(repos...)
+				_, admission := cr.ResolveMutationFrontiersBounded(files, files, files)
+				mi.synthesizeDemotedGoModuleCalls(cr.TakeDemotedGoModuleCallFiles())
+				mi.reconcileRetargetedTestCalls(cr.TakeRetargetedTestCallFiles())
+				err = admission.Refusal
+			}
+			if err == nil {
+				err = context.Cause(ctx)
+			}
 		}
 	}
 	if err == nil {
