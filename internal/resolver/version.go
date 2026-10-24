@@ -38,6 +38,8 @@ import (
 // Same-repository folder matching changes import bindings for an unchanged corpus.
 // Package-scoped same-receiver field fallback changes edges for an unchanged corpus.
 // Go module binding changes candidate order, cross-repo provenance and import identity.
+// Convergence winner payloads and surviving outgoing order change stored edges
+// for an unchanged corpus.
 const ResolutionSemanticsVersion = 3
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
