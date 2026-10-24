@@ -35,6 +35,7 @@ import (
 
 // RepoMetadata holds per-repo indexing state.
 type RepoMetadata struct {
+	cargoRetarget *IndexResult // warm receipt, guarded by MultiIndexer.mu
 	RepoPrefix    string
 	RootPath      string
 	Identity      *RepoIdentity
@@ -1173,7 +1174,7 @@ func (mi *MultiIndexer) RunPreEnrichResolve(ctx context.Context, scope map[strin
 	// Cross-repo references resolve here so a multi-repo workspace is fully
 	// resolved, not just within each repo. Whole-graph so inbound references
 	// from unchanged repos into the changed repos bind too.
-	return mi.runCrossRepoResolveContext(ctx, false)
+	return mi.runWarmCargoResolve(ctx, nil, true)
 }
 
 // RunPreEnrichResolveFiles preserves an exact warm-reconcile frontier through
@@ -1208,16 +1209,9 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 		return err
 	}
 	if resolutionAffected > 0 {
-		return mi.runCrossRepoResolveContext(ctx, false)
+		return mi.runWarmCargoResolve(ctx, nil, true)
 	}
-	if cr := mi.newCrossRepoResolver(); cr != nil {
-		_, admission := cr.ResolveMutationFrontiersBounded(files, files, files)
-		mi.reconcileRetargetedTestCalls(cr.TakeRetargetedTestCallFiles())
-		if admission.Refusal != nil {
-			return admission.Refusal
-		}
-	}
-	return context.Cause(ctx)
+	return mi.runWarmCargoResolve(ctx, files, false)
 }
 
 func (mi *MultiIndexer) runDeferredGoModAll() {
@@ -2742,6 +2736,8 @@ func (mi *MultiIndexer) indexRepoRaw(repoPrefix string) (*IndexResult, error) {
 	if err := mi.postPublishGoModules(context.Background(), idx, false); err != nil {
 		mi.logger.Warn("post-publish Go module follow-up", zap.Error(err))
 	}
+	result.CrossRepoResolveFiles = appendUniqueSorted(result.CrossRepoResolveFiles, mi.cargoConsumerFilesForRepo(repoPrefix, false)...)
+	mi.runCrossRepoResolveFiles(result.CrossRepoResolveFiles)
 
 	mi.ReconcileContractEdges()
 
@@ -3361,6 +3357,9 @@ func (mi *MultiIndexer) trackPreparedRepoSourceCtx(
 		mi.mu.Unlock()
 		installed = true
 		mi.runCrossRepoResolveFiles(mi.npmConsumerFilesForRepo(prefix))
+		if !batchMode.deferResolve {
+			mi.runCrossRepoResolveFiles(mi.cargoConsumerFilesForRepo(prefix, false))
+		}
 
 		// Add to global config.
 		entry.Path = absPath
@@ -3616,6 +3615,9 @@ func (mi *MultiIndexer) ReconcileRepoCtx(ctx context.Context, entry config.RepoE
 			IsWorktree: isWorktree,
 		}
 		mi.indexers[prefix] = idx
+		if result.CargoRetarget {
+			mi.repos[prefix].cargoRetarget = result
+		}
 		mi.mu.Unlock()
 		installed = true
 
@@ -3664,6 +3666,12 @@ func (mi *MultiIndexer) ReconcileRepoCtx(ctx context.Context, entry config.RepoE
 				if err := mi.postPublishGoModules(ctx, idx, false); err != nil {
 					mi.logger.Warn("post-publish Go module follow-up", zap.Error(err))
 				}
+			}
+			result.CrossRepoResolveFiles = appendUniqueSorted(result.CrossRepoResolveFiles, mi.cargoConsumerFilesForRepo(prefix, false)...)
+			if !batchMode.deferResolve {
+				mi.runCrossRepoResolveFiles(result.CrossRepoResolveFiles)
+			}
+			if !batchMode.deferGlobalPasses {
 				mi.ReconcileContractEdges()
 			}
 		}
