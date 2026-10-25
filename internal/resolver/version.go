@@ -37,7 +37,8 @@ import (
 // the cache is keyed by the contract that produced it.
 // Same-repository folder matching changes import bindings for an unchanged corpus.
 // Package-scoped same-receiver field fallback changes edges for an unchanged corpus.
-const ResolutionSemanticsVersion = 3
+// Go module binding changes candidate order, cross-repo provenance and import identity.
+const ResolutionSemanticsVersion = 5
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
