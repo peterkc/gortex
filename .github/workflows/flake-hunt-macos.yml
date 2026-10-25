@@ -1,0 +1,43 @@
+name: flake-hunt-macos
+
+# Fork-only experiment, not for upstream: repeat the macOS test jobs of the
+# upstream #980 layout to check that timing and order fixes hold. The rerun
+# rule in scripts/ci-test-partition.py turns a first-run failure into a
+# "FLAKY" warning; count those as failures.
+on:
+  push:
+    branches: [exp/flake-macos-4]
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3]
+        partition: ["indexer:1/2", "indexer:2/2", "mcp+store", "rest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            go.mod
+
+      - name: Build
+        if: matrix.partition == 'rest'
+        run: go build -o gortex ./cmd/gortex/
+
+      - name: Test
+        shell: bash
+        env:
+          TEST_PARTITION: ${{ matrix.partition }}
+          TEST_RACE: 'false'
+          TEST_WINDOWS: 'false'
+        run: python3 scripts/ci-test-partition.py
