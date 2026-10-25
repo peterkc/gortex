@@ -36,7 +36,8 @@ import (
 // published matches, every layer rebuilds on first contact, and from then on
 // the cache is keyed by the contract that produced it.
 // Go module binding changes candidate order, cross-repo provenance and import identity.
-const ResolutionSemanticsVersion = 3
+// Python import and call stubs add stored metadata required by tracked-package linking.
+const ResolutionSemanticsVersion = 4
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
