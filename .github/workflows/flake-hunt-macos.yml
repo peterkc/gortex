@@ -1,0 +1,37 @@
+name: flake-hunt-macos
+
+# Fork-only: repeat the plain macOS store_sqlite and indexer jobs of the
+# small zzet/gortex#941 layout to list timing- and order-dependent tests.
+on:
+  push:
+    branches: [exp/flake-macos, exp/flake-macos-2]
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3]
+        partition: [remaining, indexer-0, indexer-1, indexer-2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build -o gortex ./cmd/gortex/
+
+      - name: Test
+        shell: bash
+        env:
+          TEST_PARTITION: ${{ matrix.partition }}
+          TEST_RACE: 'false'
+          TEST_WINDOWS: 'false'
+        run: python3 scripts/ci-test-partition.py
