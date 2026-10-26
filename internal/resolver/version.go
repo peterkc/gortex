@@ -44,6 +44,7 @@ import (
 // Lua/Luau requires bind by path in the Lua pass instead of the generic import
 // cascade, changing import edges for an unchanged corpus.
 // Python import and call stubs add stored metadata required by tracked-package linking.
+// Same-line Python submodule imports retain distinct stored identities.
 const ResolutionSemanticsVersion = 8
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
