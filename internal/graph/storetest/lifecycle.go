@@ -88,8 +88,9 @@ const (
 	DamageSealedOversized Damage = "sealed_oversized"
 	DamageSealedRecipe    Damage = "sealed_wrong_recipe"
 	DamageSealedVersion   Damage = "sealed_wrong_version"
-	// DamageSealedSymlinkEscape replaces the sealed resource with a symlink
-	// to a file outside the store.
+	// DamageSealedSymlinkEscape moves the sealed resource's own valid bytes
+	// outside dir and leaves a symlink to them, so only the escape can make
+	// the backend refuse.
 	DamageSealedSymlinkEscape Damage = "sealed_symlink_escape"
 )
 

@@ -651,7 +651,13 @@ func k9UntrackProblem(before, pub Publication, currentErr error, state State) er
 	if currentErr != nil && !errors.Is(currentErr, ErrNotTracked) {
 		return fmt.Errorf("read R1 after untrack recovery: %w", currentErr)
 	}
-	if currentErr == nil && pub.Version != "" {
+	if currentErr == nil {
+		// A nil error means the route is still there. R1 served E0 before
+		// the untrack, so a route that serves nothing is a
+		// half-applied untrack.
+		if pub.Version == "" {
+			return fmt.Errorf("R1 is still tracked but serves nothing, want the untouched %+v or no route", before)
+		}
 		if pub != before {
 			return fmt.Errorf("R1 is still tracked at %+v, want the untouched %+v", pub, before)
 		}

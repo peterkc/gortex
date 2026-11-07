@@ -149,11 +149,12 @@ func TestStorageContractLatentVerdicts(t *testing.T) {
 		if err := k9UntrackProblem(before, Publication{}, notTracked, StateSealed); err == nil {
 			t.Fatal("accepted not-tracked R1 with a still-sealed version")
 		}
-		for _, currentErr := range []error{nil, notTracked} {
-			for _, state := range []State{"", StateRetiring} {
-				if err := k9UntrackProblem(before, Publication{}, currentErr, state); err != nil {
-					t.Fatal(err)
-				}
+		if err := k9UntrackProblem(before, Publication{}, nil, StateRetiring); err == nil {
+			t.Fatal("accepted a tracked R1 that serves nothing as gone")
+		}
+		for _, state := range []State{"", StateRetiring} {
+			if err := k9UntrackProblem(before, Publication{}, notTracked, state); err != nil {
+				t.Fatal(err)
 			}
 		}
 		if err := k9UntrackProblem(before, before, nil, StateSealed); err != nil {
