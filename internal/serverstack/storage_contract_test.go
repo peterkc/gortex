@@ -266,9 +266,8 @@ func routeFixtureRAtE0(ctx context.Context, t *testing.T, store contractStore, f
 	return generation
 }
 
-// assertServesPayload checks that r serves every node of payload with its
-// identity, kind, names, location, language and repository, and every edge
-// exactly once.
+// assertServesPayload compares the complete multisets of every node and edge
+// field, including multiplicity, and fails on extra served nodes or edges.
 func assertServesPayload(t *testing.T, r graph.Reader, payload storetest.Payload) {
 	t.Helper()
 	if got, want := payloadMultiset(r.AllNodes()), payloadMultiset(payload.Nodes); !slices.Equal(got, want) {

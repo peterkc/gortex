@@ -88,6 +88,9 @@ const (
 	DamageSealedOversized Damage = "sealed_oversized"
 	DamageSealedRecipe    Damage = "sealed_wrong_recipe"
 	DamageSealedVersion   Damage = "sealed_wrong_version"
+	// DamageSealedSymlinkEscape replaces the sealed resource with a symlink
+	// to a file outside the store.
+	DamageSealedSymlinkEscape Damage = "sealed_symlink_escape"
 )
 
 // FaultHook is called at each fault point the backend declares. A non-nil
@@ -188,6 +191,9 @@ type Stored struct {
 // current. An adapter wraps its backend's own stale-guard error in it.
 var ErrStaleGuard = errors.New("storetest: stale publication guard")
 
+// ErrNotTracked reports a checkout with no route, including after untrack.
+var ErrNotTracked = errors.New("storetest: checkout is not tracked")
+
 // ErrFenced reports a new reference refused by a version's retirement fence.
 var ErrFenced = errors.New("storetest: version is fenced for retirement")
 
@@ -215,7 +221,8 @@ type Instance interface {
 	// fence returns an error wrapping ErrFenced.
 	Begin(ctx context.Context, req BuildRequest) (Build, error)
 	// Current returns the checkout's publication; Version is empty when the
-	// checkout serves nothing yet.
+	// checkout serves nothing yet. With no route, including after Untrack, it
+	// returns an error wrapping ErrNotTracked.
 	Current(ctx context.Context, checkout string) (Publication, error)
 	// Open pins the checkout's current publication for reading (O). A
 	// checkout that serves nothing returns an error.
@@ -232,7 +239,8 @@ type Instance interface {
 	// Untrack withdraws a checkout as one guarded transition (C): its route
 	// goes, its versions are recorded for cleanup, and other checkouts keep
 	// theirs. A stale expected publication changes nothing and returns an
-	// error wrapping ErrStaleGuard.
+	// error wrapping ErrStaleGuard. After the route goes, Current returns an
+	// error wrapping ErrNotTracked.
 	Untrack(ctx context.Context, checkout string, expected Publication) error
 	// Link selects repository to's current version for from's cross-repository
 	// edges as one guarded transition (C, 1.6).

@@ -203,7 +203,7 @@ func (c *contractInstance) Current(ctx context.Context, checkout string) (storet
 		return storetest.Publication{}, err
 	}
 	if !found {
-		return storetest.Publication{}, fmt.Errorf("checkout %s has no route", checkout)
+		return storetest.Publication{}, fmt.Errorf("%w: checkout %s has no route", storetest.ErrNotTracked, checkout)
 	}
 	return storetest.Publication{
 		Version: contractVersion(servedGeneration(route)),

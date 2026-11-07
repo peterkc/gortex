@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -142,11 +143,17 @@ func TestStorageContractLatentVerdicts(t *testing.T) {
 			t.Fatal("accepted gone R1 with a still-sealed version")
 		}
 		if err := k9UntrackProblem(before, Publication{}, refused, StateRetiring); err == nil {
-			t.Fatal("accepted Current error as gone R1")
+			t.Fatal("accepted a generic Current error as gone R1")
 		}
-		for _, state := range []State{"", StateRetiring} {
-			if err := k9UntrackProblem(before, Publication{}, nil, state); err != nil {
-				t.Fatal(err)
+		notTracked := fmt.Errorf("withdrawn checkout: %w", ErrNotTracked)
+		if err := k9UntrackProblem(before, Publication{}, notTracked, StateSealed); err == nil {
+			t.Fatal("accepted not-tracked R1 with a still-sealed version")
+		}
+		for _, currentErr := range []error{nil, notTracked} {
+			for _, state := range []State{"", StateRetiring} {
+				if err := k9UntrackProblem(before, Publication{}, currentErr, state); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		if err := k9UntrackProblem(before, before, nil, StateSealed); err != nil {

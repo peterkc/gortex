@@ -96,7 +96,7 @@ func assertFilesKept(t *testing.T, dir string, before map[string][]byte, what st
 // open/map refuses without replacing accepted bytes or changing selection.
 func testK11LocalSealedFiles(t *testing.T, backend Backend) {
 	for _, kind := range backend.Open(t, t.TempDir(), nil).Declaration().SealedFileKinds {
-		for _, damage := range []Damage{DamageCorrupt, DamageSealedPartial, DamageSealedOversized, DamageSealedRecipe, DamageSealedVersion, DamageSealedDigest} {
+		for _, damage := range []Damage{DamageCorrupt, DamageSealedPartial, DamageSealedOversized, DamageSealedRecipe, DamageSealedVersion, DamageSealedDigest, DamageSealedSymlinkEscape} {
 			t.Run(kind+"/"+string(damage), func(t *testing.T) { testSealedFileRefusal(t, backend, kind, damage) })
 		}
 	}

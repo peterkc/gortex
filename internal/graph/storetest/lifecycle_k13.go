@@ -102,7 +102,7 @@ func k13PairRefuses(t *testing.T, from, to Backend, listed []string) {
 			t.Fatalf("write %s: %v", record.ID, err)
 		}
 	}
-	_, err := source.Export(ctx)
+	set, err := source.Export(ctx)
 	if slices.Contains(lacks(from.Name, listed), CapabilityExport) {
 		if !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("%s lacks export, but export returned %v, want an unsupported refusal", from.Name, err)
@@ -111,14 +111,15 @@ func k13PairRefuses(t *testing.T, from, to Backend, listed []string) {
 	} else if err != nil {
 		t.Fatalf("export from %s: %v", from.Name, err)
 	}
-	if !slices.Contains(lacks(to.Name, listed), CapabilityImport) {
+	if slices.Contains(lacks(to.Name, listed), CapabilityImport) {
+		// An unsupported import must refuse even without a usable source export.
+		set = []byte(`{"schema_version":1,"records":[{"id":"test-local-note","kind":"note","text":"must not import"}]}`)
+	} else if err != nil {
 		return
 	}
-	// An unsupported import must refuse even without a usable source export.
-	set := []byte(`{"schema_version":1,"records":[{"id":"test-local-note","kind":"note","text":"must not import"}]}`)
 	target := to.Open(t, t.TempDir(), nil)
 	if err := target.Import(ctx, set); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("%s lacks import, but import returned %v, want an unsupported refusal", to.Name, err)
+		t.Fatalf("unrequired pair %s to %s: import returned %v, want an unsupported refusal", from.Name, to.Name, err)
 	}
 	for _, repo := range []string{"r", "s"} {
 		if got, err := target.Authored(ctx, repo); err != nil || len(got) != 0 {
@@ -273,6 +274,14 @@ func testK13TableRequiresCutover(t *testing.T) {
 			t.Run(c.name+"/"+bad.name, func(t *testing.T) {
 				if len(declarationProblems(c.name, bad.declaration, listed)) == 0 {
 					t.Fatalf("the table accepted planted %s for %s", bad.name, c.name)
+				}
+			})
+		}
+		if c.name == "pebble" {
+			t.Run(c.name+"/MissingSealedFileKind", func(t *testing.T) {
+				declared := Declaration{FaultPoints: allowed.faultPoints, SealedFileKinds: allowed.sealedFileKinds[1:], Unsupported: allowed.unsupported}
+				if len(declarationProblems(c.name, declared, listed)) == 0 {
+					t.Fatal("the table accepted a missing required sealed-file kind")
 				}
 			})
 		}

@@ -577,7 +577,7 @@ func testK9UntrackIsAllOrNone(t *testing.T, backend Backend) {
 			if problem := k9UntrackProblem(before, pub, err, state); problem != nil {
 				t.Fatal(problem)
 			}
-			if pub.Version != "" {
+			if err == nil && pub.Version != "" {
 				assertServesF(t, ctx, openView(t, ctx, recovered, CheckoutR1), f, CheckoutR1, E0)
 			}
 			for _, c := range []string{CheckoutR2, CheckoutS1} {
@@ -648,10 +648,10 @@ func k6RaceProblem(openFirst bool, e0, opened Version, openErr, retireErr error,
 }
 
 func k9UntrackProblem(before, pub Publication, currentErr error, state State) error {
-	if currentErr != nil {
+	if currentErr != nil && !errors.Is(currentErr, ErrNotTracked) {
 		return fmt.Errorf("read R1 after untrack recovery: %w", currentErr)
 	}
-	if pub.Version != "" {
+	if currentErr == nil && pub.Version != "" {
 		if pub != before {
 			return fmt.Errorf("R1 is still tracked at %+v, want the untouched %+v", pub, before)
 		}

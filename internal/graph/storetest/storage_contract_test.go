@@ -1,11 +1,27 @@
 package storetest_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph/storetest"
 	"github.com/zzet/gortex/internal/graph/storetest/backendtest"
 )
+
+// Given a checkout without a route, Current wraps ErrNotTracked. A failed
+// catalog read must remain a different error, not appear to be an untrack.
+func TestStorageContractCurrentDistinguishesAbsentRouteFromReadFailure(t *testing.T) {
+	inst := backendtest.SQLite().Open(t, t.TempDir(), nil)
+	if _, err := inst.Current(t.Context(), "never-tracked"); !errors.Is(err, storetest.ErrNotTracked) {
+		t.Fatalf("missing route: got %v, want ErrNotTracked", err)
+	}
+	if err := inst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.Current(t.Context(), "never-tracked"); err == nil || errors.Is(err, storetest.ErrNotTracked) {
+		t.Fatalf("failed catalog read: got %v, want a non-ErrNotTracked error", err)
+	}
+}
 
 // TestStorageContract runs the lifecycle and catalog suite on every backend in
 // the backend list. A listed backend without an adapter fails.
