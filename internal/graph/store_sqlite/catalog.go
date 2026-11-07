@@ -2629,25 +2629,27 @@ func (c *Catalog) FlipCheckoutRouteSlot(ctx context.Context, req FlipCheckoutRou
 		if err := validateRouteGraphAdmissionTx(ctx, tx, req.CheckoutID); err != nil {
 			return err
 		}
-		var commit, dirty sql.NullInt64
-		err := tx.QueryRowContext(ctx,
-			`SELECT commit_generation_id, dirty_generation_id FROM checkout_routes WHERE checkout_id = ?`,
-			req.CheckoutID).Scan(&commit, &dirty)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+		if c.store.faultHook != nil {
+			var commit, dirty sql.NullInt64
+			err := tx.QueryRowContext(ctx,
+				`SELECT commit_generation_id, dirty_generation_id FROM checkout_routes WHERE checkout_id = ?`,
+				req.CheckoutID).Scan(&commit, &dirty)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			// The checkout serves the stack of both slots, so a change to either
+			// slot changes what it serves. The flip publishes when it changes its
+			// slot and the route still names a generation afterward.
+			changed := commit.Int64 != req.GenerationID
+			if req.Slot == RouteSlotCommit {
+				commit.Int64 = req.GenerationID
+			} else {
+				changed = dirty.Int64 != req.GenerationID
+				dirty.Int64 = req.GenerationID
+			}
+			publishes = changed && (commit.Int64 != 0 || dirty.Int64 != 0)
 		}
-		// The checkout serves the stack of both slots, so a change to either
-		// slot changes what it serves. The flip publishes when it changes its
-		// slot and the route still names a generation afterward.
-		changed := commit.Int64 != req.GenerationID
-		if req.Slot == RouteSlotCommit {
-			commit.Int64 = req.GenerationID
-		} else {
-			changed = dirty.Int64 != req.GenerationID
-			dirty.Int64 = req.GenerationID
-		}
-		publishes = changed && (commit.Int64 != 0 || dirty.Int64 != 0)
-		err = execGuardedTx(ctx, tx,
+		err := execGuardedTx(ctx, tx,
 			fmt.Sprintf("%s slot of route for checkout %s at epoch %d", req.Slot, req.CheckoutID, req.ExpectedRouteEpoch),
 			flipRouteSlotSQL[req.Slot],
 			catalogNullInt(req.GenerationID), string(req.State), req.CheckoutID, req.ExpectedRouteEpoch)
