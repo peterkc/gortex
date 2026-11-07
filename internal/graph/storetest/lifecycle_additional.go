@@ -577,7 +577,7 @@ func testK9UntrackIsAllOrNone(t *testing.T, backend Backend) {
 			if problem := k9UntrackProblem(before, pub, err, state); problem != nil {
 				t.Fatal(problem)
 			}
-			if err == nil && pub.Version != "" {
+			if err == nil {
 				assertServesF(t, ctx, openView(t, ctx, recovered, CheckoutR1), f, CheckoutR1, E0)
 			}
 			for _, c := range []string{CheckoutR2, CheckoutS1} {

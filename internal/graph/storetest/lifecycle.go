@@ -223,7 +223,8 @@ type Instance interface {
 	Begin(ctx context.Context, req BuildRequest) (Build, error)
 	// Current returns the checkout's publication; Version is empty when the
 	// checkout serves nothing yet. With no route, including after Untrack, it
-	// returns an error wrapping ErrNotTracked.
+	// returns an error wrapping ErrNotTracked. After Close it returns an
+	// error that does not wrap ErrNotTracked, and does not panic.
 	Current(ctx context.Context, checkout string) (Publication, error)
 	// Open pins the checkout's current publication for reading (O). A
 	// checkout that serves nothing returns an error.
