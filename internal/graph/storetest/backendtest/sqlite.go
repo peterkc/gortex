@@ -33,7 +33,7 @@ import (
 // InUse to retirement, as the daemon's cleanup paths do. Authored records
 // live in the persistence sidecar beside the store.
 func SQLite() storetest.Backend {
-	return storetest.Backend{Name: "sqlite", Open: openSQLite, TryOpen: trySQLite, Damage: damageSQLite}
+	return storetest.Backend{Name: "sqlite", Open: openSQLite, TryOpen: trySQLite, Damage: damageSQLite, DamageSealedFile: damageSQLiteSealedFile}
 }
 
 const (
@@ -93,6 +93,15 @@ func (c *contractInstance) Declaration() storetest.Declaration {
 			storetest.CapabilityPackProtocol, storetest.CapabilityExport, storetest.CapabilityImport,
 		},
 	}
+}
+
+// SQLite has no sealed-file inventory; these adapter operations refuse.
+func (c *contractInstance) PrepareSealedFile(context.Context, string, storetest.BuildRequest, storetest.Payload) (storetest.Build, error) {
+	return nil, fmt.Errorf("%w: sqlite writes no sealed payload files", storetest.ErrUnsupported)
+}
+
+func damageSQLiteSealedFile(context.Context, string, storetest.Version, string, storetest.Damage) error {
+	return fmt.Errorf("%w: sqlite writes no sealed payload files", storetest.ErrUnsupported)
 }
 
 // Track records the checkout's family, checkout row and pending route from

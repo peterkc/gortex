@@ -91,9 +91,8 @@ func testK13BackendPairs(t *testing.T, backend Backend, all func(string) (Backen
 	}
 }
 
-// k13PairRefuses checks a pair the table does not require: the source's
-// export refuses when the table makes it lack export; otherwise the target's
-// import of the export refuses.
+// k13PairRefuses checks every absence independently: an unsupported export
+// cannot hide the target's import refusal.
 func k13PairRefuses(t *testing.T, from, to Backend, listed []string) {
 	ctx := caseContext(t)
 	f := NewFixtureF(t)
@@ -103,24 +102,28 @@ func k13PairRefuses(t *testing.T, from, to Backend, listed []string) {
 			t.Fatalf("write %s: %v", record.ID, err)
 		}
 	}
-	set, err := source.Export(ctx)
+	_, err := source.Export(ctx)
 	if slices.Contains(lacks(from.Name, listed), CapabilityExport) {
 		if !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("%s lacks export, but export returned %v, want an unsupported refusal", from.Name, err)
 		}
 		assertAuthored(t, ctx, source, f, "after the refused export")
-		return
-	}
-	if err != nil {
+	} else if err != nil {
 		t.Fatalf("export from %s: %v", from.Name, err)
 	}
+	if !slices.Contains(lacks(to.Name, listed), CapabilityImport) {
+		return
+	}
+	// An unsupported import must refuse even without a usable source export.
+	set := []byte(`{"schema_version":1,"records":[{"id":"test-local-note","kind":"note","text":"must not import"}]}`)
 	target := to.Open(t, t.TempDir(), nil)
 	if err := target.Import(ctx, set); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("import from %s into %s returned %v; the pair is not required, so it must refuse as unsupported",
-			from.Name, to.Name, err)
+		t.Fatalf("%s lacks import, but import returned %v, want an unsupported refusal", to.Name, err)
 	}
-	if got, err := target.Authored(ctx, "r"); err != nil || len(got) != 0 {
-		t.Fatalf("the refused import left %+v, %v in %s", got, err, to.Name)
+	for _, repo := range []string{"r", "s"} {
+		if got, err := target.Authored(ctx, repo); err != nil || len(got) != 0 {
+			t.Fatalf("the refused import left %+v, %v in %s's %s", got, err, to.Name, repo)
+		}
 	}
 }
 
@@ -259,6 +262,19 @@ func testK13TableRequiresCutover(t *testing.T) {
 		}
 		if len(declarationProblems(c.name, declared, listed)) == 0 {
 			t.Errorf("%s may declare %s absent with pebble listed", c.name, c.capability)
+		}
+		for _, bad := range []struct {
+			name        string
+			declaration Declaration
+		}{
+			{"MissingFaultPoint", Declaration{FaultPoints: slices.Clone(allowed.faultPoints[1:]), SealedFileKinds: allowed.sealedFileKinds, Unsupported: allowed.unsupported}},
+			{"WrongSealedFileKinds", Declaration{FaultPoints: allowed.faultPoints, SealedFileKinds: []string{"not-a-sealed-kind"}, Unsupported: allowed.unsupported}},
+		} {
+			t.Run(c.name+"/"+bad.name, func(t *testing.T) {
+				if len(declarationProblems(c.name, bad.declaration, listed)) == 0 {
+					t.Fatalf("the table accepted planted %s for %s", bad.name, c.name)
+				}
+			})
 		}
 		allowedDecl := Declaration{FaultPoints: allowed.faultPoints, SealedFileKinds: allowed.sealedFileKinds, Unsupported: allowed.unsupported}
 		if problems := declarationProblems(c.name, allowedDecl, listed); len(problems) > 0 {

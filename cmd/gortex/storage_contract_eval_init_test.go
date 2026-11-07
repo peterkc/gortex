@@ -10,6 +10,7 @@ import (
 
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_sqlite"
 	"github.com/zzet/gortex/internal/graph/storetest"
 	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/parser"
@@ -61,7 +62,10 @@ func tempEntries(t *testing.T, dir string) []string {
 // store in its own temp directory, the store serves fixture F's R as the eval
 // harnesses index it and answers symbol search, and cleanup removes the
 // directory; a later run starts empty.
-func testEvalStoreIsPrivateAndRemovedOnCleanup(t *testing.T) {
+func testEvalStoreIsPrivateAndRemovedOnCleanup(t *testing.T, backend string) {
+	if backend != "sqlite" {
+		t.Fatalf("the constructor has no backend selection and opens SQLite, not listed backend %q", backend)
+	}
 	f := storetest.NewFixtureF(t)
 	tmp := k12PrivateTemp(t)
 
@@ -69,11 +73,15 @@ func testEvalStoreIsPrivateAndRemovedOnCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the first eval store: %v", err)
 	}
+	t.Cleanup(closeFirst)
+	requireK12SQLiteStore(t, first)
 	second, closeSecond, err := newEvalStore("k12")
 	if err != nil {
 		closeFirst()
 		t.Fatalf("open the second eval store: %v", err)
 	}
+	t.Cleanup(closeSecond)
+	requireK12SQLiteStore(t, second)
 	if got := tempEntries(t, tmp); len(got) != 2 {
 		t.Fatalf("two eval stores made temp entries %v, want one directory each", got)
 	}
@@ -109,6 +117,7 @@ func testEvalStoreIsPrivateAndRemovedOnCleanup(t *testing.T) {
 		t.Fatalf("reopen an eval store: %v", err)
 	}
 	defer closeAgain()
+	requireK12SQLiteStore(t, again)
 	if n := again.NodeCount(); n != 0 {
 		t.Errorf("a new eval store after cleanup serves %d nodes, want 0", n)
 	}
@@ -117,7 +126,10 @@ func testEvalStoreIsPrivateAndRemovedOnCleanup(t *testing.T) {
 // testInitIndexesIntoAPrivateStoreAndRemovesIt: init indexes fixture F's R
 // into a store in its own temp directory and its cleanup removes it; an index
 // that fails also leaves nothing behind.
-func testInitIndexesIntoAPrivateStoreAndRemovesIt(t *testing.T) {
+func testInitIndexesIntoAPrivateStoreAndRemovesIt(t *testing.T, backend string) {
+	if backend != "sqlite" {
+		t.Fatalf("the constructor has no backend selection and opens SQLite, not listed backend %q", backend)
+	}
 	f := storetest.NewFixtureF(t)
 	tmp := k12PrivateTemp(t)
 	ctx := k12Context(t)
@@ -126,6 +138,8 @@ func testInitIndexesIntoAPrivateStoreAndRemovesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("init index of R: %v", err)
 	}
+	t.Cleanup(cleanup)
+	requireK12SQLiteStore(t, store)
 	if got := tempEntries(t, tmp); len(got) != 1 {
 		cleanup()
 		t.Fatalf("init made temp entries %v, want one store directory", got)
@@ -144,5 +158,12 @@ func testInitIndexesIntoAPrivateStoreAndRemovesIt(t *testing.T) {
 	}
 	if got := tempEntries(t, tmp); len(got) != 0 {
 		t.Fatalf("a failed init index left %v in the temp directory", got)
+	}
+}
+
+func requireK12SQLiteStore(t *testing.T, store graph.Store) {
+	t.Helper()
+	if opened, ok := store.(*store_sqlite.Store); !ok || opened == nil {
+		t.Fatalf("sqlite case opened %T, want a SQLite store", store)
 	}
 }

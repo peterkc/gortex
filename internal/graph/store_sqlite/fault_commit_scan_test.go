@@ -22,6 +22,12 @@ var commitHelpers = map[string]string{
 
 // commitExempt are the Commit calls that are not payload or catalog writes,
 // each with its reason.
+// Two analysis-state autocommits are also exempt from FR-6's payload, seal,
+// publish and catalog list (this scanner checks Commit calls, not statements):
+// analysis_generation_state.go:initAnalysisGenerationState marks interrupted
+// analysis builders stale on open; analysis_generation_write.go:AbortAnalysisGeneration
+// marks a cancelled analysis builder stale. Neither publishes graph payloads
+// or routes; analysis snapshots are derived state, not the storage catalog.
 var commitExempt = map[string]string{
 	"analysis_membership.go:AnalysisMembershipsContext":                   "read-only transaction on the read pool",
 	"bounded_adjacency.go:findEndpointEdgeIdentitiesBounded":              "read-only transaction on the read pool",
@@ -135,4 +141,52 @@ func commitViolations(t *testing.T, dir string, helpers, exempt map[string]strin
 	}
 	slices.Sort(out)
 	return out
+}
+
+// The slot snapshot exists only to select fault points. Production callers
+// with no hook must not pay for that extra SELECT.
+func TestStorageFaultNilHookSkipsSlotRead(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "catalog.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total, guarded := 0, 0
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "FlipCheckoutRouteSlot" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				if method, ok := call.Fun.(*ast.SelectorExpr); ok && method.Sel.Name == "QueryRowContext" {
+					total++
+				}
+			}
+			branch, ok := node.(*ast.IfStmt)
+			if !ok {
+				return true
+			}
+			condition, ok := branch.Cond.(*ast.BinaryExpr)
+			if !ok || condition.Op != token.NEQ {
+				return true
+			}
+			hook, hookOK := condition.X.(*ast.SelectorExpr)
+			nilValue, nilOK := condition.Y.(*ast.Ident)
+			if !hookOK || hook.Sel.Name != "faultHook" || !nilOK || nilValue.Name != "nil" {
+				return true
+			}
+			ast.Inspect(branch.Body, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok {
+					if method, ok := call.Fun.(*ast.SelectorExpr); ok && method.Sel.Name == "QueryRowContext" {
+						guarded++
+					}
+				}
+				return true
+			})
+			return true
+		})
+	}
+	if total != 1 || guarded != total {
+		t.Fatalf("slot snapshot SELECT calls: total=%d, guarded by non-nil hook=%d; want one guarded call", total, guarded)
+	}
 }

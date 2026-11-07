@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -404,17 +405,16 @@ func k6Race(t *testing.T, backend Backend, openFirst bool) {
 		o = <-openDone
 	}
 	_, kept := inventory(t, ctx, inst)[e0]
-	switch {
-	case o.err == nil:
+	var openedVersion Version
+	if o.err == nil {
 		t.Cleanup(o.view.Release)
-		if o.view.Version() != e0 || !kept {
-			t.Fatalf("O opened %q (E0 %q, still stored %v, retire returned %v)", o.view.Version(), e0, kept, retireErr)
-		}
+		openedVersion = o.view.Version()
+	}
+	if err := k6RaceProblem(openFirst, e0, openedVersion, o.err, retireErr, kept); err != nil {
+		t.Fatal(err)
+	}
+	if o.err == nil {
 		assertServesF(t, ctx, o.view, f, CheckoutR1, E0)
-	case retireErr == nil && !kept:
-		// T fenced and reclaimed E0 first; O refused the fenced version.
-	default:
-		t.Fatalf("O refused (%v) although T left E0 stored (retire returned %v, stored %v)", o.err, retireErr, kept)
 	}
 }
 
@@ -506,11 +506,13 @@ func testK10ConflictingDuplicateRefusesSeal(t *testing.T, backend Backend) {
 		copy.EndLine += 5
 		conflict.Nodes[i] = &copy
 	}
-	if err := build.Write(ctx, conflict); err != nil {
-		return // a refusal at the write is an acceptable refusal too
-	}
+	// A refusal at Write must still leave an unpublishable attempt.
+	_ = build.Write(ctx, conflict)
 	if err := build.Seal(ctx); err == nil {
 		t.Fatal("D18-K10-ConflictingDuplicateRefusesSeal: a build holding two different payloads for r/app/run.go::Run sealed")
+	}
+	if err := build.Publish(ctx, base, "k10-conflict-publish"); err == nil {
+		t.Fatal("the conflicting build published after its refused seal")
 	}
 	if got := current(t, ctx, inst, CheckoutR1); got != base {
 		t.Fatalf("the refused build moved R1 from %+v to %+v", base, got)
@@ -570,13 +572,13 @@ func testK9UntrackIsAllOrNone(t *testing.T, backend Backend) {
 				t.Fatalf("the untrack did not stop at %s (error %v)", at, err)
 			}
 			recovered := backend.Open(t, dir, nil)
-			if pub, err := recovered.Current(ctx, CheckoutR1); err == nil && pub.Version != "" {
-				if pub != before {
-					t.Fatalf("R1 is still tracked at %+v, want the untouched %+v", pub, before)
-				}
+			pub, err := recovered.Current(ctx, CheckoutR1)
+			state := inventory(t, ctx, recovered)[before.Version]
+			if problem := k9UntrackProblem(before, pub, err, state); problem != nil {
+				t.Fatal(problem)
+			}
+			if pub.Version != "" {
 				assertServesF(t, ctx, openView(t, ctx, recovered, CheckoutR1), f, CheckoutR1, E0)
-			} else if state := inventory(t, ctx, recovered)[before.Version]; state != "" && state != StateRetiring && state != StateSealed {
-				t.Fatalf("R1 is gone but its version %q is %q", before.Version, state)
 			}
 			for _, c := range []string{CheckoutR2, CheckoutS1} {
 				assertServesF(t, ctx, openView(t, ctx, recovered, c), f, c, E0)
@@ -630,4 +632,33 @@ func testK13RemoveAndReAdd(t *testing.T, backend Backend) {
 	assertAuthored(t, ctx, inst, f, "after remove and re-add")
 	publishVersion(t, ctx, inst, f, CheckoutR1, E0)
 	assertServesF(t, ctx, openView(t, ctx, inst, CheckoutR1), f, CheckoutR1, E0)
+}
+
+func k6RaceProblem(openFirst bool, e0, opened Version, openErr, retireErr error, kept bool) error {
+	if openErr == nil {
+		if opened != e0 || !kept {
+			return fmt.Errorf("open returned %q (E0 %q, still stored %v, retire returned %v)", opened, e0, kept, retireErr)
+		}
+		return nil
+	}
+	if !openFirst && retireErr == nil && !kept {
+		return nil
+	}
+	return fmt.Errorf("open refused (%v), open-first %v, retire returned %v, E0 stored %v", openErr, openFirst, retireErr, kept)
+}
+
+func k9UntrackProblem(before, pub Publication, currentErr error, state State) error {
+	if currentErr != nil {
+		return fmt.Errorf("read R1 after untrack recovery: %w", currentErr)
+	}
+	if pub.Version != "" {
+		if pub != before {
+			return fmt.Errorf("R1 is still tracked at %+v, want the untouched %+v", pub, before)
+		}
+		return nil
+	}
+	if state != "" && state != StateRetiring {
+		return fmt.Errorf("R1 is gone but its version %q is %q", before.Version, state)
+	}
+	return nil
 }

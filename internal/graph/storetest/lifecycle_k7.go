@@ -63,16 +63,10 @@ func testK7InterruptedRetire(t *testing.T, backend Backend) {
 			if err := old.Crash(); err != nil {
 				t.Fatalf("end the interrupted retire instance: %v", err)
 			}
-			// The instance has ended, so its stops come off: the late publish
-			// below must refuse because of the backend, not the stopper. The
-			// late write refuses on any instance, because the candidate is
-			// sealed; K5 checks late writes through a crashed owner's open
-			// builds.
+			// Disarm so late publish tests the closed owner, not the stopper.
+			// A late write would only test that the candidate is sealed.
 			s.disarm()
 			ctx := caseContext(t)
-			if err := candidate.Write(ctx, extraPayload("r")); err == nil {
-				t.Fatal("a late write through the crashed retire instance succeeded")
-			}
 			if err := candidate.Publish(ctx, base, "k7-crashed-publish"); err == nil {
 				t.Fatal("a late publish through the crashed retire instance succeeded")
 			}

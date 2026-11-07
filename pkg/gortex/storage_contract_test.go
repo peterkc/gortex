@@ -1,4 +1,4 @@
-package gortex_test
+package gortex
 
 import (
 	"fmt"
@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_sqlite"
 	"github.com/zzet/gortex/internal/graph/storetest"
-	"github.com/zzet/gortex/pkg/gortex"
 )
 
 // TestStorageContract runs the K12 open-path cases of the storage contract
@@ -19,10 +19,10 @@ import (
 func TestStorageContract(t *testing.T) {
 	for _, backend := range storetest.Backends() {
 		t.Run("K12/EngineIndexesIntoAPrivateStoreAndRemovesIt/"+backend, func(t *testing.T) {
-			testEngineIndexesIntoAPrivateStoreAndRemovesIt(t)
+			testEngineIndexesIntoAPrivateStoreAndRemovesIt(t, backend)
 		})
 		t.Run("K12/EngineStorePathSurvivesClose/"+backend, func(t *testing.T) {
-			testEngineStorePathSurvivesClose(t)
+			testEngineStorePathSurvivesClose(t, backend)
 		})
 	}
 }
@@ -61,14 +61,19 @@ func tempEntries(t *testing.T, dir string) []string {
 // store in its own temp directory, answers fixture F's R through the public
 // queries after Index, removes the directory on Close, and a second Close is a
 // no-op.
-func testEngineIndexesIntoAPrivateStoreAndRemovesIt(t *testing.T) {
+func testEngineIndexesIntoAPrivateStoreAndRemovesIt(t *testing.T, backend string) {
+	if backend != "sqlite" {
+		t.Fatalf("Engine has no backend selection and opens SQLite, not listed backend %q", backend)
+	}
 	f := storetest.NewFixtureF(t)
 	tmp := k12PrivateTemp(t)
 
-	engine, err := gortex.New(gortex.WithWorkers(1))
+	engine, err := New(WithWorkers(1))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = engine.Close() })
+	requireK12SQLiteEngine(t, engine)
 	if got := tempEntries(t, tmp); len(got) != 1 {
 		_ = engine.Close()
 		t.Fatalf("New made temp entries %v, want one store directory", got)
@@ -93,15 +98,20 @@ func testEngineIndexesIntoAPrivateStoreAndRemovesIt(t *testing.T) {
 // testEngineStorePathSurvivesClose: an Engine on an explicit store path
 // creates no temp directory, keeps its store on Close, and a new Engine on the
 // same path answers fixture F's R without indexing again.
-func testEngineStorePathSurvivesClose(t *testing.T) {
+func testEngineStorePathSurvivesClose(t *testing.T, backend string) {
+	if backend != "sqlite" {
+		t.Fatalf("Engine has no backend selection and opens SQLite, not listed backend %q", backend)
+	}
 	f := storetest.NewFixtureF(t)
 	tmp := k12PrivateTemp(t)
 	path := filepath.Join(t.TempDir(), "engine", "store")
 
-	engine, err := gortex.New(gortex.WithWorkers(1), gortex.WithStorePath(path))
+	engine, err := New(WithWorkers(1), WithStorePath(path))
 	if err != nil {
 		t.Fatalf("New on %s: %v", path, err)
 	}
+	t.Cleanup(func() { _ = engine.Close() })
+	requireK12SQLiteEngine(t, engine)
 	if _, err := engine.Index(f.R.Root); err != nil {
 		_ = engine.Close()
 		t.Fatalf("Index R: %v", err)
@@ -124,7 +134,7 @@ func testEngineStorePathSurvivesClose(t *testing.T) {
 		t.Fatalf("Close left %v in the temp directory", got)
 	}
 
-	reopened, err := gortex.New(gortex.WithStorePath(path))
+	reopened, err := New(WithStorePath(path))
 	if err != nil {
 		t.Fatalf("reopen %s: %v", path, err)
 	}
@@ -133,6 +143,7 @@ func testEngineStorePathSurvivesClose(t *testing.T) {
 			t.Errorf("Close the reopened Engine: %v", err)
 		}
 	}()
+	requireK12SQLiteEngine(t, reopened)
 	assertEngineServesFixtureR(t, reopened, f, storetest.E1)
 }
 
@@ -144,7 +155,7 @@ func testEngineStorePathSurvivesClose(t *testing.T) {
 // lines F's sources call from. A call into another declared node is compared
 // with its callee and the call into S by line only, because the extractor
 // names that callee itself; the failed lookup has no callee to chain to.
-func assertEngineServesFixtureR(t *testing.T, engine *gortex.Engine, f *storetest.FixtureF, epoch storetest.Epoch) {
+func assertEngineServesFixtureR(t *testing.T, engine *Engine, f *storetest.FixtureF, epoch storetest.Epoch) {
 	t.Helper()
 	local := func(s string) string { return strings.TrimPrefix(s, f.R.Prefix+"/") }
 	payload := f.Payload(f.R.Prefix, epoch)
@@ -207,4 +218,11 @@ func callKeys(edges []*graph.Edge, caller string, declared map[string]bool) []st
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+func requireK12SQLiteEngine(t *testing.T, engine *Engine) {
+	t.Helper()
+	if store, ok := graph.Store(engine.store).(*store_sqlite.Store); !ok || store == nil {
+		t.Fatalf("sqlite Engine opened %T, want a SQLite store", engine.store)
+	}
 }

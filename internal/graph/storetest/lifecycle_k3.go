@@ -98,3 +98,53 @@ func assertRecoversOldOrNew(t *testing.T, ctx context.Context, recovered Instanc
 		t.Fatalf("the recovered instance serves %q; want E0 %q or the candidate %q", got, e0, candidate)
 	}
 }
+
+// Each declared sealed kind must reject torn or reordered candidate bytes;
+// recovery must keep complete E0, never publish the damaged candidate.
+func testK3DamagedSealedCandidate(t *testing.T, backend Backend) {
+	kinds := backend.Open(t, t.TempDir(), nil).Declaration().SealedFileKinds
+	for _, kind := range kinds {
+		for _, damage := range []Damage{DamageSealedTorn, DamageSealedReordered} {
+			t.Run(kind+"/"+string(damage), func(t *testing.T) {
+				ctx := caseContext(t)
+				f := NewFixtureF(t)
+				dir := t.TempDir()
+				inst := newChainIn(t, ctx, backend, dir, nil, f, CheckoutR1)
+				publishVersion(t, ctx, inst, f, CheckoutR1, E0)
+				base := current(t, ctx, inst, CheckoutR1)
+				req := BuildRequest{Checkout: CheckoutR1, Inputs: f.Inputs(CheckoutR1, E1), Operation: "k3-sealed-" + kind}
+				build, err := inst.PrepareSealedFile(ctx, kind, req, f.Payload("r", E1))
+				if err != nil {
+					t.Fatalf("prepare declared %s: %v", kind, err)
+				}
+				if err := inst.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if backend.DamageSealedFile == nil {
+					t.Fatal("declared sealed files without a damage operation")
+				}
+				if err := backend.DamageSealedFile(ctx, dir, build.Version(), kind, damage); err != nil {
+					t.Fatalf("damage declared %s: %v", kind, err)
+				}
+				recovered := backend.Open(t, dir, nil)
+				// Rejoining may refuse invalid orphan work. If it returns a
+				// handle, P must still refuse the damaged candidate.
+				if resumed, err := recovered.Begin(ctx, req); err == nil {
+					if err := resumed.Publish(ctx, base, "k3-damaged-publish"); err == nil {
+						t.Fatal("damaged sealed candidate published")
+					}
+				}
+				if got := current(t, ctx, recovered, CheckoutR1); got != base {
+					t.Fatalf("damaged candidate moved R1 from %+v to %+v", base, got)
+				}
+				assertServesF(t, ctx, openView(t, ctx, recovered, CheckoutR1), f, CheckoutR1, E0)
+			})
+		}
+	}
+}
+
+func testK3SealedDigestAtFirstMap(t *testing.T, backend Backend) {
+	for _, kind := range backend.Open(t, t.TempDir(), nil).Declaration().SealedFileKinds {
+		t.Run(kind, func(t *testing.T) { testSealedFileRefusal(t, backend, kind, DamageSealedDigest) })
+	}
+}

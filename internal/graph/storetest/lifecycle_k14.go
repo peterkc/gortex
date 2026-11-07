@@ -230,10 +230,15 @@ func testK14CounterSeesWrites(t *testing.T, backend Backend, contract string) {
 	if !result.ProcIO {
 		t.Fatalf("the child read no %s although the parent has it", procSelfIO)
 	}
-	if result.Written <= 2*k14WriterBytes {
+	// Exactly the writer's bytes is valid: the store may write nothing.
+	if !k14CountsWriterBytes(result.Written) {
 		t.Errorf("the child counted %d bytes; the writer alone wrote %d", result.Written, 2*k14WriterBytes)
 	}
 	if k14Check(result) == nil {
 		t.Errorf("K14's check passed a restart that wrote %d bytes", result.Written)
 	}
+}
+
+func k14CountsWriterBytes(written int64) bool {
+	return written >= 2*k14WriterBytes
 }

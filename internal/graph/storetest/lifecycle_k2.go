@@ -58,8 +58,9 @@ func testK2EndedHandles(t *testing.T, backend Backend) {
 }
 
 // testK2RetiringHandle stops a retirement of a sealed, unpublished build at
-// each fault point in turn until the build's version is retiring. Writes,
-// seal and publish through its handle then refuse, and nothing changes.
+// each fault point in turn until the build's version is retiring. Publish
+// through its handle then refuses, and nothing changes. Writes and seal
+// already refuse because the candidate was sealed, not because it is retiring.
 func testK2RetiringHandle(t *testing.T, backend Backend) {
 	f := NewFixtureF(t)
 	chain := func(t *testing.T, at stop) (*stopper, Instance, Build, bool) {
@@ -87,12 +88,6 @@ func testK2RetiringHandle(t *testing.T, backend Backend) {
 		}
 		before := current(t, ctx, inst, CheckoutR1)
 		inv := inventory(t, ctx, inst)
-		if err := build.Write(ctx, extraPayload("r")); err == nil {
-			t.Fatalf("stopped at %s: a write through the retiring handle succeeded", at)
-		}
-		if err := build.Seal(ctx); err == nil {
-			t.Fatalf("stopped at %s: a seal through the retiring handle succeeded", at)
-		}
 		if err := build.Publish(ctx, before, "k2-retiring-publish"); err == nil {
 			t.Fatalf("stopped at %s: a publish of the retiring version succeeded", at)
 		}

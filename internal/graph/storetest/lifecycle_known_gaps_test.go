@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -22,11 +23,11 @@ func TestStorageContractKnownGapSelfCheck(t *testing.T) {
 	}{
 		{"Passing", func(t *testing.T) {}, false},
 		{"UnmarkedBeforeMarked", func(t *testing.T) {
-			if os.Getenv(knownGapChildEnv) != "" {
-				t.Fatal("unmarked setup failure")
-			}
+			t.Error("unmarked setup failure")
 			t.Fatal("planted-gap: expected")
 		}, false},
+		// A silent Fail followed by a marked Fatal is indistinguishable in
+		// -v output. The static ban below rejects Fail in cases and helpers.
 		{"SilentBeforeMarked", func(t *testing.T) {
 			if os.Getenv(knownGapChildEnv) != "" {
 				t.FailNow()
@@ -37,6 +38,10 @@ func TestStorageContractKnownGapSelfCheck(t *testing.T) {
 		{"MixedDescendants", func(t *testing.T) {
 			t.Run("Marked", func(t *testing.T) { t.Fatal("planted-gap: expected") })
 			t.Run("Unmarked", func(t *testing.T) { t.Fatal("unmarked other failure") })
+		}, false},
+		{"SkipDescendant", func(t *testing.T) {
+			t.Run("Marked", func(t *testing.T) { t.Fatal("planted-gap: expected") })
+			t.Run("Skipped", func(t *testing.T) { t.Skip("planted skip") })
 		}, false},
 		{"ExactlyMarked", func(t *testing.T) { t.Fatal("planted-gap: expected") }, true},
 	}
@@ -52,6 +57,12 @@ func TestStorageContractKnownGapSelfCheck(t *testing.T) {
 			}
 		})
 	}
+	t.Run("UnrelatedFailure", func(t *testing.T) {
+		output := "=== RUN   Selected\n    planted.go:1: planted-gap: expected\n--- FAIL: Selected (0.00s)\n=== RUN   Unrelated\n    planted.go:2: planted-gap: expected\n--- FAIL: Unrelated (0.00s)\n"
+		if err := knownGapOutputProblem(output, "Selected", "planted-gap"); err == nil {
+			t.Fatal("accepted the planted unrelated FAIL record")
+		}
+	})
 	t.Run("NoOtherBackendMayHaveEntries", func(t *testing.T) {
 		for _, name := range []string{"pebble", "other"} {
 			if err := knownGapTableProblem(map[string]expectation{name: {knownGaps: []knownGap{{path: "K1/Example", kind: "feature", marker: "example"}}}}); err == nil {
@@ -108,4 +119,46 @@ func silentCalls(t *testing.T, name, source string) []string {
 		return true
 	})
 	return found
+}
+
+// The real K6/K9 paths remain behind SQLite's D18 driver markers. These
+// planted outcomes keep their later verdicts falsifiable before B arrives.
+func TestStorageContractLatentVerdicts(t *testing.T) {
+	refused := errors.New("refused")
+	t.Run("OpenFirstCannotLoseItsPin", func(t *testing.T) {
+		if err := k6RaceProblem(true, "e0", "", refused, nil, false); err == nil {
+			t.Fatal("accepted O refused, T reclaimed in O-first order")
+		}
+		if err := k6RaceProblem(true, "e0", "e0", nil, refused, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := k6RaceProblem(false, "e0", "", refused, nil, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("UntrackMustRecordCleanup", func(t *testing.T) {
+		before := Publication{Version: "e0", Guard: "guard"}
+		if err := k9UntrackProblem(before, Publication{}, nil, StateSealed); err == nil {
+			t.Fatal("accepted gone R1 with a still-sealed version")
+		}
+		if err := k9UntrackProblem(before, Publication{}, refused, StateRetiring); err == nil {
+			t.Fatal("accepted Current error as gone R1")
+		}
+		for _, state := range []State{"", StateRetiring} {
+			if err := k9UntrackProblem(before, Publication{}, nil, state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := k9UntrackProblem(before, before, nil, StateSealed); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("CounterAcceptsExactlyTheWriterBytes", func(t *testing.T) {
+		if !k14CountsWriterBytes(2 * k14WriterBytes) {
+			t.Fatal("rejected exactly the writer bytes from an otherwise read-only restart")
+		}
+		if k14CountsWriterBytes(2*k14WriterBytes - 1) {
+			t.Fatal("accepted an undercount of the writer bytes")
+		}
+	})
 }

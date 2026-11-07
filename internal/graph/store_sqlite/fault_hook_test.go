@@ -2,6 +2,7 @@ package store_sqlite
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -296,7 +297,12 @@ func payloadFamilies() []payloadFamily {
 		{name: "VectorAutocommitStatement", setup: e1Setup, write: func(c *faultChain, s *Store) error {
 			return s.AtGeneration(c.e1).UpsertEmbedding("repo/a.go::A", vector)
 		}},
-		{name: "FileMasks", setup: e1Setup, write: onE1(func(_ *faultChain, h *Store) error {
+		{name: "FileMasks", setup: func(t *testing.T, c *faultChain) int64 {
+			if err := c.writeE1(c.e1Handle); err != nil {
+				t.Fatal(err)
+			}
+			return c.e1
+		}, write: onE1(func(_ *faultChain, h *Store) error {
 			return h.SetFileMasks([]FileMask{{RepoPrefix: "repo", FilePath: "repo/a.go", Mode: OwnershipReplace}})
 		})},
 		{name: "ProducerStates", setup: e1Setup, write: onE1(func(_ *faultChain, h *Store) error {
@@ -360,6 +366,59 @@ func payloadRows(t *testing.T, s *Store, generationID int64) int {
 	return total
 }
 
+// completedPayloadRows is the uninterrupted reference for the same declared
+// fixture operation. Comparing full rows (not just a changed count) catches a
+// resumed multi-commit writer that stops after only its first durable step.
+func completedPayloadRows(t *testing.T, family payloadFamily) []string {
+	t.Helper()
+	c := newFaultChain(t, FaultPayloadWriteAfterCommit)
+	g := family.setup(t, c)
+	if err := family.write(c, c.store); err != nil {
+		t.Fatalf("%s uninterrupted reference: %v", family.name, err)
+	}
+	return payloadRowValues(t, c.store, g)
+}
+
+func payloadRowValues(t *testing.T, s *Store, generationID int64) []string {
+	t.Helper()
+	var out []string
+	for _, table := range payloadGenerationTables() {
+		rows, err := s.db.Query(`SELECT * FROM `+table+` WHERE view_gen = ?`, generationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns, err := rows.Columns()
+		if err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			values := make([]any, len(columns))
+			pointers := make([]any, len(columns))
+			for i := range values {
+				pointers[i] = &values[i]
+			}
+			if err := rows.Scan(pointers...); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(values)
+			if err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			out = append(out, table+":"+string(encoded))
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		rows.Close()
+	}
+	slices.Sort(out)
+	return out
+}
+
 func TestStorageFaultPayloadWriteBeforeCommit(t *testing.T) {
 	t.Run("AddBatch", testPayloadWriteBeforeCommitAddBatch)
 	for _, family := range payloadFamilies() {
@@ -378,8 +437,8 @@ func TestStorageFaultPayloadWriteBeforeCommit(t *testing.T) {
 			if err := family.write(c, s); err != nil {
 				t.Fatalf("%s on the new instance: %v", family.name, err)
 			}
-			if got := payloadRows(t, s, g); got == before {
-				t.Fatalf("%s on the new instance left generation %d at %d rows", family.name, g, got)
+			if got, want := payloadRowValues(t, s, g), completedPayloadRows(t, family); !slices.Equal(got, want) {
+				t.Fatalf("%s resumed rows:\n got %v\nwant %v", family.name, got, want)
 			}
 		})
 	}
@@ -400,6 +459,25 @@ func TestStorageFaultPayloadWriteAfterCommit(t *testing.T) {
 			if got := payloadRows(t, s, g); got == before {
 				t.Fatalf("generation %d holds its %d rows after the committed write; the commit did not last", g, got)
 			}
+			// Cleanup is resumable. Append and copy are not replay APIs:
+			// their durable write must already be complete at this point.
+			if family.name == "RetireSweep" || family.name == "Purge" {
+				if err := family.write(c, s); err != nil {
+					t.Fatalf("%s finish on the recovered owner: %v", family.name, err)
+				}
+			}
+			if got, want := payloadRowValues(t, s, g), completedPayloadRows(t, family); !slices.Equal(got, want) {
+				t.Fatalf("%s completed rows:\n got %v\nwant %v", family.name, got, want)
+			}
+			if family.name == "RetireSweep" {
+				if _, found, err := s.Catalog().GetViewGeneration(c.ctx, g); err != nil || found {
+					t.Fatalf("finished retirement left generation %d: found=%v, err=%v", g, found, err)
+				}
+			} else {
+				c.publishE1(t, s)
+				c.requireState(t, s, c.e1, ViewGenerationReady)
+			}
+			c.requireRoute(t, s, c.e1, 2)
 		})
 	}
 }
@@ -1001,5 +1079,60 @@ func TestStorageFaultOpenLeavesHookNil(t *testing.T) {
 		if err := s.fault(point); err != nil {
 			t.Fatalf("fault point %s on a store opened without a hook = %v, want nil", point, err)
 		}
+	}
+}
+
+// Given a cohort that seals payloads and binds contract attachments in one
+// transaction, each stop recovers either both bindings and seals or neither.
+func TestStorageFaultAttachmentSeal(t *testing.T) {
+	for _, point := range []FaultPoint{
+		FaultPayloadWriteBeforeCommit, FaultSealBeforeCommit, FaultCatalogBeforeCommit,
+		FaultCatalogAfterCommit, FaultSealAfterCommit, FaultPayloadWriteAfterCommit,
+	} {
+		t.Run(string(point), func(t *testing.T) {
+			c := newFaultChain(t, point)
+			targets := []ContractAttachmentPublishTarget{attachmentBatchTarget(t, c.store, "one"), attachmentBatchTarget(t, c.store, "two")}
+			assertAttachmentBatchDistinct(t, targets)
+			c.stop.armed.Store(true)
+			result, err := c.store.PublishContractAttachmentsWithInputsContext(c.ctx, targets, 2)
+			c.stop.requireStopped(t, "attachment cohort seal", err)
+			if result != nil {
+				t.Fatalf("stopped publication returned results: %+v", result)
+			}
+			s := c.reopen(t)
+			before := point == FaultPayloadWriteBeforeCommit || point == FaultSealBeforeCommit || point == FaultCatalogBeforeCommit
+			for i := range targets {
+				targets[i].Store = s.AtGeneration(targets[i].Store.viewGen)
+			}
+			if before {
+				assertAttachmentBatchUnpublished(t, s, targets)
+			} else {
+				requireAttachmentCohort(t, c, s, targets)
+			}
+			// Retry on the recovered owner. A lost reply returns the recorded
+			// binding, and a rolled-back transaction now commits completely.
+			result, err = s.PublishContractAttachmentsWithInputsContext(c.ctx, targets, 3)
+			if err != nil || len(result) != len(targets) {
+				t.Fatalf("finish the recovered cohort: %+v, %v", result, err)
+			}
+			for i, target := range targets {
+				if result[i].PayloadGeneration != target.Attachment.PayloadGeneration || result[i].UnusedPayloadGeneration != 0 {
+					t.Fatalf("recovered result %d = %+v, want payload %d and no loser", i, result[i], target.Attachment.PayloadGeneration)
+				}
+			}
+			requireAttachmentCohort(t, c, s, targets)
+			c.requireRoute(t, s, c.e0, 1)
+		})
+	}
+}
+
+func requireAttachmentCohort(t *testing.T, c *faultChain, s *Store, targets []ContractAttachmentPublishTarget) {
+	t.Helper()
+	for _, target := range targets {
+		got, err := s.GetContractAttachmentContext(c.ctx, attachmentKey(target.Expected))
+		if err != nil || got == nil || got.PayloadGeneration != target.Attachment.PayloadGeneration || !slices.Equal(got.CompletedTokens, target.Attachment.CompletedTokens) {
+			t.Fatalf("recovered attachment = %+v, %v; want %+v", got, err, target.Attachment)
+		}
+		c.requireState(t, s, target.Attachment.PayloadGeneration, ViewGenerationReady)
 	}
 }

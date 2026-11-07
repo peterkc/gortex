@@ -44,10 +44,10 @@ func TestStorageContract(t *testing.T) {
 			testDaemonRestartServesTheClosedStore(t, backend)
 		})
 		t.Run("K12/EvalStoreIsPrivateAndRemovedOnCleanup/"+backend, func(t *testing.T) {
-			testEvalStoreIsPrivateAndRemovedOnCleanup(t)
+			testEvalStoreIsPrivateAndRemovedOnCleanup(t, backend)
 		})
 		t.Run("K12/InitIndexesIntoAPrivateStoreAndRemovesIt/"+backend, func(t *testing.T) {
-			testInitIndexesIntoAPrivateStoreAndRemovesIt(t)
+			testInitIndexesIntoAPrivateStoreAndRemovesIt(t, backend)
 		})
 	}
 }

@@ -57,6 +57,10 @@ type Backend struct {
 	// in the backend's own file layout. version names the version a payload
 	// damage applies to.
 	Damage func(t *testing.T, dir string, kind Damage, version Version)
+	// DamageSealedFile changes exactly one declared sealed resource in a closed
+	// store, never its catalog selection or other resources. A declared kind
+	// must be present; any error, including ErrUnsupported, fails the case.
+	DamageSealedFile func(ctx context.Context, dir string, version Version, kind string, damage Damage) error
 }
 
 // Damage names a change to a backend's files that a case makes to check the
@@ -74,6 +78,16 @@ const (
 	// DamageMissingPayload removes the payload bytes of one version and
 	// leaves its catalog record.
 	DamageMissingPayload Damage = "missing_payload"
+	// Sealed damage leaves the seal's digest unchanged, except wrong recipe
+	// and version: those rewrite the envelope and digest consistently, so
+	// they test identity validation rather than only checksum validation.
+	DamageSealedTorn      Damage = "sealed_torn"
+	DamageSealedReordered Damage = "sealed_reordered"
+	DamageSealedDigest    Damage = "sealed_digest_mismatch"
+	DamageSealedPartial   Damage = "sealed_partial"
+	DamageSealedOversized Damage = "sealed_oversized"
+	DamageSealedRecipe    Damage = "sealed_wrong_recipe"
+	DamageSealedVersion   Damage = "sealed_wrong_version"
 )
 
 // FaultHook is called at each fault point the backend declares. A non-nil
@@ -189,6 +203,11 @@ type Instance interface {
 	// Declaration reports the backend's own inventory, which the suite
 	// compares with its expectation table (D14).
 	Declaration() Declaration
+	// PrepareSealedFile builds req with payload through the backend's native
+	// writers and seals it, without publishing. The returned build must hold
+	// a valid sealed resource of kind, or this operation refuses. It may not
+	// substitute a different kind or silently omit the requested resource.
+	PrepareSealedFile(ctx context.Context, kind string, req BuildRequest, payload Payload) (Build, error)
 	// Track records a checkout so builds and routes can name it (C).
 	Track(ctx context.Context, checkout Checkout) error
 	// Begin starts a private build, or rejoins the one already building
@@ -294,6 +313,9 @@ func RunStorageContract(t *testing.T, backend Backend, lookup func(name string) 
 	run("K2/RetiringHandleRefuses", func(t *testing.T) { testK2RetiringHandle(t, backend) })
 	run("K2/SealRequiresBuilding", func(t *testing.T) { testK2SealRequiresBuilding(t, backend) })
 	run("K3/RecoveryServesOldOrNewComplete", func(t *testing.T) { testK3InterruptedPublish(t, backend) })
+	run("K3/TornAndReorderedSealedFilesRefusePublish", func(t *testing.T) { testK3DamagedSealedCandidate(t, backend) })
+	run("K3/SealedDigestCheckedAtFirstMap", func(t *testing.T) { testK3SealedDigestAtFirstMap(t, backend) })
+	run("K11/LocalSealedFileBoundary", func(t *testing.T) { testK11LocalSealedFiles(t, backend) })
 	run("K3/AcknowledgedPublishSurvives", func(t *testing.T) { testK3AcknowledgedPublishSurvives(t, backend) })
 	run("K5/OrphansAreNotServed", func(t *testing.T) { testK5OrphansNotServed(t, backend) })
 	run("K5/MismatchedInputsDoNotAdopt", func(t *testing.T) { testK5MismatchedInputsNotAdopted(t, backend) })

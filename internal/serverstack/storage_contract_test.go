@@ -3,8 +3,10 @@ package serverstack
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -269,28 +271,19 @@ func routeFixtureRAtE0(ctx context.Context, t *testing.T, store contractStore, f
 // exactly once.
 func assertServesPayload(t *testing.T, r graph.Reader, payload storetest.Payload) {
 	t.Helper()
-	for _, want := range payload.Nodes {
-		got := r.GetNode(want.ID)
-		if got == nil {
-			t.Errorf("node %s is not served", want.ID)
-			continue
-		}
-		if got.Kind != want.Kind || got.Name != want.Name || got.QualName != want.QualName ||
-			got.FilePath != want.FilePath || got.StartLine != want.StartLine || got.EndLine != want.EndLine ||
-			got.Language != want.Language || got.RepoPrefix != want.RepoPrefix {
-			t.Errorf("node %s served as %+v, want %+v", want.ID, *got, *want)
-		}
+	if got, want := payloadMultiset(r.AllNodes()), payloadMultiset(payload.Nodes); !slices.Equal(got, want) {
+		t.Errorf("served nodes:\n got %v\nwant %v", got, want)
 	}
-	for _, want := range payload.Edges {
-		count := 0
-		for _, got := range r.GetOutEdges(want.From) {
-			if got.To == want.To && got.Kind == want.Kind && got.FilePath == want.FilePath && got.Line == want.Line {
-				count++
-			}
-		}
-		if count != 1 {
-			t.Errorf("edge %s -[%s]-> %s at %s:%d is served %d times, want once",
-				want.From, want.Kind, want.To, want.FilePath, want.Line, count)
-		}
+	if got, want := payloadMultiset(r.AllEdges()), payloadMultiset(payload.Edges); !slices.Equal(got, want) {
+		t.Errorf("served edges:\n got %v\nwant %v", got, want)
 	}
+}
+
+func payloadMultiset[T any](values []*T) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		out = append(out, fmt.Sprintf("%#v", *value))
+	}
+	slices.Sort(out)
+	return out
 }
