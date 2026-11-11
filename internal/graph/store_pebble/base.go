@@ -16,6 +16,8 @@ import (
 type store struct {
 	*baseCore
 	borrowed bool
+
+	contractSource *contractPublicationSource
 }
 
 type baseCore struct {
@@ -125,7 +127,14 @@ func (s *store) read(visit func(baseRows) error) {
 	defer func() { s.must(snapshot.Close()) }()
 	s.must(visit(baseRows{snapshot}))
 }
-func (s *store) write(visit func(*baseWrite) error) (err error) {
+func (s *store) write(visit func(*baseWrite) error) error {
+	s.identity.writeMu.Lock()
+	defer s.identity.writeMu.Unlock()
+	return s.writeLocked(visit)
+}
+
+// writeLocked requires the shared physical owner write gate.
+func (s *store) writeLocked(visit func(*baseWrite) error) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.admit != nil {
@@ -141,7 +150,7 @@ func (s *store) write(visit func(*baseWrite) error) (err error) {
 	}
 	s.identity.transactions.Add(1)
 	b := s.db.NewIndexedBatch()
-	w := &baseWrite{baseRows: baseRows{b}, b: b}
+	w := &baseWrite{baseRows: baseRows{b}, b: b, publishedInputs: s.identity.publishedInputs.Load()}
 	committed := false
 	defer func() {
 		closeErr := b.Close()
@@ -304,6 +313,8 @@ type baseWrite struct {
 	receipt *receiptDelta
 
 	finishWrite func(bool)
+
+	publishedInputs *map[string]bool
 }
 
 func (w *baseWrite) next(name byte) (uint64, error) {

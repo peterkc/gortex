@@ -34,7 +34,10 @@ func (s *store) contractWrite(ctx context.Context, rows []graph.ContractBoundary
 	if err := contextError(ctx, "write contracts", versionRef{}); err != nil {
 		return err
 	}
-	return s.write(func(w *baseWrite) error {
+	return s.write(s.contractBatch(ctx, rows, window, visit))
+}
+func (s *store) contractBatch(ctx context.Context, rows []graph.ContractBoundaryReceipt, window contractCoreWindow, visit func(*baseWrite) error) func(*baseWrite) error {
+	return func(w *baseWrite) error {
 		w.finishWrite = s.beginContractReceiptWrites(rows, window)
 		err := visit(w)
 		if err == nil {
@@ -47,7 +50,7 @@ func (s *store) contractWrite(ctx context.Context, rows []graph.ContractBoundary
 			return err
 		}
 		return nil
-	})
+	}
 }
 func validateContractInput(state graph.ContractInputState) error {
 	if state.InputVersion == "" || state.InputFingerprint == "" {
@@ -219,15 +222,16 @@ func setContractInput(w *baseWrite, expected *graph.ContractInputState, next gra
 	} else if !found || old.Accepted != expected.Accepted || !sameContractInput(old, *expected) {
 		return storage.ErrCatalogStaleGuard
 	}
-	// Published attachment history, when available, owns advancing these fields.
-	// Before that protocol exists, preserve the captured previous identity.
 	next.PreviousInputVersion, next.PreviousInputFingerprint = old.PreviousInputVersion, old.PreviousInputFingerprint
+	if history := w.publishedInputs; found && history != nil && (*history)[contractLogicalKey(old)] {
+		next.PreviousInputVersion, next.PreviousInputFingerprint = old.InputVersion, old.InputFingerprint
+	}
 	if err = setContractWork(w, work); err != nil {
 		return err
 	}
 	return putSidecar(w, sidecarKey(contractInputNS, next.RepoPrefix, next.CheckoutID), next)
 }
-func (s *store) setContractInputs(ctx context.Context, expected *graph.ContractInputState, next graph.ContractInputState, work []graph.ContractWork, receipts []graph.ContractBoundaryReceipt) error {
+func validateContractInputWrite(expected *graph.ContractInputState, next graph.ContractInputState, work []graph.ContractWork, receipts []graph.ContractBoundaryReceipt) error {
 	if err := validateContractInput(next); err != nil {
 		return err
 	}
@@ -248,6 +252,12 @@ func (s *store) setContractInputs(ctx context.Context, expected *graph.ContractI
 		}
 	}
 	if err := validateContractReceipts(receipts); err != nil {
+		return err
+	}
+	return nil
+}
+func (s *store) setContractInputs(ctx context.Context, expected *graph.ContractInputState, next graph.ContractInputState, work []graph.ContractWork, receipts []graph.ContractBoundaryReceipt) error {
+	if err := validateContractInputWrite(expected, next, work, receipts); err != nil {
 		return err
 	}
 	window := contractCoreWindowKept

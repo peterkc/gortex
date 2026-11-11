@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -17,10 +18,14 @@ import (
 // A base opened without a catalog has its own identity. IDs are process-local;
 // durable numeric generation IDs are a separate, per-catalog namespace.
 type storeIdentity struct {
+	writeMu sync.Mutex // exact multi-generation reads/publication share the native write boundary
+
 	id           uint64
 	revision     atomic.Uint64
 	transactions atomic.Int64
 	wanted       atomic.Int64
+
+	publishedInputs atomic.Pointer[map[string]bool]
 }
 
 var nextStoreIdentity atomic.Uint64

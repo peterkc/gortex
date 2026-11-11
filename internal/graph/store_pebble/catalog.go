@@ -73,6 +73,12 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 		c.primary, err = openBase(filepath.Join(root, "primary"))
 		if err == nil {
 			c.bindGeneration(c.primary, 0)
+			c.primary.admit = func() error {
+				if !c.alive.Load() {
+					return fail(staleOwner, "primary write", versionRef{}, storage.ErrCatalogStaleGuard)
+				}
+				return nil
+			}
 		}
 	}
 	if err != nil {
@@ -104,16 +110,21 @@ func (c *catalog) point(name string) error {
 	return nil
 }
 func (c *catalog) Close() error {
+	c.identity.writeMu.Lock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, count := range c.pins {
 		if count != 0 {
+			c.identity.writeMu.Unlock()
 			return fail(retained, "close", versionRef{}, storage.ErrPayloadGenerationInUse)
 		}
 	}
 	if !c.alive.Swap(false) {
+		c.identity.writeMu.Unlock()
 		return nil
 	}
+	// Do not hold the gate while joining reader callbacks that may write.
+	c.identity.writeMu.Unlock()
 	err := c.primary.Close()
 	for _, b := range c.builds {
 		b.claim.Store(nil)
@@ -166,6 +177,7 @@ func (c *catalog) recoverPointer() error {
 			return fail(indeterminate, "initialize", versionRef{}, err)
 		}
 		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
+		c.installContractHistory()
 		return nil
 	}
 	if err != nil {
@@ -181,6 +193,7 @@ func (c *catalog) recoverPointer() error {
 			return fail(indeterminate, "recover", versionRef{}, err)
 		}
 		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
+		c.installContractHistory()
 		return nil
 	}
 	if !validDigest(pointer.Active) || pointer.Previous != "" && !validDigest(pointer.Previous) || pointer.Checksum != pointerChecksum(pointer) {
@@ -204,7 +217,19 @@ func (c *catalog) recoverPointer() error {
 	if !ok || !bytes.Equal(witnessRaw, pointerRaw) || manifest.Predecessor != pointer.Previous || witness.Epoch != manifest.Epoch {
 		return fail(corruptPayload, "recover", versionRef{}, errors.New("pointer witness does not select the manifest"))
 	}
+	references := make(map[int64]sealedReference, len(manifest.Versions))
 	for _, reference := range manifest.Versions {
+		references[reference.Generation] = reference
+	}
+	for _, record := range manifest.Attachments {
+		references[record.Attachment.PayloadGeneration] = manifest.SealedGenerations[record.Attachment.PayloadGeneration]
+		for _, witness := range record.Witnesses {
+			if witness.GenerationID > 0 {
+				references[witness.GenerationID] = manifest.SealedGenerations[witness.GenerationID]
+			}
+		}
+	}
+	for _, reference := range references {
 		if err = c.validateSeal(reference); err != nil {
 			return err
 		}
@@ -214,6 +239,7 @@ func (c *catalog) recoverPointer() error {
 		return fail(indeterminate, "recover", versionRef{}, err)
 	}
 	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
+	c.installContractHistory()
 	return nil
 }
 func (c *catalog) Recover(ctx context.Context) error {

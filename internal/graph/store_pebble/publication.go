@@ -108,6 +108,11 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	if err != nil {
 		return fail(invalidInput, "publish", p.candidate.reference.Version, err)
 	}
+	c.identity.writeMu.Lock()
+	defer c.identity.writeMu.Unlock()
+	if err = b.payload.validateContractWitnesses(ctx, b.record.Request.Inputs.ContractWitnesses); err != nil {
+		return err
+	}
 	// Step 2. Full-base-only publication has no separate cross-link resources;
 	// cross-version link output construction is not admitted by this component.
 	c.mu.Lock()
@@ -139,10 +144,15 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	if err = contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
 		return err
 	}
+	return c.commitManifest(ctx, manifest, witness, raw, p.candidate.reference.Version)
+}
+
+// commitManifest requires c.mu and a fully validated guarded manifest.
+func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, witness operationWitness, raw []byte, version versionRef) error {
 	// Step 3. Immutable manifest, with its complete guarded set and witness.
 	token, err := randomToken()
 	if err != nil {
-		return fail(ioFailure, "publish", p.candidate.reference.Version, err)
+		return fail(ioFailure, "publish", version, err)
 	}
 	name := ".manifest-" + token
 	catalogDir := filepath.Join(c.root, "catalog")
@@ -151,20 +161,20 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	}
 	var parsed catalogManifest
 	if _, err = readJSON(filepath.Join(catalogDir, name), &parsed); err != nil {
-		return fail(corruptPayload, "publish", p.candidate.reference.Version, err)
+		return fail(corruptPayload, "publish", version, err)
 	}
 	if err = validateManifest(parsed); err != nil {
 		return err
 	}
 	manifestDigest := digest(raw)
 	if err = os.Rename(filepath.Join(catalogDir, name), filepath.Join(catalogDir, manifestDigest+".json")); err != nil {
-		return fail(ioFailure, "publish", p.candidate.reference.Version, err)
+		return fail(ioFailure, "publish", version, err)
 	}
 	if err = c.point("manifest_rename"); err != nil {
 		return err
 	}
 	if err = syncDirectory(catalogDir); err != nil {
-		return fail(ioFailure, "publish", p.candidate.reference.Version, err)
+		return fail(ioFailure, "publish", version, err)
 	}
 	if err = c.point("catalog_dir_sync"); err != nil {
 		return err
@@ -174,31 +184,32 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	pointer.Checksum = pointerChecksum(pointer)
 	pointerRaw, err := json.Marshal(pointer)
 	if err != nil {
-		return fail(invalidInput, "publish", p.candidate.reference.Version, err)
+		return fail(invalidInput, "publish", version, err)
 	}
 	pointerName := ".pointer-" + token
 	if err = c.writeObject(c.root, pointerName, pointerRaw, "pointer_write", "pointer_sync"); err != nil {
 		return err
 	}
-	if err = contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
+	if err = contextError(ctx, "publish", version); err != nil {
 		return err
 	}
 	// Even an OS error from replace can be ambiguous. No rollback or implicit retry.
 	c.uncertain = true
 	if err = os.Rename(filepath.Join(c.root, pointerName), filepath.Join(c.root, "current")); err != nil {
-		return fail(indeterminate, "publish", p.candidate.reference.Version, err)
+		return fail(indeterminate, "publish", version, err)
 	}
 	if err = c.point("pointer_replace"); err != nil {
-		return fail(indeterminate, "publish", p.candidate.reference.Version, err)
+		return fail(indeterminate, "publish", version, err)
 	}
 	if err = syncDirectory(c.root); err != nil {
-		return fail(indeterminate, "publish", p.candidate.reference.Version, err)
+		return fail(indeterminate, "publish", version, err)
 	}
 	if err = c.point("pointer_parent_sync"); err != nil {
-		return fail(indeterminate, "publish", p.candidate.reference.Version, err)
+		return fail(indeterminate, "publish", version, err)
 	}
 	// Step 5. The deferred exclusion release admits E1. E0 mappings stay pinned.
 	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
+	c.installContractHistory()
 	return nil
 }
 func (c *catalog) Operation(ctx context.Context, operation string) (*operationWitness, error) {

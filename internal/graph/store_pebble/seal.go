@@ -39,6 +39,19 @@ func (c *catalog) Seal(ctx context.Context, handle *baseBuild) (*sealedBase, err
 	if err := contextError(ctx, "seal", versionRef{}); err != nil {
 		return nil, err
 	}
+	c.identity.writeMu.Lock()
+	if handle != nil && handle.attempt != nil && handle.attempt.payload.catalog == c {
+		if err := handle.attempt.payload.validateContractWitnesses(ctx, handle.attempt.record.Request.Inputs.ContractWitnesses); err != nil {
+			c.identity.writeMu.Unlock()
+			return nil, err
+		}
+	}
+	c.identity.writeMu.Unlock()
+	return c.sealCaptured(ctx, handle)
+}
+
+// sealCaptured follows a checked input capture. P rechecks those inputs.
+func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedBase, error) {
 	c.mu.Lock()
 	if err := c.check("seal"); err != nil {
 		c.mu.Unlock()

@@ -13,12 +13,13 @@ import (
 	"maps"
 	"os"
 
+	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/storage"
 )
 
-// Format 3 binds numeric generations to attempts, seals and retained locators.
-// Format 2 stays unsupported, preserving the existing unknown-format refusal.
-const catalogFormat = 3
+// Format 4 adds immutable exact contract attachments and their source indexes.
+// Earlier formats cannot certify this publication authority.
+const catalogFormat = 4
 const maxCatalogBytes = 64 << 20
 
 type errorKind string
@@ -118,7 +119,20 @@ type catalogManifest struct {
 
 	GenerationHighWater int64                     `json:"generation_high_water"`
 	SealedGenerations   map[int64]sealedReference `json:"sealed_generations"`
+
+	Attachments      map[string]contractAttachmentRecord `json:"contract_attachments"`
+	PublishedInputs  map[string]bool                     `json:"published_contract_inputs"`
+	PublishedSources map[string]bool                     `json:"published_contract_sources"`
 }
+
+// Attachment proofs are catalog records, not mutable generation sidecars.
+type contractAttachmentRecord struct {
+	Attachment  graph.ContractAttachment     `json:"attachment"`
+	Witnesses   []graph.ContractInputWitness `json:"witnesses"`
+	Work        []graph.ContractWork         `json:"work"`
+	PublishedAt int64                        `json:"published_at"`
+}
+
 type currentPointer struct {
 	Format   int              `json:"format"`
 	Active   string           `json:"active"`
@@ -132,7 +146,7 @@ type currentPointer struct {
 type catalogOptions struct{ faultHook func(string) error }
 
 func emptyManifest() catalogManifest {
-	return catalogManifest{Format: catalogFormat, SealedGenerations: map[int64]sealedReference{}, Versions: map[string]sealedReference{}, Routes: map[string]versionRef{}, Records: map[string]catalogRecord{}, Operations: map[string]operationWitness{}, CleanupFences: map[string]string{}}
+	return catalogManifest{Format: catalogFormat, Attachments: map[string]contractAttachmentRecord{}, PublishedInputs: map[string]bool{}, PublishedSources: map[string]bool{}, SealedGenerations: map[int64]sealedReference{}, Versions: map[string]sealedReference{}, Routes: map[string]versionRef{}, Records: map[string]catalogRecord{}, Operations: map[string]operationWitness{}, CleanupFences: map[string]string{}}
 }
 func randomToken() (string, error) {
 	var raw [32]byte
@@ -203,7 +217,7 @@ func validateManifest(m catalogManifest) error {
 	if m.Format != catalogFormat {
 		return fail(unsupported, "manifest", versionRef{}, errors.New("unsupported catalog format"))
 	}
-	if m.SealedGenerations == nil || m.GenerationHighWater < 0 || m.Versions == nil || m.Routes == nil || m.Records == nil || m.Operations == nil || m.CleanupFences == nil || m.Epoch == 0 {
+	if m.Attachments == nil || m.PublishedInputs == nil || m.PublishedSources == nil || m.SealedGenerations == nil || m.GenerationHighWater < 0 || m.Versions == nil || m.Routes == nil || m.Records == nil || m.Operations == nil || m.CleanupFences == nil || m.Epoch == 0 {
 		return fail(corruptPayload, "manifest", versionRef{}, errors.New("incomplete catalog manifest"))
 	}
 	for key, reference := range m.Versions {
@@ -231,9 +245,10 @@ func validateManifest(m catalogManifest) error {
 			return fail(corruptPayload, "manifest", versionRef{}, errors.New("invalid catalog record"))
 		}
 	}
-	return nil
+	return validateContractAttachments(m)
 }
 func cloneManifest(m catalogManifest) catalogManifest {
+	m.Attachments, m.PublishedInputs, m.PublishedSources = maps.Clone(m.Attachments), maps.Clone(m.PublishedInputs), maps.Clone(m.PublishedSources)
 	m.SealedGenerations = maps.Clone(m.SealedGenerations)
 	m.Versions, m.Routes, m.Records, m.Operations, m.CleanupFences = maps.Clone(m.Versions), maps.Clone(m.Routes), maps.Clone(m.Records), maps.Clone(m.Operations), maps.Clone(m.CleanupFences)
 	return m
