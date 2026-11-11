@@ -306,7 +306,7 @@ func (s *store) BulkSetCloneSignatures(repo string, updates []graph.CloneCorpusS
 }
 func (s *store) ReplaceCloneCorpus(repo string, rows []graph.CloneCorpusRow) error {
 	return s.write(func(w *baseWrite) error {
-		if err := deleteSidecarPrefix(w, sidecarKey(cloneNS, repo)); err != nil {
+		if err := deleteCloneCorpus(w, repo); err != nil {
 			return err
 		}
 		if err := clearCloneSignatures(w, repo); err != nil {
@@ -314,7 +314,7 @@ func (s *store) ReplaceCloneCorpus(repo string, rows []graph.CloneCorpusRow) err
 		}
 		for _, row := range rows {
 			row.RepoPrefix = repo
-			if err := putSidecar(w, sidecarKey(cloneNS, repo, row.NodeID), row); err != nil {
+			if err := putCloneCorpus(w, row); err != nil {
 				return err
 			}
 		}
@@ -323,7 +323,7 @@ func (s *store) ReplaceCloneCorpus(repo string, rows []graph.CloneCorpusRow) err
 }
 func (s *store) ResetCloneCorpus(repo string) error {
 	return s.write(func(w *baseWrite) error {
-		if err := deleteSidecarPrefix(w, sidecarKey(cloneNS, repo)); err != nil {
+		if err := deleteCloneCorpus(w, repo); err != nil {
 			return err
 		}
 		if err := clearCloneSignatures(w, repo); err != nil {
@@ -418,7 +418,26 @@ func clearCloneSignatures(w *baseWrite, repo string) error {
 	})
 }
 
+func deleteCloneCorpus(w *baseWrite, repo string) error {
+	if err := scanSidecars(w.baseRows, sidecarKey(cloneNS, repo), func(_ []string, row graph.CloneCorpusRow) (bool, error) {
+		err := w.b.Delete(sidecarKey(cloneOwnerNS, row.NodeID), nil)
+		return err == nil, err
+	}); err != nil {
+		return err
+	}
+	return deleteSidecarPrefix(w, sidecarKey(cloneNS, repo))
+}
+
 func putCloneCorpus(w *baseWrite, row graph.CloneCorpusRow) error {
+	oldRepo, foundOwner, err := sidecarValue[string](w.baseRows, sidecarKey(cloneOwnerNS, row.NodeID))
+	if err != nil {
+		return err
+	}
+	if foundOwner && oldRepo != row.RepoPrefix {
+		if err := w.b.Delete(sidecarKey(cloneNS, oldRepo, row.NodeID), nil); err != nil {
+			return err
+		}
+	}
 	key := sidecarKey(cloneNS, row.RepoPrefix, row.NodeID)
 	previous, found, err := sidecarValue[graph.CloneCorpusRow](w.baseRows, key)
 	if err != nil {
@@ -427,5 +446,8 @@ func putCloneCorpus(w *baseWrite, row graph.CloneCorpusRow) error {
 	if found && !row.Finalized && previous.RepoPrefix == row.RepoPrefix && previous.TokenCount == row.TokenCount && slices.Equal(previous.Shingles, row.Shingles) {
 		row.Signature, row.Finalized = previous.Signature, previous.Finalized
 	}
-	return putSidecar(w, key, row)
+	if err := putSidecar(w, key, row); err != nil {
+		return err
+	}
+	return putSidecar(w, sidecarKey(cloneOwnerNS, row.NodeID), row.RepoPrefix)
 }

@@ -73,8 +73,11 @@ func (c *catalog) Seal(ctx context.Context, handle *baseBuild) (*sealedBase, err
 		return c.sealSnapshot(ctx, b, baseRows{snapshot})
 	}()
 	if err != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		var stop *faultStop
-		if !errors.As(err, &stop) {
+		if !errors.As(err, &stop) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			// recordBuildFailure rechecks the claim while Close cannot release OWNER.
 			err = errors.Join(err, c.recordBuildFailure(b))
 		}
 		b.state.Store(failed)

@@ -42,13 +42,14 @@ const (
 	releaseRepoNS
 	blameNS
 	blameRepoNS
+	cloneOwnerNS
 )
 
 var sidecarNames = map[byte]string{
 	fileMetaNS: "file_metadata", fileMtimeNS: "file_receipts", fileFailureNS: "file_failures",
 	refFactNS: "ref_facts", refFileNS: "ref_by_file", refTargetNS: "ref_by_target",
 	constantNS: "constants", constantFileNS: "constants_by_file", cloneNS: "clone_corpus",
-	cloneInitializedNS: "clone_initialized", producerNS: "producer_completeness",
+	cloneOwnerNS: "clone_by_node", cloneInitializedNS: "clone_initialized", producerNS: "producer_completeness",
 	repoStateNS: "repository_index_state", manifestMetaNS: "input_manifest_meta",
 	manifestEntryNS: "input_manifest_entries", derivationNS: "derivation_stamps",
 	enrichmentStateNS: "enrichment_state", churnNS: "churn", churnRepoNS: "churn_by_repo",
@@ -233,7 +234,7 @@ func validateSidecarValue(namespace byte, raw []byte) error {
 		return decodeSidecarSchema[[]byte](raw)
 	case constantNS:
 		return decodeSidecarSchema[graph.ScopedConstantValueRow](raw)
-	case constantFileNS, churnRepoNS, coverageRepoNS, releaseRepoNS, blameRepoNS:
+	case constantFileNS, churnRepoNS, coverageRepoNS, releaseRepoNS, blameRepoNS, cloneOwnerNS:
 		return decodeSidecarSchema[string](raw)
 	case cloneNS:
 		return decodeSidecarSchema[graph.CloneCorpusRow](raw)

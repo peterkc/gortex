@@ -171,7 +171,8 @@ func readJSON(path string, out any) (raw []byte, err error) {
 	return raw, nil
 }
 
-// writeSyncedJSON is used for private attempt identity, never for pointer commits.
+// writeSyncedJSON creates private attempt and failure records in place.
+// Pointer initialization and publication use a temporary file and atomic rename.
 func writeSyncedJSON(path string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {

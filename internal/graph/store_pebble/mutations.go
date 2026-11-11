@@ -417,19 +417,20 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 				return false, err
 			}
 			nodes[local] = n
-			adjacent, err := w.incident(local)
-			if err != nil {
-				return false, err
-			}
-			for eid, e := range adjacent {
-				edges[eid] = e
+			if prefix != 'P' {
+				adjacent, err := w.incident(local)
+				if err != nil {
+					return false, err
+				}
+				for eid, e := range adjacent {
+					edges[eid] = e
+				}
 			}
 			return true, nil
 		}); err != nil {
 			return err
 		}
 		if prefix == 'P' {
-			edges = make(map[uint64]*graph.Edge)
 			nodes, err = w.fileEvictionNodes(value, nodes, edges)
 			if err != nil {
 				return err

@@ -68,7 +68,7 @@ func TestSealCopiesEveryDeclaredNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []namespaceInventory{
-		{"blame", 1}, {"blame_by_repo", 2}, {"churn", 1}, {"churn_by_repo", 2}, {"clone_corpus", 1}, {"clone_initialized", 1},
+		{"blame", 1}, {"blame_by_repo", 2}, {"churn", 1}, {"churn_by_repo", 2}, {"clone_by_node", 1}, {"clone_corpus", 1}, {"clone_initialized", 1},
 		{"constants", 1}, {"constants_by_file", 1}, {"coverage", 1}, {"coverage_by_repo", 2}, {"derivation_stamps", 1}, {"enrichment_state", 1},
 		{"file_failures", 1}, {"file_metadata", 1}, {"file_receipts", 1}, {"input_manifest_entries", 1}, {"input_manifest_meta", 1},
 		{"producer_completeness", 2}, {"ref_by_file", 1}, {"ref_by_target", 1}, {"ref_facts", 1}, {"releases", 1}, {"releases_by_repo", 2}, {"repository_index_state", 1},

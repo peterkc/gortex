@@ -134,11 +134,22 @@ func (c *catalog) recoverPointer() error {
 		}
 		pointer = currentPointer{Format: catalogFormat}
 		pointer.Checksum = pointerChecksum(pointer)
-		if err := writeSyncedJSON(filepath.Join(c.root, "current"), pointer); err != nil {
-			return fail(ioFailure, "initialize", versionRef{}, err)
+		raw, _ := json.Marshal(pointer) // all empty-pointer fields have JSON-native types
+		name := ".pointer-initialize-" + c.incarnation
+		if err := c.writeObject(c.root, name, raw, "pointer_write", "pointer_sync"); err != nil {
+			return err
+		}
+		if err := os.Rename(filepath.Join(c.root, name), filepath.Join(c.root, "current")); err != nil {
+			return fail(indeterminate, "initialize", versionRef{}, err)
+		}
+		if err := c.point("pointer_replace"); err != nil {
+			return fail(indeterminate, "initialize", versionRef{}, err)
 		}
 		if err := syncDirectory(c.root); err != nil {
-			return fail(ioFailure, "initialize", versionRef{}, err)
+			return fail(indeterminate, "initialize", versionRef{}, err)
+		}
+		if err := c.point("pointer_parent_sync"); err != nil {
+			return fail(indeterminate, "initialize", versionRef{}, err)
 		}
 		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
 		return nil
