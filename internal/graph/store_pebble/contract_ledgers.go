@@ -170,7 +170,13 @@ func (s *store) ContractWorkContext(ctx context.Context) (out []graph.ContractWo
 	}
 	return
 }
-func (s *store) ContractWorkForScopeContext(ctx context.Context, repo, actor string) (out []graph.ContractWork, err error) {
+func (s *store) ContractWorkForScopeContext(ctx context.Context, repo, actor string) ([]graph.ContractWork, error) {
+	return s.contractWorkForScope(ctx, repo, actor, "")
+}
+func (s *store) PendingContractWorkForScopeContext(ctx context.Context, repo, actor string) ([]graph.ContractWork, error) {
+	return s.contractWorkForScope(ctx, repo, actor, graph.ContractWorkPending)
+}
+func (s *store) contractWorkForScope(ctx context.Context, repo, actor string, state graph.ContractWorkState) (out []graph.ContractWork, err error) {
 	err = s.readContext(ctx, func(r baseRows) error {
 		return scanSidecars[string](r, sidecarKey(contractWorkScopeNS, repo, actor), func(parts []string, token string) (bool, error) {
 			if len(parts) != 3 || parts[2] != token {
@@ -186,6 +192,9 @@ func (s *store) ContractWorkForScopeContext(ctx context.Context, repo, actor str
 			if e = validateContractWork([]graph.ContractWork{row}); e != nil {
 				return false, e
 			}
+			if state != "" && row.State != state {
+				return true, ctx.Err()
+			}
 			out = append(out, row)
 			if len(out) > contractWorkLimit {
 				return false, errContractWorkLimit
@@ -197,19 +206,6 @@ func (s *store) ContractWorkForScopeContext(ctx context.Context, repo, actor str
 		out = nil
 	}
 	return
-}
-func (s *store) PendingContractWorkForScopeContext(ctx context.Context, repo, actor string) ([]graph.ContractWork, error) {
-	rows, err := s.ContractWorkForScopeContext(ctx, repo, actor)
-	if err != nil {
-		return nil, err
-	}
-	out := rows[:0]
-	for _, row := range rows {
-		if row.State == graph.ContractWorkPending {
-			out = append(out, row)
-		}
-	}
-	return out, nil
 }
 func setContractInput(w *baseWrite, expected *graph.ContractInputState, next graph.ContractInputState, work []graph.ContractWork) error {
 	old, found, err := contractInput(w.baseRows, next.RepoPrefix, next.CheckoutID)

@@ -30,7 +30,7 @@ type baseInputs struct {
 	RequiredProducers    []string              `json:"required_producers,omitempty"`
 	MasksFingerprint     string                `json:"masks_fingerprint"`
 
-	ContractInputs []graph.ContractInputState `json:"contract_inputs,omitempty"`
+	ContractInputs []graph.ContractInputState `json:"contract_inputs"`
 }
 type baseBuildRequest struct {
 	Operation string       `json:"operation"`
@@ -114,9 +114,6 @@ func captureBuildRequest(req baseBuildRequest) (baseBuildRequest, string, error)
 	i.RequiredCapabilities = slices.Clone(i.RequiredCapabilities)
 	i.RequiredProducers = slices.Clone(i.RequiredProducers)
 	i.ContractInputs = slices.Clone(i.ContractInputs)
-	if len(i.ContractInputs) == 0 {
-		i.ContractInputs = nil
-	}
 	slices.SortFunc(i.ContractInputs, compareContractInputs)
 	for index, state := range i.ContractInputs {
 		if err := validateContractInput(state); err != nil || !state.Accepted || index > 0 && compareContractInputs(i.ContractInputs[index-1], state) == 0 {

@@ -206,7 +206,7 @@ func setContractReceipts(w *baseWrite, rows []graph.ContractBoundaryReceipt) err
 			return err
 		}
 		if len(raw) > 4*contractReceiptPayloadLimit {
-			return errContractReceiptLimit
+			return &rejectedWrite{errContractReceiptLimit}
 		}
 		if err = w.b.Set(sidecarKey(contractReceiptNS, row.RepoPrefix, row.CheckoutID, row.FilePath), raw, nil); err != nil {
 			return err
