@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -28,6 +27,7 @@ type baseInputs struct {
 	ResolverRecipe       string                `json:"resolver_recipe"`
 	SourceProvenance     string                `json:"source_provenance"`
 	RequiredCapabilities []string              `json:"required_capabilities"`
+	RequiredProducers    []string              `json:"required_producers,omitempty"`
 	MasksFingerprint     string                `json:"masks_fingerprint"`
 }
 type baseBuildRequest struct {
@@ -110,10 +110,17 @@ func captureBuildRequest(req baseBuildRequest) (baseBuildRequest, string, error)
 	}
 	i.Fingerprints, i.Dependencies, i.ExtractorRecipes = maps.Clone(i.Fingerprints), maps.Clone(i.Dependencies), maps.Clone(i.ExtractorRecipes)
 	i.RequiredCapabilities = slices.Clone(i.RequiredCapabilities)
+	i.RequiredProducers = slices.Clone(i.RequiredProducers)
+	slices.Sort(i.RequiredProducers)
+	for index, producer := range i.RequiredProducers {
+		if producer == "" || index > 0 && i.RequiredProducers[index-1] == producer {
+			return req, "", fail(invalidInput, "build", i.Version, storage.ErrGenerationMaskInvalidValue)
+		}
+	}
 	slices.Sort(i.RequiredCapabilities)
 	for index, capability := range i.RequiredCapabilities {
 		if capability != "graph" {
-			return req, "", fail(unsupported, "build", i.Version, fmt.Errorf("required capability %q is not built", capability))
+			return req, "", fail(unsupported, "build", i.Version, &notBuiltError{Capability: capability})
 		}
 		if index > 0 && i.RequiredCapabilities[index-1] == capability {
 			return req, "", fail(invalidInput, "build", i.Version, errors.New("duplicate required capability"))

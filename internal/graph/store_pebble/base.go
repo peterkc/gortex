@@ -155,8 +155,11 @@ func prefixEnd(prefix []byte) []byte {
 	}
 	return nil
 }
-func (r baseRows) scan(prefix []byte, visit func([]byte, []byte) (bool, error)) (err error) {
-	it, err := r.r.NewIter(&pebble.IterOptions{LowerBound: prefix, UpperBound: prefixEnd(prefix)})
+func (r baseRows) scan(prefix []byte, visit func([]byte, []byte) (bool, error)) error {
+	return r.scanRange(prefix, prefixEnd(prefix), visit)
+}
+func (r baseRows) scanRange(lower, upper []byte, visit func([]byte, []byte) (bool, error)) (err error) {
+	it, err := r.r.NewIter(&pebble.IterOptions{LowerBound: lower, UpperBound: upper})
 	if err != nil {
 		return err
 	}
@@ -195,7 +198,24 @@ func (r baseRows) node(local uint64) (*graph.Node, error) {
 	if err != nil || raw == nil {
 		return nil, err
 	}
-	return decodeNode(raw, r.text)
+	node, err := decodeNode(raw, r.text)
+	if err != nil {
+		return nil, err
+	}
+	clone, found, err := sidecarValue[graph.CloneCorpusRow](r, sidecarKey(cloneNS, node.RepoPrefix, node.ID))
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		delete(node.Meta, "clone_sig")
+		if clone.Finalized && clone.Signature != "" {
+			if node.Meta == nil {
+				node.Meta = map[string]any{}
+			}
+			node.Meta["clone_sig"] = clone.Signature
+		}
+	}
+	return node, nil
 }
 func (r baseRows) endpoint(local uint64) (string, error) {
 	if local&terminalBit != 0 {

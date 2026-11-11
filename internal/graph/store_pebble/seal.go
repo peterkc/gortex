@@ -31,6 +31,8 @@ type baseSeal struct {
 	Files        []inventoryFile `json:"files"`
 	Nodes        uint64          `json:"nodes"`
 	Edges        uint64          `json:"edges"`
+
+	Namespaces []namespaceInventory `json:"namespaces,omitempty"`
 }
 
 func (c *catalog) Seal(ctx context.Context, handle *baseBuild) (*sealedBase, error) {
@@ -94,7 +96,10 @@ func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source base
 	if err != nil {
 		return nil, fail(ioFailure, "seal", version, err)
 	}
-	copyErr := rebuildDense(ctx, source, destination)
+	copyErr := validateRequiredProducers(source, b.record.Request.Inputs.RequiredProducers)
+	if copyErr == nil {
+		copyErr = rebuildDense(ctx, source, destination)
+	}
 	err = errors.Join(copyErr, destination.Close())
 	if err != nil {
 		return nil, fail(corruptPayload, "seal", version, err)
@@ -130,7 +135,11 @@ func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source base
 	if err != nil {
 		return nil, fail(corruptPayload, "seal", version, err)
 	}
-	seal := baseSeal{Format: catalogFormat, BaseRevision: baseRevision, Attempt: b.record, Files: files, Nodes: nodes, Edges: edges}
+	namespaces, err := sealedSidecarInventory(ctx, source)
+	if err != nil {
+		return nil, fail(corruptPayload, "seal", version, err)
+	}
+	seal := baseSeal{Format: catalogFormat, BaseRevision: baseRevision, Attempt: b.record, Files: files, Nodes: nodes, Edges: edges, Namespaces: namespaces}
 	raw, err := json.Marshal(seal)
 	if err != nil {
 		return nil, fail(invalidInput, "seal", version, err)
@@ -235,6 +244,20 @@ func rebuildDense(ctx context.Context, source baseRows, destination *store) erro
 		if before != after {
 			return invalid("private row counts disagree with the rebuilt base")
 		}
+	}
+	if err := copySidecars(ctx, source, destination); err != nil {
+		return err
+	}
+	beforeNamespaces, err := sealedSidecarInventory(ctx, source)
+	if err != nil {
+		return err
+	}
+	afterNamespaces, err := sealedSidecarInventory(ctx, baseRows{destination.db})
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(beforeNamespaces, afterNamespaces) {
+		return invalid("rebuilt payload namespace inventory disagrees")
 	}
 	revisions, err := source.get([]byte{'g', 'v'})
 	if err != nil || revisions == nil {
@@ -388,6 +411,20 @@ func (c *catalog) validateSeal(reference sealedReference) error {
 	}
 	if !slices.Equal(files, seal.Files) {
 		return fail(corruptPayload, "seal map", reference.Version, errors.New("payload digest/inventory mismatch"))
+	}
+	payload, err := openSealedBase(filepath.Join(dir, "graph"))
+	if err != nil {
+		return fail(corruptPayload, "seal map", reference.Version, err)
+	}
+	rows := baseRows{payload.db}
+	namespaces, scanErr := sealedSidecarInventory(context.Background(), rows)
+	producerErr := validateRequiredProducers(rows, seal.Attempt.Request.Inputs.RequiredProducers)
+	closeErr := payload.Close()
+	if err = errors.Join(scanErr, producerErr, closeErr); err != nil {
+		return fail(corruptPayload, "seal map", reference.Version, err)
+	}
+	if !slices.Equal(namespaces, seal.Namespaces) {
+		return fail(corruptPayload, "seal map", reference.Version, errors.New("payload namespace inventory mismatch"))
 	}
 	return nil
 }

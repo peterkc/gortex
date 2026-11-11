@@ -79,6 +79,10 @@ func (w *baseWrite) putNode(n *graph.Node) error {
 			return err
 		}
 	}
+	n, err = captureCloneNode(w, n)
+	if err != nil {
+		return err
+	}
 	raw, err := encodeNode(n, w.intern)
 	if err != nil {
 		return err
@@ -383,6 +387,11 @@ func (s *store) RemoveEdge(from, to string, kind graph.EdgeKind) bool {
 func (s *store) evict(prefix byte, value string) (int, int) {
 	nodesRemoved, edgesRemoved := 0, 0
 	err := s.write(func(w *baseWrite) error {
+		if prefix == 'R' {
+			if err := deleteSidecarPrefix(w, sidecarKey(fileFailureNS, value)); err != nil {
+				return err
+			}
+		}
 		id, err := w.dictID(value)
 		if err != nil || id == 0 {
 			return err
