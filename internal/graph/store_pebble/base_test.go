@@ -453,7 +453,7 @@ func TestBaseMutationsAndCounters(t *testing.T) {
 	if s.SetEdgeProvenanceBatch(nil) != 0 || s.VerifyEdgeIdentities() != nil {
 		t.Fatal("empty mutation or verification failed")
 	}
-	if n, e := s.EvictFile("src.go"); n != 0 || e != 1 {
+	if n, e := s.EvictFile("src.go"); n != 0 || e != 0 {
 		t.Fatalf("recording-file eviction=%d,%d", n, e)
 	}
 	s.AddEdge(edge("late", "b"))
@@ -464,7 +464,7 @@ func TestBaseMutationsAndCounters(t *testing.T) {
 	if n, e := s.EvictRepo(""); n != 1 || e != 1 {
 		t.Fatalf("empty-prefix eviction=%d,%d", n, e)
 	}
-	if n, e := s.EvictFile("new.go"); n != 1 || e != 0 {
+	if n, e := s.EvictFile("new.go"); n != 1 || e != 1 {
 		t.Fatalf("file eviction=%d,%d", n, e)
 	}
 	if n, e := s.EvictRepo("missing"); n != 0 || e != 0 {

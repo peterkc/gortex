@@ -143,7 +143,7 @@ func (w *baseWrite) edgeIndexes(e *graph.Edge, eid uint64, delta int) error {
 		return err
 	}
 	line := uint64(e.Line)
-	keys := [][]byte{numberKey('X', from, to, kind, file, line), numberKey('O', from, kind, to, file, line, eid), numberKey('I', to, kind, from, file, line, eid), numberKey('k', kind, from, to, file, line, eid), numberKey('F', file, eid), numberKey('Y', from, line, kind, eid)}
+	keys := [][]byte{numberKey('X', from, to, kind, file, line), numberKey('O', from, kind, to, file, line, eid), numberKey('I', to, kind, from, file, line, eid), numberKey('k', kind, from, to, file, line, eid), numberKey('Y', from, line, kind, eid)}
 	if graph.IsUnresolvedTarget(e.To) && !graph.IsFnValuePlaceholder(e.To) {
 		keys = append(keys, numberKey('U', eid))
 	}
@@ -237,7 +237,16 @@ func (w *baseWrite) deleteEdge(eid uint64, e *graph.Edge) error {
 	if err := w.b.Delete(numberKey('E', eid), nil); err != nil {
 		return err
 	}
-	return w.b.DeleteRange(numberKey('W', eid), prefixEnd(numberKey('W', eid)), nil)
+	owners, err := w.owners(eid)
+	if err != nil {
+		return err
+	}
+	for _, owner := range owners {
+		if err := w.b.Delete(numberKey('W', eid, owner), nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (r baseRows) incident(local uint64) (map[uint64]*graph.Edge, error) {
 	out := make(map[uint64]*graph.Edge)
@@ -420,16 +429,19 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 			return err
 		}
 		if prefix == 'P' {
-			if err = w.scan(numberKey('F', id), func(_, v []byte) (bool, error) {
-				eid, err := parseLocal(v)
-				if err != nil {
-					return false, err
-				}
-				e, err := w.edge(eid)
-				edges[eid] = e
-				return err == nil, err
-			}); err != nil {
+			edges = make(map[uint64]*graph.Edge)
+			nodes, err = w.fileEvictionNodes(value, nodes, edges)
+			if err != nil {
 				return err
+			}
+			for local := range nodes {
+				adjacent, err := w.incident(local)
+				if err != nil {
+					return err
+				}
+				for eid, e := range adjacent {
+					edges[eid] = e
+				}
 			}
 		}
 		for eid, e := range edges {

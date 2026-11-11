@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"cmp"
 	"iter"
 	"slices"
 	"strings"
@@ -84,6 +85,9 @@ func (s *store) GetNode(id string) *graph.Node {
 	return n
 }
 func (s *store) GetNodeByQualName(name string) *graph.Node {
+	if name == "" {
+		return nil
+	}
 	nodes := s.nodes('Q', name)
 	if len(nodes) == 0 {
 		return nil
@@ -97,9 +101,17 @@ func (s *store) FindNodesByNameInRepo(name, repo string) []*graph.Node {
 func (s *store) GetFileNodes(path string) []*graph.Node { return s.nodes('P', path) }
 func (s *store) GetRepoNodes(repo string) []*graph.Node { return s.nodes('R', repo) }
 func (s *store) GetRepoNodesByLanguage(repo, language string) []*graph.Node {
+	if language == "" {
+		return nil
+	}
 	return s.nodes('B', repo, language)
 }
-func (s *store) GetNodesByLanguage(language string) []*graph.Node { return s.nodes('G', language) }
+func (s *store) GetNodesByLanguage(language string) []*graph.Node {
+	if language == "" {
+		return nil
+	}
+	return s.nodes('G', language)
+}
 func (s *store) GetRepoNonContentNodes(repo string) []*graph.Node {
 	var nodes []*graph.Node
 	s.read(func(r baseRows) error {
@@ -246,7 +258,31 @@ func (s *store) adjacency(prefix byte, ids []string) map[string][]*graph.Edge {
 			if local == 0 {
 				continue
 			}
-			err = r.visitEdges(numberKey(prefix, local), func(e *graph.Edge) bool { out[id] = append(out[id], e); return true })
+			var rows []reindexRow
+			err = r.scan(numberKey(prefix, local), func(_, v []byte) (bool, error) {
+				eid, err := parseLocal(v)
+				if err != nil {
+					return false, err
+				}
+				e, err := r.edge(eid)
+				rows = append(rows, reindexRow{id: eid, edge: e})
+				return err == nil, err
+			})
+			if err == nil {
+				slices.SortFunc(rows, func(a, b reindexRow) int {
+					if prefix == 'O' {
+						if order := cmp.Compare(a.edge.Line, b.edge.Line); order != 0 {
+							return order
+						}
+					} else if order := cmp.Compare(a.edge.Kind, b.edge.Kind); order != 0 {
+						return order
+					}
+					return cmp.Compare(a.id, b.id)
+				})
+				for _, row := range rows {
+					out[id] = append(out[id], row.edge)
+				}
+			}
 			if err != nil {
 				return err
 			}
