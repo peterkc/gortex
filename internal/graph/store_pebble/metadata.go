@@ -52,6 +52,11 @@ const (
 	metaTagUint64   = 0x0C // unsigned varint
 	metaTagF64Slice = 0x0D // uvarint count, then count little-endian float64 values
 	metaTagJSON     = 0x0E // JSON-compatible extension value
+	metaTagIntSlice = 0x0F // uvarint count, then signed varints
+	metaTagI64Slice = 0x10 // uvarint count, then signed varints
+	metaTagU64Slice = 0x11 // uvarint count, then unsigned varints
+	metaTagBools    = 0x12 // uvarint count, then boolean bytes
+	metaTagIntMap   = 0x13 // sorted string keys and signed varints
 )
 
 var errMetaTruncated = errors.New("store_pebble: truncated meta blob")
@@ -101,11 +106,11 @@ func appendMetaString(buf []byte, s string) []byte {
 	return append(buf, s...)
 }
 
-// appendMetaValue writes a tagged value, returning ok=false for an
-// unmodelled type.
+// appendMetaValue keeps modeled producer types exact and encodes other
+// JSON-compatible values as individual leaves, without widening their siblings.
 func appendMetaValue(buf []byte, v any, depth int) ([]byte, bool) {
-	if depth > 64 {
-		return buf, false
+	if depth > 63 {
+		return appendMetaJSON(buf, v)
 	}
 	switch vv := v.(type) {
 	case nil:
@@ -131,6 +136,46 @@ func appendMetaValue(buf []byte, v any, depth int) ([]byte, bool) {
 	case float64:
 		buf = append(buf, metaTagFloat64)
 		return binary.LittleEndian.AppendUint64(buf, math.Float64bits(vv)), true
+	case []int:
+		buf = binary.AppendUvarint(append(buf, metaTagIntSlice), uint64(len(vv)))
+		for _, value := range vv {
+			buf = binary.AppendVarint(buf, int64(value))
+		}
+		return buf, true
+	case []int64:
+		buf = binary.AppendUvarint(append(buf, metaTagI64Slice), uint64(len(vv)))
+		for _, value := range vv {
+			buf = binary.AppendVarint(buf, value)
+		}
+		return buf, true
+	case []uint64:
+		buf = binary.AppendUvarint(append(buf, metaTagU64Slice), uint64(len(vv)))
+		for _, value := range vv {
+			buf = binary.AppendUvarint(buf, value)
+		}
+		return buf, true
+	case []bool:
+		buf = binary.AppendUvarint(append(buf, metaTagBools), uint64(len(vv)))
+		for _, value := range vv {
+			b := byte(0)
+			if value {
+				b = 1
+			}
+			buf = append(buf, b)
+		}
+		return buf, true
+	case map[string]int:
+		buf = binary.AppendUvarint(append(buf, metaTagIntMap), uint64(len(vv)))
+		keys := make([]string, 0, len(vv))
+		for key := range vv {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			buf = appendMetaString(buf, key)
+			buf = binary.AppendVarint(buf, int64(vv[key]))
+		}
+		return buf, true
 	case []float64:
 		buf = append(buf, metaTagF64Slice)
 		buf = binary.AppendUvarint(buf, uint64(len(vv)))
@@ -178,8 +223,16 @@ func appendMetaValue(buf []byte, v any, depth int) ([]byte, bool) {
 		buf = append(buf, metaTagShape)
 		return appendMetaString(buf, string(js)), true
 	default:
+		return appendMetaJSON(buf, v)
+	}
+}
+
+func appendMetaJSON(buf []byte, value any) ([]byte, bool) {
+	raw, err := json.Marshal(value)
+	if err != nil {
 		return buf, false
 	}
+	return appendMetaString(append(buf, metaTagJSON), string(raw)), true
 }
 
 // decodeMetaFast reverses encodeMetaFast. A malformed blob returns an error
@@ -334,6 +387,77 @@ func (d *metaDecoder) readValue() (any, error) {
 			return nil, err
 		}
 		return math.Float64frombits(binary.LittleEndian.Uint64(b)), nil
+	case metaTagIntSlice, metaTagI64Slice, metaTagU64Slice, metaTagBools:
+		count, err := d.readCount()
+		if err != nil {
+			return nil, err
+		}
+		switch tag {
+		case metaTagIntSlice:
+			out := make([]int, count)
+			for i := range out {
+				value, err := d.varint()
+				if err != nil {
+					return nil, err
+				}
+				out[i] = int(value)
+			}
+			return out, nil
+		case metaTagI64Slice:
+			out := make([]int64, count)
+			for i := range out {
+				out[i], err = d.varint()
+				if err != nil {
+					return nil, err
+				}
+			}
+			return out, nil
+		case metaTagU64Slice:
+			out := make([]uint64, count)
+			for i := range out {
+				out[i], err = d.uvarint()
+				if err != nil {
+					return nil, err
+				}
+			}
+			return out, nil
+		default:
+			out := make([]bool, count)
+			for i := range out {
+				value, err := d.readByte()
+				if err != nil {
+					return nil, err
+				}
+				if value > 1 {
+					return nil, invalid("metadata boolean flag")
+				}
+				out[i] = value != 0
+			}
+			return out, nil
+		}
+	case metaTagIntMap:
+		count, err := d.readCount()
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]int, count)
+		previous := ""
+		for i := 0; i < count; i++ {
+			key, err := d.readString()
+			if err != nil {
+				return nil, err
+			}
+			if i > 0 && key <= previous {
+				return nil, invalid("metadata keys not unique and sorted")
+			}
+			value, err := d.varint()
+			if err != nil {
+				return nil, err
+			}
+			out[key] = int(value)
+			previous = key
+		}
+		return out, nil
 	case metaTagF64Slice:
 		count, err := d.readCount()
 		if err != nil {

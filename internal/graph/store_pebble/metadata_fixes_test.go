@@ -68,15 +68,15 @@ func TestMetadataIEEEValuesRoundTrip(t *testing.T) {
 	}
 }
 
-func TestMetadataRejectsLossyExtensionTypes(t *testing.T) {
-	for _, value := range []any{int32(7), []int{1, 2}, struct{ Value int }{7}, map[string]int{"line": 7}} {
+func TestMetadataRejectsUnencodableExtensions(t *testing.T) {
+	for _, value := range []any{make(chan int), func() {}} {
 		s, err := openBase(filepath.Join(t.TempDir(), "base"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		err = s.AddBatchChecked([]*graph.Node{{ID: "would-land"}, {ID: "bad", Meta: map[string]any{"line": value}}}, nil)
 		if err == nil {
-			t.Errorf("lossy extension %T accepted", value)
+			t.Errorf("unencodable extension %T accepted", value)
 		}
 		if s.NodeCount() != 0 {
 			t.Error("rejected metadata partially changed rows")

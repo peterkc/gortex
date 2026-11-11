@@ -141,7 +141,7 @@ func TestBaseMetadataRefusals(t *testing.T) {
 	if _, err = encodeMetadata(map[string]any{"value": math.NaN()}); err != nil {
 		t.Fatal("typed non-finite metadata refused", err)
 	}
-	if _, err = encodeMetadata(map[string]any{"extension": struct{ Value string }{Value: "kept"}}); err == nil {
+	if _, err = encodeMetadata(map[string]any{"extension": make(chan int)}); err == nil {
 		t.Fatal("unsupported metadata type accepted")
 	}
 }
