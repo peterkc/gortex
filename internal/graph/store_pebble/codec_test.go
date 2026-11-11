@@ -138,21 +138,10 @@ func TestBaseMetadataRefusals(t *testing.T) {
 	if _, err = encodeMetadata(cyclic); err == nil {
 		t.Fatal("cyclic metadata accepted")
 	}
-	if _, err = encodeMetadata(map[string]any{"value": math.NaN()}); err == nil {
-		t.Fatal("non-finite metadata accepted")
+	if _, err = encodeMetadata(map[string]any{"value": math.NaN()}); err != nil {
+		t.Fatal("typed non-finite metadata refused", err)
 	}
-	// Extension leaves retain JSON-compatible data, without widening typed
-	// siblings in the same metadata map.
-	extension := map[string]any{"typed": int64(9), "extension": struct{ Value string }{Value: "kept"}}
-	encoded, err := encodeMetadata(extension)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := decodeMetadata(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decoded["typed"] != int64(9) || decoded["extension"].(map[string]any)["Value"] != "kept" {
-		t.Fatal("extension fallback lost typed sibling or value")
+	if _, err = encodeMetadata(map[string]any{"extension": struct{ Value string }{Value: "kept"}}); err == nil {
+		t.Fatal("unsupported metadata type accepted")
 	}
 }

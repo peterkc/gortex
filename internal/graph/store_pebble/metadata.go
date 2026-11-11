@@ -15,13 +15,8 @@ import (
 // JSON's single number and array types. Sorted keys make canonical comparison
 // independent of map iteration. SQL and old storage formats are not shared.
 func encodeMetadata(meta map[string]any) ([]byte, error) {
-	if meta == nil {
+	if len(meta) == 0 {
 		return nil, nil
-	}
-	// The standard encoder rejects cycles and non-JSON-compatible extension
-	// values before the recursive tagged encoder visits them.
-	if _, err := json.Marshal(meta); err != nil {
-		return nil, err
 	}
 	raw, ok := encodeMetaFast(meta)
 	if !ok {
@@ -71,7 +66,7 @@ func isFlatMeta(b []byte) bool {
 func encodeMetaFast(m map[string]any) (b []byte, ok bool) {
 	buf := make([]byte, 0, 32+len(m)*24)
 	buf = append(buf, metaFlatMagic0, metaFlatVersion)
-	buf, ok = appendMetaMap(buf, m)
+	buf, ok = appendMetaMap(buf, m, 0)
 	if !ok {
 		return nil, false
 	}
@@ -80,7 +75,10 @@ func encodeMetaFast(m map[string]any) (b []byte, ok bool) {
 
 // appendMetaMap writes a map body (count + sorted entries). Sorting the keys
 // makes the encoding deterministic.
-func appendMetaMap(buf []byte, m map[string]any) ([]byte, bool) {
+func appendMetaMap(buf []byte, m map[string]any, depth int) ([]byte, bool) {
+	if depth > 64 {
+		return buf, false
+	}
 	buf = binary.AppendUvarint(buf, uint64(len(m)))
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -90,7 +88,7 @@ func appendMetaMap(buf []byte, m map[string]any) ([]byte, bool) {
 	for _, k := range keys {
 		buf = appendMetaString(buf, k)
 		var ok bool
-		buf, ok = appendMetaValue(buf, m[k])
+		buf, ok = appendMetaValue(buf, m[k], depth+1)
 		if !ok {
 			return buf, false
 		}
@@ -105,7 +103,10 @@ func appendMetaString(buf []byte, s string) []byte {
 
 // appendMetaValue writes a tagged value, returning ok=false for an
 // unmodelled type.
-func appendMetaValue(buf []byte, v any) ([]byte, bool) {
+func appendMetaValue(buf []byte, v any, depth int) ([]byte, bool) {
+	if depth > 64 {
+		return buf, false
+	}
 	switch vv := v.(type) {
 	case nil:
 		return append(buf, metaTagNil), true
@@ -146,13 +147,13 @@ func appendMetaValue(buf []byte, v any) ([]byte, bool) {
 		return buf, true
 	case map[string]any:
 		buf = append(buf, metaTagMap)
-		return appendMetaMap(buf, vv)
+		return appendMetaMap(buf, vv, depth+1)
 	case []map[string]any:
 		buf = append(buf, metaTagMapSlice)
 		buf = binary.AppendUvarint(buf, uint64(len(vv)))
 		for _, mm := range vv {
 			var ok bool
-			buf, ok = appendMetaMap(buf, mm)
+			buf, ok = appendMetaMap(buf, mm, depth+1)
 			if !ok {
 				return buf, false
 			}
@@ -163,7 +164,7 @@ func appendMetaValue(buf []byte, v any) ([]byte, bool) {
 		buf = binary.AppendUvarint(buf, uint64(len(vv)))
 		for _, e := range vv {
 			var ok bool
-			buf, ok = appendMetaValue(buf, e)
+			buf, ok = appendMetaValue(buf, e, depth+1)
 			if !ok {
 				return buf, false
 			}
@@ -177,11 +178,7 @@ func appendMetaValue(buf []byte, v any) ([]byte, bool) {
 		buf = append(buf, metaTagShape)
 		return appendMetaString(buf, string(js)), true
 	default:
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return buf, false
-		}
-		return appendMetaString(append(buf, metaTagJSON), string(raw)), true
+		return buf, false
 	}
 }
 
