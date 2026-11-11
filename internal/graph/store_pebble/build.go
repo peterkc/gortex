@@ -29,6 +29,8 @@ type baseInputs struct {
 	RequiredCapabilities []string              `json:"required_capabilities"`
 	RequiredProducers    []string              `json:"required_producers,omitempty"`
 	MasksFingerprint     string                `json:"masks_fingerprint"`
+
+	ContractInputs []graph.ContractInputState `json:"contract_inputs,omitempty"`
 }
 type baseBuildRequest struct {
 	Operation string       `json:"operation"`
@@ -111,6 +113,16 @@ func captureBuildRequest(req baseBuildRequest) (baseBuildRequest, string, error)
 	i.Fingerprints, i.Dependencies, i.ExtractorRecipes = maps.Clone(i.Fingerprints), maps.Clone(i.Dependencies), maps.Clone(i.ExtractorRecipes)
 	i.RequiredCapabilities = slices.Clone(i.RequiredCapabilities)
 	i.RequiredProducers = slices.Clone(i.RequiredProducers)
+	i.ContractInputs = slices.Clone(i.ContractInputs)
+	if len(i.ContractInputs) == 0 {
+		i.ContractInputs = nil
+	}
+	slices.SortFunc(i.ContractInputs, compareContractInputs)
+	for index, state := range i.ContractInputs {
+		if err := validateContractInput(state); err != nil || !state.Accepted || index > 0 && compareContractInputs(i.ContractInputs[index-1], state) == 0 {
+			return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
+		}
+	}
 	slices.Sort(i.RequiredProducers)
 	for index, producer := range i.RequiredProducers {
 		if producer == "" || index > 0 && i.RequiredProducers[index-1] == producer {
@@ -207,6 +219,7 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 	if err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
+	payload.fullBase = true
 	attempt := &buildAttempt{record: record, payload: payload}
 	attempt.claim.Store(&buildClaim{incarnation: c.incarnation, token: token})
 	payload.admit = func() error { return c.checkWriter(attempt) }

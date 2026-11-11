@@ -28,6 +28,9 @@ type store struct {
 
 	receipts mutationReceipts // guarded by mu
 
+	fullBase       bool // owned full-base builds cannot mutate the primary corpus
+	contractWrites contractReceiptWriteSequence
+
 	writeOptions *pebble.WriteOptions // nil keeps Pebble's synchronous default
 }
 
@@ -124,14 +127,24 @@ func (s *store) write(visit func(*baseWrite) error) (err error) {
 		return err
 	}
 	b := s.db.NewIndexedBatch()
+	w := &baseWrite{baseRows: baseRows{b}, b: b}
+	committed := false
 	defer func() {
-		err = errors.Join(err, b.Close())
+		closeErr := b.Close()
+		if w.finishWrite != nil {
+			w.finishWrite(committed)
+		}
+		var rejection *rejectedWrite
+		if errors.As(err, &rejection) && closeErr == nil {
+			err = rejection.error
+			return
+		}
+		err = errors.Join(err, closeErr)
 		if err != nil && s.failWrite != nil {
 			err = errors.Join(err, s.failWrite(err))
 		}
 		err = s.retain(err)
 	}()
-	w := &baseWrite{baseRows: baseRows{b}, b: b}
 	if len(s.receipts.active) != 0 {
 		w.receipt = &receiptDelta{receipt: graph.MutationReceipt{Complete: true}, beforeNodes: make(map[string]*graph.Node)}
 	}
@@ -144,6 +157,7 @@ func (s *store) write(visit func(*baseWrite) error) (err error) {
 	if err = b.Commit(s.writeOptions); err != nil {
 		return err
 	}
+	committed = true
 	s.mergeReceipt(w.receipt)
 	return nil
 }
@@ -270,6 +284,8 @@ type baseWrite struct {
 	b *pebble.Batch
 
 	receipt *receiptDelta
+
+	finishWrite func(bool)
 }
 
 func (w *baseWrite) next(name byte) (uint64, error) {

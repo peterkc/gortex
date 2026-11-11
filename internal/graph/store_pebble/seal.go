@@ -105,6 +105,9 @@ func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source base
 	if err := validateRequiredProducers(source, b.record.Request.Inputs.RequiredProducers); err != nil {
 		return nil, fail(corruptPayload, "seal", version, err)
 	}
+	if err := validateSealedContractInputs(source, b.record.Request.Inputs.ContractInputs); err != nil {
+		return nil, fail(corruptPayload, "seal", version, err)
+	}
 	dir, err := os.MkdirTemp(filepath.Join(c.root, "objects"), ".inventory-")
 	if err != nil {
 		return nil, fail(ioFailure, "seal", version, err)
@@ -344,7 +347,7 @@ func openSealedBase(path string) (*store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &store{db: db}
+	s := &store{db: db, fullBase: true}
 	s.admit = func() error { return fail(staleOwner, "write", versionRef{}, storage.ErrPayloadGenerationSealed) }
 	return s, nil
 }
@@ -515,7 +518,7 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 		baseErr = invalid("sealed graph counts disagree")
 	}
 	namespaces, scanErr := sealedSidecarInventory(context.Background(), rows)
-	producerErr := validateRequiredProducers(rows, seal.Attempt.Request.Inputs.RequiredProducers)
+	producerErr := errors.Join(validateRequiredProducers(rows, seal.Attempt.Request.Inputs.RequiredProducers), validateSealedContractInputs(rows, seal.Attempt.Request.Inputs.ContractInputs))
 	closeErr := payload.Close()
 	if err = errors.Join(baseErr, scanErr, producerErr, closeErr); err != nil {
 		return fail(corruptPayload, "seal map", reference.Version, err)
