@@ -8,8 +8,8 @@ import (
 // onlyAddedAttachments requires publication exclusion. Normalize only fields
 // explicitly permitted by X1-base; whole-struct equality rejects a change to
 // every other field, including any field added to catalogManifest later.
-func (c *catalog) onlyAddedAttachments(before, current catalogManifest, baseGeneration int64) bool {
-	if current.Epoch <= before.Epoch || current.GenerationHighWater < before.GenerationHighWater {
+func (c *catalog) onlyAddedAttachments(before, current catalogManifest) bool {
+	if current.Epoch <= before.Epoch {
 		return false
 	}
 	added := maps.Clone(current.Attachments)
@@ -41,7 +41,7 @@ func (c *catalog) onlyAddedAttachments(before, current catalogManifest, baseGene
 		if _, exists := before.SealedGenerations[id]; exists {
 			continue
 		}
-		if id == baseGeneration || !attached[id] {
+		if !attached[id] {
 			return false
 		}
 		entry := c.generations[id]

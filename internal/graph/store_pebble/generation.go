@@ -45,8 +45,9 @@ func newStoreIdentity() *storeIdentity {
 }
 
 type generationIdentity struct {
-	id       int64
-	revision atomic.Uint64
+	id            int64
+	revision      atomic.Uint64
+	graphRevision atomic.Uint64
 }
 
 type generationEntry struct {

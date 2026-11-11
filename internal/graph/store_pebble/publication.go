@@ -55,8 +55,13 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 		if !ok || record.Revision != guard.Revision+1 || record.Fingerprint == "" || !json.Valid(record.Value) {
 			return nil, fail(invalidInput, "prepare", candidate.reference.Version, errors.New("each changed record needs its exact expected revision and a desired fingerprint/value"))
 		}
-		// Detach caller-owned record bytes before they become catalog state.
-		record.Value = append(json.RawMessage(nil), record.Value...)
+		// Marshal detaches, compacts and HTML-escapes RawMessage exactly as the
+		// immutable manifest writer does, so disk and in-memory guards agree.
+		canonical, err := json.Marshal(record.Value)
+		if err != nil {
+			return nil, fail(invalidInput, "prepare", candidate.reference.Version, err)
+		}
+		record.Value = canonical
 		changes.Records[key] = record
 		manifest.Records[key] = record
 	}
@@ -152,7 +157,7 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	if b.state.Load() != sealed || c.builds[witness.Operation] != b {
 		return fail(staleOwner, "publish", p.candidate.reference.Version, storage.ErrPayloadGenerationSealed)
 	}
-	if c.pointer.Active != expected.Manifest && !c.onlyAddedAttachments(baseline, c.manifest, p.candidate.reference.Generation) {
+	if c.pointer.Active != expected.Manifest && !c.onlyAddedAttachments(baseline, c.manifest) {
 		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
 	}
 	// Only the manifest guard is relaxed by that exact closed comparison. Record

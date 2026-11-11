@@ -564,8 +564,17 @@ func TestAnalysisEveryNativeMutationInvalidatesOnlyItsView(t *testing.T) {
 			case "eviction":
 				s.EvictFile("a.go")
 			}
+			if kind == "metadata" || kind == "receipt" {
+				if before != s.AnalysisMutationRevision() {
+					t.Fatal("non-graph write advanced analysis revision")
+				}
+				if _, found, err := s.LoadActiveAnalysisHeader(7); err != nil || !found {
+					t.Fatal("non-graph write invalidated analysis", found, err)
+				}
+				return
+			}
 			if before == s.AnalysisMutationRevision() {
-				t.Fatal("fixture did not advance payload revision")
+				t.Fatal("fixture did not advance graph revision")
 			}
 			if _, err := s.AnalysisNodeMetrics(id, []string{"a"}); !errors.Is(err, graph.ErrAnalysisGenerationInactive) {
 				t.Fatal("mutation left stale analysis", err)

@@ -67,7 +67,7 @@ func (s *store) analysisContext() context.Context {
 }
 func (s *store) AnalysisMutationRevision() uint64 {
 	if s.analysisScoped {
-		return s.generation.revision.Load()
+		return s.generation.graphRevision.Load()
 	}
 	return s.MutationRevision()
 }
@@ -144,13 +144,21 @@ func (s *store) analysisBatch(ctx context.Context, visit func(*baseWrite) error)
 	}
 	owner := s.catalog.primary
 	owner.mu.Lock()
-	defer owner.mu.Unlock()
 	if owner.closed {
+		owner.mu.Unlock()
 		return pebble.ErrClosed
 	}
+	snapshot := owner.db.NewSnapshot()
+	owner.readers.Add(1)
+	owner.mu.Unlock()
+	defer owner.readers.Done()
+	defer func() { err = errors.Join(err, snapshot.Close()) }()
 	if err = owner.Err(); err != nil {
 		return err
 	}
+	// The snapshot pins the native baseline/lifetime without primary.mu.
+	// Under writeMu no writer can move it. The indexed batch reads that same
+	// baseline plus its own process/concept upserts.
 	s.identity.transactions.Add(1)
 	batch := owner.db.NewIndexedBatch()
 	defer func() { err = errors.Join(err, batch.Close()) }()

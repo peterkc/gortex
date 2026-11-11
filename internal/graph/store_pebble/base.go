@@ -182,7 +182,11 @@ func (s *store) writeLocked(visit func(*baseWrite) error) (err error) {
 	if err = w.finishReceiptNodes(); err != nil {
 		return err
 	}
-	if b.Count() != 0 {
+	graphChanged, err := graphRowsChanged(baseRows{s.db}, w)
+	if err != nil {
+		return err
+	}
+	if graphChanged {
 		if err = s.invalidateAnalysis(); err != nil {
 			return err
 		}
@@ -191,6 +195,9 @@ func (s *store) writeLocked(visit func(*baseWrite) error) (err error) {
 		return err
 	}
 	committed = true
+	if graphChanged {
+		s.generation.graphRevision.Add(1)
+	}
 	if b.Count() != 0 {
 		s.generation.revision.Add(1)
 		s.identity.revision.Add(1)
