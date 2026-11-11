@@ -2,6 +2,7 @@ package store_pebble
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -18,6 +19,9 @@ type store struct {
 	borrowed bool
 
 	contractSource *contractPublicationSource
+
+	analysisScoped bool
+	analysisCtx    context.Context
 }
 
 type baseCore struct {
@@ -176,6 +180,11 @@ func (s *store) writeLocked(visit func(*baseWrite) error) (err error) {
 	}
 	if err = w.finishReceiptNodes(); err != nil {
 		return err
+	}
+	if b.Count() != 0 {
+		if err = s.invalidateAnalysis(); err != nil {
+			return err
+		}
 	}
 	if err = b.Commit(s.writeOptions); err != nil {
 		return err
