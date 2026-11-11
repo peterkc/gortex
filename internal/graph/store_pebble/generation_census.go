@@ -14,6 +14,9 @@ func (s *store) RepoStatsContext(ctx context.Context) (map[string]graph.GraphSta
 	out := map[string]graph.GraphStats{}
 	err := s.checkedRead(ctx, func(r baseRows) error {
 		if err := r.statsRows(func(repo, kind, lang string, count int) {
+			if repo == "" {
+				return
+			}
 			st, ok := out[repo]
 			if !ok {
 				st = emptyStats()
@@ -43,6 +46,9 @@ func (s *store) RepoStatsContext(ctx context.Context) (map[string]graph.GraphSta
 			repo, err := r.text(id)
 			if err != nil {
 				return false, err
+			}
+			if repo == "" {
+				return true, nil
 			}
 			count, err := parseLocal(v)
 			if err != nil {
@@ -77,6 +83,9 @@ func (s *store) ScanRepoMemoryEstimates(ctx context.Context) (map[string]graph.R
 			if err != nil {
 				return false, err
 			}
+			if repo == "" {
+				return true, nil
+			}
 			if _, ok := out[repo]; ok {
 				return true, nil
 			}
@@ -95,43 +104,92 @@ func (s *store) ScanRepoMemoryEstimates(ctx context.Context) (map[string]graph.R
 func (s *store) RepoLanguageCountsContext(ctx context.Context, repos []string) (map[string]map[string]int, error) {
 	out := map[string]map[string]int{}
 	err := s.checkedRead(ctx, func(r baseRows) error {
+		content, err := r.dictID("content")
+		if err != nil {
+			return err
+		}
+		doc, err := r.dictID(string(graph.KindDoc))
+		if err != nil {
+			return err
+		}
 		seen := map[string]bool{}
 		for _, repo := range repos {
 			if seen[repo] {
 				continue
 			}
 			seen[repo] = true
-			p, err := r.nodePrefix('R', repo)
+			repoID, err := r.dictID(repo)
 			if err != nil {
 				return err
 			}
-			if err = r.visitNodeLocals(p, func(local uint64) (bool, error) {
+			if repoID == 0 {
+				continue
+			}
+			counts := map[string]int{}
+			err = r.scan(numberKey('C', repoID), func(key, value []byte) (bool, error) {
 				if err := ctx.Err(); err != nil {
 					return false, err
 				}
-				n, err := r.nodeSummary(local)
+				langID, err := keyWord(key, 2)
 				if err != nil {
 					return false, err
 				}
-				if n.Language == "" {
-					return true, nil
+				lang, err := r.text(langID)
+				if err != nil {
+					return false, err
 				}
-				if n.Kind == graph.KindDoc {
-					full, err := r.node(local)
+				count, err := parseLocal(value)
+				if err != nil {
+					return false, err
+				}
+				if lang != "" && count > 0 {
+					counts[lang] += int(count)
+				}
+				return true, nil
+			})
+			if err != nil {
+				return err
+			}
+			// C covers all nodes. Only content docs are excluded, so H restricts the
+			// subtraction to content rows; their header supplies kind/language IDs.
+			if content != 0 && doc != 0 {
+				err = r.visitNodeLocals(numberKey('H', repoID, content), func(local uint64) (bool, error) {
+					if err := ctx.Err(); err != nil {
+						return false, err
+					}
+					raw, err := r.get(numberKey('N', local))
 					if err != nil {
 						return false, err
 					}
-					if full.Meta["data_class"] == "content" {
+					words, _, err := decodeFields(raw, 15, 3)
+					if err != nil {
+						return false, err
+					}
+					if words[5] != doc {
 						return true, nil
 					}
+					lang, err := r.text(words[9])
+					if err != nil {
+						return false, err
+					}
+					if lang == "" {
+						return true, nil
+					}
+					if counts[lang] <= 0 {
+						return false, invalid("content language count mismatch")
+					}
+					counts[lang]--
+					if counts[lang] == 0 {
+						delete(counts, lang)
+					}
+					return true, nil
+				})
+				if err != nil {
+					return err
 				}
-				if out[repo] == nil {
-					out[repo] = map[string]int{}
-				}
-				out[repo][n.Language]++
-				return true, nil
-			}); err != nil {
-				return err
+			}
+			if len(counts) > 0 {
+				out[repo] = counts
 			}
 		}
 		return nil

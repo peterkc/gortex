@@ -3,6 +3,7 @@
 package store_pebble
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,11 @@ func TestAnalysisNonGraphWritesAndIdenticalGraphRowsKeepActive(t *testing.T) {
 			id := emptyAnalysis(t, s, true)
 			revision := s.AnalysisMutationRevision()
 			payload := s.PayloadInputRevision()
+			activeBefore, err := (baseRows{c.primary.db}).get(analysisKey(s.ViewGeneration(), 0, 'A'))
+			checkContract(t, err)
+			if len(activeBefore) == 0 {
+				t.Fatal("fixture has no active analysis pointer")
+			}
 			switch kind {
 			case "metadata":
 				checkContract(t, s.SetFileMetas("R", []graph.FileMetaRow{{FilePath: "a.go", ContentHash: "changed"}}))
@@ -53,6 +59,13 @@ func TestAnalysisNonGraphWritesAndIdenticalGraphRowsKeepActive(t *testing.T) {
 						return err
 					}
 					if kind == "rollback" {
+						staged, err := w.nodeByID(a.ID)
+						if err != nil {
+							return err
+						}
+						if staged == nil || staged.Name != "changed" {
+							t.Fatal("rollback did not stage a graph change")
+						}
 						return &rejectedWrite{storage.ErrCatalogStaleGuard}
 					}
 					return w.putNode(a)
@@ -66,6 +79,13 @@ func TestAnalysisNonGraphWritesAndIdenticalGraphRowsKeepActive(t *testing.T) {
 				}
 				if got := s.GetNode("a"); got == nil || got.Name != "A" {
 					t.Fatal("cancelled write changed node", got)
+				}
+			}
+			if kind == "rollback" {
+				activeAfter, err := (baseRows{c.primary.db}).get(analysisKey(s.ViewGeneration(), 0, 'A'))
+				checkContract(t, err)
+				if !bytes.Equal(activeBefore, activeAfter) {
+					t.Fatal("rollback invalidated the physical active analysis pointer")
 				}
 			}
 			if s.AnalysisMutationRevision() != revision {

@@ -601,12 +601,12 @@ func TestGenerationLanguageAndStatsCensusUsesSelectedRows(t *testing.T) {
 	}
 	stats, err := s.RepoStatsContext(ctx)
 	checkContract(t, err)
-	if stats["R"].TotalNodes != 2 || stats[""].TotalNodes != 1 {
+	if stats["R"].TotalNodes != 2 || len(stats) != 1 {
 		t.Fatal(stats)
 	}
 	estimates, err := s.ScanRepoMemoryEstimates(ctx)
 	checkContract(t, err)
-	if estimates["R"].NodeCount != 2 || estimates[""].NodeCount != 1 {
+	if estimates["R"].NodeCount != 2 || len(estimates) != 1 {
 		t.Fatal(estimates)
 	}
 }

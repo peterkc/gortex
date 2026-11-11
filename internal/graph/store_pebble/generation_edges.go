@@ -1,9 +1,11 @@
 package store_pebble
 
 import (
+	"cmp"
 	"context"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
 )
@@ -154,7 +156,7 @@ func (s *store) EdgeEndpointsRecordedAt(paths []string) []graph.EdgeEndpointRow 
 func (s *store) RecordedEdgesAt(paths []string) []*graph.Edge {
 	var out []*graph.Edge
 	s.must(s.checkedRead(context.Background(), func(r baseRows) error {
-		for _, path := range uniqueStrings(paths) {
+		for _, path := range graph.UniqueRecordingPaths(paths) {
 			p, err := r.fileEdgePrefix(path)
 			if err != nil {
 				return err
@@ -281,6 +283,9 @@ func (s *store) RepoEdgesByKinds(repos []string, kinds []graph.EdgeKind) []graph
 		}
 		return nil
 	}))
+	slices.SortFunc(out, func(a, b graph.RepoEdgeRow) int {
+		return cmp.Or(strings.Compare(a.RepoPrefix, b.RepoPrefix), strings.Compare(a.Edge.From, b.Edge.From), strings.Compare(a.Edge.To, b.Edge.To), strings.Compare(string(a.Edge.Kind), string(b.Edge.Kind)), strings.Compare(a.Edge.FilePath, b.Edge.FilePath), cmp.Compare(a.Edge.Line, b.Edge.Line))
+	})
 	return out
 }
 
@@ -516,31 +521,7 @@ func (s *store) OutEdgePathsFrom(ids []string) map[string][]string {
 
 func validateRecordedEdgeIndex(ctx context.Context, r baseRows, edges uint64) error {
 	count := uint64(0)
-	err := r.visitEdgeLocals([]byte{'E'}, func(eid uint64) (bool, error) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		e, err := r.edgeSummary(eid)
-		if err != nil {
-			return false, err
-		}
-		file, err := r.dictID(e.FilePath)
-		if err != nil {
-			return false, err
-		}
-		mapped, err := r.local(numberKey('f', file, eid))
-		if err != nil {
-			return false, err
-		}
-		if mapped != eid {
-			return false, invalid("recorded-file edge index mismatch")
-		}
-		return true, nil
-	})
-	if err != nil {
-		return err
-	}
-	err = r.scan([]byte{'f'}, func(key, value []byte) (bool, error) {
+	err := r.scan([]byte{'f'}, func(key, value []byte) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

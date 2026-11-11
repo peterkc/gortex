@@ -40,18 +40,16 @@ func (s *store) BeginGenerationBulkLoad(id int64) (bool, error) {
 	if err := target.Err(); err != nil {
 		return false, err
 	}
-	populated := false
-	err = baseRows{target.db}.scan(nil, func(key, _ []byte) (bool, error) {
-		if len(key) == 1 && key[0] == 'V' {
-			return true, nil
-		}
-		populated = true
-		return false, nil
-	})
+	rows := baseRows{target.db}
+	nodes, err := rows.local([]byte{'g', 'n'})
 	if err != nil {
 		return false, err
 	}
-	if populated {
+	edges, err := rows.local([]byte{'g', 'e'})
+	if err != nil {
+		return false, err
+	}
+	if nodes != 0 || edges != 0 {
 		return false, storage.ErrGenerationBulkLoadPopulated
 	}
 	if s.identity.counters == nil {

@@ -427,6 +427,17 @@ func validateBaseRows(ctx context.Context, r baseRows) (nodes, edges uint64, err
 		if len(key) != 9 || local != edges || mapped != local {
 			return false, invalid("edge slots are not dense and unique")
 		}
+		file, err := r.dictID(edge.FilePath)
+		if err != nil {
+			return false, err
+		}
+		recorded, err := r.local(numberKey('f', file, local))
+		if err != nil {
+			return false, err
+		}
+		if recorded != local {
+			return false, invalid("recorded-file edge index mismatch")
+		}
 		return true, nil
 	})
 	if err != nil {
