@@ -16,7 +16,9 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
-const catalogFormat = 1
+// Format 3 binds numeric generations to attempts, seals and retained locators.
+// Format 2 stays unsupported, preserving the existing unknown-format refusal.
+const catalogFormat = 3
 const maxCatalogBytes = 64 << 20
 
 type errorKind string
@@ -99,6 +101,7 @@ type operationWitness struct {
 	Predecessor       string                `json:"predecessor"`
 }
 type sealedReference struct {
+	Generation  int64      `json:"generation"`
 	Version     versionRef `json:"version"`
 	Seal        string     `json:"seal"`
 	InputDigest string     `json:"input_digest"`
@@ -112,6 +115,9 @@ type catalogManifest struct {
 	Records       map[string]catalogRecord    `json:"records"`
 	Operations    map[string]operationWitness `json:"operations"`
 	CleanupFences map[string]string           `json:"cleanup_fences"`
+
+	GenerationHighWater int64                     `json:"generation_high_water"`
+	SealedGenerations   map[int64]sealedReference `json:"sealed_generations"`
 }
 type currentPointer struct {
 	Format   int              `json:"format"`
@@ -126,7 +132,7 @@ type currentPointer struct {
 type catalogOptions struct{ faultHook func(string) error }
 
 func emptyManifest() catalogManifest {
-	return catalogManifest{Format: catalogFormat, Versions: map[string]sealedReference{}, Routes: map[string]versionRef{}, Records: map[string]catalogRecord{}, Operations: map[string]operationWitness{}, CleanupFences: map[string]string{}}
+	return catalogManifest{Format: catalogFormat, SealedGenerations: map[int64]sealedReference{}, Versions: map[string]sealedReference{}, Routes: map[string]versionRef{}, Records: map[string]catalogRecord{}, Operations: map[string]operationWitness{}, CleanupFences: map[string]string{}}
 }
 func randomToken() (string, error) {
 	var raw [32]byte
@@ -197,12 +203,22 @@ func validateManifest(m catalogManifest) error {
 	if m.Format != catalogFormat {
 		return fail(unsupported, "manifest", versionRef{}, errors.New("unsupported catalog format"))
 	}
-	if m.Versions == nil || m.Routes == nil || m.Records == nil || m.Operations == nil || m.CleanupFences == nil || m.Epoch == 0 {
+	if m.SealedGenerations == nil || m.GenerationHighWater < 0 || m.Versions == nil || m.Routes == nil || m.Records == nil || m.Operations == nil || m.CleanupFences == nil || m.Epoch == 0 {
 		return fail(corruptPayload, "manifest", versionRef{}, errors.New("incomplete catalog manifest"))
 	}
 	for key, reference := range m.Versions {
-		if !reference.Version.valid() || key != reference.Version.key() || !validDigest(reference.Seal) || !validDigest(reference.InputDigest) || m.CleanupFences[key] != "" {
+		if reference.Generation <= 0 || reference.Generation > m.GenerationHighWater || !reference.Version.valid() || key != reference.Version.key() || !validDigest(reference.Seal) || !validDigest(reference.InputDigest) || m.CleanupFences[key] != "" {
 			return fail(corruptPayload, "manifest", reference.Version, errors.New("invalid or fenced selected version"))
+		}
+	}
+	for generation, reference := range m.SealedGenerations {
+		if generation <= 0 || generation != reference.Generation || generation > m.GenerationHighWater || !reference.Version.valid() || !validDigest(reference.Seal) || !validDigest(reference.InputDigest) {
+			return fail(corruptPayload, "manifest", reference.Version, errors.New("invalid numeric generation reference"))
+		}
+	}
+	for _, reference := range m.Versions {
+		if m.SealedGenerations[reference.Generation] != reference {
+			return fail(corruptPayload, "manifest", reference.Version, errors.New("selected version has no numeric generation reference"))
 		}
 	}
 	for route, version := range m.Routes {
@@ -218,6 +234,7 @@ func validateManifest(m catalogManifest) error {
 	return nil
 }
 func cloneManifest(m catalogManifest) catalogManifest {
+	m.SealedGenerations = maps.Clone(m.SealedGenerations)
 	m.Versions, m.Routes, m.Records, m.Operations, m.CleanupFences = maps.Clone(m.Versions), maps.Clone(m.Routes), maps.Clone(m.Records), maps.Clone(m.Operations), maps.Clone(m.CleanupFences)
 	return m
 }

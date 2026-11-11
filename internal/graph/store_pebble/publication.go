@@ -46,6 +46,7 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 		return nil, fail(invalidInput, "prepare", candidate.reference.Version, storage.ErrCatalogInvalidValue)
 	}
 	manifest := cloneManifest(c.manifest)
+	manifest.GenerationHighWater = c.generationHighWater
 	c.mu.Unlock()
 	b := candidate.attempt
 	for key, record := range changes.Records {
@@ -66,6 +67,7 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 		}
 	}
 	manifest.Versions[candidate.reference.Version.key()] = candidate.reference
+	manifest.SealedGenerations[candidate.reference.Generation] = candidate.reference
 	manifest.Epoch++
 	manifest.Predecessor = b.record.Request.Expected.Manifest
 	versions := make(map[string]versionRef, len(manifest.Versions))
@@ -247,19 +249,7 @@ func (c *catalog) Open(ctx context.Context, route string) (*pinnedBase, error) {
 	c.mu.Unlock()
 	// The resource pin closes select-before-pin. Bulk validation/mapping does
 	// not hold the publication exclusion, and Close must now refuse this pin.
-	c.mapMu.Lock()
-	payload := c.mapped[reference.Seal]
-	var err error
-	if payload == nil {
-		err = c.validateSeal(reference)
-		if err == nil {
-			payload, err = openSealedBase(filepath.Join(c.root, "objects", reference.Seal, "graph"))
-		}
-		if err == nil {
-			c.mapped[reference.Seal] = payload
-		}
-	}
-	c.mapMu.Unlock()
+	payload, err := c.mapGeneration(reference)
 	if err != nil {
 		return nil, errors.Join(fail(corruptPayload, "open pin", version, err), pin.Release())
 	}

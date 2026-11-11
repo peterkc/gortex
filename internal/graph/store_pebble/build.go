@@ -38,6 +38,7 @@ type baseBuildRequest struct {
 	Expected  catalogGuard `json:"expected"`
 }
 type attemptRecord struct {
+	Generation  int64            `json:"generation"`
 	Format      int              `json:"format"`
 	Request     baseBuildRequest `json:"request"`
 	InputDigest string           `json:"input_digest"`
@@ -202,7 +203,11 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 	if err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
-	record := attemptRecord{Format: catalogFormat, Request: req, InputDigest: fingerprint, Incarnation: c.incarnation, OwnerToken: token}
+	generation, err := c.allocateGeneration()
+	if err != nil {
+		return nil, err
+	}
+	record := attemptRecord{Generation: generation, Format: catalogFormat, Request: req, InputDigest: fingerprint, Incarnation: c.incarnation, OwnerToken: token}
 	if err = writeSyncedJSON(filepath.Join(dir, "attempt.json"), record); err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
@@ -226,6 +231,9 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 		}
 		return c.recordBuildFailure(attempt)
 	}
+	c.bindGeneration(payload, generation)
+	c.generations[generation].attempt = attempt
+	c.generations[generation].record = record
 	c.builds[req.Operation] = attempt
 	return &baseBuild{Version: req.Inputs.Version, Operation: req.Operation, Store: payload, attempt: attempt}, nil
 }

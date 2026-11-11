@@ -16,6 +16,11 @@ import (
 )
 
 type catalog struct {
+	identity            *storeIdentity
+	primary             *store
+	generations         map[int64]*generationEntry // guarded by mu
+	generationHighWater int64
+
 	validationMu   sync.Mutex
 	validatedSeals map[sealedReference]struct{}
 
@@ -46,7 +51,7 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 	if err != nil {
 		return nil, fail(staleOwner, "open", versionRef{}, err)
 	}
-	c := &catalog{root: root, lock: lock, opts: opts, builds: map[string]*buildAttempt{}, mapped: map[string]*store{}, pins: map[string]int{}}
+	c := &catalog{identity: newStoreIdentity(), generations: map[int64]*generationEntry{}, root: root, lock: lock, opts: opts, builds: map[string]*buildAttempt{}, mapped: map[string]*store{}, pins: map[string]int{}}
 	c.incarnation, err = randomToken()
 	if err == nil {
 		for _, dir := range []string{"builds", "objects", "catalog"} {
@@ -60,6 +65,15 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 	}
 	if err == nil {
 		err = c.recoverPointer()
+	}
+	if err == nil {
+		err = c.loadGenerationIdentities()
+	}
+	if err == nil {
+		c.primary, err = openBase(filepath.Join(root, "primary"))
+		if err == nil {
+			c.bindGeneration(c.primary, 0)
+		}
 	}
 	if err != nil {
 		return nil, errors.Join(err, lock.Close())
@@ -100,7 +114,7 @@ func (c *catalog) Close() error {
 	if !c.alive.Swap(false) {
 		return nil
 	}
-	var err error
+	err := c.primary.Close()
 	for _, b := range c.builds {
 		b.claim.Store(nil)
 		err = errors.Join(err, b.payload.Close())

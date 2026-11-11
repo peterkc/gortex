@@ -193,7 +193,7 @@ func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source base
 	if err = c.point("inventory_parent_sync"); err != nil {
 		return nil, err
 	}
-	return &sealedBase{reference: sealedReference{Version: version, Seal: sealDigest, InputDigest: b.record.InputDigest}, owner: c, attempt: b}, nil
+	return &sealedBase{reference: sealedReference{Generation: b.record.Generation, Version: version, Seal: sealDigest, InputDigest: b.record.InputDigest}, owner: c, attempt: b}, nil
 }
 func rebuildDense(ctx context.Context, source baseRows, destination *store) error {
 	// Nodes get dense slots in logical-ID order. Edges retain E-slot order,
@@ -347,7 +347,8 @@ func openSealedBase(path string) (*store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &store{db: db, fullBase: true}
+	s := &store{baseCore: newBaseCore(db, path)}
+	s.fullBase = true
 	s.admit = func() error { return fail(staleOwner, "write", versionRef{}, storage.ErrPayloadGenerationSealed) }
 	return s, nil
 }
@@ -493,7 +494,7 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 	if err != nil {
 		return err
 	}
-	if seal.Attempt.Format != catalogFormat || seal.Attempt.Incarnation == "" || seal.Attempt.OwnerToken == "" || seal.Attempt.InputDigest != inputDigest || inputDigest != reference.InputDigest || seal.Attempt.Request.Inputs.Version != reference.Version || len(seal.Files) == 0 {
+	if reference.Generation <= 0 || seal.Attempt.Generation != reference.Generation || seal.Attempt.Format != catalogFormat || seal.Attempt.Incarnation == "" || seal.Attempt.OwnerToken == "" || seal.Attempt.InputDigest != inputDigest || inputDigest != reference.InputDigest || seal.Attempt.Request.Inputs.Version != reference.Version || len(seal.Files) == 0 {
 		return fail(corruptPayload, "seal map", reference.Version, errors.New("seal identity mismatch"))
 	}
 	for index, file := range seal.Files {

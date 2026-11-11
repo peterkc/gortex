@@ -11,9 +11,19 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
-// store owns one private, mutable base. It is not a published graph generation.
-// Pebble's native directory lock excludes another writable owner.
+// store selects one physical generation. Derived handles borrow its state and
+// never own teardown. Pebble's native directory lock excludes another writer.
 type store struct {
+	*baseCore
+	borrowed bool
+}
+
+type baseCore struct {
+	identity   *storeIdentity
+	generation *generationIdentity
+	catalog    *catalog
+	path       string
+
 	mu        sync.Mutex
 	readers   sync.WaitGroup
 	closeOnce sync.Once
@@ -63,7 +73,7 @@ func openBase(path string) (*store, error) {
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	return &store{db: db}, nil
+	return &store{baseCore: newBaseCore(db, path)}, nil
 }
 func (s *store) Err() error { s.failureMu.Lock(); defer s.failureMu.Unlock(); return s.failure }
 func (s *store) retain(err error) error {
@@ -87,6 +97,9 @@ func (s *store) must(err error) {
 	}
 }
 func (s *store) Close() error {
+	if s.borrowed {
+		return nil
+	}
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
@@ -126,6 +139,7 @@ func (s *store) write(visit func(*baseWrite) error) (err error) {
 	if err = s.Err(); err != nil {
 		return err
 	}
+	s.identity.transactions.Add(1)
 	b := s.db.NewIndexedBatch()
 	w := &baseWrite{baseRows: baseRows{b}, b: b}
 	committed := false
@@ -158,6 +172,10 @@ func (s *store) write(visit func(*baseWrite) error) (err error) {
 		return err
 	}
 	committed = true
+	if b.Count() != 0 {
+		s.generation.revision.Add(1)
+		s.identity.revision.Add(1)
+	}
 	s.mergeReceipt(w.receipt)
 	return nil
 }
