@@ -81,9 +81,6 @@ func encodeMetaFast(m map[string]any) (b []byte, ok bool) {
 // appendMetaMap writes a map body (count + sorted entries). Sorting the keys
 // makes the encoding deterministic.
 func appendMetaMap(buf []byte, m map[string]any, depth int) ([]byte, bool) {
-	if depth > 64 {
-		return buf, false
-	}
 	buf = binary.AppendUvarint(buf, uint64(len(m)))
 	keys := make([]string, 0, len(m))
 	for k := range m {

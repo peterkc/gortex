@@ -136,6 +136,7 @@ func (w *baseWrite) fileEvictionNodes(path string, original map[uint64]*graph.No
 			if err := w.putNode(n); err != nil {
 				return nil, err
 			}
+			w.receipt.incomplete("evict_contract_scalar")
 		}
 		if err := w.scan(numberKey('I', local), func(_, raw []byte) (bool, error) {
 			eid, err := parseLocal(raw)

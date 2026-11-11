@@ -463,6 +463,9 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 			if n == nil {
 				return invalid("missing indexed node")
 			}
+			if prefix == 'P' {
+				w.receiptEvictedNode(n)
+			}
 			if err = w.nodeIndexes(n, local, -1); err != nil {
 				return err
 			}
@@ -474,7 +477,7 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 			}
 			nodesRemoved++
 		}
-		if nodesRemoved != 0 || edgesRemoved != 0 {
+		if prefix != 'P' && (nodesRemoved != 0 || edgesRemoved != 0) {
 			w.receipt.incomplete("evict")
 		}
 		return nil

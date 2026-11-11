@@ -158,8 +158,13 @@ func TestMutationReceiptEdgesReindexAndRefusals(t *testing.T) {
 		} else {
 			s.EvictFile("a.go")
 		}
-		if got := s.EndMutationReceipt(token); got.Complete || got.IncompleteReason != "evict" {
-			t.Fatal(got)
+		got := s.EndMutationReceipt(token)
+		if repo {
+			if got.Complete || got.IncompleteReason != "evict" {
+				t.Fatal(got)
+			}
+		} else if !got.Complete || !got.ResolutionRelevant || !slices.Equal(got.ChangedFiles, []string{"a.go"}) || !slices.Equal(got.DefinitionFiles, []string{"a.go"}) || !slices.Equal(got.TargetIDs, []string{"a"}) || !slices.Equal(got.EvictedNames, []string{"A", "pkg.A"}) {
+			t.Fatal("file eviction lost its exact resolution frontier", got)
 		}
 	}
 }

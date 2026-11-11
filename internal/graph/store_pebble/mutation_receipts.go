@@ -15,7 +15,24 @@ type mutationReceipts struct {
 type receiptWindow struct {
 	receipt    graph.MutationReceipt
 	ownsFanout bool
+
+	changedFiles, unresolvedFiles, definitionFiles         receiptValues
+	targetNames, evictedNames, targetIDs, importCandidates receiptValues
 }
+type receiptValues map[string]struct{}
+
+func (v *receiptValues) add(values ...string) {
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		if *v == nil {
+			*v = make(receiptValues)
+		}
+		(*v)[value] = struct{}{}
+	}
+}
+
 type receiptDelta struct {
 	receipt     graph.MutationReceipt
 	beforeNodes map[string]*graph.Node
@@ -62,29 +79,27 @@ func (s *store) EndMutationReceipt(token graph.MutationReceiptToken) graph.Mutat
 	}
 	delete(s.receipts.active, token)
 	receipt := window.receipt
-	receipt.ChangedFiles = sortedReceiptValues(receipt.ChangedFiles)
-	receipt.UnresolvedFiles = sortedReceiptValues(receipt.UnresolvedFiles)
-	receipt.DefinitionFiles = sortedReceiptValues(receipt.DefinitionFiles)
-	receipt.TargetNames = sortedReceiptValues(receipt.TargetNames)
-	receipt.EvictedNames = sortedReceiptValues(receipt.EvictedNames)
-	receipt.TargetIDs = sortedReceiptValues(receipt.TargetIDs)
-	receipt.ImportCandidates = sortedReceiptValues(receipt.ImportCandidates)
+	receipt.ChangedFiles = sortedReceiptValues(window.changedFiles)
+	receipt.UnresolvedFiles = sortedReceiptValues(window.unresolvedFiles)
+	receipt.DefinitionFiles = sortedReceiptValues(window.definitionFiles)
+	receipt.TargetNames = sortedReceiptValues(window.targetNames)
+	receipt.EvictedNames = sortedReceiptValues(window.evictedNames)
+	receipt.TargetIDs = sortedReceiptValues(window.targetIDs)
+	receipt.ImportCandidates = sortedReceiptValues(window.importCandidates)
 	return receipt
 }
-func sortedReceiptValues(values []string) []string {
+func sortedReceiptValues(values receiptValues) []string {
 	if len(values) == 0 {
 		return nil
 	}
-	slices.Sort(values)
-	values = slices.Compact(values)
-	if values[0] == "" {
-		values = values[1:]
+	out := make([]string, 0, len(values))
+	for value := range values {
+		out = append(out, value)
 	}
-	if len(values) == 0 {
-		return nil
-	}
-	return values
+	slices.Sort(out)
+	return out
 }
+
 func (s *store) mergeReceipt(delta *receiptDelta) {
 	if delta == nil {
 		return
@@ -98,13 +113,13 @@ func (s *store) mergeReceipt(delta *receiptDelta) {
 			}
 		}
 		a.ResolutionRelevant = a.ResolutionRelevant || b.ResolutionRelevant
-		a.ChangedFiles = append(a.ChangedFiles, b.ChangedFiles...)
-		a.UnresolvedFiles = append(a.UnresolvedFiles, b.UnresolvedFiles...)
-		a.DefinitionFiles = append(a.DefinitionFiles, b.DefinitionFiles...)
-		a.TargetNames = append(a.TargetNames, b.TargetNames...)
-		a.EvictedNames = append(a.EvictedNames, b.EvictedNames...)
-		a.TargetIDs = append(a.TargetIDs, b.TargetIDs...)
-		a.ImportCandidates = append(a.ImportCandidates, b.ImportCandidates...)
+		window.changedFiles.add(b.ChangedFiles...)
+		window.unresolvedFiles.add(b.UnresolvedFiles...)
+		window.definitionFiles.add(b.DefinitionFiles...)
+		window.targetNames.add(b.TargetNames...)
+		window.evictedNames.add(b.EvictedNames...)
+		window.targetIDs.add(b.TargetIDs...)
+		window.importCandidates.add(b.ImportCandidates...)
 	}
 }
 func (d *receiptDelta) incomplete(reason string) {
@@ -232,5 +247,35 @@ func (s *store) RecordMutationFanoutTruncationIn(token graph.MutationReceiptToke
 	defer s.mu.Unlock()
 	if window := s.receipts.active[token]; window != nil {
 		window.receipt.FanoutTruncations = graph.MergeReceiptFanoutTruncation(window.receipt.FanoutTruncations, fact)
+	}
+}
+
+// A receipt describes the resolution frontier, including candidates that vanish.
+// Deleting unrelated incident edges does not make that frontier less exact.
+func (w *baseWrite) receiptEvictedNode(n *graph.Node) {
+	if w.receipt == nil {
+		return
+	}
+	r := &w.receipt.receipt
+	if n.FilePath != "" {
+		r.ChangedFiles = append(r.ChangedFiles, n.FilePath)
+	}
+	names, exact := graph.ReceiptNamesForEvictedSymbol(n.Kind, n.Name, n.QualName)
+	if !exact {
+		r.ResolutionRelevant = true
+		w.receipt.incomplete("evicted_import_candidate_kind")
+		return
+	}
+	if len(names) == 0 && !graph.EvictedNodeNeedsResolutionFrontier(n.Kind) {
+		return
+	}
+	r.ResolutionRelevant = true
+	r.TargetIDs = append(r.TargetIDs, n.ID)
+	r.TargetNames = append(r.TargetNames, names...)
+	r.EvictedNames = append(r.EvictedNames, names...)
+	if n.FilePath == "" {
+		w.receipt.incomplete("evicted_node_without_exact_file")
+	} else {
+		r.DefinitionFiles = append(r.DefinitionFiles, n.FilePath)
 	}
 }
