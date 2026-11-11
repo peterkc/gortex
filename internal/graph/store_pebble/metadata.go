@@ -575,6 +575,29 @@ func normalizeMetaJSONNumbers(key string, value any) any {
 		for i, item := range v {
 			v[i] = normalizeMetaJSONNumbers(key, item)
 		}
+
+		switch key {
+		case "path_param_names", "query_params", "status_codes", "notes", "methods", "arg_names", "repos", "usings", "global_usings", "using_static", "scoped_usings", "global_using_static":
+			out := make([]string, len(v))
+			for i, item := range v {
+				text, ok := item.(string)
+				if !ok {
+					return value
+				}
+				out[i] = text
+			}
+			return out
+		case "response_envelope", "ef_fluent":
+			out := make([]map[string]any, len(v))
+			for i, item := range v {
+				row, ok := item.(map[string]any)
+				if !ok {
+					return value
+				}
+				out[i] = row
+			}
+			return out
+		}
 	}
 	return value
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/storage"
@@ -87,6 +88,9 @@ type sealedBase struct {
 
 func captureBuildRequest(req baseBuildRequest) (baseBuildRequest, string, error) {
 	i := req.Inputs
+	if !validBuildRequestText(req) {
+		return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
+	}
 	if req.Operation == "" || !i.Version.valid() || i.SourceManifest == "" || len(i.Fingerprints) == 0 || i.LowerViewFingerprint == "" || i.Dependencies == nil || i.ConfigRecipe == "" || len(i.ExtractorRecipes) == 0 || i.ResolverRecipe == "" || i.SourceProvenance == "" || len(i.RequiredCapabilities) == 0 || i.MasksFingerprint == "" || req.Expected.Records == nil {
 		return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
 	}
@@ -202,6 +206,9 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 		return nil, fail(staleOwner, "build", req.Inputs.Version, errors.New("prior incarnation owns this attempt; explicit recovery/adoption is required"))
 	}
 	if !errors.Is(err, os.ErrNotExist) {
+		if incompleteAttempt(err) {
+			return nil, fail(corruptPayload, "build", req.Inputs.Version, errIncompleteAttempt)
+		}
 		return nil, fail(corruptPayload, "build", req.Inputs.Version, err)
 	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
@@ -216,12 +223,10 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 		return nil, err
 	}
 	record := attemptRecord{Generation: generation, Format: catalogFormat, Request: req, InputDigest: fingerprint, Incarnation: c.incarnation, OwnerToken: token}
-	if err = writeSyncedJSON(filepath.Join(dir, "attempt.json"), record); err != nil {
+	if err = writeAttemptRecord(dir, record); err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
-	if err = syncDirectory(dir); err == nil {
-		err = syncDirectory(filepath.Join(c.root, "builds"))
-	}
+	err = syncDirectory(filepath.Join(c.root, "builds"))
 	if err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
@@ -308,4 +313,35 @@ func (c *catalog) recordBuildFailure(b *buildAttempt) error {
 		return err
 	}
 	return syncDirectory(dir)
+}
+
+func validBuildRequestText(req baseBuildRequest) bool {
+	i := req.Inputs
+	texts := []string{req.Operation, i.Version.Repository, i.Version.View, i.Version.Version, i.SourceManifest, i.LowerViewFingerprint, i.ConfigRecipe, i.ResolverRecipe, i.SourceProvenance, i.MasksFingerprint, req.Expected.Manifest}
+	texts = append(texts, i.RequiredCapabilities...)
+	texts = append(texts, i.RequiredProducers...)
+	for _, values := range []map[string]string{i.Fingerprints, i.ExtractorRecipes} {
+		for key, value := range values {
+			texts = append(texts, key, value)
+		}
+	}
+	for key, v := range i.Dependencies {
+		texts = append(texts, key, v.Repository, v.View, v.Version)
+	}
+	for key, guard := range req.Expected.Records {
+		texts = append(texts, key, guard.Fingerprint)
+	}
+	states := slices.Clone(i.ContractInputs)
+	for _, w := range i.ContractWitnesses {
+		states = append(states, w.State)
+	}
+	for _, s := range states {
+		texts = append(texts, s.RepoPrefix, s.CheckoutID, s.InputVersion, s.InputFingerprint, s.PreviousInputVersion, s.PreviousInputFingerprint)
+	}
+	for _, text := range texts {
+		if !utf8.ValidString(text) {
+			return false
+		}
+	}
+	return true
 }

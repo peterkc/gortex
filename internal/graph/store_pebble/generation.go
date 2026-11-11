@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -76,6 +77,9 @@ func (c *catalog) loadGenerationIdentities() error {
 			continue // an interrupted pre-record directory has no allocated identity
 		}
 		if err != nil {
+			if incompleteAttempt(err) {
+				continue
+			} // never serve or adopt torn private work
 			return fail(corruptPayload, "load generations", versionRef{}, err)
 		}
 		if record.Format != catalogFormat {
@@ -144,11 +148,11 @@ func (s *store) Path() string {
 
 // AtGenerationStore returns a native borrowed handle, never the selected base
 // as a fallback. Borrowing grants no write authority or independent lifetime.
-// A lookup/mapping error crosses Store's existing retained-error boundary.
+// A refused lookup returns nil; it is not a payload-write failure.
 func (s *store) AtGenerationStore(id int64) graph.Store {
 	handle, err := s.generationStore(id)
 	if err != nil {
-		s.must(err)
+		return nil
 	}
 	if handle == nil {
 		return nil
@@ -182,14 +186,14 @@ func (s *store) generationStore(id int64) (*store, error) {
 	}
 	c := s.catalog
 	c.mu.Lock()
-	if err := c.check("borrow generation"); err != nil {
-		c.mu.Unlock()
-		return nil, err
-	}
 	if id == 0 {
 		handle := &store{baseCore: c.primary.baseCore, borrowed: true}
 		c.mu.Unlock()
 		return handle, nil
+	}
+	if err := c.check("borrow generation"); err != nil {
+		c.mu.Unlock()
+		return nil, err
 	}
 	g := c.generations[id]
 	if g == nil {
@@ -249,4 +253,34 @@ func (c *catalog) mapGeneration(reference sealedReference) (*store, error) {
 	payload.identity, payload.generation, payload.catalog = c.identity, identity, c
 	c.mapped[reference.Seal] = payload
 	return payload, nil
+}
+
+var errIncompleteAttempt = errors.New("incomplete private attempt record; operation cannot be reused or adopted")
+
+func incompleteAttempt(err error) bool {
+	var syntax *json.SyntaxError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &syntax)
+}
+
+// A partial temporary file has no identity. Only a synced complete record is
+// renamed to attempt.json; Begin never acknowledges an in-place final write.
+func writeAttemptRecord(dir string, record attemptRecord) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".attempt-")
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(raw); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), filepath.Join(dir, "attempt.json")); err != nil {
+		return err
+	}
+	return syncDirectory(dir)
 }

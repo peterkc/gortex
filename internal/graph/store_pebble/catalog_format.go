@@ -18,6 +18,8 @@ import (
 )
 
 // Format 4 adds immutable exact contract attachments and their source indexes.
+// The pre-generation predecessor was format 1, not 2. Format 3 also changed
+// build digests by preserving contract_inputs nil versus explicit empty.
 // Earlier formats cannot certify this publication authority.
 const catalogFormat = 4
 const maxCatalogBytes = 64 << 20
