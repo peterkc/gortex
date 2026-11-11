@@ -1,0 +1,256 @@
+package store_pebble
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/storage"
+)
+
+// Full-base input identity is separate from physical slots and paths. Empty
+// selections are explicit maps; "none" fingerprints represent absent lower/masks.
+type baseInputs struct {
+	Version              versionRef            `json:"version"`
+	SourceManifest       string                `json:"source_manifest"`
+	Fingerprints         map[string]string     `json:"fingerprints"`
+	LowerViewFingerprint string                `json:"lower_view_fingerprint"`
+	Dependencies         map[string]versionRef `json:"dependencies"`
+	ConfigRecipe         string                `json:"config_recipe"`
+	ExtractorRecipes     map[string]string     `json:"extractor_recipes"`
+	ResolverRecipe       string                `json:"resolver_recipe"`
+	SourceProvenance     string                `json:"source_provenance"`
+	RequiredCapabilities []string              `json:"required_capabilities"`
+	MasksFingerprint     string                `json:"masks_fingerprint"`
+}
+type baseBuildRequest struct {
+	Operation string       `json:"operation"`
+	Inputs    baseInputs   `json:"inputs"`
+	Expected  catalogGuard `json:"expected"`
+}
+type attemptRecord struct {
+	Format      int              `json:"format"`
+	Request     baseBuildRequest `json:"request"`
+	InputDigest string           `json:"input_digest"`
+	Incarnation string           `json:"incarnation"`
+	OwnerToken  string           `json:"owner_token"`
+}
+
+const (
+	building uint32 = iota
+	sealing
+	sealed
+	failed
+)
+
+type buildFailure struct {
+	Format      int    `json:"format"`
+	Operation   string `json:"operation"`
+	InputDigest string `json:"input_digest"`
+}
+
+type buildClaim struct{ incarnation, token string }
+type buildAttempt struct {
+	claim   atomic.Pointer[buildClaim]
+	record  attemptRecord
+	payload *store
+	state   atomic.Uint32
+	result  *sealedBase
+}
+
+// Store is the neutral graph write handle. Its actual write boundary checks the
+// private attempt and owner, including calls retained after Seal or Close.
+type baseBuild struct {
+	Version   versionRef
+	Operation string
+	Store     graph.Store
+	Completed *operationWitness
+	attempt   *buildAttempt
+}
+type sealedBase struct {
+	reference sealedReference
+	owner     *catalog
+	attempt   *buildAttempt
+}
+
+func captureBuildRequest(req baseBuildRequest) (baseBuildRequest, string, error) {
+	i := req.Inputs
+	if req.Operation == "" || !i.Version.valid() || i.SourceManifest == "" || len(i.Fingerprints) == 0 || i.LowerViewFingerprint == "" || i.Dependencies == nil || i.ConfigRecipe == "" || len(i.ExtractorRecipes) == 0 || i.ResolverRecipe == "" || i.SourceProvenance == "" || len(i.RequiredCapabilities) == 0 || i.MasksFingerprint == "" || req.Expected.Records == nil {
+		return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
+	}
+	if i.LowerViewFingerprint != "none" || i.MasksFingerprint != "none" {
+		return req, "", fail(unsupported, "build", i.Version, errors.New("sparse parents and masks are not built"))
+	}
+	for _, values := range []map[string]string{i.Fingerprints, i.ExtractorRecipes} {
+		for key, value := range values {
+			if key == "" || value == "" {
+				return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
+			}
+		}
+	}
+	for key, version := range i.Dependencies {
+		if key == "" || !version.valid() {
+			return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
+		}
+	}
+	if req.Expected.Manifest != "" && !validDigest(req.Expected.Manifest) {
+		return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
+	}
+	for key, guard := range req.Expected.Records {
+		if key == "" || guard.Revision == 0 && guard.Fingerprint != "" || guard.Revision != 0 && guard.Fingerprint == "" {
+			return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
+		}
+	}
+	i.Fingerprints, i.Dependencies, i.ExtractorRecipes = maps.Clone(i.Fingerprints), maps.Clone(i.Dependencies), maps.Clone(i.ExtractorRecipes)
+	i.RequiredCapabilities = slices.Clone(i.RequiredCapabilities)
+	slices.Sort(i.RequiredCapabilities)
+	for index, capability := range i.RequiredCapabilities {
+		if capability != "graph" {
+			return req, "", fail(unsupported, "build", i.Version, fmt.Errorf("required capability %q is not built", capability))
+		}
+		if index > 0 && i.RequiredCapabilities[index-1] == capability {
+			return req, "", fail(invalidInput, "build", i.Version, errors.New("duplicate required capability"))
+		}
+	}
+	req.Inputs, req.Expected.Records = i, maps.Clone(req.Expected.Records)
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return req, "", fail(invalidInput, "build", i.Version, err)
+	}
+	return req, digest(raw), nil
+}
+func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBuild, error) {
+	if err := contextError(ctx, "build", request.Inputs.Version); err != nil {
+		return nil, err
+	}
+	req, fingerprint, err := captureBuildRequest(request)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err = c.check("build"); err != nil {
+		return nil, err
+	}
+	if witness, ok := c.manifest.Operations[req.Operation]; ok {
+		if witness.InputDigest != fingerprint {
+			return nil, fail(invalidInput, "build", req.Inputs.Version, errors.New("operation ID has different inputs"))
+		}
+		return &baseBuild{Version: req.Inputs.Version, Operation: req.Operation, Completed: cloneWitness(witness)}, nil
+	}
+	if existing := c.builds[req.Operation]; existing != nil {
+		if existing.record.InputDigest != fingerprint {
+			return nil, fail(invalidInput, "build", req.Inputs.Version, errors.New("operation ID has different inputs"))
+		}
+		return &baseBuild{Version: req.Inputs.Version, Operation: req.Operation, Store: existing.payload, attempt: existing}, nil
+	}
+	dir := filepath.Join(c.root, "builds", digest([]byte(req.Operation)))
+	var previous attemptRecord
+	_, err = readJSON(filepath.Join(dir, "attempt.json"), &previous)
+	if err == nil {
+		if previous.Format != catalogFormat {
+			return nil, fail(unsupported, "build", req.Inputs.Version, errors.New("unsupported attempt format"))
+		}
+		if previous.Request.Operation != req.Operation || previous.InputDigest != fingerprint {
+			return nil, fail(invalidInput, "build", req.Inputs.Version, errors.New("operation ID has different inputs"))
+		}
+		var failure buildFailure
+		if _, failureErr := readJSON(filepath.Join(dir, "failure.json"), &failure); failureErr == nil {
+			if failure.Format != catalogFormat || failure.Operation != req.Operation || failure.InputDigest != fingerprint {
+				return nil, fail(corruptPayload, "build", req.Inputs.Version, errors.New("invalid durable failure record"))
+			}
+			return nil, fail(corruptPayload, "build", req.Inputs.Version, storage.ErrPayloadGenerationIncomplete)
+		} else if !errors.Is(failureErr, os.ErrNotExist) {
+			return nil, fail(corruptPayload, "build", req.Inputs.Version, failureErr)
+		}
+		// Recovery/adoption of abandoned sealed attempts is a later lifecycle slice.
+		return nil, fail(staleOwner, "build", req.Inputs.Version, errors.New("prior incarnation owns this attempt; explicit recovery/adoption is required"))
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fail(corruptPayload, "build", req.Inputs.Version, err)
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
+	}
+	token, err := randomToken()
+	if err != nil {
+		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
+	}
+	record := attemptRecord{Format: catalogFormat, Request: req, InputDigest: fingerprint, Incarnation: c.incarnation, OwnerToken: token}
+	if err = writeSyncedJSON(filepath.Join(dir, "attempt.json"), record); err != nil {
+		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
+	}
+	if err = syncDirectory(dir); err == nil {
+		err = syncDirectory(filepath.Join(c.root, "builds"))
+	}
+	if err != nil {
+		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
+	}
+	payload, err := openBase(filepath.Join(dir, "private"))
+	if err != nil {
+		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
+	}
+	attempt := &buildAttempt{record: record, payload: payload}
+	attempt.claim.Store(&buildClaim{incarnation: c.incarnation, token: token})
+	payload.admit = func() error { return c.checkWriter(attempt) }
+	payload.failWrite = func(error) error {
+		if attempt.state.Load() != building {
+			return nil
+		}
+		failure := buildFailure{Format: catalogFormat, Operation: req.Operation, InputDigest: fingerprint}
+		if err := writeSyncedJSON(filepath.Join(dir, "failure.json"), failure); err != nil {
+			return err
+		}
+		return syncDirectory(dir)
+	}
+	c.builds[req.Operation] = attempt
+	return &baseBuild{Version: req.Inputs.Version, Operation: req.Operation, Store: payload, attempt: attempt}, nil
+}
+func (c *catalog) checkWriter(b *buildAttempt) error {
+	v := b.record.Request.Inputs.Version
+	if err := c.checkClaim(b); err != nil {
+		return err
+	}
+	if b.state.Load() != building {
+		return fail(staleOwner, "write", v, storage.ErrPayloadGenerationSealed)
+	}
+	return nil
+}
+func (c *catalog) checkClaim(b *buildAttempt) error {
+	claim := b.claim.Load()
+	if !c.alive.Load() || claim == nil || claim.incarnation != c.incarnation || claim.token != b.record.OwnerToken || claim.token == "" {
+		return fail(staleOwner, "claim", b.record.Request.Inputs.Version, errors.New("stale build owner"))
+	}
+	return nil
+}
+func cloneWitness(w operationWitness) *operationWitness {
+	w.Versions = maps.Clone(w.Versions)
+	return &w
+}
+func (c *catalog) checkGuard(expected catalogGuard) error {
+	if expected.Manifest != c.pointer.Active {
+		return fail(staleGuard, "publish", versionRef{}, storage.ErrCatalogStaleGuard)
+	}
+	for key, guard := range expected.Records {
+		record := c.manifest.Records[key]
+		if record.Revision != guard.Revision || record.Fingerprint != guard.Fingerprint {
+			return fail(staleGuard, "publish", versionRef{}, storage.ErrCatalogStaleGuard)
+		}
+	}
+	return nil
+}
+func (c *catalog) checkInputs(inputs baseInputs) error {
+	for _, dependency := range inputs.Dependencies {
+		if c.manifest.Versions[dependency.key()].Version != dependency {
+			return fail(staleGuard, "publish", inputs.Version, storage.ErrPayloadInputChanged)
+		}
+	}
+	return nil
+}

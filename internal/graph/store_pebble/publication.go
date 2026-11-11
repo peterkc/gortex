@@ -1,0 +1,277 @@
+package store_pebble
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/storage"
+)
+
+type publicationChanges struct {
+	Routes  map[string]versionRef    `json:"routes"`
+	Records map[string]catalogRecord `json:"records"`
+}
+
+// preparedBasePublication owns no permission. Publish rechecks every claim and
+// guard under the exclusion immediately before installing its one pointer.
+type preparedBasePublication struct {
+	owner     *catalog
+	candidate *sealedBase
+	manifest  catalogManifest
+	witness   operationWitness
+}
+
+var _ storage.PreparedPayloadPublication = (*preparedBasePublication)(nil)
+
+func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes publicationChanges) (storage.PreparedPayloadPublication, error) {
+	if err := contextError(ctx, "prepare", versionRef{}); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if err := c.check("prepare"); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	if candidate == nil || candidate.owner != c || candidate.attempt == nil || candidate.attempt.state.Load() != sealed || candidate.attempt.result != candidate {
+		c.mu.Unlock()
+		return nil, fail(staleOwner, "prepare", versionRef{}, storage.ErrPayloadGenerationIncomplete)
+	}
+	if changes.Routes == nil || changes.Records == nil {
+		c.mu.Unlock()
+		return nil, fail(invalidInput, "prepare", candidate.reference.Version, storage.ErrCatalogInvalidValue)
+	}
+	manifest := cloneManifest(c.manifest)
+	c.mu.Unlock()
+	b := candidate.attempt
+	for key, record := range changes.Records {
+		guard, ok := b.record.Request.Expected.Records[key]
+		if !ok || record.Revision != guard.Revision+1 || record.Fingerprint == "" || !json.Valid(record.Value) {
+			return nil, fail(invalidInput, "prepare", candidate.reference.Version, errors.New("each changed record needs its exact expected revision and a desired fingerprint/value"))
+		}
+		// Detach caller-owned record bytes before they become catalog state.
+		record.Value = append(json.RawMessage(nil), record.Value...)
+		manifest.Records[key] = record
+	}
+	manifest.Routes = maps.Clone(changes.Routes)
+	for key, reference := range manifest.Versions {
+		v := candidate.reference.Version
+		if reference.Version.Repository == v.Repository && reference.Version.View == v.View {
+			delete(manifest.Versions, key)
+		}
+	}
+	manifest.Versions[candidate.reference.Version.key()] = candidate.reference
+	manifest.Epoch++
+	manifest.Predecessor = b.record.Request.Expected.Manifest
+	versions := make(map[string]versionRef, len(manifest.Versions))
+	for key, reference := range manifest.Versions {
+		versions[key] = reference.Version
+	}
+	changesRaw, err := json.Marshal(changes)
+	if err != nil {
+		return nil, fail(invalidInput, "prepare", candidate.reference.Version, err)
+	}
+	witness := operationWitness{Operation: b.record.Request.Operation, InputDigest: b.record.InputDigest, PublicationDigest: digest(changesRaw), Epoch: manifest.Epoch, Versions: versions, Predecessor: manifest.Predecessor}
+	manifest.Operations[witness.Operation] = witness
+	if err = validateManifest(manifest); err != nil {
+		return nil, err
+	}
+	// Payload parsing/hashing happens before the publication exclusion, never
+	// while serializing a catalog commit or blocking another pin selection.
+	for _, reference := range manifest.Versions {
+		if err = c.validateSeal(reference); err != nil {
+			return nil, err
+		}
+	}
+	return &preparedBasePublication{owner: c, candidate: candidate, manifest: manifest, witness: witness}, nil
+}
+func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64) error {
+	if err := contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
+		return err
+	}
+	if publishedAt < 0 {
+		return fail(invalidInput, "publish", p.candidate.reference.Version, storage.ErrCatalogInvalidValue)
+	}
+	c, b := p.owner, p.candidate.attempt
+	manifest := cloneManifest(p.manifest)
+	witness := p.witness
+	witness.PublishedAt = publishedAt
+	manifest.Operations[witness.Operation] = witness
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		return fail(invalidInput, "publish", p.candidate.reference.Version, err)
+	}
+	// Step 2. Full-base-only publication has no separate cross-link resources;
+	// cross-version link output construction is not admitted by this component.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err = c.check("publish"); err != nil {
+		return err
+	}
+	if prior, ok := c.manifest.Operations[witness.Operation]; ok {
+		if prior.InputDigest != witness.InputDigest || prior.PublicationDigest != witness.PublicationDigest {
+			return fail(invalidInput, "publish", p.candidate.reference.Version, errors.New("operation ID has different publication inputs"))
+		}
+		return nil
+	}
+	if err = c.checkClaim(b); err != nil {
+		return err
+	}
+	if b.state.Load() != sealed || c.builds[witness.Operation] != b {
+		return fail(staleOwner, "publish", p.candidate.reference.Version, storage.ErrPayloadGenerationSealed)
+	}
+	if err = c.checkGuard(b.record.Request.Expected); err != nil {
+		return err
+	}
+	if err = c.checkInputs(b.record.Request.Inputs); err != nil {
+		return err
+	}
+	if manifest.Epoch != c.manifest.Epoch+1 || c.manifest.CleanupFences[p.candidate.reference.Version.key()] != "" {
+		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
+	}
+	if err = contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
+		return err
+	}
+	// Step 3. Immutable manifest, with its complete guarded set and witness.
+	token, err := randomToken()
+	if err != nil {
+		return fail(ioFailure, "publish", p.candidate.reference.Version, err)
+	}
+	name := ".manifest-" + token
+	catalogDir := filepath.Join(c.root, "catalog")
+	if err = c.writeObject(catalogDir, name, raw, "manifest_write", "manifest_sync"); err != nil {
+		return err
+	}
+	var parsed catalogManifest
+	if _, err = readJSON(filepath.Join(catalogDir, name), &parsed); err != nil {
+		return fail(corruptPayload, "publish", p.candidate.reference.Version, err)
+	}
+	if err = validateManifest(parsed); err != nil {
+		return err
+	}
+	manifestDigest := digest(raw)
+	if err = os.Rename(filepath.Join(catalogDir, name), filepath.Join(catalogDir, manifestDigest+".json")); err != nil {
+		return fail(ioFailure, "publish", p.candidate.reference.Version, err)
+	}
+	if err = c.point("manifest_rename"); err != nil {
+		return err
+	}
+	if err = syncDirectory(catalogDir); err != nil {
+		return fail(ioFailure, "publish", p.candidate.reference.Version, err)
+	}
+	if err = c.point("catalog_dir_sync"); err != nil {
+		return err
+	}
+	// Step 4. Replace is visibility commit; parent sync precedes admission/ack.
+	pointer := currentPointer{Format: catalogFormat, Active: manifestDigest, Previous: c.pointer.Active, Witness: witness}
+	pointer.Checksum = pointerChecksum(pointer)
+	pointerRaw, err := json.Marshal(pointer)
+	if err != nil {
+		return fail(invalidInput, "publish", p.candidate.reference.Version, err)
+	}
+	pointerName := ".pointer-" + token
+	if err = c.writeObject(c.root, pointerName, pointerRaw, "pointer_write", "pointer_sync"); err != nil {
+		return err
+	}
+	if err = contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
+		return err
+	}
+	// Even an OS error from replace can be ambiguous. No rollback or implicit retry.
+	c.uncertain = true
+	if err = os.Rename(filepath.Join(c.root, pointerName), filepath.Join(c.root, "current")); err != nil {
+		return fail(indeterminate, "publish", p.candidate.reference.Version, err)
+	}
+	if err = c.point("pointer_replace"); err != nil {
+		return fail(indeterminate, "publish", p.candidate.reference.Version, err)
+	}
+	if err = syncDirectory(c.root); err != nil {
+		return fail(indeterminate, "publish", p.candidate.reference.Version, err)
+	}
+	if err = c.point("pointer_parent_sync"); err != nil {
+		return fail(indeterminate, "publish", p.candidate.reference.Version, err)
+	}
+	// Step 5. The deferred exclusion release admits E1. E0 mappings stay pinned.
+	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
+	return nil
+}
+func (c *catalog) Operation(ctx context.Context, operation string) (*operationWitness, error) {
+	if err := contextError(ctx, "operation", versionRef{}); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.check("operation"); err != nil {
+		return nil, err
+	}
+	witness, ok := c.manifest.Operations[operation]
+	if !ok {
+		return nil, fail(invalidInput, "operation", versionRef{}, storage.ErrCatalogNotFound)
+	}
+	return cloneWitness(witness), nil
+}
+
+type pinnedBase struct {
+	Capabilities []string
+	Witness      operationWitness
+	Reader       graph.Reader
+	Version      versionRef
+	Epoch        uint64
+	Manifest     string
+	owner        *catalog
+	seal         string
+	released     bool
+}
+
+func (c *catalog) Open(ctx context.Context, route string) (*pinnedBase, error) {
+	if err := contextError(ctx, "open pin", versionRef{}); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if err := c.check("open pin"); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	version, found := c.manifest.Routes[route]
+	if !found {
+		c.mu.Unlock()
+		return nil, fail(corruptPayload, "open pin", versionRef{}, storage.ErrCatalogNotFound)
+	}
+	reference := c.manifest.Versions[version.key()]
+	pin := &pinnedBase{Capabilities: []string{"graph"}, Witness: *cloneWitness(c.pointer.Witness), Version: version, Epoch: c.manifest.Epoch, Manifest: c.pointer.Active, owner: c, seal: reference.Seal}
+	c.pins[reference.Seal]++
+	c.mu.Unlock()
+	// The resource pin closes select-before-pin. Bulk validation/mapping does
+	// not hold the publication exclusion, and Close must now refuse this pin.
+	c.mapMu.Lock()
+	payload := c.mapped[reference.Seal]
+	var err error
+	if payload == nil {
+		err = c.validateSeal(reference)
+		if err == nil {
+			payload, err = openSealedBase(filepath.Join(c.root, "objects", reference.Seal, "graph"))
+		}
+		if err == nil {
+			c.mapped[reference.Seal] = payload
+		}
+	}
+	c.mapMu.Unlock()
+	if err != nil {
+		return nil, errors.Join(fail(corruptPayload, "open pin", version, err), pin.Release())
+	}
+	pin.Reader = payload
+	return pin, nil
+}
+func (p *pinnedBase) Release() error {
+	p.owner.mu.Lock()
+	defer p.owner.mu.Unlock()
+	if p.released {
+		return nil
+	}
+	p.released = true
+	p.owner.pins[p.seal]--
+	return nil
+}

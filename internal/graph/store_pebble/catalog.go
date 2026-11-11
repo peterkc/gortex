@@ -1,0 +1,174 @@
+package store_pebble
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/zzet/gortex/internal/storage"
+)
+
+type catalog struct {
+	mapMu       sync.Mutex // serializes physical maps, not publication selection
+	mu          sync.Mutex // publication, pin selection and later cleanup share this exclusion
+	root        string
+	incarnation string
+	lock        io.Closer
+	alive       atomic.Bool
+	opts        catalogOptions
+	uncertain   bool
+	pointer     currentPointer
+	manifest    catalogManifest
+	builds      map[string]*buildAttempt
+	mapped      map[string]*store
+	pins        map[string]int
+}
+
+func openCatalog(root string, opts catalogOptions) (*catalog, error) {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, fail(ioFailure, "open", versionRef{}, err)
+	}
+	if err := supportedFilesystem(root); err != nil {
+		return nil, fail(unsupported, "open", versionRef{}, err)
+	}
+	lock, err := lockStore(filepath.Join(root, "OWNER"))
+	if err != nil {
+		return nil, fail(staleOwner, "open", versionRef{}, err)
+	}
+	c := &catalog{root: root, lock: lock, opts: opts, builds: map[string]*buildAttempt{}, mapped: map[string]*store{}, pins: map[string]int{}}
+	c.incarnation, err = randomToken()
+	if err == nil {
+		for _, dir := range []string{"builds", "objects", "catalog"} {
+			if err = os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+				break
+			}
+		}
+	}
+	if err == nil {
+		err = syncDirectory(root)
+	}
+	if err == nil {
+		err = c.recoverPointer()
+	}
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	c.alive.Store(true)
+	return c, nil
+}
+func (c *catalog) check(operation string) error {
+	if !c.alive.Load() {
+		return fail(staleOwner, operation, versionRef{}, errors.New("store incarnation is closed"))
+	}
+	if c.uncertain {
+		return fail(indeterminate, operation, versionRef{}, errors.New("recover the current pointer before admitting work"))
+	}
+	return nil
+}
+func (c *catalog) point(name string) error {
+	if c.opts.faultHook != nil {
+		return c.opts.faultHook(name)
+	}
+	return nil
+}
+func (c *catalog) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, count := range c.pins {
+		if count != 0 {
+			return fail(retained, "close", versionRef{}, storage.ErrPayloadGenerationInUse)
+		}
+	}
+	if !c.alive.Swap(false) {
+		return nil
+	}
+	var err error
+	for _, b := range c.builds {
+		b.claim.Store(nil)
+		err = errors.Join(err, b.payload.Close())
+	}
+	c.mapMu.Lock()
+	for _, s := range c.mapped {
+		err = errors.Join(err, s.Close())
+	}
+	c.mapMu.Unlock()
+	return errors.Join(err, c.lock.Close())
+}
+func (c *catalog) recoverPointer() error {
+	var pointer currentPointer
+	_, err := readJSON(filepath.Join(c.root, "current"), &pointer)
+	if errors.Is(err, os.ErrNotExist) {
+		// Absence may mean an empty store, never a silently lost publication.
+		entries, listErr := os.ReadDir(filepath.Join(c.root, "catalog"))
+		if listErr != nil {
+			return fail(ioFailure, "recover", versionRef{}, listErr)
+		}
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".json") {
+				return fail(corruptPayload, "recover", versionRef{}, errors.New("current pointer is missing; retained catalog objects need recovery"))
+			}
+		}
+		if c.pointer.Active != "" {
+			return fail(corruptPayload, "recover", versionRef{}, errors.New("current pointer is missing"))
+		}
+		c.pointer, c.manifest, c.uncertain = currentPointer{}, emptyManifest(), false
+		return nil
+	}
+	if err != nil {
+		return fail(corruptPayload, "recover", versionRef{}, err)
+	}
+	if pointer.Format != catalogFormat {
+		return fail(unsupported, "recover", versionRef{}, errors.New("unsupported pointer format"))
+	}
+	if !validDigest(pointer.Active) || pointer.Previous != "" && !validDigest(pointer.Previous) || pointer.Checksum != pointerChecksum(pointer) {
+		return fail(corruptPayload, "recover", versionRef{}, errors.New("invalid pointer digest"))
+	}
+	path := filepath.Join(c.root, "catalog", pointer.Active+".json")
+	var manifest catalogManifest
+	raw, err := readJSON(path, &manifest)
+	if err != nil {
+		return fail(corruptPayload, "recover", versionRef{}, err)
+	}
+	if digest(raw) != pointer.Active {
+		return fail(corruptPayload, "recover", versionRef{}, errors.New("manifest digest mismatch"))
+	}
+	if err = validateManifest(manifest); err != nil {
+		return err
+	}
+	witness, ok := manifest.Operations[pointer.Witness.Operation]
+	witnessRaw, _ := json.Marshal(witness)
+	pointerRaw, _ := json.Marshal(pointer.Witness)
+	if !ok || !bytes.Equal(witnessRaw, pointerRaw) || manifest.Predecessor != pointer.Previous || witness.Epoch != manifest.Epoch {
+		return fail(corruptPayload, "recover", versionRef{}, errors.New("pointer witness does not select the manifest"))
+	}
+	for _, reference := range manifest.Versions {
+		if err = c.validateSeal(reference); err != nil {
+			return err
+		}
+	}
+	// Reconciliation confirms the observed complete pointer; it never rolls it back.
+	if err = syncDirectory(c.root); err != nil {
+		return fail(indeterminate, "recover", versionRef{}, err)
+	}
+	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
+	return nil
+}
+func (c *catalog) Recover(ctx context.Context) error {
+	if err := contextError(ctx, "recover", versionRef{}); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.alive.Load() {
+		return fail(staleOwner, "recover", versionRef{}, errors.New("store incarnation is closed"))
+	}
+	c.uncertain = true
+	return c.recoverPointer()
+}

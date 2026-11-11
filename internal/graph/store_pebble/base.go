@@ -23,6 +23,8 @@ type store struct {
 	failureMu sync.Mutex
 	failure   error
 	closeErr  error
+	admit     func() error
+	failWrite func(error) error
 }
 
 var _ graph.Store = (*store)(nil)
@@ -67,6 +69,9 @@ func (s *store) retain(err error) error {
 	}
 	s.failureMu.Lock()
 	if s.failure == nil {
+		if s.failWrite != nil {
+			err = errors.Join(err, s.failWrite(err))
+		}
 		s.failure = err
 	}
 	s.failureMu.Unlock()
@@ -106,6 +111,11 @@ func (s *store) read(visit func(baseRows) error) {
 func (s *store) write(visit func(*baseWrite) error) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.admit != nil {
+		if err = s.admit(); err != nil {
+			return err
+		}
+	}
 	if s.closed {
 		return s.retain(pebble.ErrClosed)
 	}
