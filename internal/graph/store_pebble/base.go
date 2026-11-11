@@ -171,6 +171,7 @@ func (s *store) writeLocked(visit func(*baseWrite) error) (err error) {
 			err = errors.Join(err, s.failWrite(err))
 		}
 		err = s.retain(err)
+		s.noteNativeWriteFailure(err)
 	}()
 	if len(s.receipts.active) != 0 {
 		w.receipt = &receiptDelta{receipt: graph.MutationReceipt{Complete: true}, beforeNodes: make(map[string]*graph.Node)}
@@ -195,6 +196,7 @@ func (s *store) writeLocked(visit func(*baseWrite) error) (err error) {
 		s.identity.revision.Add(1)
 	}
 	s.mergeReceipt(w.receipt)
+	s.noteBulkCommit(w)
 	return nil
 }
 func (s *store) ResolveMutex() *sync.Mutex { return &s.resolve }
@@ -324,6 +326,9 @@ type baseWrite struct {
 	finishWrite func(bool)
 
 	publishedInputs *map[string]bool
+
+	bulkBatch            bool
+	bulkNodes, bulkEdges int64
 }
 
 func (w *baseWrite) next(name byte) (uint64, error) {

@@ -429,6 +429,9 @@ func validateBaseRows(ctx context.Context, r baseRows) (nodes, edges uint64, err
 	if err != nil {
 		return 0, 0, err
 	}
+	if err := validateRecordedEdgeIndex(ctx, r, edges); err != nil {
+		return 0, 0, err
+	}
 	n, err := r.local([]byte{'g', 'n'})
 	if err != nil {
 		return 0, 0, err

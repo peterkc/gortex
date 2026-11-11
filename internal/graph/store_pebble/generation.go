@@ -28,6 +28,10 @@ type storeIdentity struct {
 	wanted       atomic.Int64
 
 	publishedInputs atomic.Pointer[map[string]bool]
+
+	bulk     *baseCore // native window and observations guarded by writeMu
+	counters map[int64]storage.GenerationWriteCounters
+	failures map[int64]string
 }
 
 var nextStoreIdentity atomic.Uint64

@@ -52,6 +52,8 @@ const (
 	contractReceiptOwnerNS
 	contractBaselineNS
 	contractReceiptStampNS
+	bindingNS
+	bindingFileNS
 )
 
 var sidecarNames = map[byte]string{
@@ -64,6 +66,7 @@ var sidecarNames = map[byte]string{
 	enrichmentStateNS: "enrichment_state", churnNS: "churn", churnRepoNS: "churn_by_repo",
 	coverageNS: "coverage", coverageRepoNS: "coverage_by_repo", releaseNS: "releases",
 	releaseRepoNS: "releases_by_repo", blameNS: "blame", blameRepoNS: "blame_by_repo",
+	bindingNS: "semantic_bindings", bindingFileNS: "semantic_bindings_by_file",
 	contractInputNS: "contract_inputs", contractWorkNS: "contract_work", contractWorkScopeNS: "contract_work_by_scope",
 	contractStateNS: "contract_state", contractReceiptNS: "contract_receipts", contractReceiptKeyNS: "contract_receipts_by_key",
 	contractReceiptOwnerNS: "contract_keys_by_owner", contractBaselineNS: "contract_receipt_baselines", contractReceiptStampNS: "contract_receipt_stamps",
@@ -164,6 +167,9 @@ func sealedSidecarInventory(ctx context.Context, r baseRows) ([]namespaceInvento
 		if err := validateSidecarValue(key[1], raw); err != nil {
 			return false, err
 		}
+		if err := validateBindingSidecar(r, key, raw); err != nil {
+			return false, err
+		}
 		if err := validateContractSidecar(r, key); err != nil {
 			return false, err
 		}
@@ -237,6 +243,10 @@ func decodeSidecarSchema[T any](raw []byte) error {
 }
 func validateSidecarValue(namespace byte, raw []byte) error {
 	switch namespace {
+	case bindingFileNS:
+		return decodeSidecarSchema[graph.SemanticBindingSite](raw)
+	case bindingNS:
+		return decodeSidecarSchema[graph.SemanticBindingType](raw)
 	case fileMetaNS:
 		return decodeSidecarSchema[graph.FileMetaRow](raw)
 	case fileMtimeNS:

@@ -14,7 +14,9 @@ import (
 
 // Revision 1: all secondary keys contain only big-endian integer references.
 // Payload words are little-endian; variable data follows checked offsets.
-const baseRevision uint64 = 1
+// Revision 3 adds the ID-only recorded-file edge index for bounded projections.
+// The existing unsupported-revision fixture keeps revision 2 unassigned.
+const baseRevision uint64 = 3
 const terminalBit uint64 = 1 << 63
 
 func numberKey(prefix byte, ids ...uint64) []byte {

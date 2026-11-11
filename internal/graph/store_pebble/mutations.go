@@ -102,6 +102,7 @@ func (w *baseWrite) putNode(n *graph.Node) error {
 			return err
 		}
 	}
+	w.bulkNodes++
 	return nil
 }
 func (r baseRows) edgeKey(e *graph.Edge) ([]byte, error) {
@@ -144,7 +145,7 @@ func (w *baseWrite) edgeIndexes(e *graph.Edge, eid uint64, delta int) error {
 		return err
 	}
 	line := uint64(e.Line)
-	keys := [][]byte{numberKey('X', from, to, kind, file, line), numberKey('O', from, kind, to, file, line, eid), numberKey('I', to, kind, from, file, line, eid), numberKey('k', kind, from, to, file, line, eid), numberKey('Y', from, line, kind, eid)}
+	keys := [][]byte{numberKey('X', from, to, kind, file, line), numberKey('O', from, kind, to, file, line, eid), numberKey('I', to, kind, from, file, line, eid), numberKey('k', kind, from, to, file, line, eid), numberKey('Y', from, line, kind, eid), numberKey('f', file, eid)}
 	if graph.IsUnresolvedTarget(e.To) && !graph.IsFnValuePlaceholder(e.To) {
 		keys = append(keys, numberKey('U', eid))
 	}
@@ -232,6 +233,7 @@ func (w *baseWrite) addEdge(e *graph.Edge) error {
 	if err := w.putEdgeAt(e, eid); err != nil {
 		return err
 	}
+	w.bulkEdges++
 	return w.receiptAddedEdge(e)
 }
 func (w *baseWrite) deleteEdge(eid uint64, e *graph.Edge) error {
@@ -280,6 +282,7 @@ func (s *store) AddBatch(nodes []*graph.Node, edges []*graph.Edge) {
 }
 func (s *store) AddBatchChecked(nodes []*graph.Node, edges []*graph.Edge) error {
 	return s.write(func(w *baseWrite) error {
+		w.bulkBatch = len(nodes) != 0 || len(edges) != 0
 		for _, n := range nodes {
 			if err := w.putNode(n); err != nil {
 				return err
@@ -404,7 +407,15 @@ func (s *store) RemoveEdge(from, to string, kind graph.EdgeKind) bool {
 func (s *store) evict(prefix byte, value string) (int, int) {
 	nodesRemoved, edgesRemoved := 0, 0
 	err := s.write(func(w *baseWrite) error {
+		if prefix == 'P' {
+			if err := deleteFileBindings(w, value); err != nil {
+				return err
+			}
+		}
 		if prefix == 'R' {
+			if err := deleteBindings(w, sidecarKey(bindingNS, value)); err != nil {
+				return err
+			}
 			if err := deleteSidecarPrefix(w, sidecarKey(fileFailureNS, value)); err != nil {
 				return err
 			}
