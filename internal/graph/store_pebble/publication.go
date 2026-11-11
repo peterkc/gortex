@@ -57,7 +57,8 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 		record.Value = append(json.RawMessage(nil), record.Value...)
 		manifest.Records[key] = record
 	}
-	manifest.Routes = maps.Clone(changes.Routes)
+	// Changes are a route delta, not permission to withdraw another view.
+	maps.Copy(manifest.Routes, changes.Routes)
 	for key, reference := range manifest.Versions {
 		v := candidate.reference.Version
 		if reference.Version.Repository == v.Repository && reference.Version.View == v.View {

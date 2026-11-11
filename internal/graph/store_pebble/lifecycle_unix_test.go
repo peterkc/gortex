@@ -261,8 +261,9 @@ func TestPrivateBuildIsNotServable(t *testing.T) {
 	if before != catalogState(t, c) {
 		t.Fatal("unsealed attempt changed catalog")
 	}
-	if _, err := os.Stat(filepath.Join(c.root, "current")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("private output has a current pointer: %v", err)
+	var pointer currentPointer
+	if _, err := readJSON(filepath.Join(c.root, "current"), &pointer); err != nil || pointer.Active != "" {
+		t.Fatalf("private output changed the empty current pointer: %+v %v", pointer, err)
 	}
 }
 func TestSealedAndStaleOwnerWritesRefuse(t *testing.T) {
@@ -925,6 +926,9 @@ func TestCatalogPointerAndSealRefusals(t *testing.T) {
 			pointer := currentPointer{Format: catalogFormat, Active: strings.Repeat("a", 64)}
 			pointer.Checksum = pointerChecksum(pointer)
 			tc.change(&pointer)
+			if err = os.Remove(filepath.Join(root, "current")); err != nil {
+				t.Fatal(err)
+			}
 			if err = writeSyncedJSON(filepath.Join(root, "current"), pointer); err != nil {
 				t.Fatal(err)
 			}
@@ -950,6 +954,18 @@ func TestCatalogPointerAndSealRefusals(t *testing.T) {
 	} {
 		wantKind(t, c.validateSeal(ref), corruptPayload)
 	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := openCatalog(c.root, catalogOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	sealPath := filepath.Join(c.root, "objects", candidate.reference.Seal, "seal.json")
 	file, err := os.OpenFile(sealPath, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {

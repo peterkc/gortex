@@ -56,6 +56,7 @@ func (c *catalog) Seal(ctx context.Context, handle *baseBuild) (*sealedBase, err
 		return nil, err
 	}
 	if err := b.payload.Err(); err != nil {
+		err = errors.Join(err, c.recordBuildFailure(b))
 		b.state.Store(failed)
 		b.payload.mu.Unlock()
 		c.mu.Unlock()
@@ -72,6 +73,10 @@ func (c *catalog) Seal(ctx context.Context, handle *baseBuild) (*sealedBase, err
 		return c.sealSnapshot(ctx, b, baseRows{snapshot})
 	}()
 	if err != nil {
+		var stop *faultStop
+		if !errors.As(err, &stop) {
+			err = errors.Join(err, c.recordBuildFailure(b))
+		}
 		b.state.Store(failed)
 		return nil, err
 	}
@@ -81,21 +86,36 @@ func (c *catalog) Seal(ctx context.Context, handle *baseBuild) (*sealedBase, err
 		b.state.Store(failed)
 		return nil, err
 	}
+	c.validationMu.Lock()
+	if c.validatedSeals == nil {
+		c.validatedSeals = make(map[sealedReference]struct{})
+	}
+	c.validatedSeals[candidate.reference] = struct{}{}
+	c.validationMu.Unlock()
 	b.result = candidate
 	b.state.Store(sealed)
 	return candidate, nil
 }
 
-func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source baseRows) (*sealedBase, error) {
+func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source baseRows) (_ *sealedBase, err error) {
 	version := b.record.Request.Inputs.Version
 	dir, err := os.MkdirTemp(filepath.Join(c.root, "objects"), ".inventory-")
 	if err != nil {
 		return nil, fail(ioFailure, "seal", version, err)
 	}
+	defer func() {
+		var stop *faultStop
+		if err != nil && !errors.As(err, &stop) {
+			err = errors.Join(err, os.RemoveAll(dir))
+		}
+	}()
 	destination, err := openBase(filepath.Join(dir, "graph"))
 	if err != nil {
 		return nil, fail(ioFailure, "seal", version, err)
 	}
+	// Private copy chunks need no independent durability; the complete closed
+	// inventory is synced below before its seal can become eligible for P.
+	destination.writeOptions = pebble.NoSync
 	copyErr := validateRequiredProducers(source, b.record.Request.Inputs.RequiredProducers)
 	if copyErr == nil {
 		copyErr = rebuildDense(ctx, source, destination)
@@ -170,7 +190,22 @@ func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source base
 	return &sealedBase{reference: sealedReference{Version: version, Seal: sealDigest, InputDigest: b.record.InputDigest}, owner: c, attempt: b}, nil
 }
 func rebuildDense(ctx context.Context, source baseRows, destination *store) error {
-	// Logical order determines dense slots, never the old mutable allocation.
+	// Nodes get dense slots in logical-ID order. Edges retain E-slot order,
+	// including the insertion-order tie breaker used by durable adjacency.
+	const chunkSize = 128
+	nodes := make([]*graph.Node, 0, chunkSize)
+	flushNodes := func() error {
+		err := destination.write(func(w *baseWrite) error {
+			for _, n := range nodes {
+				if err := w.putNode(n); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		nodes = nodes[:0]
+		return err
+	}
 	err := source.scan([]byte{'L'}, func(key, value []byte) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -189,10 +224,49 @@ func rebuildDense(ctx context.Context, source baseRows, destination *store) erro
 		if node == nil || string(key[1:]) != node.ID {
 			return false, invalid("logical lookup disagrees with node")
 		}
-		err = destination.AddBatchChecked([]*graph.Node{node}, nil)
+		nodes = append(nodes, node)
+		if len(nodes) < chunkSize {
+			return true, nil
+		}
+		err = flushNodes()
 		return err == nil, err
 	})
 	if err != nil {
+		return err
+	}
+	if len(nodes) != 0 {
+		if err = flushNodes(); err != nil {
+			return err
+		}
+	}
+	rows := make([]reindexRow, 0, chunkSize)
+	flushEdges := func() error {
+		err := destination.write(func(w *baseWrite) error {
+			for _, row := range rows {
+				if err := w.addEdge(row.edge); err != nil {
+					return err
+				}
+				eid, err := w.lookupEdge(row.edge)
+				if err != nil {
+					return err
+				}
+				for _, owner := range row.owners {
+					text, err := source.text(owner)
+					if err != nil {
+						return err
+					}
+					id, err := w.intern(text)
+					if err != nil {
+						return err
+					}
+					if err = w.b.Set(numberKey('W', eid, id), localBytes(id), nil); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		rows = rows[:0]
 		return err
 	}
 	err = source.scan([]byte{'E'}, func(key, _ []byte) (bool, error) {
@@ -214,23 +288,20 @@ func rebuildDense(ctx context.Context, source baseRows, destination *store) erro
 		if err != nil {
 			return false, err
 		}
-		if len(owners) == 0 {
-			err = destination.AddBatchChecked(nil, []*graph.Edge{edge})
+		rows = append(rows, reindexRow{edge: edge, owners: owners})
+		if len(rows) < chunkSize {
+			return true, nil
 		}
-		for _, owner := range owners {
-			text, e := source.text(owner)
-			if e != nil {
-				return false, e
-			}
-			err = destination.addCanonicalEdges([]edgeContribution{{Edge: edge, Owner: text}})
-			if err != nil {
-				return false, err
-			}
-		}
+		err = flushEdges()
 		return err == nil, err
 	})
 	if err != nil {
 		return err
+	}
+	if len(rows) != 0 {
+		if err = flushEdges(); err != nil {
+			return err
+		}
 	}
 	for _, key := range [][]byte{{'g', 'n'}, {'g', 'e'}} {
 		before, err := source.local(key)
@@ -280,7 +351,10 @@ func validateBase(ctx context.Context, path string) (nodes, edges uint64, err er
 		return 0, 0, err
 	}
 	defer func() { err = errors.Join(err, s.Close()) }()
-	r := baseRows{s.db}
+	return validateBaseRows(ctx, baseRows{s.db})
+}
+
+func validateBaseRows(ctx context.Context, r baseRows) (nodes, edges uint64, err error) {
 	revision, err := r.local([]byte{'V'})
 	if err != nil || revision != baseRevision {
 		return 0, 0, errors.Join(err, invalid("unsupported base revision"))
@@ -378,6 +452,22 @@ func payloadInventory(root string) ([]inventoryFile, error) {
 	return files, err
 }
 func (c *catalog) validateSeal(reference sealedReference) error {
+	c.validationMu.Lock()
+	defer c.validationMu.Unlock()
+	if _, ok := c.validatedSeals[reference]; ok {
+		return nil
+	}
+	if err := c.validateSealFiles(reference); err != nil {
+		return err
+	}
+	if c.validatedSeals == nil {
+		c.validatedSeals = make(map[sealedReference]struct{})
+	}
+	c.validatedSeals[reference] = struct{}{}
+	return nil
+}
+
+func (c *catalog) validateSealFiles(reference sealedReference) error {
 	if !validDigest(reference.Seal) {
 		return fail(corruptPayload, "seal map", reference.Version, errors.New("invalid seal locator"))
 	}
@@ -417,10 +507,14 @@ func (c *catalog) validateSeal(reference sealedReference) error {
 		return fail(corruptPayload, "seal map", reference.Version, err)
 	}
 	rows := baseRows{payload.db}
+	nodes, edges, baseErr := validateBaseRows(context.Background(), rows)
+	if baseErr == nil && (nodes != seal.Nodes || edges != seal.Edges) {
+		baseErr = invalid("sealed graph counts disagree")
+	}
 	namespaces, scanErr := sealedSidecarInventory(context.Background(), rows)
 	producerErr := validateRequiredProducers(rows, seal.Attempt.Request.Inputs.RequiredProducers)
 	closeErr := payload.Close()
-	if err = errors.Join(scanErr, producerErr, closeErr); err != nil {
+	if err = errors.Join(baseErr, scanErr, producerErr, closeErr); err != nil {
 		return fail(corruptPayload, "seal map", reference.Version, err)
 	}
 	if !slices.Equal(namespaces, seal.Namespaces) {

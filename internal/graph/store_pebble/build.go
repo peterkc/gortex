@@ -156,6 +156,9 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 		if existing.record.InputDigest != fingerprint {
 			return nil, fail(invalidInput, "build", req.Inputs.Version, errors.New("operation ID has different inputs"))
 		}
+		if existing.state.Load() == failed {
+			return nil, fail(corruptPayload, "build", req.Inputs.Version, storage.ErrPayloadGenerationIncomplete)
+		}
 		return &baseBuild{Version: req.Inputs.Version, Operation: req.Operation, Store: existing.payload, attempt: existing}, nil
 	}
 	dir := filepath.Join(c.root, "builds", digest([]byte(req.Operation)))
@@ -211,11 +214,7 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 		if attempt.state.Load() != building {
 			return nil
 		}
-		failure := buildFailure{Format: catalogFormat, Operation: req.Operation, InputDigest: fingerprint}
-		if err := writeSyncedJSON(filepath.Join(dir, "failure.json"), failure); err != nil {
-			return err
-		}
-		return syncDirectory(dir)
+		return c.recordBuildFailure(attempt)
 	}
 	c.builds[req.Operation] = attempt
 	return &baseBuild{Version: req.Inputs.Version, Operation: req.Operation, Store: payload, attempt: attempt}, nil
@@ -260,4 +259,27 @@ func (c *catalog) checkInputs(inputs baseInputs) error {
 		}
 	}
 	return nil
+}
+
+// recordBuildFailure runs only while this owner still holds the store lock.
+func (c *catalog) recordBuildFailure(b *buildAttempt) error {
+	if err := c.checkClaim(b); err != nil {
+		return err
+	}
+	req := b.record.Request
+	dir := filepath.Join(c.root, "builds", digest([]byte(req.Operation)))
+	failure := buildFailure{Format: catalogFormat, Operation: req.Operation, InputDigest: b.record.InputDigest}
+	err := writeSyncedJSON(filepath.Join(dir, "failure.json"), failure)
+	if errors.Is(err, os.ErrExist) {
+		var previous buildFailure
+		if _, err = readJSON(filepath.Join(dir, "failure.json"), &previous); err != nil {
+			return err
+		}
+		if previous != failure {
+			return fail(corruptPayload, "build failure", req.Inputs.Version, errors.New("invalid durable failure record"))
+		}
+	} else if err != nil {
+		return err
+	}
+	return syncDirectory(dir)
 }
