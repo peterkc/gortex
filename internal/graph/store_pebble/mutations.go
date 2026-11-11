@@ -56,6 +56,7 @@ func (w *baseWrite) putNode(n *graph.Node) error {
 	if err != nil {
 		return err
 	}
+	w.receiptNodeBefore(n.ID, old)
 	var incident map[uint64]*graph.Edge
 	if local&terminalBit != 0 || old != nil && old.RepoPrefix != n.RepoPrefix {
 		incident, err = w.incident(local)
@@ -228,7 +229,10 @@ func (w *baseWrite) addEdge(e *graph.Edge) error {
 	if err != nil {
 		return err
 	}
-	return w.putEdgeAt(e, eid)
+	if err := w.putEdgeAt(e, eid); err != nil {
+		return err
+	}
+	return w.receiptAddedEdge(e)
 }
 func (w *baseWrite) deleteEdge(eid uint64, e *graph.Edge) error {
 	if err := w.edgeIndexes(e, eid, -1); err != nil {
@@ -349,6 +353,9 @@ func (s *store) addCanonicalEdges(contributions []edgeContribution) error {
 				if err = w.putEdgeAt(e, eid); err != nil {
 					return err
 				}
+				if err = w.receiptAddedEdge(e); err != nil {
+					return err
+				}
 			}
 			owner, err := w.intern(c.Owner)
 			if err != nil {
@@ -386,6 +393,7 @@ func (s *store) RemoveEdge(from, to string, kind graph.EdgeKind) bool {
 				return false, err
 			}
 			err = w.deleteEdge(eid, e)
+			w.receipt.incomplete("RemoveEdge")
 			changed = true
 			return err == nil, err
 		})
@@ -465,6 +473,9 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 				return err
 			}
 			nodesRemoved++
+		}
+		if nodesRemoved != 0 || edgesRemoved != 0 {
+			w.receipt.incomplete("evict")
 		}
 		return nil
 	})

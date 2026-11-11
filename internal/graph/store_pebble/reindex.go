@@ -161,6 +161,11 @@ func (w *baseWrite) reindex(batch []graph.EdgeReindex) error {
 		if err := w.putEdgeAt(after.edge, eid); err != nil {
 			return err
 		}
+		if graph.IsUnresolvedTarget(after.edge.To) {
+			if err := w.receiptAddedEdge(after.edge); err != nil {
+				return err
+			}
+		}
 		for _, owner := range after.owners {
 			if err := w.b.Set(numberKey('W', eid, owner), localBytes(owner), nil); err != nil {
 				return err

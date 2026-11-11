@@ -26,6 +26,8 @@ type store struct {
 	admit     func() error
 	failWrite func(error) error
 
+	receipts mutationReceipts // guarded by mu
+
 	writeOptions *pebble.WriteOptions // nil keeps Pebble's synchronous default
 }
 
@@ -130,10 +132,20 @@ func (s *store) write(visit func(*baseWrite) error) (err error) {
 		err = s.retain(err)
 	}()
 	w := &baseWrite{baseRows: baseRows{b}, b: b}
+	if len(s.receipts.active) != 0 {
+		w.receipt = &receiptDelta{receipt: graph.MutationReceipt{Complete: true}, beforeNodes: make(map[string]*graph.Node)}
+	}
 	if err = visit(w); err != nil {
 		return err
 	}
-	return b.Commit(s.writeOptions)
+	if err = w.finishReceiptNodes(); err != nil {
+		return err
+	}
+	if err = b.Commit(s.writeOptions); err != nil {
+		return err
+	}
+	s.mergeReceipt(w.receipt)
+	return nil
 }
 func (s *store) ResolveMutex() *sync.Mutex { return &s.resolve }
 
@@ -256,6 +268,8 @@ func (r baseRows) edge(local uint64) (*graph.Edge, error) {
 type baseWrite struct {
 	baseRows
 	b *pebble.Batch
+
+	receipt *receiptDelta
 }
 
 func (w *baseWrite) next(name byte) (uint64, error) {
