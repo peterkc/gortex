@@ -1,0 +1,222 @@
+package store_pebble
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+
+	"github.com/zzet/gortex/internal/storage"
+)
+
+const catalogFormat = 1
+const maxCatalogBytes = 64 << 20
+
+type errorKind string
+
+const (
+	invalidInput   errorKind = "invalid input"
+	unsupported    errorKind = "unsupported format/capability"
+	staleGuard     errorKind = "stale guard"
+	staleOwner     errorKind = "stale owner"
+	cancelled      errorKind = "cancelled/deadline"
+	resourceCap    errorKind = "resource cap"
+	corruptPayload errorKind = "corrupt/missing payload"
+	retained       errorKind = "pinned or referenced retention"
+	ioFailure      errorKind = "I/O failure"
+	indeterminate  errorKind = "indeterminate completion"
+)
+
+type lifecycleError struct {
+	Kind      errorKind
+	Operation string
+	Version   versionRef
+	Err       error
+}
+
+func (e *lifecycleError) Error() string {
+	return fmt.Sprintf("store_pebble: %s %s/%s/%s: %s: %v", e.Operation, e.Version.Repository, e.Version.View, e.Version.Version, e.Kind, e.Err)
+}
+func (e *lifecycleError) Unwrap() error { return e.Err }
+func fail(kind errorKind, operation string, version versionRef, err error) error {
+	if kind != indeterminate {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			kind = cancelled
+		}
+		var nested *lifecycleError
+		if errors.As(err, &nested) && (nested.Kind == resourceCap || nested.Kind == unsupported) {
+			kind = nested.Kind
+		}
+	}
+	return &lifecycleError{Kind: kind, Operation: operation, Version: version, Err: err}
+}
+func contextError(ctx context.Context, operation string, version versionRef) error {
+	if ctx == nil {
+		return fail(invalidInput, operation, version, storage.ErrCatalogInvalidValue)
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(cancelled, operation, version, err)
+	}
+	return nil
+}
+
+type versionRef struct {
+	Repository string `json:"repository"`
+	View       string `json:"view"`
+	Version    string `json:"version"`
+}
+
+func (v versionRef) valid() bool { return v.Repository != "" && v.View != "" && v.Version != "" }
+func (v versionRef) key() string { raw, _ := json.Marshal(v); return string(raw) }
+
+type recordGuard struct {
+	Revision    uint64 `json:"revision"`
+	Fingerprint string `json:"fingerprint"`
+}
+type catalogRecord struct {
+	Revision    uint64          `json:"revision"`
+	Fingerprint string          `json:"fingerprint"`
+	Value       json.RawMessage `json:"value"`
+}
+type catalogGuard struct {
+	Manifest string                 `json:"manifest"`
+	Records  map[string]recordGuard `json:"records"`
+}
+type operationWitness struct {
+	Operation         string                `json:"operation"`
+	InputDigest       string                `json:"input_digest"`
+	PublicationDigest string                `json:"publication_digest"`
+	PublishedAt       int64                 `json:"published_at"`
+	Epoch             uint64                `json:"epoch"`
+	Versions          map[string]versionRef `json:"versions"`
+	Predecessor       string                `json:"predecessor"`
+}
+type sealedReference struct {
+	Version     versionRef `json:"version"`
+	Seal        string     `json:"seal"`
+	InputDigest string     `json:"input_digest"`
+}
+type catalogManifest struct {
+	Format        int                         `json:"format"`
+	Epoch         uint64                      `json:"epoch"`
+	Predecessor   string                      `json:"predecessor"`
+	Versions      map[string]sealedReference  `json:"versions"`
+	Routes        map[string]versionRef       `json:"routes"`
+	Records       map[string]catalogRecord    `json:"records"`
+	Operations    map[string]operationWitness `json:"operations"`
+	CleanupFences map[string]string           `json:"cleanup_fences"`
+}
+type currentPointer struct {
+	Format   int              `json:"format"`
+	Active   string           `json:"active"`
+	Previous string           `json:"previous"`
+	Witness  operationWitness `json:"witness"`
+	Checksum string           `json:"checksum"`
+}
+
+// faultHook belongs to one component owner. Production open paths leave it nil.
+// A hook error leaves files in place; it never starts a later step or deletes work.
+type catalogOptions struct{ faultHook func(string) error }
+
+func emptyManifest() catalogManifest {
+	return catalogManifest{Format: catalogFormat, Versions: map[string]sealedReference{}, Routes: map[string]versionRef{}, Records: map[string]catalogRecord{}, Operations: map[string]operationWitness{}, CleanupFences: map[string]string{}}
+}
+func randomToken() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+func digest(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
+func validDigest(value string) bool {
+	raw, err := hex.DecodeString(value)
+	return err == nil && len(raw) == sha256.Size && hex.EncodeToString(raw) == value
+}
+func syncDirectory(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+func readJSON(path string, out any) (raw []byte, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	raw, err = io.ReadAll(io.LimitReader(f, maxCatalogBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxCatalogBytes {
+		return nil, fail(resourceCap, "read JSON", versionRef{}, errors.New("catalog object exceeds 64 MiB"))
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(out); err != nil {
+		return nil, err
+	}
+	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("catalog object has trailing data")
+	}
+	return raw, nil
+}
+
+// writeSyncedJSON is used for private attempt identity, never for pointer commits.
+func writeSyncedJSON(path string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(raw)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
+}
+func pointerChecksum(p currentPointer) string {
+	p.Checksum = ""
+	raw, _ := json.Marshal(p)
+	return digest(raw)
+}
+func validateManifest(m catalogManifest) error {
+	if m.Format != catalogFormat {
+		return fail(unsupported, "manifest", versionRef{}, errors.New("unsupported catalog format"))
+	}
+	if m.Versions == nil || m.Routes == nil || m.Records == nil || m.Operations == nil || m.CleanupFences == nil || m.Epoch == 0 {
+		return fail(corruptPayload, "manifest", versionRef{}, errors.New("incomplete catalog manifest"))
+	}
+	for key, reference := range m.Versions {
+		if !reference.Version.valid() || key != reference.Version.key() || !validDigest(reference.Seal) || !validDigest(reference.InputDigest) || m.CleanupFences[key] != "" {
+			return fail(corruptPayload, "manifest", reference.Version, errors.New("invalid or fenced selected version"))
+		}
+	}
+	for route, version := range m.Routes {
+		if route == "" || !version.valid() || m.Versions[version.key()].Version != version {
+			return fail(corruptPayload, "manifest", version, errors.New("route has no selected full base"))
+		}
+	}
+	for key, record := range m.Records {
+		if key == "" || record.Revision == 0 || record.Fingerprint == "" || !json.Valid(record.Value) {
+			return fail(corruptPayload, "manifest", versionRef{}, errors.New("invalid catalog record"))
+		}
+	}
+	return nil
+}
+func cloneManifest(m catalogManifest) catalogManifest {
+	m.Versions, m.Routes, m.Records, m.Operations, m.CleanupFences = maps.Clone(m.Versions), maps.Clone(m.Routes), maps.Clone(m.Records), maps.Clone(m.Operations), maps.Clone(m.CleanupFences)
+	return m
+}
