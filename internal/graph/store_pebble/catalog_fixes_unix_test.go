@@ -156,6 +156,9 @@ func TestRepositoryPublicationPreservesOtherRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatalf("recovery with a pinned other repository: %v", err)
+	}
 	if oldS.Reader.GetNode("R:a").Name != "S" {
 		t.Fatal("other repository pin changed")
 	}

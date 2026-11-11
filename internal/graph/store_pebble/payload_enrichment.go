@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/zzet/gortex/internal/graph"
-	"github.com/zzet/gortex/internal/storage"
 )
 
 var _ graph.EnrichmentStateStore = (*store)(nil)
@@ -26,8 +25,10 @@ func putEnrichment(w *baseWrite, namespace, repoNS byte, id, repo string, value 
 	if err != nil {
 		return err
 	}
-	if found && old != repo {
-		return storage.ErrCatalogInvalidValue
+	if found {
+		if err := w.b.Delete(sidecarKey(repoNS, old, id), nil); err != nil {
+			return err
+		}
 	}
 	if err := putSidecar(w, sidecarKey(namespace, id), value); err != nil {
 		return err

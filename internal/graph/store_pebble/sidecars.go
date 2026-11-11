@@ -165,9 +165,7 @@ func sealedSidecarInventory(ctx context.Context, r baseRows) ([]namespaceInvento
 	return out, nil
 }
 func copySidecars(ctx context.Context, source baseRows, destination *store) error {
-	if _, err := sealedSidecarInventory(ctx, source); err != nil {
-		return err
-	}
+	// rebuildDense validates the source inventory before this only call.
 	// Bound construction memory without syncing one transaction per row.
 	type row struct{ key, value []byte }
 	batch := make([]row, 0, 128)

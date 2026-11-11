@@ -99,6 +99,9 @@ func (c *catalog) Seal(ctx context.Context, handle *baseBuild) (*sealedBase, err
 
 func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source baseRows) (_ *sealedBase, err error) {
 	version := b.record.Request.Inputs.Version
+	if err := validateRequiredProducers(source, b.record.Request.Inputs.RequiredProducers); err != nil {
+		return nil, fail(corruptPayload, "seal", version, err)
+	}
 	dir, err := os.MkdirTemp(filepath.Join(c.root, "objects"), ".inventory-")
 	if err != nil {
 		return nil, fail(ioFailure, "seal", version, err)
@@ -116,10 +119,7 @@ func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source base
 	// Private copy chunks need no independent durability; the complete closed
 	// inventory is synced below before its seal can become eligible for P.
 	destination.writeOptions = pebble.NoSync
-	copyErr := validateRequiredProducers(source, b.record.Request.Inputs.RequiredProducers)
-	if copyErr == nil {
-		copyErr = rebuildDense(ctx, source, destination)
-	}
+	copyErr := rebuildDense(ctx, source, destination)
 	err = errors.Join(copyErr, destination.Close())
 	if err != nil {
 		return nil, fail(corruptPayload, "seal", version, err)
@@ -316,11 +316,11 @@ func rebuildDense(ctx context.Context, source baseRows, destination *store) erro
 			return invalid("private row counts disagree with the rebuilt base")
 		}
 	}
-	if err := copySidecars(ctx, source, destination); err != nil {
-		return err
-	}
 	beforeNamespaces, err := sealedSidecarInventory(ctx, source)
 	if err != nil {
+		return err
+	}
+	if err := copySidecars(ctx, source, destination); err != nil {
 		return err
 	}
 	afterNamespaces, err := sealedSidecarInventory(ctx, baseRows{destination.db})

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/cockroachdb/pebble/v2"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -162,6 +163,11 @@ func (s *store) ProducerStates() ([]storage.ProducerCompleteness, error) {
 func (s *store) WriteDerivationStamps(ctx context.Context, stamps map[string]int) error {
 	if err := contextError(ctx, "write derivation stamps", versionRef{}); err != nil {
 		return err
+	}
+	for pass, version := range stamps {
+		if pass == "" || version < 1 {
+			return fmt.Errorf("%w: pass %q version %d", storage.ErrDerivationStampInvalid, pass, version)
+		}
 	}
 	return s.write(func(w *baseWrite) error {
 		for pass, version := range stamps {
@@ -332,7 +338,11 @@ func (s *store) FileReceiptPage(repo, after, high string, limit int, includeCont
 			file := parts[1]
 			row := graph.FileReceipt{FilePath: file, MtimeNS: mtime}
 			if includeContent {
-				meta, _, err := sidecarValue[graph.FileMetaRow](r, sidecarKey(fileMetaNS, repo, file))
+				graphPath := filepath.FromSlash(file)
+				if repo != "" {
+					graphPath = repo + "/" + graphPath
+				}
+				meta, _, err := sidecarValue[graph.FileMetaRow](r, sidecarKey(fileMetaNS, repo, graphPath))
 				if err != nil {
 					return false, err
 				}

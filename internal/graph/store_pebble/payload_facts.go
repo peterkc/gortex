@@ -153,10 +153,7 @@ func putConstant(w *baseWrite, repo string, row graph.ConstantValueRow) error {
 		return err
 	}
 	if found {
-		if old.RepoPrefix != repo {
-			return storage.ErrCatalogInvalidValue
-		}
-		if err = w.b.Delete(sidecarKey(constantFileNS, repo, old.FilePath, row.NodeID), nil); err != nil {
+		if err = w.b.Delete(sidecarKey(constantFileNS, old.RepoPrefix, old.FilePath, row.NodeID), nil); err != nil {
 			return err
 		}
 	}
@@ -275,7 +272,7 @@ func (s *store) BulkSetCloneCorpus(repo string, rows []graph.CloneCorpusRow) err
 	return s.write(func(w *baseWrite) error {
 		for _, row := range rows {
 			row.RepoPrefix = repo
-			if err := putSidecar(w, sidecarKey(cloneNS, repo, row.NodeID), row); err != nil {
+			if err := putCloneCorpus(w, row); err != nil {
 				return err
 			}
 		}
@@ -379,7 +376,7 @@ func captureCloneNode(w *baseWrite, node *graph.Node) (*graph.Node, error) {
 	if signature, found := node.Meta["clone_sig"].(string); found {
 		row.Signature, row.Finalized = signature, true
 	}
-	if err := putSidecar(w, sidecarKey(cloneNS, node.RepoPrefix, node.ID), row); err != nil {
+	if err := putCloneCorpus(w, row); err != nil {
 		return nil, err
 	}
 	if err := putSidecar(w, sidecarKey(cloneInitializedNS, node.RepoPrefix), true); err != nil {
@@ -419,4 +416,16 @@ func clearCloneSignatures(w *baseWrite, repo string) error {
 		err = w.b.Set(numberKey('N', id), payload, nil)
 		return err == nil, err
 	})
+}
+
+func putCloneCorpus(w *baseWrite, row graph.CloneCorpusRow) error {
+	key := sidecarKey(cloneNS, row.RepoPrefix, row.NodeID)
+	previous, found, err := sidecarValue[graph.CloneCorpusRow](w.baseRows, key)
+	if err != nil {
+		return err
+	}
+	if found && !row.Finalized && previous.RepoPrefix == row.RepoPrefix && previous.TokenCount == row.TokenCount && slices.Equal(previous.Shingles, row.Shingles) {
+		row.Signature, row.Finalized = previous.Signature, previous.Finalized
+	}
+	return putSidecar(w, key, row)
 }

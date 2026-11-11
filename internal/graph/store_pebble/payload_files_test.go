@@ -341,37 +341,58 @@ func TestMetadataKeysetPagesSkipEarlierPayloads(t *testing.T) {
 	}
 }
 
-func TestSidecarOwnershipRefusalsAreAtomic(t *testing.T) {
-	for _, kind := range []string{"constant", "enrichment"} {
-		t.Run(kind, func(t *testing.T) {
-			s, err := openBase(filepath.Join(t.TempDir(), "base"))
-			if err != nil {
+func TestSidecarRowsMoveRepositories(t *testing.T) {
+	s := newBase(t)
+	if err := s.BulkSetConstantValues("R", []graph.ConstantValueRow{{NodeID: "shared", FilePath: "old.go", Value: "old"}, {NodeID: "keep", FilePath: "keep.go", Value: "keep"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BulkSetConstantValues("S", []graph.ConstantValueRow{{NodeID: "shared", FilePath: "new.go", Value: "new"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteConstantValuesByFiles("R", []string{"old.go"}); err != nil {
+		t.Fatal(err)
+	}
+	projection, err := s.ReadConstantValueProjectionContext(context.Background(), []string{"shared", "keep"}, nil)
+	if err != nil || projection.Rows["shared"].RepoPrefix != "S" || projection.Rows["shared"].FilePath != "new.go" || projection.Rows["shared"].Value != "new" || projection.Rows["keep"].Value != "keep" {
+		t.Fatalf("constant move=%v %v", projection, err)
+	}
+	if err := s.ReplaceConstantValues("R", nil); err != nil {
+		t.Fatal(err)
+	}
+	values, err := s.ConstantValuesByNodeIDs([]string{"shared", "keep"})
+	if err != nil || len(values) != 1 || values["shared"] != "new" {
+		t.Fatal("old repo replacement removed the moved constant")
+	}
+	for _, pair := range []struct {
+		name   string
+		write  func(string) error
+		read   func(string) int
+		remove func() error
+	}{
+		{"churn", func(repo string) error {
+			return s.BulkSetChurn(repo, []graph.ChurnEnrichment{{NodeID: "shared", CommitCount: 7}})
+		}, func(repo string) int { return len(s.ChurnRows(repo)) }, func() error { return s.DeleteChurn([]string{"shared"}) }},
+		{"coverage", func(repo string) error {
+			return s.BulkSetCoverage(repo, []graph.CoverageEnrichment{{NodeID: "shared"}})
+		}, func(repo string) int { return len(s.CoverageRows(repo)) }, func() error { return s.DeleteCoverage([]string{"shared"}) }},
+		{"releases", func(repo string) error { return s.BulkSetReleases(repo, []graph.ReleaseEnrichment{{NodeID: "shared"}}) }, func(repo string) int { return len(s.ReleaseRows(repo)) }, func() error { return s.DeleteReleases([]string{"shared"}) }},
+		{"blame", func(repo string) error { return s.BulkSetBlame(repo, []graph.BlameEnrichment{{NodeID: "shared"}}) }, func(repo string) int { return len(s.BlameRows(repo)) }, func() error { return s.DeleteBlame([]string{"shared"}) }},
+	} {
+		t.Run(pair.name, func(t *testing.T) {
+			if err := pair.write("R"); err != nil {
 				t.Fatal(err)
 			}
-			var first, errorAttempt error
-			if kind == "constant" {
-				first = s.BulkSetConstantValues("S", []graph.ConstantValueRow{{NodeID: "S:a", FilePath: "a.go", Value: "keep"}})
-				errorAttempt = s.BulkSetConstantValues("R", []graph.ConstantValueRow{{NodeID: "R:new", FilePath: "new.go", Value: "rollback"}, {NodeID: "S:a", FilePath: "a.go", Value: "bad"}})
-				values, readErr := s.ConstantValuesByNodeIDs([]string{"S:a", "R:new"})
-				if readErr != nil || len(values) != 1 || values["S:a"] != "keep" {
-					t.Fatal("ownership refusal changed constant rows")
-				}
-			} else {
-				first = s.BulkSetChurn("S", []graph.ChurnEnrichment{{NodeID: "S:a", CommitCount: 7}})
-				errorAttempt = s.BulkSetChurn("R", []graph.ChurnEnrichment{{NodeID: "R:new", CommitCount: 1}, {NodeID: "S:a", CommitCount: 99}})
-				rows := s.ChurnRows("")
-				if len(rows) != 1 || rows[0].RepoPrefix != "S" || rows[0].CommitCount != 7 {
-					t.Fatal("ownership refusal changed enrichment rows")
-				}
+			if err := pair.write("S"); err != nil {
+				t.Fatal(err)
 			}
-			if first != nil {
-				t.Fatal(first)
+			if pair.read("R") != 0 || pair.read("S") != 1 || pair.read("") != 1 {
+				t.Fatal("enrichment repo index did not move")
 			}
-			if !errors.Is(errorAttempt, storage.ErrCatalogInvalidValue) {
-				t.Fatalf("foreign owner accepted: %v", errorAttempt)
+			if err := pair.remove(); err != nil {
+				t.Fatal(err)
 			}
-			if err := s.Close(); !errors.Is(err, storage.ErrCatalogInvalidValue) {
-				t.Fatal("close lost failed write")
+			if pair.read("S") != 0 {
+				t.Fatal("new repo index survived deletion")
 			}
 		})
 	}

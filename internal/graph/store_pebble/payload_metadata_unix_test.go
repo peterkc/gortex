@@ -23,11 +23,11 @@ func fillMetadata(t *testing.T, s *store, value string) {
 			t.Fatal(err)
 		}
 	}
-	check(s.SetFileMetas("R", []graph.FileMetaRow{{FilePath: "a.go", ContentHash: value, Size: 19, NodeCount: 2, Errors: `[{"line":3}]`}}))
+	check(s.SetFileMetas("R", []graph.FileMetaRow{{FilePath: "R/a.go", ContentHash: value, Size: 19, NodeCount: 2, Errors: `[{"line":3}]`}}))
 	check(s.BulkSetFileMtimes("R", map[string]int64{"a.go": 42}))
 	check(s.ReplaceFileIndexFailures("R", []graph.FileIndexFailure{{Path: "broken.go", Error: "parse", PermissionDenied: true, WorkspaceID: "ws", ProjectID: "project"}}))
 	check(s.BulkSetRefFacts("R", []graph.RefFact{{FromID: "R:a", ToID: "R:z", Kind: "calls", RefName: "Target", Line: 3, Origin: "lsp_resolved", Tier: "lsp", Candidates: []string{"R:z", "S:z"}, FilePath: "a.go", Lang: "go"}}))
-	check(s.BulkSetConstantValues("R", []graph.ConstantValueRow{{NodeID: "R:a", FilePath: "a.go", Value: value}}))
+	check(s.BulkSetConstantValues("R", []graph.ConstantValueRow{{NodeID: "R:a", FilePath: "R/a.go", Value: value}}))
 	check(s.BulkSetCloneCorpus("R", []graph.CloneCorpusRow{{NodeID: "R:a", Shingles: []uint64{1, 1 << 63}, Signature: value, TokenCount: 23, Finalized: true}}))
 	check(s.SetProducerStates([]storage.ProducerCompleteness{{Producer: "extractor", State: storage.ProducerStateComplete}, {Producer: "empty", State: storage.ProducerStateComplete, Reason: "no outputs"}}))
 	check(s.SetRepoIndexState(graph.RepoIndexState{RepoPrefix: "R", IndexedSHA: value, Dirty: true, IndexedAt: 100, WorkspaceFP: "fp", NodeCount: 2, EdgeCount: 1, ExtractorVersions: `{"go":3}`}))
@@ -77,7 +77,7 @@ func TestSealCopiesEveryDeclaredNamespace(t *testing.T) {
 		t.Fatalf("seal inventory=%+v, want %+v", seal.Namespaces, want)
 	}
 	meta, err := mapped.FileMetasForRepo("R")
-	if err != nil || !reflect.DeepEqual(meta, []graph.FileMetaRow{{FilePath: "a.go", ContentHash: "source-1", Size: 19, NodeCount: 2, Errors: `[{"line":3}]`}}) {
+	if err != nil || !reflect.DeepEqual(meta, []graph.FileMetaRow{{FilePath: "R/a.go", ContentHash: "source-1", Size: 19, NodeCount: 2, Errors: `[{"line":3}]`}}) {
 		t.Fatalf("metadata=%+v err=%v", meta, err)
 	}
 	page, err := mapped.FileReceiptPage("R", "", "a.go", 1, true)
@@ -89,7 +89,7 @@ func TestSealCopiesEveryDeclaredNamespace(t *testing.T) {
 		t.Fatalf("ref facts=%+v err=%v", facts, err)
 	}
 	projection, err := mapped.ReadConstantValueProjectionContext(context.Background(), []string{"R:a"}, nil)
-	if err != nil || len(projection.Rows) != 1 || projection.Rows["R:a"].Value != "source-1" || projection.Files[graph.ConstantFileKey{RepoPrefix: "R", FilePath: "a.go"}].ContentHash != "source-1" {
+	if err != nil || len(projection.Rows) != 1 || projection.Rows["R:a"].Value != "source-1" || projection.Files[graph.ConstantFileKey{RepoPrefix: "R", FilePath: "R/a.go"}].ContentHash != "source-1" {
 		t.Fatalf("constant projection=%+v err=%v", projection, err)
 	}
 	if n := mapped.GetNode("R:a"); n.Meta["clone_sig"] != "source-1" {
@@ -144,9 +144,6 @@ func TestVersionedProducerLedgersAndEmptyCompletion(t *testing.T) {
 			}
 			if _, err = c.Seal(context.Background(), b); !errors.Is(err, storage.ErrPayloadGenerationIncomplete) {
 				t.Fatalf("S accepted unfinished required producer: %v", err)
-			}
-			if _, err = c.Prepare(context.Background(), b.attempt.result, changesFor(b.Version)); err == nil {
-				t.Fatal("P accepted unfinished producer")
 			}
 			if catalogState(t, c) != old {
 				t.Fatal("producer refusal changed E0")
@@ -291,5 +288,44 @@ func TestRequiredProducerKeyCannotCertifyAnotherProducer(t *testing.T) {
 	}
 	if _, err = c.Seal(context.Background(), b); !errors.Is(err, storage.ErrPayloadGenerationIncomplete) {
 		t.Fatal("mismatched producer certified completion")
+	}
+}
+
+func TestPrepareRefusesIncompleteProducerInSealedCandidate(t *testing.T) {
+	c := newCatalog(t)
+	req := requestFor(c, "producer-map", "V1")
+	req.Inputs.RequiredProducers = []string{"producer"}
+	b := startBuild(t, c, req, "One")
+	if err := b.Store.(*store).SetProducerState(storage.ProducerCompleteness{Producer: "producer", State: storage.ProducerStateComplete}); err != nil {
+		t.Fatal(err)
+	}
+	candidate := sealBuild(t, c, b)
+	dir := filepath.Join(c.root, "objects", candidate.reference.Seal)
+	payload, err := openBase(filepath.Join(dir, "graph"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = payload.SetProducerState(storage.ProducerCompleteness{Producer: "producer", State: storage.ProducerStateIncomplete}); err != nil {
+		t.Fatal(err)
+	}
+	if err = payload.Close(); err != nil {
+		t.Fatal(err)
+	}
+	candidate.reference = rewriteTestSeal(t, c, candidate.reference, func(seal *baseSeal) {
+		files, err := payloadInventory(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seal.Files = files
+	})
+	before := catalogState(t, c)
+	if candidate == nil || b.attempt.result != candidate {
+		t.Fatal("fixture lost its sealed candidate")
+	}
+	if _, err = c.Prepare(context.Background(), candidate, changesFor(b.Version)); !errors.Is(err, storage.ErrPayloadGenerationIncomplete) {
+		t.Fatalf("P accepted incomplete sealed producer: %v", err)
+	}
+	if catalogState(t, c) != before {
+		t.Fatal("producer refusal changed E0")
 	}
 }
