@@ -17,6 +17,13 @@ type publicationChanges struct {
 	Records map[string]catalogRecord `json:"records"`
 }
 
+type publicationTarget uint8
+
+const (
+	selectedPublication publicationTarget = iota
+	physicalPublication
+)
+
 // preparedBasePublication owns no permission. Publish rechecks every claim and
 // guard under the exclusion immediately before installing its one pointer.
 type preparedBasePublication struct {
@@ -24,11 +31,18 @@ type preparedBasePublication struct {
 	candidate *sealedBase
 	changes   publicationChanges
 	witness   operationWitness
+
+	inputWitness *storage.PayloadInputWitness
+	target       publicationTarget
 }
 
 var _ storage.PreparedPayloadPublication = (*preparedBasePublication)(nil)
 
 func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes publicationChanges) (storage.PreparedPayloadPublication, error) {
+	return c.prepare(ctx, candidate, changes, selectedPublication)
+}
+
+func (c *catalog) prepare(ctx context.Context, candidate *sealedBase, changes publicationChanges, target publicationTarget) (storage.PreparedPayloadPublication, error) {
 	if err := contextError(ctx, "prepare", versionRef{}); err != nil {
 		return nil, err
 	}
@@ -67,13 +81,15 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 	}
 	// Changes are a route delta, not permission to withdraw another view.
 	maps.Copy(manifest.Routes, changes.Routes)
-	for key, reference := range manifest.Versions {
-		v := candidate.reference.Version
-		if reference.Version.Repository == v.Repository && reference.Version.View == v.View {
-			delete(manifest.Versions, key)
+	if target == selectedPublication {
+		for key, reference := range manifest.Versions {
+			v := candidate.reference.Version
+			if reference.Version.Repository == v.Repository && reference.Version.View == v.View {
+				delete(manifest.Versions, key)
+			}
 		}
+		manifest.Versions[candidate.reference.Version.key()] = candidate.reference
 	}
-	manifest.Versions[candidate.reference.Version.key()] = candidate.reference
 	manifest.SealedGenerations[candidate.reference.Generation] = candidate.reference
 	manifest.Epoch++
 	manifest.Predecessor = b.record.Request.Expected.Manifest
@@ -84,6 +100,9 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 	changesRaw, err := json.Marshal(changes)
 	if err != nil {
 		return nil, fail(invalidInput, "prepare", candidate.reference.Version, err)
+	}
+	if target == physicalPublication {
+		changesRaw = append([]byte("physical:"), changesRaw...)
 	}
 	witness := operationWitness{Operation: b.record.Request.Operation, InputDigest: b.record.InputDigest, PublicationDigest: digest(changesRaw), Epoch: manifest.Epoch, Versions: versions, Predecessor: manifest.Predecessor}
 	manifest.Operations[witness.Operation] = witness
@@ -97,7 +116,7 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 			return nil, err
 		}
 	}
-	return &preparedBasePublication{owner: c, candidate: candidate, changes: changes, witness: witness}, nil
+	return &preparedBasePublication{owner: c, candidate: candidate, changes: changes, witness: witness, target: target}, nil
 }
 func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64) error {
 	if err := contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
@@ -143,6 +162,9 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 			}
 		}
 	}
+	if err := b.payload.validatePayloadWitness(ctx, p.inputWitness); err != nil {
+		return err
+	}
 	if err := b.payload.validateContractWitnesses(ctx, b.record.Request.Inputs.ContractWitnesses); err != nil {
 		return err
 	}
@@ -175,13 +197,15 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	manifest := cloneManifest(c.manifest)
 	maps.Copy(manifest.Routes, p.changes.Routes)
 	maps.Copy(manifest.Records, p.changes.Records)
-	for key, reference := range manifest.Versions {
-		version := p.candidate.reference.Version
-		if reference.Version.Repository == version.Repository && reference.Version.View == version.View {
-			delete(manifest.Versions, key)
+	if p.target == selectedPublication {
+		for key, reference := range manifest.Versions {
+			version := p.candidate.reference.Version
+			if reference.Version.Repository == version.Repository && reference.Version.View == version.View {
+				delete(manifest.Versions, key)
+			}
 		}
+		manifest.Versions[p.candidate.reference.Version.key()] = p.candidate.reference
 	}
-	manifest.Versions[p.candidate.reference.Version.key()] = p.candidate.reference
 	manifest.SealedGenerations[p.candidate.reference.Generation] = p.candidate.reference
 	manifest.GenerationHighWater = c.generationHighWater
 	manifest.Epoch = c.manifest.Epoch + 1

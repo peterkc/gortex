@@ -115,6 +115,9 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 
 func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source baseRows) (_ *sealedBase, err error) {
 	version := b.record.Request.Inputs.Version
+	if err := validateSettledProducers(source); err != nil {
+		return nil, fail(corruptPayload, "seal", version, err)
+	}
 	if err := validateRequiredProducers(source, b.record.Request.Inputs.RequiredProducers); err != nil {
 		return nil, fail(corruptPayload, "seal", version, err)
 	}
@@ -535,7 +538,7 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 		baseErr = invalid("sealed graph counts disagree")
 	}
 	namespaces, scanErr := sealedSidecarInventory(context.Background(), rows)
-	producerErr := errors.Join(validateRequiredProducers(rows, seal.Attempt.Request.Inputs.RequiredProducers), validateSealedContractInputs(rows, seal.Attempt.Request.Inputs.ContractInputs))
+	producerErr := errors.Join(validateSettledProducers(rows), validateRequiredProducers(rows, seal.Attempt.Request.Inputs.RequiredProducers), validateSealedContractInputs(rows, seal.Attempt.Request.Inputs.ContractInputs))
 	closeErr := payload.Close()
 	if err = errors.Join(baseErr, scanErr, producerErr, closeErr); err != nil {
 		return fail(corruptPayload, "seal map", reference.Version, err)

@@ -35,6 +35,7 @@ type catalog struct {
 	pointer     currentPointer
 	manifest    catalogManifest
 	builds      map[string]*buildAttempt
+	flights     map[int64]*payloadBuildFlightState // process-local writer leases, guarded by mu
 	mapped      map[string]*store
 	pins        map[string]int
 }
@@ -113,6 +114,10 @@ func (c *catalog) Close() error {
 	c.identity.writeMu.Lock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if len(c.flights) != 0 {
+		c.identity.writeMu.Unlock()
+		return fail(retained, "close", versionRef{}, storage.ErrPayloadGenerationInUse)
+	}
 	for _, count := range c.pins {
 		if count != 0 {
 			c.identity.writeMu.Unlock()
