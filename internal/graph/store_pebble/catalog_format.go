@@ -17,9 +17,10 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
-// Format 4 adds immutable exact contract attachments and their source indexes.
-// The pre-generation predecessor was format 1, not 2. Format 3 also changed
-// build digests by preserving contract_inputs nil versus explicit empty.
+// Format 4 adds immutable exact contract attachments and their source indexes,
+// and changes build digests through contract_witnesses. The pre-generation
+// predecessor was format 1, not 2. Format 3 changed build digests by preserving
+// contract_inputs nil versus explicit empty.
 // Earlier formats cannot certify this publication authority.
 const catalogFormat = 4
 const maxCatalogBytes = 64 << 20
@@ -193,8 +194,8 @@ func readJSON(path string, out any) (raw []byte, err error) {
 	return raw, nil
 }
 
-// writeSyncedJSON creates private attempt and failure records in place.
-// Pointer initialization and publication use a temporary file and atomic rename.
+// writeSyncedJSON creates an exclusive private failure record in place.
+// Attempt records and current pointers use a temporary file and atomic rename.
 func writeSyncedJSON(path string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {

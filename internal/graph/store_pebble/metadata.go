@@ -545,8 +545,8 @@ func (d *metaDecoder) readValue(key string) (any, error) {
 	}
 }
 
-// JSON leaves share the durable numeric conventions, but never coerce arrays
-// by their key: doing so would discard producer values such as integer codes.
+// JSON leaves share the durable numeric conventions. Array coercion by key
+// applies only when every element has the target type; integer codes stay intact.
 func normalizeMetaJSONNumbers(key string, value any) any {
 	switch v := value.(type) {
 	case json.Number:

@@ -22,7 +22,7 @@ type publicationChanges struct {
 type preparedBasePublication struct {
 	owner     *catalog
 	candidate *sealedBase
-	manifest  catalogManifest
+	changes   publicationChanges
 	witness   operationWitness
 }
 
@@ -49,6 +49,7 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 	manifest.GenerationHighWater = c.generationHighWater
 	c.mu.Unlock()
 	b := candidate.attempt
+	changes = publicationChanges{Routes: maps.Clone(changes.Routes), Records: maps.Clone(changes.Records)}
 	for key, record := range changes.Records {
 		guard, ok := b.record.Request.Expected.Records[key]
 		if !ok || record.Revision != guard.Revision+1 || record.Fingerprint == "" || !json.Valid(record.Value) {
@@ -56,6 +57,7 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 		}
 		// Detach caller-owned record bytes before they become catalog state.
 		record.Value = append(json.RawMessage(nil), record.Value...)
+		changes.Records[key] = record
 		manifest.Records[key] = record
 	}
 	// Changes are a route delta, not permission to withdraw another view.
@@ -90,7 +92,7 @@ func (c *catalog) Prepare(ctx context.Context, candidate *sealedBase, changes pu
 			return nil, err
 		}
 	}
-	return &preparedBasePublication{owner: c, candidate: candidate, manifest: manifest, witness: witness}, nil
+	return &preparedBasePublication{owner: c, candidate: candidate, changes: changes, witness: witness}, nil
 }
 func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64) error {
 	if err := contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
@@ -100,46 +102,97 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 		return fail(invalidInput, "publish", p.candidate.reference.Version, storage.ErrCatalogInvalidValue)
 	}
 	c, b := p.owner, p.candidate.attempt
-	manifest := cloneManifest(p.manifest)
 	witness := p.witness
-	witness.PublishedAt = publishedAt
-	manifest.Operations[witness.Operation] = witness
-	raw, err := json.Marshal(manifest)
-	if err != nil {
-		return fail(invalidInput, "publish", p.candidate.reference.Version, err)
-	}
 	c.identity.writeMu.Lock()
 	defer c.identity.writeMu.Unlock()
-	if err = b.payload.validateContractWitnesses(ctx, b.record.Request.Inputs.ContractWitnesses); err != nil {
-		return err
-	}
-	// Step 2. Full-base-only publication has no separate cross-link resources;
-	// cross-version link output construction is not admitted by this component.
+	// A completed operation wins before mutable input validation. The owner
+	// gate serializes all publications; Recover must finish before this check.
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err = c.check("publish"); err != nil {
+	if err := c.check("publish"); err != nil {
+		c.mu.Unlock()
 		return err
 	}
 	if prior, ok := c.manifest.Operations[witness.Operation]; ok {
+		c.mu.Unlock()
 		if prior.InputDigest != witness.InputDigest || prior.PublicationDigest != witness.PublicationDigest {
 			return fail(invalidInput, "publish", p.candidate.reference.Version, errors.New("operation ID has different publication inputs"))
 		}
 		return nil
 	}
-	if err = c.checkClaim(b); err != nil {
+	expected := b.record.Request.Expected
+	var baseline catalogManifest
+	sameManifest := c.pointer.Active == expected.Manifest
+	if sameManifest {
+		baseline = c.manifest
+	}
+	c.mu.Unlock()
+	if !sameManifest {
+		baseline = emptyManifest()
+		if expected.Manifest != "" {
+			raw, err := readJSON(filepath.Join(c.root, "catalog", expected.Manifest+".json"), &baseline)
+			if err != nil {
+				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, err)
+			}
+			if digest(raw) != expected.Manifest {
+				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, errors.New("expected manifest digest mismatch"))
+			}
+		}
+	}
+	if err := b.payload.validateContractWitnesses(ctx, b.record.Request.Inputs.ContractWitnesses); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.check("publish"); err != nil {
+		return err
+	}
+	if err := c.checkClaim(b); err != nil {
 		return err
 	}
 	if b.state.Load() != sealed || c.builds[witness.Operation] != b {
 		return fail(staleOwner, "publish", p.candidate.reference.Version, storage.ErrPayloadGenerationSealed)
 	}
-	if err = c.checkGuard(b.record.Request.Expected); err != nil {
-		return err
-	}
-	if err = c.checkInputs(b.record.Request.Inputs); err != nil {
-		return err
-	}
-	if manifest.Epoch != c.manifest.Epoch+1 || c.manifest.CleanupFences[p.candidate.reference.Version.key()] != "" {
+	if c.pointer.Active != expected.Manifest && !c.onlyAddedAttachments(baseline, c.manifest, p.candidate.reference.Generation) {
 		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
+	}
+	// Only the manifest guard is relaxed by that exact closed comparison. Record
+	// revisions/fingerprints and every input/fence check still use current state.
+	expected.Manifest = c.pointer.Active
+	if err := c.checkGuard(expected); err != nil {
+		return err
+	}
+	if err := c.checkInputs(b.record.Request.Inputs); err != nil {
+		return err
+	}
+	if c.manifest.SealedGenerations[p.candidate.reference.Generation].Generation != 0 || c.manifest.CleanupFences[p.candidate.reference.Version.key()] != "" {
+		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
+	}
+	manifest := cloneManifest(c.manifest)
+	maps.Copy(manifest.Routes, p.changes.Routes)
+	maps.Copy(manifest.Records, p.changes.Records)
+	for key, reference := range manifest.Versions {
+		version := p.candidate.reference.Version
+		if reference.Version.Repository == version.Repository && reference.Version.View == version.View {
+			delete(manifest.Versions, key)
+		}
+	}
+	manifest.Versions[p.candidate.reference.Version.key()] = p.candidate.reference
+	manifest.SealedGenerations[p.candidate.reference.Generation] = p.candidate.reference
+	manifest.GenerationHighWater = c.generationHighWater
+	manifest.Epoch = c.manifest.Epoch + 1
+	manifest.Predecessor = c.pointer.Active
+	witness.Epoch, witness.Predecessor, witness.PublishedAt = manifest.Epoch, manifest.Predecessor, publishedAt
+	witness.Versions = make(map[string]versionRef, len(manifest.Versions))
+	for key, reference := range manifest.Versions {
+		witness.Versions[key] = reference.Version
+	}
+	manifest.Operations[witness.Operation] = witness
+	if err := validateManifest(manifest); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		return fail(invalidInput, "publish", p.candidate.reference.Version, err)
 	}
 	if err = contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
 		return err

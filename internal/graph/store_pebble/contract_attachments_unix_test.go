@@ -91,14 +91,19 @@ func TestContractAttachmentPublicationAndHistoricalProof(t *testing.T) {
 	key := contractStateKey(target.Expected)
 	a, proof, err := c.primary.ContractAttachmentProofContext(ctx, key)
 	checkContract(t, err)
-	if a == nil || a.PayloadGeneration != target.Attachment.PayloadGeneration || !slices.Equal(a.CompletedTokens, []string{work.Token}) || !slices.Equal(proof, target.Witnesses) {
+	if a == nil || a.PayloadGeneration != target.Attachment.PayloadGeneration || a.CompletedTokens != nil || !slices.Equal(proof, target.Witnesses) {
 		t.Fatalf("proof=%+v %+v", a, proof)
 	}
 	// The exact key is catalog-wide, not scoped to the receiver's generation.
 	borrowed := c.primary.AtGenerationStore(a.PayloadGeneration).(*store)
 	other, err := borrowed.GetContractAttachmentContext(ctx, key)
 	checkContract(t, err)
-	if !reflect.DeepEqual(a, other) || borrowed.GetNode("R:contract").Name != "payload-one" {
+	if !slices.Equal(other.CompletedTokens, []string{work.Token}) {
+		t.Fatal("missing acknowledgment tokens", other)
+	}
+	otherHeader := *other
+	otherHeader.CompletedTokens = nil
+	if !reflect.DeepEqual(a, &otherHeader) || borrowed.GetNode("R:contract").Name != "payload-one" {
 		t.Fatal("attachment or payload lost its native namespace")
 	}
 	if s.NodeCount() != 0 {
@@ -126,11 +131,13 @@ func TestContractAttachmentPublicationAndHistoricalProof(t *testing.T) {
 	if len(raw) != 1 || raw[0].State != graph.ContractWorkPending {
 		t.Fatal("historical physical debt was rewritten")
 	}
-	a.CompletedTokens[0] = "caller"
+	other.CompletedTokens[0] = "caller"
 	proof[0].State.InputFingerprint = "caller"
 	a, proof, err = s.ContractAttachmentProofContext(ctx, key)
 	checkContract(t, err)
-	if a.CompletedTokens[0] != work.Token || proof[0].State.InputFingerprint != "one" {
+	detached, err := s.GetContractAttachmentContext(ctx, key)
+	checkContract(t, err)
+	if a.CompletedTokens != nil || detached.CompletedTokens[0] != work.Token || proof[0].State.InputFingerprint != "one" {
 		t.Fatal("caller mutated retained proof")
 	}
 	// A matching logical retry finds the winner and keeps its new reservation private.

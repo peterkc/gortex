@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -78,8 +79,11 @@ func (c *catalog) loadGenerationIdentities() error {
 		}
 		if err != nil {
 			if incompleteAttempt(err) {
-				continue
-			} // never serve or adopt torn private work
+				if err := c.refuseIncompleteAttemptPayload(entry.Name()); err != nil {
+					return err
+				}
+				continue // an empty interrupted reservation has no payload authority
+			}
 			return fail(corruptPayload, "load generations", versionRef{}, err)
 		}
 		if record.Format != catalogFormat {
@@ -283,4 +287,36 @@ func writeAttemptRecord(dir string, record attemptRecord) error {
 		return err
 	}
 	return syncDirectory(dir)
+}
+
+// Only a torn reservation without surviving payload can be ignored. Otherwise
+// its numeric identity cannot safely be allocated again or inferred from bytes.
+func (c *catalog) refuseIncompleteAttemptPayload(operationDigest string) error {
+	private := filepath.Join(c.root, "builds", operationDigest, "private")
+	if _, err := os.Lstat(private); err == nil {
+		return fail(corruptPayload, "load generations", versionRef{}, fmt.Errorf("%w: retained private payload", errIncompleteAttempt))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fail(ioFailure, "load generations", versionRef{}, err)
+	}
+	objects, err := os.ReadDir(filepath.Join(c.root, "objects"))
+	if err != nil {
+		return fail(ioFailure, "load generations", versionRef{}, err)
+	}
+	for _, object := range objects {
+		if !object.IsDir() {
+			continue
+		}
+		var seal baseSeal
+		_, err := readJSON(filepath.Join(c.root, "objects", object.Name(), "seal.json"), &seal)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fail(corruptPayload, "inspect seal for incomplete attempt", versionRef{}, err)
+		}
+		if digest([]byte(seal.Attempt.Request.Operation)) == operationDigest {
+			return fail(corruptPayload, "load generations", seal.Attempt.Request.Inputs.Version, fmt.Errorf("%w: retained sealed payload", errIncompleteAttempt))
+		}
+	}
+	return nil
 }

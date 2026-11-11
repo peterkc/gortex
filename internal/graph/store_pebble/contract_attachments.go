@@ -37,42 +37,13 @@ func contractSourceKey(w graph.ContractInputWitness) string {
 	}{w.GenerationID, w.State.RepoPrefix, w.State.CheckoutID, w.State.InputVersion, w.State.InputFingerprint})
 	return string(raw)
 }
-func effectiveContractInputs(witnesses []graph.ContractInputWitness) map[int]bool {
-	type pair struct{ base, positive int }
-	selected := map[string]pair{}
-	for i, witness := range witnesses {
-		if !witness.Found {
-			continue
-		}
-		p, ok := selected[witness.State.RepoPrefix]
-		if !ok {
-			p = pair{-1, -1}
-		}
-		if witness.GenerationID == 0 {
-			p.base = i
-		} else {
-			p.positive = i
-		}
-		selected[witness.State.RepoPrefix] = p
-	}
-	out := map[int]bool{}
-	for _, p := range selected {
-		if p.base >= 0 {
-			out[p.base] = true
-		}
-		if p.positive >= 0 {
-			out[p.positive] = true
-		}
-	}
-	return out
-}
 func contractProofIdentity(witnesses []graph.ContractInputWitness) map[string]bool {
 	out := map[string]bool{}
-	effective := effectiveContractInputs(witnesses)
-	for i, w := range witnesses {
+	effective := graph.EffectiveContractInputSlots(witnesses)
+	for _, w := range witnesses {
 		raw, _ := json.Marshal([3]string{w.State.RepoPrefix, "", ""})
 		out[string(raw)] = true
-		if effective[i] {
+		if effective[graph.ContractWitnessSlot(w)] {
 			out[contractLogicalKey(w.State)] = true
 		}
 	}
@@ -86,8 +57,11 @@ func (c *catalog) installContractHistory() {
 func addContractIndexes(m *catalogManifest, record contractAttachmentRecord) {
 	a := record.Attachment
 	m.PublishedInputs[contractLogicalKey(graph.ContractInputState{RepoPrefix: a.RepoPrefix, InputVersion: a.InputVersion, InputFingerprint: a.InputFingerprint})] = true
-	for i := range effectiveContractInputs(record.Witnesses) {
-		w := record.Witnesses[i]
+	effective := graph.EffectiveContractInputSlots(record.Witnesses)
+	for _, w := range record.Witnesses {
+		if !effective[graph.ContractWitnessSlot(w)] {
+			continue
+		}
 		m.PublishedInputs[contractLogicalKey(w.State)] = true
 		m.PublishedSources[contractSourceKey(w)] = true
 	}
@@ -172,7 +146,10 @@ func (s *store) GetContractAttachmentContext(ctx context.Context, key graph.Cont
 		return nil, err
 	}
 	a := record.Attachment
-	a.CompletedTokens = slices.Clone(a.CompletedTokens)
+	a.CompletedTokens = nil
+	if len(record.Attachment.CompletedTokens) != 0 {
+		a.CompletedTokens = slices.Clone(record.Attachment.CompletedTokens)
+	}
 	return &a, nil
 }
 func (s *store) ContractAttachmentProofContext(ctx context.Context, key graph.ContractAttachmentKey) (*graph.ContractAttachment, []graph.ContractInputWitness, error) {
@@ -181,8 +158,12 @@ func (s *store) ContractAttachmentProofContext(ctx context.Context, key graph.Co
 		return nil, nil, err
 	}
 	a := record.Attachment
-	a.CompletedTokens = slices.Clone(a.CompletedTokens)
-	return &a, slices.Clone(record.Witnesses), nil
+	a.CompletedTokens = nil // the proof header carries identity, not acknowledgments
+	witnesses, err := graph.CanonicalContractWitnesses(record.Witnesses)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &a, witnesses, nil
 }
 func (s *store) ContractInputIdentityPublishedContext(ctx context.Context, w graph.ContractInputWitness) (bool, error) {
 	if err := contextError(ctx, "published contract input", versionRef{}); err != nil {
@@ -339,9 +320,9 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 			c.mu.Unlock()
 			return nil, storage.ErrPayloadGenerationIncomplete
 		}
-		if err := c.checkGuard(b.record.Request.Expected); err != nil {
+		if manifest.SealedGenerations[a.PayloadGeneration].Generation != 0 {
 			c.mu.Unlock()
-			return nil, err
+			return nil, storage.ErrPayloadGenerationSealed
 		}
 		c.mu.Unlock()
 		if err := b.payload.validateContractWitnesses(ctx, b.record.Request.Inputs.ContractWitnesses); err != nil {
