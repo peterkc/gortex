@@ -4,6 +4,7 @@ package store_pebble
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -235,4 +236,27 @@ func TestCatalogCreationRefusesUnsyncableParent(t *testing.T) {
 		t.Fatal("root creation ignored parent sync failure")
 	}
 	wantKind(t, err, ioFailure)
+}
+
+func TestEmptyCurrentPointerRefusesChangedWitness(t *testing.T) {
+	c := newCatalog(t)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pointer := c.pointer
+	pointer.Witness.Operation = "not-an-empty-publication"
+	// Keep the old empty-state checksum so this is not a valid pointer.
+	raw, err := json.Marshal(pointer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(c.root, "current"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := openCatalog(c.root, catalogOptions{})
+	if err == nil {
+		_ = fresh.Close()
+		t.Fatal("changed empty-state witness accepted")
+	}
+	wantKind(t, err, corruptPayload)
 }

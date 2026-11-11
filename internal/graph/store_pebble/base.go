@@ -14,17 +14,18 @@ import (
 // store owns one private, mutable base. It is not a published graph generation.
 // Pebble's native directory lock excludes another writable owner.
 type store struct {
-	mu           sync.Mutex
-	readers      sync.WaitGroup
-	closeOnce    sync.Once
-	resolve      sync.Mutex
-	db           *pebble.DB
-	closed       bool
-	failureMu    sync.Mutex
-	failure      error
-	closeErr     error
-	admit        func() error
-	failWrite    func(error) error
+	mu        sync.Mutex
+	readers   sync.WaitGroup
+	closeOnce sync.Once
+	resolve   sync.Mutex
+	db        *pebble.DB
+	closed    bool
+	failureMu sync.Mutex
+	failure   error
+	closeErr  error
+	admit     func() error
+	failWrite func(error) error
+
 	writeOptions *pebble.WriteOptions // nil keeps Pebble's synchronous default
 }
 

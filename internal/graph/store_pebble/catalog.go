@@ -18,34 +18,27 @@ import (
 type catalog struct {
 	validationMu   sync.Mutex
 	validatedSeals map[sealedReference]struct{}
-	mapMu          sync.Mutex // serializes physical maps, not publication selection
-	mu             sync.Mutex // publication, pin selection and later cleanup share this exclusion
-	root           string
-	incarnation    string
-	lock           io.Closer
-	alive          atomic.Bool
-	opts           catalogOptions
-	uncertain      bool
-	pointer        currentPointer
-	manifest       catalogManifest
-	builds         map[string]*buildAttempt
-	mapped         map[string]*store
-	pins           map[string]int
+
+	mapMu       sync.Mutex // serializes physical maps, not publication selection
+	mu          sync.Mutex // publication, pin selection and later cleanup share this exclusion
+	root        string
+	incarnation string
+	lock        io.Closer
+	alive       atomic.Bool
+	opts        catalogOptions
+	uncertain   bool
+	pointer     currentPointer
+	manifest    catalogManifest
+	builds      map[string]*buildAttempt
+	mapped      map[string]*store
+	pins        map[string]int
 }
 
 func openCatalog(root string, opts catalogOptions) (*catalog, error) {
-	_, statErr := os.Stat(root)
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return nil, fail(ioFailure, "open", versionRef{}, statErr)
-	}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, fail(ioFailure, "open", versionRef{}, err)
 	}
-	if errors.Is(statErr, os.ErrNotExist) {
-		if err := syncDirectory(filepath.Dir(root)); err != nil {
-			return nil, fail(ioFailure, "open", versionRef{}, err)
-		}
-	}
+
 	if err := supportedFilesystem(root); err != nil {
 		return nil, fail(unsupported, "open", versionRef{}, err)
 	}
@@ -136,6 +129,9 @@ func (c *catalog) recoverPointer() error {
 		if c.pointer.Active != "" {
 			return fail(corruptPayload, "recover", versionRef{}, errors.New("current pointer is missing"))
 		}
+		if err := syncDirectory(filepath.Dir(c.root)); err != nil {
+			return fail(ioFailure, "initialize", versionRef{}, err)
+		}
 		pointer = currentPointer{Format: catalogFormat}
 		pointer.Checksum = pointerChecksum(pointer)
 		if err := writeSyncedJSON(filepath.Join(c.root, "current"), pointer); err != nil {
@@ -153,7 +149,7 @@ func (c *catalog) recoverPointer() error {
 	if pointer.Format != catalogFormat {
 		return fail(unsupported, "recover", versionRef{}, errors.New("unsupported pointer format"))
 	}
-	if pointer.Active == "" && pointer.Checksum == pointerChecksum(currentPointer{Format: catalogFormat}) {
+	if pointer.Active == "" && pointer.Checksum == pointerChecksum(pointer) && pointer.Checksum == pointerChecksum(currentPointer{Format: catalogFormat}) {
 		// The durable empty publication precedes every private build. Catalog
 		// objects left by a stopped first publish remain unrouted orphans.
 		if err := syncDirectory(c.root); err != nil {

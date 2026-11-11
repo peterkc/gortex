@@ -92,6 +92,9 @@ func TestFileEvictionRetainsLiveContractOwners(t *testing.T) {
 				if !backed && current.Meta["contract_owner_removed"] != true {
 					t.Fatal("removed legacy scalar still live")
 				}
+				if backed && current.Meta["contract_owner_removed"] == true {
+					t.Fatal("owner-backed scalar was changed")
+				}
 				if n, e := s.EvictFile("b.go"); n != 2 || e != 1 {
 					t.Fatalf("last eviction=%d,%d", n, e)
 				}
@@ -177,4 +180,28 @@ func TestEmptyQualifiedNameAndLanguageAreAbsent(t *testing.T) {
 		t.Fatal("nonempty lookup lost")
 	}
 	wantIDs(t, s.GetRepoNodesByLanguage("", "go"), "standalone")
+}
+
+func TestFileEvictionPrunesOnlyIncidentRemovedOwnerRecords(t *testing.T) {
+	for _, touched := range []bool{false, true} {
+		t.Run(fmt.Sprint(touched), func(t *testing.T) {
+			s := newBase(t)
+			path := "c.go"
+			if touched {
+				path = "a.go"
+			}
+			s.AddBatch([]*graph.Node{{ID: "a", FilePath: "a.go"}, {ID: "b", FilePath: "b.go"}, {ID: "c", FilePath: "c.go"}, {ID: "contract", Kind: graph.KindContract, FilePath: path, Meta: map[string]any{"contract_owner_record": true}}}, []*graph.Edge{{From: "b", To: "contract", Kind: graph.EdgeProvides, FilePath: "a.go"}, {From: "c", To: "contract", Kind: graph.EdgeHandlesRoute, FilePath: "c.go"}})
+			s.EvictFile("a.go")
+			if s.GetNode("contract") == nil || len(s.GetOutEdges("c")) != 1 {
+				t.Fatal("live canonical or other owner lost")
+			}
+			want := 1
+			if touched {
+				want = 0
+			}
+			if len(s.GetOutEdges("b")) != want {
+				t.Fatal("file-only owner outside the original frontier was removed, or incident removed owner survived")
+			}
+		})
+	}
 }
