@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/zzet/gortex/internal/contracts"
 )
@@ -332,7 +334,7 @@ func (d *metaDecoder) readMap() (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		val, err := d.readValue()
+		val, err := d.readValue(key)
 		if err != nil {
 			return nil, err
 		}
@@ -345,7 +347,7 @@ func (d *metaDecoder) readMap() (map[string]any, error) {
 	return m, nil
 }
 
-func (d *metaDecoder) readValue() (any, error) {
+func (d *metaDecoder) readValue(key string) (any, error) {
 	tag, err := d.readByte()
 	if err != nil {
 		return nil, err
@@ -506,7 +508,7 @@ func (d *metaDecoder) readValue() (any, error) {
 		}
 		out := make([]any, 0, count)
 		for i := 0; i < count; i++ {
-			e, err := d.readValue()
+			e, err := d.readValue(key)
 			if err != nil {
 				return nil, err
 			}
@@ -518,9 +520,16 @@ func (d *metaDecoder) readValue() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.UseNumber()
 		var value any
-		err = json.Unmarshal([]byte(text), &value)
-		return value, err
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+			return nil, invalid("metadata JSON has trailing data")
+		}
+		return normalizeMetaJSONNumbers(key, value), nil
 	case metaTagShape:
 		s, err := d.readString()
 		if err != nil {
@@ -534,4 +543,38 @@ func (d *metaDecoder) readValue() (any, error) {
 	default:
 		return nil, fmt.Errorf("store_pebble: unknown meta value tag 0x%02x", tag)
 	}
+}
+
+// JSON leaves share the durable numeric conventions, but never coerce arrays
+// by their key: doing so would discard producer values such as integer codes.
+func normalizeMetaJSONNumbers(key string, value any) any {
+	switch v := value.(type) {
+	case json.Number:
+		num, _ := v.Float64()
+		switch key {
+		case "confidence", "coverage_pct", "score", "similarity", "churn_rate", "rate":
+			return num
+		case "timestamp", "ts":
+			if integer, err := v.Int64(); err == nil {
+				return integer
+			}
+			return int64(num)
+		}
+		if integer, err := v.Int64(); err == nil {
+			return int(integer)
+		}
+		if num == float64(int64(num)) {
+			return int(num)
+		}
+		return num
+	case map[string]any:
+		for child, item := range v {
+			v[child] = normalizeMetaJSONNumbers(child, item)
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = normalizeMetaJSONNumbers(key, item)
+		}
+	}
+	return value
 }
