@@ -186,6 +186,15 @@ func nativeCatalogList[T any](ctx context.Context, c *catalog, kind string) ([]T
 	return out, nil
 }
 
+func nativeCatalogIndexKind(kind string) bool {
+	switch kind {
+	case "common", "admin", "owner", "prefix", "primary", "ref-selector", "ref-token", "ref-slot", "root-exact", "root-folded":
+		return true
+	default:
+		return false
+	}
+}
+
 func validateNativeCatalog(m catalogManifest) error {
 	indexes := map[string]string{}
 	roots := map[string][]string{}
@@ -194,6 +203,9 @@ func validateNativeCatalog(m catalogManifest) error {
 			continue
 		}
 		kind := strings.Split(strings.TrimPrefix(key, nativeCatalogPrefix), "/")[0]
+		if nativeCatalogIndexKind(kind) {
+			continue
+		}
 		var expectedKey string
 		var err error
 		switch kind {
@@ -237,8 +249,6 @@ func validateNativeCatalog(m catalogManifest) error {
 			if _, found := m.Records[nativeCatalogKey("checkout", value.CheckoutID)]; !found {
 				return nativeCatalogInvalid("path evidence checkout missing")
 			}
-		case "root-exact", "root-folded":
-			continue
 		case "graph":
 			value, _, readErr := nativeCatalogRead[storage.DedicatedGraph](m, key)
 			if readErr != nil {
@@ -329,8 +339,6 @@ func validateNativeCatalog(m catalogManifest) error {
 				}
 				indexes[index] = value.BuildID
 			}
-		case "common", "admin", "owner", "prefix", "primary", "ref-selector", "ref-token", "ref-slot":
-			continue
 		default:
 			return nativeCatalogInvalid("unknown native catalog row kind")
 		}
@@ -358,15 +366,17 @@ func validateNativeCatalog(m catalogManifest) error {
 			continue
 		}
 		kind := strings.Split(strings.TrimPrefix(key, nativeCatalogPrefix), "/")[0]
-		switch kind {
-		case "root-exact", "root-folded":
+		if !nativeCatalogIndexKind(kind) {
+			continue
+		}
+		if kind == "root-exact" || kind == "root-folded" {
 			if _, found := roots[key]; !found {
 				return nativeCatalogInvalid("dangling checkout root index")
 			}
-		case "common", "admin", "owner", "prefix", "primary", "ref-selector", "ref-token", "ref-slot":
-			if _, found := indexes[key]; !found {
-				return fail(corruptPayload, "native catalog", versionRef{}, errors.New("dangling native catalog index"))
-			}
+			continue
+		}
+		if _, found := indexes[key]; !found {
+			return fail(corruptPayload, "native catalog", versionRef{}, errors.New("dangling native catalog index"))
 		}
 	}
 	return nil

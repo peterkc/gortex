@@ -1,11 +1,9 @@
 package store_pebble
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -118,7 +116,6 @@ func (c *catalog) ListRefViews(ctx context.Context, graphID string) ([]storage.R
 			out = append(out, v)
 		}
 	}
-	slices.SortFunc(out, func(a, b storage.RefView) int { return cmp.Compare(a.RefViewID, b.RefViewID) })
 	return out, nil
 }
 func (c *catalog) GetOrCreateRefView(ctx context.Context, view storage.RefView) (storage.RefView, error) {
@@ -156,6 +153,9 @@ func (c *catalog) GetOrCreateRefView(ctx context.Context, view storage.RefView) 
 	return out, nil
 }
 func (c *catalog) UpdateRefViewDesire(ctx context.Context, req storage.UpdateRefViewDesireRequest) error {
+	if err := nativeCatalogText(req.DesiredRef, req.DesiredCommit, req.DesiredTree, req.DesiredBuildFingerprint); err != nil {
+		return err
+	}
 	if err := nativeCatalogIDs(req.RefViewID); err != nil {
 		return err
 	}
@@ -288,6 +288,9 @@ func (c *catalog) TouchRefViewBuild(ctx context.Context, buildID, token string, 
 	})
 }
 func (c *catalog) CompleteRefViewBuild(ctx context.Context, req storage.CompleteRefViewBuildRequest) error {
+	if err := nativeCatalogText(req.Error); err != nil {
+		return err
+	}
 	if err := nativeCatalogIDs(req.BuildID, req.BuildToken); err != nil {
 		return err
 	}
@@ -317,6 +320,9 @@ func nativeRefAtEpoch(m catalogManifest, id string, epoch int64) (storage.RefVie
 	return v, nil
 }
 func (c *catalog) AdoptRefViewGeneration(ctx context.Context, req storage.AdoptRefViewGenerationRequest) error {
+	if err := nativeCatalogText(req.BuildID, req.BuildToken, req.ExpectedDesiredTree, req.ExpectedDesiredBuildFingerprint, req.ActiveRef, req.ActiveCommit, req.ActiveTree, req.ActiveBuildFingerprint); err != nil {
+		return err
+	}
 	if err := nativeCatalogIDs(req.RefViewID); err != nil {
 		return err
 	}
@@ -363,6 +369,9 @@ func (c *catalog) AdoptRefViewGeneration(ctx context.Context, req storage.AdoptR
 	return err
 }
 func (c *catalog) TouchRefViewSelection(ctx context.Context, req storage.TouchRefViewSelectionRequest) error {
+	if err := nativeCatalogText(req.ActiveRef, req.ActiveCommit); err != nil {
+		return err
+	}
 	if err := nativeCatalogIDs(req.RefViewID); err != nil {
 		return err
 	}
@@ -376,6 +385,9 @@ func (c *catalog) TouchRefViewSelection(ctx context.Context, req storage.TouchRe
 	})
 }
 func (c *catalog) FailRefView(ctx context.Context, req storage.FailRefViewRequest) error {
+	if err := nativeCatalogText(req.LastError); err != nil {
+		return err
+	}
 	if err := nativeCatalogIDs(req.RefViewID); err != nil {
 		return err
 	}
