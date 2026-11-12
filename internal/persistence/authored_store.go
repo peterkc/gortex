@@ -22,15 +22,16 @@ import (
 )
 
 var (
-	ErrAuthoredUnsupportedPlatform = errors.New("authored record store requires darwin or linux")
-	ErrAuthoredMissingObject       = errors.New("authored selected object is missing after reload")
-	ErrAuthoredCleanup             = errors.New("authored snapshot committed but cleanup is incomplete")
-	ErrAuthoredMissingCurrent      = errors.New("authored record objects exist but CURRENT is missing")
-	ErrAuthoredInvalid             = errors.New("invalid authored record store")
-	ErrAuthoredConflict            = errors.New("authored revision conflict")
-	ErrAuthoredBusy                = errors.New("authored record writer is busy")
-	ErrAuthoredClosed              = errors.New("authored record store is closed")
-	ErrAuthoredIndeterminate       = errors.New("authored publication needs close and reopen to reconcile")
+	ErrAuthoredUnsupportedFilesystem = errors.New("authored store requires a supported local filesystem")
+	ErrAuthoredUnsupportedPlatform   = errors.New("authored record store requires darwin or linux")
+	ErrAuthoredMissingObject         = errors.New("authored selected object is missing after reload")
+	ErrAuthoredCleanup               = errors.New("authored snapshot committed but cleanup is incomplete")
+	ErrAuthoredMissingCurrent        = errors.New("authored record objects exist but CURRENT is missing")
+	ErrAuthoredInvalid               = errors.New("invalid authored record store")
+	ErrAuthoredConflict              = errors.New("authored revision conflict")
+	ErrAuthoredBusy                  = errors.New("authored record writer is busy")
+	ErrAuthoredClosed                = errors.New("authored record store is closed")
+	ErrAuthoredIndeterminate         = errors.New("authored publication needs close and reopen to reconcile")
 )
 
 const authoredSchema = 1
@@ -100,6 +101,9 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	defer authoredCacheMu.Unlock()
 	if store := authoredCache[dir]; store != nil {
 		return store, nil
+	}
+	if err := authoredSupportedFilesystem(dir); err != nil {
+		return nil, fmt.Errorf("open authored filesystem: %w", err)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, fmt.Errorf("open authored directory: %w", err)
