@@ -48,6 +48,10 @@ func (c *catalog) recoverPrevious(ctx context.Context, pointer currentPointer, c
 	var previous catalogManifest
 	raw, err := c.readCatalogManifest(filepath.Join(c.root, "catalog", pointer.Previous+".json"), &previous)
 	if err != nil {
+		var damaged *damagedObject
+		if errors.As(err, &damaged) && raw != nil && digest(raw) != pointer.Previous {
+			err = errors.Join(errors.New("previous manifest digest mismatch"), err)
+		}
 		return previousRecoveryRefusal(corruptPayload, cause, err)
 	}
 	if digest(raw) != pointer.Previous {
