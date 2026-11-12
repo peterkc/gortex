@@ -84,10 +84,6 @@ func historyRecordKey(key string) bool {
 		return false
 	}
 }
-func marshalCatalogHistory(m catalogManifest) ([]byte, map[string][]byte, error) {
-	raw, pages, _, err := marshalCatalogHistoryCached(m, nil)
-	return raw, pages, err
-}
 func marshalCatalogHistoryCached(m catalogManifest, previous *catalogHistoryEncoding) ([]byte, map[string][]byte, *catalogHistoryEncoding, error) {
 	wire := cloneManifest(m)
 	next := newHistoryEncoding()
@@ -165,9 +161,6 @@ func marshalCatalogHistoryCached(m catalogManifest, previous *catalogHistoryEnco
 	wire.HistoryRoot = root
 	raw, err := json.Marshal(wire)
 	return raw, objects, next, err
-}
-func packCatalogHistory(entries []catalogHistoryEntry) (string, map[string][]byte, error) {
-	return packCatalogHistoryCached(entries, nil, newHistoryEncoding())
 }
 func packCatalogHistoryCached(entries []catalogHistoryEntry, previous, next *catalogHistoryEncoding) (string, map[string][]byte, error) {
 	for i := range entries {

@@ -36,11 +36,6 @@ func attachmentReferences(records map[string]contractAttachmentRecord) map[strin
 	return references
 }
 
-func marshalCatalogManifest(manifest catalogManifest) ([]byte, error) {
-	manifest.Attachments = attachmentReferences(manifest.Attachments)
-	return json.Marshal(manifest)
-}
-
 func validateAttachmentHeader(reference contractAttachmentRecord) error {
 	if !validDigest(reference.ProofDigest) {
 		return fail(corruptPayload, "attachment proof", versionRef{}, errors.New("invalid attachment proof locator"))
