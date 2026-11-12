@@ -188,6 +188,7 @@ func nativeCatalogList[T any](ctx context.Context, c *catalog, kind string) ([]T
 
 func validateNativeCatalog(m catalogManifest) error {
 	indexes := map[string]string{}
+	roots := map[string][]string{}
 	for key := range m.Records {
 		if !strings.HasPrefix(key, nativeCatalogPrefix) {
 			continue
@@ -214,6 +215,10 @@ func validateNativeCatalog(m catalogManifest) error {
 			}
 			err = validateNativeCheckout(value)
 			expectedKey = nativeCatalogKey(kind, value.CheckoutID)
+			for _, folded := range []bool{false, true} {
+				index := nativeCheckoutRootKey(value.RootPath, folded)
+				roots[index] = append(roots[index], value.CheckoutID)
+			}
 			if _, found := m.Records[nativeCatalogKey("family", value.FamilyID)]; !found {
 				return nativeCatalogInvalid("checkout family missing")
 			}
@@ -222,6 +227,18 @@ func validateNativeCatalog(m catalogManifest) error {
 				return nativeCatalogInvalid("duplicate administrative name")
 			}
 			indexes[index] = value.CheckoutID
+		case "path-evidence":
+			value, _, readErr := nativeCatalogRead[storage.CheckoutPathEvidence](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateNativePathEvidence(value)
+			expectedKey = nativeCatalogKey(kind, value.CheckoutID)
+			if _, found := m.Records[nativeCatalogKey("checkout", value.CheckoutID)]; !found {
+				return nativeCatalogInvalid("path evidence checkout missing")
+			}
+		case "root-exact", "root-folded":
+			continue
 		case "graph":
 			value, _, readErr := nativeCatalogRead[storage.DedicatedGraph](m, key)
 			if readErr != nil {
@@ -324,6 +341,9 @@ func validateNativeCatalog(m catalogManifest) error {
 			return fail(corruptPayload, "native catalog", versionRef{}, errors.New("native record key/identity mismatch"))
 		}
 	}
+	if err := validateNativeCheckoutRoots(m, roots); err != nil {
+		return err
+	}
 	for key, value := range indexes {
 		actual, found, err := nativeCatalogRead[string](m, key)
 		if err != nil {
@@ -339,6 +359,10 @@ func validateNativeCatalog(m catalogManifest) error {
 		}
 		kind := strings.Split(strings.TrimPrefix(key, nativeCatalogPrefix), "/")[0]
 		switch kind {
+		case "root-exact", "root-folded":
+			if _, found := roots[key]; !found {
+				return nativeCatalogInvalid("dangling checkout root index")
+			}
 		case "common", "admin", "owner", "prefix", "primary", "ref-selector", "ref-token", "ref-slot":
 			if _, found := indexes[key]; !found {
 				return fail(corruptPayload, "native catalog", versionRef{}, errors.New("dangling native catalog index"))

@@ -113,6 +113,9 @@ func (c *catalog) AllocateCheckout(ctx context.Context, checkout storage.Checkou
 		if err := nativeCatalogPut(m, index, checkout.CheckoutID); err != nil {
 			return err
 		}
+		if err := changeNativeCheckoutRoot(m, checkout.CheckoutID, checkout.RootPath, true); err != nil {
+			return err
+		}
 		return nativeCatalogPut(m, key, checkout)
 	})
 }
