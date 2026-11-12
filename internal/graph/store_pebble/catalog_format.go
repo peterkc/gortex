@@ -250,6 +250,9 @@ func validateManifest(m catalogManifest) error {
 			return fail(corruptPayload, "manifest", versionRef{}, errors.New("invalid catalog record"))
 		}
 	}
+	if err := validateNativeCatalog(m); err != nil {
+		return fail(corruptPayload, "native catalog", versionRef{}, err)
+	}
 	return validateContractAttachments(m)
 }
 func cloneManifest(m catalogManifest) catalogManifest {

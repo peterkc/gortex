@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/storage"
@@ -66,6 +67,9 @@ func (c *catalog) prepare(ctx context.Context, candidate *sealedBase, changes pu
 	changes = publicationChanges{Routes: maps.Clone(changes.Routes), Records: maps.Clone(changes.Records)}
 	for key, record := range changes.Records {
 		guard, ok := b.record.Request.Expected.Records[key]
+		if strings.HasPrefix(key, nativeCatalogPrefix) {
+			return nil, nativeCatalogInvalid("native catalog records require a catalog transition")
+		}
 		if !ok || record.Revision != guard.Revision+1 || record.Fingerprint == "" || !json.Valid(record.Value) {
 			return nil, fail(invalidInput, "prepare", candidate.reference.Version, errors.New("each changed record needs its exact expected revision and a desired fingerprint/value"))
 		}
