@@ -55,7 +55,7 @@ func (c *catalog) prepare(ctx context.Context, candidate *sealedBase, changes pu
 		c.mu.Unlock()
 		return nil, fail(staleOwner, "prepare", versionRef{}, storage.ErrPayloadGenerationIncomplete)
 	}
-	if changes.Routes == nil || changes.Records == nil {
+	if changes.Routes == nil || changes.Records == nil || target == physicalPublication && (len(changes.Routes) != 0 || len(changes.Records) != 0) {
 		c.mu.Unlock()
 		return nil, fail(invalidInput, "prepare", candidate.reference.Version, storage.ErrCatalogInvalidValue)
 	}
@@ -150,7 +150,7 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 		baseline = c.manifest
 	}
 	c.mu.Unlock()
-	if !sameManifest {
+	if p.target == selectedPublication && !sameManifest {
 		baseline = emptyManifest()
 		if expected.Manifest != "" {
 			raw, err := readJSON(filepath.Join(c.root, "catalog", expected.Manifest+".json"), &baseline)
@@ -179,15 +179,19 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	if b.state.Load() != sealed || c.builds[witness.Operation] != b {
 		return fail(staleOwner, "publish", p.candidate.reference.Version, storage.ErrPayloadGenerationSealed)
 	}
-	if c.pointer.Active != expected.Manifest && !c.onlyAddedAttachments(baseline, c.manifest) {
-		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
+	if p.target == selectedPublication {
+		if c.pointer.Active != expected.Manifest && !c.onlyAddedAttachments(baseline, c.manifest) {
+			return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
+		}
+		// The closed comparison relaxes only the selected publication's manifest
+		// guard. Its record revisions/fingerprints still use current state.
+		expected.Manifest = c.pointer.Active
+		if err := c.checkGuard(expected); err != nil {
+			return err
+		}
 	}
-	// Only the manifest guard is relaxed by that exact closed comparison. Record
-	// revisions/fingerprints and every input/fence check still use current state.
-	expected.Manifest = c.pointer.Active
-	if err := c.checkGuard(expected); err != nil {
-		return err
-	}
+	// Physical publication changes only its own sealed locator and operation.
+	// Its claim, state, inputs, witnesses and fence remain effect-time guards.
 	if err := c.checkInputs(b.record.Request.Inputs); err != nil {
 		return err
 	}
