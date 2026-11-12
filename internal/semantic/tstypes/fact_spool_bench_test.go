@@ -64,7 +64,7 @@ func legacyFourPhaseWalk(b *testing.B, spool *factSpool) int {
 				break
 			}
 			for _, stub := range page {
-				rows, err := spool.db.Query(`SELECT class,payload FROM file_facts WHERE file_path = ?`, stub.file)
+				rows, err := readFactClasses(spool, stub.file)
 				if err != nil {
 					b.Fatal(err)
 				}

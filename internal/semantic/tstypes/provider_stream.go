@@ -11,7 +11,7 @@ import (
 	"github.com/zzet/gortex/internal/semantic"
 )
 
-// stageRepoFacts is the only SQLite writer. Parser workers never transact;
+// stageRepoFacts is the only spool writer. Parser workers never transact;
 // their results are encoded and committed in bounded file/byte batches by the
 // receiver goroutine, then released before the next batch grows.
 func (p *Provider) stageRepoFacts(ctx context.Context, files []fileRef, spool *factSpool) error {

@@ -77,13 +77,13 @@ func TestAppendFilesWritesClassRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fileRows, classRows, aliasClassRows int
-	if err := spool.db.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&fileRows); err != nil {
+	if fileRows, err = countFactRows(spool, "f"); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.db.QueryRow(`SELECT COUNT(*) FROM file_facts`).Scan(&classRows); err != nil {
+	if classRows, err = countFactRows(spool, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.db.QueryRow(`SELECT COUNT(*) FROM file_facts WHERE class=3`).Scan(&aliasClassRows); err != nil {
+	if aliasClassRows, err = countFactRows(spool, string(byte(3))); err != nil {
 		t.Fatal(err)
 	}
 	if fileRows != 1 || classRows != 4 || aliasClassRows != 0 {

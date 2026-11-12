@@ -2,15 +2,13 @@ package tstypes
 
 import (
 	"context"
-	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"os"
-	"sort"
+	"math"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
-	_ "modernc.org/sqlite"
 )
 
 // A page is deliberately capped by both files and encoded bytes. Facts from a
@@ -22,13 +20,7 @@ import (
 const (
 	tstypesFactPageFiles = 32
 	tstypesFactPageBytes = 4 << 20
-	tstypesSQLChunkRows  = 64
 )
-
-type factSpool struct {
-	db   *sql.DB
-	path string
-}
 
 type factPageStats struct {
 	Class      factClass
@@ -45,64 +37,6 @@ type stagedResolvedAlias struct {
 	alias   string
 	traitID string
 	method  string
-}
-
-func newFactSpool() (*factSpool, error) {
-	file, err := os.CreateTemp("", "gortex-tstypes-facts-*.sqlite")
-	if err != nil {
-		return nil, err
-	}
-	path := file.Name()
-	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
-		return nil, err
-	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		_ = os.Remove(path)
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA journal_mode=OFF;
-PRAGMA synchronous=OFF;
-PRAGMA cache_size=-4096;
-CREATE TABLE files (
-  file_path TEXT PRIMARY KEY,
-  repo_prefix TEXT NOT NULL
-) WITHOUT ROWID;
-CREATE TABLE file_facts (
-  class INTEGER NOT NULL,
-  file_path TEXT NOT NULL,
-  repo_prefix TEXT NOT NULL,
-  payload BLOB NOT NULL,
-  PRIMARY KEY (class, file_path)
-) WITHOUT ROWID;
-CREATE TABLE resolved_aliases (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  type_id TEXT NOT NULL,
-  alias TEXT NOT NULL,
-  trait_id TEXT NOT NULL,
-  method TEXT NOT NULL
-);
-CREATE INDEX idx_resolved_alias_type ON resolved_aliases(type_id, seq);`); err != nil {
-		_ = db.Close()
-		_ = os.Remove(path)
-		return nil, err
-	}
-	return &factSpool{db: db, path: path}, nil
-}
-
-func (s *factSpool) close() {
-	if s == nil {
-		return
-	}
-	if s.db != nil {
-		_ = s.db.Close()
-	}
-	_ = os.Remove(s.path)
-	_ = os.Remove(s.path + "-journal")
-	_ = os.Remove(s.path + "-wal")
-	_ = os.Remove(s.path + "-shm")
 }
 
 type encodedCall struct {
@@ -294,103 +228,71 @@ func stageFileFacts(facts *fileFacts) (stagedFileFacts, error) {
 	return stagedFileFacts{facts: facts, payloads: payloads, bytes: total}, nil
 }
 
-// appendFiles performs one bounded transaction for a writer page; it is never
-// called once per parser worker or source file. Each record lands as one
-// files row plus a file_facts row per non-empty class.
+// appendFiles publishes a writer page as one sorted run. Absent classes do
+// not erase previously staged payloads; later records replace present keys.
 func (s *factSpool) appendFiles(records []stagedFileFacts) error {
-	if len(records) == 0 {
-		return nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	for start := 0; start < len(records); start += tstypesSQLChunkRows {
-		end := min(start+tstypesSQLChunkRows, len(records))
-		fileValues := make([]string, 0, end-start)
-		fileArgs := make([]any, 0, (end-start)*2)
-		classValues := make([]string, 0, (end-start)*factClassCount)
-		classArgs := make([]any, 0, (end-start)*factClassCount*4)
-		for _, record := range records[start:end] {
-			if record.facts == nil {
-				continue
-			}
-			fileValues = append(fileValues, "(?,?)")
-			fileArgs = append(fileArgs, record.facts.file, record.facts.repoPrefix)
-			for class, payload := range record.payloads {
-				classValues = append(classValues, "(?,?,?,?)")
-				classArgs = append(classArgs, int(class), record.facts.file, record.facts.repoPrefix, payload)
-			}
+	var rows []factRunRecord
+	for _, record := range records {
+		if record.facts == nil {
+			continue
 		}
-		if len(fileValues) > 0 {
-			query := `INSERT INTO files(file_path,repo_prefix) VALUES ` + strings.Join(fileValues, ",") + `
-ON CONFLICT(file_path) DO UPDATE SET repo_prefix=excluded.repo_prefix`
-			if _, err := tx.Exec(query, fileArgs...); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
-		}
-		if len(classValues) > 0 {
-			query := `INSERT INTO file_facts(class,file_path,repo_prefix,payload) VALUES ` + strings.Join(classValues, ",") + `
-ON CONFLICT(class,file_path) DO UPDATE SET repo_prefix=excluded.repo_prefix,payload=excluded.payload`
-			if _, err := tx.Exec(query, classArgs...); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
+		rows = append(rows, factRunRecord{"f" + record.facts.file, record.facts.repoPrefix, nil})
+		for class, payload := range record.payloads {
+			rows = append(rows, factRunRecord{string(byte(class)) + record.facts.file, record.facts.repoPrefix, payload})
 		}
 	}
-	return tx.Commit()
+	return s.appendRun(rows, s.sequence)
 }
 
-// pageClass reads a deterministic keyset page of one fact class. Every
-// returned fileFacts carries that class plus the file's imports — buildIndex
-// needs the import map in every phase. Files without facts of the class have
-// no row and are skipped wholesale.
+// pageClass keeps the existing file and class-byte caps. Imports are hydrated
+// only for this page; the indivisible-file exception remains unchanged.
 func (s *factSpool) pageClass(ctx context.Context, class factClass, after string) ([]*fileFacts, string, factPageStats, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT file_path,repo_prefix,payload FROM file_facts
-WHERE class = ? AND file_path > ? ORDER BY file_path LIMIT ?`, int(class), after, tstypesFactPageFiles)
-	if err != nil {
-		return nil, after, factPageStats{}, err
-	}
 	page := make([]*fileFacts, 0, tstypesFactPageFiles)
-	stats := factPageStats{Class: class}
 	last := after
-	for rows.Next() {
-		var filePath, repoPrefix string
-		var payload []byte
-		if err := rows.Scan(&filePath, &repoPrefix, &payload); err != nil {
-			_ = rows.Close()
-			return nil, last, stats, err
+	stats := factPageStats{Class: class}
+	prefix := string(byte(class))
+	runs, err := s.readers(ctx)
+	if err != nil {
+		return nil, last, stats, err
+	}
+	defer runs.close()
+	err = runs.walk(ctx, prefix+after, string(byte(class+1)), func(row *factRun) (bool, error) {
+		if row.key <= prefix+after {
+			return false, nil
 		}
-		if len(page) > 0 && stats.Bytes+len(payload) > tstypesFactPageBytes {
-			break
+		size := int(row.end - row.payload)
+		if len(page) > 0 && stats.Bytes+size > tstypesFactPageBytes {
+			return true, nil
 		}
-		facts := &fileFacts{file: filePath, repoPrefix: repoPrefix}
-		if err := unmarshalClassPayload(facts, class, payload); err != nil {
-			_ = rows.Close()
-			return nil, last, stats, fmt.Errorf("decode facts for %s: %w", filePath, err)
+		payload, err := row.bytes()
+		if err != nil {
+			return false, err
+		}
+		facts := &fileFacts{file: row.key[1:], repoPrefix: row.repo}
+		if err = unmarshalClassPayload(facts, class, payload); err != nil {
+			return false, fmt.Errorf("decode facts for %s: %w", facts.file, err)
 		}
 		page = append(page, facts)
-		last = filePath
+		last = facts.file
 		stats.Files++
-		stats.Bytes += len(payload)
-	}
-	// Rows.Close reports the driver's close error, not the iteration error
-	// (rs.lasterr), so a failure part-way through the scan is invisible
-	// without Err. The empty page that produced would read as "class
-	// exhausted" to the driver loop in provider_stream.go, silently dropping
-	// the rest of this phase's facts. The break above is not an error, so
-	// Err stays nil on the byte-budget path.
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		stats.Bytes += size
+		return len(page) == tstypesFactPageFiles, nil
+	})
+	if err != nil {
 		return nil, last, stats, err
 	}
-	if err := rows.Close(); err != nil {
-		return nil, last, stats, err
-	}
-	if class != classImports && len(page) > 0 {
-		if err := s.attachImports(ctx, page); err != nil {
-			return nil, last, stats, err
+	if class != classImports {
+		for _, facts := range page {
+			key := string(byte(classImports)) + facts.file
+			if err = runs.walk(ctx, key, key+"\x00", func(row *factRun) (bool, error) {
+				payload, readErr := row.bytes()
+				if readErr != nil {
+					return false, readErr
+				}
+				return true, unmarshalClassPayload(facts, classImports, payload)
+			}); err != nil {
+				return nil, last, stats, err
+			}
 		}
 	}
 	for _, facts := range page {
@@ -398,126 +300,70 @@ WHERE class = ? AND file_path > ? ORDER BY file_path LIMIT ?`, int(class), after
 	}
 	return page, last, stats, nil
 }
-
-// attachImports hydrates the page files' imports rows in one bounded IN query.
-func (s *factSpool) attachImports(ctx context.Context, page []*fileFacts) error {
-	byFile := make(map[string]*fileFacts, len(page))
-	args := make([]any, 0, len(page)+1)
-	args = append(args, int(classImports))
-	for _, facts := range page {
-		byFile[facts.file] = facts
-		args = append(args, facts.file)
-	}
-	placeholders := strings.Repeat(",?", len(page))[1:]
-	rows, err := s.db.QueryContext(ctx, `SELECT file_path,payload FROM file_facts
-WHERE class = ? AND file_path IN (`+placeholders+`)`, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var filePath string
-		var payload []byte
-		if err := rows.Scan(&filePath, &payload); err != nil {
-			return err
-		}
-		if facts := byFile[filePath]; facts != nil {
-			if err := unmarshalClassPayload(facts, classImports, payload); err != nil {
-				return fmt.Errorf("decode imports for %s: %w", filePath, err)
-			}
-		}
-	}
-	return rows.Err()
-}
-
-// pageFiles lists staged files as bare stubs for the coverage walk — no
-// payload touched anywhere.
 func (s *factSpool) pageFiles(ctx context.Context, after string) ([]*fileFacts, string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT file_path,repo_prefix FROM files
-WHERE file_path > ? ORDER BY file_path LIMIT ?`, after, tstypesFactPageFiles)
-	if err != nil {
-		return nil, after, err
-	}
-	defer rows.Close()
 	page := make([]*fileFacts, 0, tstypesFactPageFiles)
 	last := after
-	for rows.Next() {
-		var filePath, repoPrefix string
-		if err := rows.Scan(&filePath, &repoPrefix); err != nil {
-			return nil, last, err
+	err := s.walk(ctx, "f"+after, "g", func(row *factRun) (bool, error) {
+		if row.key <= "f"+after {
+			return false, nil
 		}
-		page = append(page, &fileFacts{file: filePath, repoPrefix: repoPrefix})
-		last = filePath
-	}
-	return page, last, rows.Err()
+		page = append(page, &fileFacts{file: row.key[1:], repoPrefix: row.repo})
+		last = row.key[1:]
+		return len(page) == tstypesFactPageFiles, nil
+	})
+	return page, last, err
 }
 
+// Zero escaping keeps arbitrary type IDs distinct and byte-sortable before the
+// big-endian insertion sequence. Same-type alias insertion order is preserved.
+func factAliasPrefix(id string) string {
+	return "a" + strings.ReplaceAll(id, "\x00", "\x00\xff") + "\x00\x00"
+}
 func (s *factSpool) appendAliases(records []stagedResolvedAlias) error {
-	if len(records) == 0 {
-		return nil
+	if uint64(len(records)) > math.MaxUint64-s.sequence {
+		return fmt.Errorf("fact alias sequence exhausted")
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	for start := 0; start < len(records); start += tstypesSQLChunkRows {
-		end := start + tstypesSQLChunkRows
-		if end > len(records) {
-			end = len(records)
-		}
-		values := make([]string, end-start)
-		args := make([]any, 0, (end-start)*4)
-		for i, record := range records[start:end] {
-			values[i] = "(?,?,?,?)"
-			args = append(args, record.typeID, record.alias, record.traitID, record.method)
-		}
-		if _, err := tx.Exec(`INSERT INTO resolved_aliases(type_id,alias,trait_id,method) VALUES `+
-			strings.Join(values, ","), args...); err != nil {
-			_ = tx.Rollback()
+	sequence := s.sequence
+	rows := make([]factRunRecord, 0, len(records))
+	for _, record := range records {
+		sequence++
+		var suffix [8]byte
+		binary.BigEndian.PutUint64(suffix[:], sequence)
+		payload, err := json.Marshal([3]string{record.alias, record.traitID, record.method})
+		if err != nil {
 			return err
 		}
+		rows = append(rows, factRunRecord{factAliasPrefix(record.typeID) + string(suffix[:]), "", payload})
 	}
-	return tx.Commit()
+	return s.appendRun(rows, sequence)
 }
-
 func (s *factSpool) aliasesForTypeIDs(ctx context.Context, ids []string) ([]stagedResolvedAlias, error) {
 	ids = uniqueSortedIDs(ids)
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	const chunk = 400
+	runs, err := s.readers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer runs.close()
 	var out []stagedResolvedAlias
-	for start := 0; start < len(ids); start += chunk {
-		end := start + chunk
-		if end > len(ids) {
-			end = len(ids)
-		}
-		values := strings.Repeat(",?", end-start)[1:]
-		args := make([]any, end-start)
-		for i, id := range ids[start:end] {
-			args[i] = id
-		}
-		rows, err := s.db.QueryContext(ctx, `SELECT type_id,alias,trait_id,method FROM resolved_aliases
-WHERE type_id IN (`+values+`) ORDER BY type_id,seq`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var record stagedResolvedAlias
-			if err := rows.Scan(&record.typeID, &record.alias, &record.traitID, &record.method); err != nil {
-				_ = rows.Close()
-				return nil, err
+	for _, id := range ids {
+		prefix := factAliasPrefix(id)
+		if err := runs.walk(ctx, prefix, prefix[:len(prefix)-1]+"\x01", func(row *factRun) (bool, error) {
+			payload, err := row.bytes()
+			if err != nil {
+				return false, err
 			}
-			out = append(out, record)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
+			var fields [3]string
+			if err = json.Unmarshal(payload, &fields); err != nil {
+				return false, err
+			}
+			out = append(out, stagedResolvedAlias{id, fields[0], fields[1], fields[2]})
+			return false, nil
+		}); err != nil {
 			return nil, err
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].typeID < out[j].typeID })
 	return out, nil
 }
