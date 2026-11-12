@@ -132,7 +132,9 @@ func (s *store) read(visit func(baseRows) error) {
 	s.must(visit(baseRows{snapshot}))
 }
 func (s *store) write(visit func(*baseWrite) error) error {
+	s.identity.waitingWrites.Add(1)
 	s.identity.writeMu.Lock()
+	s.identity.waitingWrites.Add(-1)
 	defer s.identity.writeMu.Unlock()
 	return s.writeLocked(visit)
 }
