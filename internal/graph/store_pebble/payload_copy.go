@@ -45,15 +45,13 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 	if destination == nil {
 		return counts, storage.ErrPayloadGenerationSealed
 	}
-	s.identity.waitingWrites.Add(1)
 	s.identity.writeMu.Lock()
-	s.identity.waitingWrites.Add(-1)
 	defer s.identity.writeMu.Unlock()
 	check := func() error {
 		if err := ctx.Err(); err != nil {
 			return &rejectedWrite{err}
 		}
-		if cooperative && s.identity.waitingWrites.Load() > 0 {
+		if cooperative && s.identity.writeMu.waiters.Load() > 0 {
 			return &rejectedWrite{storage.ErrGenerationCopyYielded}
 		}
 		return nil

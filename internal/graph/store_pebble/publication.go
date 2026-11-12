@@ -172,9 +172,7 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 			}
 		}
 	}
-	c.identity.waitingWrites.Add(1)
 	c.identity.writeMu.Lock()
-	c.identity.waitingWrites.Add(-1)
 	defer c.identity.writeMu.Unlock()
 	// A completed operation wins before mutable input validation. The owner
 	// gate serializes all publications; Recover must finish before this check.

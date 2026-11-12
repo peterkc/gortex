@@ -108,9 +108,7 @@ func (c *catalog) changeRecords(ctx context.Context, operation string, change fu
 	if err := contextError(ctx, operation, versionRef{}); err != nil {
 		return err
 	}
-	c.identity.waitingWrites.Add(1)
 	c.identity.writeMu.Lock()
-	c.identity.waitingWrites.Add(-1)
 	defer c.identity.writeMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()

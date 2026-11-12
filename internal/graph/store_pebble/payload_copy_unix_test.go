@@ -191,10 +191,10 @@ func TestCooperativeCopyYieldsToRealQueuedWriterBeforeCommit(t *testing.T) {
 	written := make(chan error, 1)
 	go func() { written <- c.primary.AddBatchChecked([]*graph.Node{{ID: "R:writer", RepoPrefix: "R"}}, nil) }()
 	deadline := time.Now().Add(3 * time.Second)
-	for c.identity.waitingWrites.Load() == 0 && time.Now().Before(deadline) {
+	for c.identity.writeMu.waiters.Load() == 0 && time.Now().Before(deadline) {
 		runtime.Gosched()
 	}
-	queued := c.identity.waitingWrites.Load() > 0
+	queued := c.identity.writeMu.waiters.Load() > 0
 	close(resume)
 	select {
 	case err := <-copied:
