@@ -376,3 +376,30 @@ func TestNativeLSPSpoolInteractiveRefreshDuringCancelledBulkYield(t *testing.T) 
 	require.True(t, rows[0].payload.matches(work.edge))
 	require.Nil(t, r.lspDeferredSpool.ctx)
 }
+
+func TestNativeLSPSpoolRestoresBulkContextAfterYield(t *testing.T) {
+	t.Setenv("GORTEX_RESOLVE_CHUNK", "1")
+	t.Setenv("GORTEX_RESOLVE_CHUNK_SIZE", "1")
+	g, _ := lspBudgetGraph("Alpha", "Beta")
+	r := New(g)
+	r.lspDeferredSpool = nativeLSPSpool(t)
+	require.NoError(t, r.lspDeferredSpool.append([]deferredLSPEdge{nativeLSPWork("queued.ts", 7, "Target")}))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	yields := 0
+	r.chunkYieldHook = func() { yields++ }
+	var restored context.Context
+	var joinErr error
+	r.OnComputeDone = func() {
+		restored = r.lspDeferredSpool.ctx
+		cancel()
+		_, _, joinErr = r.lspDeferredSpool.iterator(nil).next(1)
+	}
+	_, err := r.ResolveAllContext(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, yields)
+	require.NotNil(t, restored, "the bulk pass lost its context after taking r.mu")
+	require.Same(t, ctx, restored, "the bulk pass must regain its context after taking r.mu")
+	require.ErrorIs(t, joinErr, context.Canceled, "a later spool join must see the cancelled bulk pass")
+	require.Nil(t, r.lspDeferredSpool.ctx)
+}

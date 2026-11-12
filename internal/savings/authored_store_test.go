@@ -87,3 +87,22 @@ func TestAuthoredSavingsConsumerClosedWriteDropsWholeBatch(t *testing.T) {
 	require.Equal(t, int64(9), snapshot.Totals.TokensSaved)
 	require.NoError(t, memory.Close())
 }
+
+func TestAuthoredSavingsRepeatedCloseDoesNotReleasePeer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "authored")
+	native, err := persistence.OpenAuthoredStore(path)
+	require.NoError(t, err)
+	first := newStoreFromRecords(native)
+	t.Cleanup(func() { require.NoError(t, first.Close()) })
+	peer, err := persistence.OpenAuthoredStore(path)
+	require.NoError(t, err)
+	second := newStoreFromRecords(peer)
+	t.Cleanup(func() { require.NoError(t, second.Close()) })
+	require.NoError(t, first.Close())
+	require.NoError(t, first.Close())
+	second.AddObservation(Observation{Tool: "query", Saved: 3, Returned: 2})
+	snapshot, err := second.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, Totals{TokensSaved: 3, TokensReturned: 2, CallsCounted: 1}, snapshot.Totals)
+	require.Zero(t, second.dropped.Load())
+}

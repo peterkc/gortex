@@ -622,7 +622,8 @@ func (s *Store) Close() error {
 	}
 	ferr := s.flushShared()
 	sc := s.sc
-	if _, native := sc.(*persistence.AuthoredStore); native {
+	_, native := sc.(*persistence.AuthoredStore)
+	if native {
 		// A native Close releases this holder, not the surviving peers.
 		openStoresMu.Lock()
 		delete(openStores[sc], s)
@@ -633,7 +634,11 @@ func (s *Store) Close() error {
 	} else {
 		forgetSidecar(sc)
 	}
-	if err := sc.Close(); err != nil {
+	err := sc.Close()
+	if native {
+		s.sc = nil
+	}
+	if err != nil {
 		return err
 	}
 	return ferr
