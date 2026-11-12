@@ -25,6 +25,8 @@ type catalog struct {
 	validationMu   sync.Mutex
 	validatedSeals map[sealedReference]struct{}
 
+	attachmentProofs map[string]contractAttachmentRecord // immutable verified objects, guarded by validationMu
+
 	mapMu       sync.Mutex // serializes physical maps, not publication selection
 	mu          sync.Mutex // publication, pin selection and later cleanup share this exclusion
 	root        string
@@ -207,7 +209,7 @@ func (c *catalog) recoverPointer() error {
 	}
 	path := filepath.Join(c.root, "catalog", pointer.Active+".json")
 	var manifest catalogManifest
-	raw, err := readJSON(path, &manifest)
+	raw, err := c.readCatalogManifest(path, &manifest)
 	if err != nil {
 		return fail(corruptPayload, "recover", versionRef{}, err)
 	}
@@ -227,14 +229,8 @@ func (c *catalog) recoverPointer() error {
 	for _, reference := range manifest.Versions {
 		references[reference.Generation] = reference
 	}
-	for _, record := range manifest.Attachments {
-		references[record.Attachment.PayloadGeneration] = manifest.SealedGenerations[record.Attachment.PayloadGeneration]
-		for _, witness := range record.Witnesses {
-			if witness.GenerationID > 0 {
-				references[witness.GenerationID] = manifest.SealedGenerations[witness.GenerationID]
-			}
-		}
-	}
+	// Attachment payloads and their retained sources validate through the same
+	// once-per-incarnation seal check at first map, not on every catalog open.
 	for _, reference := range references {
 		if err = c.validateSeal(reference); err != nil {
 			return err

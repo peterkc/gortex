@@ -17,6 +17,7 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
+// Format 6 stores attachment proof bodies in content-addressed catalog objects.
 // Format 5 adds the complete native payload request to immutable attempt/seal
 // records. Older readers cannot interpret this build identity.
 // Format 4 adds immutable exact contract attachments and their source indexes,
@@ -24,7 +25,7 @@ import (
 // predecessor was format 1, not 2. Format 3 changed build digests by preserving
 // contract_inputs nil versus explicit empty.
 // Earlier formats cannot certify this publication authority.
-const catalogFormat = 5
+const catalogFormat = 6
 const maxCatalogBytes = 64 << 20
 
 type errorKind string
@@ -133,9 +134,10 @@ type catalogManifest struct {
 // Attachment proofs are catalog records, not mutable generation sidecars.
 type contractAttachmentRecord struct {
 	Attachment  graph.ContractAttachment     `json:"attachment"`
-	Witnesses   []graph.ContractInputWitness `json:"witnesses"`
-	Work        []graph.ContractWork         `json:"work"`
+	Witnesses   []graph.ContractInputWitness `json:"witnesses,omitempty"`
+	Work        []graph.ContractWork         `json:"work,omitempty"`
 	PublishedAt int64                        `json:"published_at"`
+	ProofDigest string                       `json:"proof_digest,omitempty"`
 }
 
 type currentPointer struct {

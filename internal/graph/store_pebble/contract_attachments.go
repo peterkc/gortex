@@ -70,7 +70,7 @@ func validateContractAttachments(m catalogManifest) error {
 	indexes := emptyManifest()
 	for key, record := range m.Attachments {
 		a := record.Attachment
-		if key != contractAttachmentKey(attachmentKeyOf(a)) || a.PayloadGeneration <= 0 || record.PublishedAt < 0 || m.SealedGenerations[a.PayloadGeneration].Generation != a.PayloadGeneration {
+		if key != contractAttachmentKey(attachmentKeyOf(a)) || a.PayloadGeneration <= 0 || !validDigest(record.ProofDigest) || record.PublishedAt < 0 || m.SealedGenerations[a.PayloadGeneration].Generation != a.PayloadGeneration {
 			return invalid("invalid contract attachment reference")
 		}
 		if err := validateContractWitnessShape(record.Witnesses); err != nil {
@@ -354,13 +354,9 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 		a := targets[i].Attachment
 		a.CompletedTokens = slices.Clone(a.CompletedTokens)
 		slices.Sort(a.CompletedTokens)
-		// Detach scopes and every caller-owned slice before retaining the proof.
-		raw, err := json.Marshal(contractAttachmentRecord{Attachment: a, Witnesses: targets[i].Witnesses, Work: targets[i].Work, PublishedAt: publishedAt})
+		// The durable object detaches scopes and every caller-owned proof slice.
+		record, err := c.writeAttachmentProof(contractAttachmentRecord{Attachment: a, Witnesses: targets[i].Witnesses, Work: targets[i].Work, PublishedAt: publishedAt})
 		if err != nil {
-			return nil, err
-		}
-		var record contractAttachmentRecord
-		if err = json.Unmarshal(raw, &record); err != nil {
 			return nil, err
 		}
 		manifest.Attachments[contractAttachmentKey(attachmentKeyOf(a))] = record
@@ -410,7 +406,7 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 	manifest.GenerationHighWater = c.generationHighWater
 	manifest.Epoch++
 	manifest.Predecessor = predecessor
-	rawTargets, _ := json.Marshal(manifest.Attachments)
+	rawTargets, _ := json.Marshal(attachmentReferences(manifest.Attachments))
 	operation := "contract-attachments-" + digest(rawTargets)
 	versions := map[string]versionRef{}
 	for key, reference := range manifest.Versions {
@@ -421,7 +417,7 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 	if err := validateManifest(manifest); err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(manifest)
+	raw, err := marshalCatalogManifest(manifest)
 	if err != nil {
 		return nil, err
 	}

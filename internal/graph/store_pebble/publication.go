@@ -157,7 +157,7 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	if p.target == selectedPublication && !sameManifest {
 		baseline = emptyManifest()
 		if expected.Manifest != "" {
-			raw, err := readJSON(filepath.Join(c.root, "catalog", expected.Manifest+".json"), &baseline)
+			raw, err := c.readCatalogManifest(filepath.Join(c.root, "catalog", expected.Manifest+".json"), &baseline)
 			if err != nil {
 				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, err)
 			}
@@ -227,7 +227,7 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	if err := validateManifest(manifest); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(manifest)
+	raw, err := marshalCatalogManifest(manifest)
 	if err != nil {
 		return fail(invalidInput, "publish", p.candidate.reference.Version, err)
 	}
@@ -250,7 +250,7 @@ func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, 
 		return err
 	}
 	var parsed catalogManifest
-	if _, err = readJSON(filepath.Join(catalogDir, name), &parsed); err != nil {
+	if _, err = c.readCatalogManifest(filepath.Join(catalogDir, name), &parsed); err != nil {
 		return fail(corruptPayload, "publish", version, err)
 	}
 	if err = validateManifest(parsed); err != nil {

@@ -140,7 +140,7 @@ func (c *catalog) changeRecords(ctx context.Context, operation string, change fu
 	if err := validateManifest(next); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(next)
+	raw, err := marshalCatalogManifest(next)
 	if err != nil {
 		return fail(invalidInput, operation, versionRef{}, err)
 	}
