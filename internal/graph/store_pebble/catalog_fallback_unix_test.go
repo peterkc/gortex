@@ -4,6 +4,8 @@ package store_pebble
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,22 +157,26 @@ func TestRecoveryRefusesWhenNoCompletePreviousVector(t *testing.T) {
 }
 
 func TestFallbackManifestWitnessAndDigestRefusals(t *testing.T) {
-	for _, name := range []string{"digest", "witness", "epoch"} {
+	for _, name := range []string{"digest", "witness", "epoch", "exhausted"} {
 		t.Run(name, func(t *testing.T) {
 			c := newCatalog(t)
 			b := startBuild(t, c, requestFor(c, "one", "V0"), "Before")
 			publishBuild(t, c, b, changesFor(b.Version))
 			previous := cloneManifest(c.manifest)
 			b = startBuild(t, c, requestFor(c, "two", "V1"), "After")
-			s := publishBuild(t, c, b, changesFor(b.Version))
+			publishBuild(t, c, b, changesFor(b.Version))
 			pointer := c.pointer
 			checkContract(t, c.Close())
-			checkContract(t, os.Remove(filepath.Join(c.root, "objects", s.reference.Seal, "seal.json")))
+			// Reach recoverPrevious before active pointer-witness validation.
+			checkContract(t, os.Remove(filepath.Join(c.root, "catalog", pointer.Active+".json")))
 			if name == "witness" {
 				previous.Operations = map[string]operationWitness{}
 			}
 			if name == "epoch" {
 				pointer.Witness.Epoch = 0
+			}
+			if name == "exhausted" {
+				pointer.Witness.Epoch = math.MaxUint64
 			}
 			raw, err := json.Marshal(previous)
 			checkContract(t, err)
@@ -188,12 +194,25 @@ func TestFallbackManifestWitnessAndDigestRefusals(t *testing.T) {
 			pointer.Checksum = pointerChecksum(pointer)
 			checkContract(t, os.Remove(filepath.Join(c.root, "current")))
 			checkContract(t, writeSyncedJSON(filepath.Join(c.root, "current"), pointer))
+			before, err := os.ReadFile(filepath.Join(c.root, "current"))
+			checkContract(t, err)
 			next, err := openCatalog(c.root, catalogOptions{})
 			if next != nil {
 				checkContract(t, next.Close())
 			}
-			if err == nil {
-				t.Fatal("unproven fallback accepted")
+			kind := corruptPayload
+			if name == "exhausted" {
+				kind = resourceCap
+			}
+			wantKind(t, err, kind)
+			want := map[string]string{"digest": "previous manifest digest mismatch", "witness": "previous publication witness is missing or ambiguous", "epoch": "publication epoch is out of order", "exhausted": "publication epoch exhausted"}[name]
+			if !strings.Contains(err.Error(), want) || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "rebuild derived data") {
+				t.Fatalf("wrong fallback refusal: %v", err)
+			}
+			after, readErr := os.ReadFile(filepath.Join(c.root, "current"))
+			checkContract(t, readErr)
+			if string(before) != string(after) {
+				t.Fatal("unproven fallback replaced current")
 			}
 		})
 	}

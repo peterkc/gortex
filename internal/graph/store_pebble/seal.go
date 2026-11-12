@@ -529,7 +529,10 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 	}
 	sealPath, err := c.ownedPath(filepath.Join("objects", reference.Seal, "seal.json"))
 	if err != nil {
-		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{err})
+		if missingOrShortRead(err) {
+			err = &damagedObject{err}
+		}
+		return fail(corruptPayload, "seal map", reference.Version, err)
 	}
 	dir := filepath.Dir(sealPath)
 	var seal baseSeal
@@ -539,7 +542,7 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 		if errors.As(err, &failure) && failure.Kind == resourceCap {
 			return err
 		}
-		if raw == nil || digest(raw) != reference.Seal {
+		if damagedJSON(raw, reference.Seal, err) {
 			err = &damagedObject{err}
 		}
 		return fail(corruptPayload, "seal map", reference.Version, err)
@@ -564,14 +567,17 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 	}
 	files, err := payloadInventory(dir)
 	if err != nil {
-		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{err})
+		if missingOrShortRead(err) {
+			err = &damagedObject{err}
+		}
+		return fail(corruptPayload, "seal map", reference.Version, err)
 	}
 	if !slices.Equal(files, seal.Files) {
 		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{errors.New("payload digest/inventory mismatch")})
 	}
 	payload, err := openSealedBase(filepath.Join(dir, "graph"))
 	if err != nil {
-		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{err})
+		return fail(corruptPayload, "seal map", reference.Version, err)
 	}
 	rows := baseRows{payload.db}
 	nodes, edges, baseErr := validateBaseRows(context.Background(), rows)

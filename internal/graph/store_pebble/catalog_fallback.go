@@ -3,37 +3,58 @@ package store_pebble
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/zzet/gortex/internal/storage"
 )
 
-// Only byte damage or unreadable/missing objects permits fallback. A valid
-// content digest over malformed records or an unknown format is a named refusal.
+// Only proven byte damage or missing objects permits fallback. Operational
+// failures and digest-valid malformed content must leave the publication intact.
 type damagedObject struct{ error }
 
 func (e *damagedObject) Unwrap() error { return e.error }
+
+func missingOrShortRead(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func damagedJSON(raw []byte, expected string, err error) bool {
+	var failure *lifecycleError
+	if errors.As(err, &failure) && (failure.Kind == resourceCap || failure.Kind == unsupported) {
+		return false
+	}
+	if raw != nil {
+		return digest(raw) != expected
+	}
+	return missingOrShortRead(err)
+}
+
+func previousRecoveryRefusal(kind errorKind, cause, detail error) error {
+	return fail(kind, "recover previous; rebuild derived data", versionRef{}, errors.Join(detail, cause))
+}
 
 // A fallback is a new whole-publication commit, never a replacement of one
 // repository or a blind rollback of an uncertain pointer. The checked pointer
 // supplies the sole eligible predecessor; its predecessor is never followed.
 func (c *catalog) recoverPrevious(ctx context.Context, pointer currentPointer, cause error) error {
 	if pointer.Previous == "" {
-		return cause
+		return previousRecoveryRefusal(corruptPayload, cause, errors.New("no previous publication"))
 	}
 	var previous catalogManifest
 	raw, err := c.readCatalogManifest(filepath.Join(c.root, "catalog", pointer.Previous+".json"), &previous)
 	if err != nil {
-		return errors.Join(cause, fail(corruptPayload, "recover previous", versionRef{}, err))
+		return previousRecoveryRefusal(corruptPayload, cause, err)
 	}
 	if digest(raw) != pointer.Previous {
-		return errors.Join(cause, fail(corruptPayload, "recover previous", versionRef{}, errors.New("previous manifest digest mismatch")))
+		return previousRecoveryRefusal(corruptPayload, cause, errors.New("previous manifest digest mismatch"))
 	}
 	if err := validateManifest(previous); err != nil {
-		return errors.Join(cause, err)
+		return previousRecoveryRefusal(corruptPayload, cause, err)
 	}
 	// The content-keyed predecessor retains the witness that originally selected
 	// this exact epoch. Do not manufacture a completed result from orphan files.
@@ -44,13 +65,16 @@ func (c *catalog) recoverPrevious(ctx context.Context, pointer currentPointer, c
 		}
 	}
 	if witnesses != 1 {
-		return errors.Join(cause, fail(corruptPayload, "recover previous", versionRef{}, errors.New("previous publication witness is missing or ambiguous")))
+		return previousRecoveryRefusal(corruptPayload, cause, errors.New("previous publication witness is missing or ambiguous"))
 	}
 	if err := c.validateRecoverySelection(previous); err != nil {
-		return errors.Join(cause, err)
+		return previousRecoveryRefusal(corruptPayload, cause, err)
 	}
-	if pointer.Witness.Epoch == math.MaxUint64 || pointer.Witness.Epoch < previous.Epoch {
-		return fail(resourceCap, "recover previous", versionRef{}, errors.New("publication epoch exhausted or out of order"))
+	if pointer.Witness.Epoch == math.MaxUint64 {
+		return previousRecoveryRefusal(resourceCap, cause, errors.New("publication epoch exhausted"))
+	}
+	if pointer.Witness.Epoch < previous.Epoch {
+		return previousRecoveryRefusal(corruptPayload, cause, errors.New("publication epoch is out of order"))
 	}
 	token, err := randomToken()
 	if err != nil {
