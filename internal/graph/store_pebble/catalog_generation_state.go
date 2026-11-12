@@ -194,8 +194,6 @@ func (s *store) GenerationsWithStaleDerivation(ctx context.Context, pass string,
 		return nil, err
 	}
 	c := s.catalog
-	c.identity.writeMu.Lock()
-	defer c.identity.writeMu.Unlock()
 	c.mu.Lock()
 	if err := c.check("stale derivations"); err != nil {
 		c.mu.Unlock()
