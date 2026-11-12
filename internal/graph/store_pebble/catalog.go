@@ -22,6 +22,8 @@ type catalog struct {
 	generationHighWater int64
 	payloadBuilds       map[string]*generationEntry // exact named request identity, guarded by mu
 
+	adoptions dedicatedAdoptionObservers
+
 	validationMu   sync.Mutex
 	validatedSeals map[sealedReference]struct{}
 

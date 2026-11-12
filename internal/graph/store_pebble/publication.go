@@ -216,6 +216,9 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	}
 	manifest.SealedGenerations[p.candidate.reference.Generation] = p.candidate.reference
 	manifest.GenerationHighWater = c.generationHighWater
+	if err := recordNativeGenerationPublication(&manifest, b, publishedAt); err != nil {
+		return err
+	}
 	manifest.Epoch = c.manifest.Epoch + 1
 	manifest.Predecessor = c.pointer.Active
 	witness.Epoch, witness.Predecessor, witness.PublishedAt = manifest.Epoch, manifest.Predecessor, publishedAt

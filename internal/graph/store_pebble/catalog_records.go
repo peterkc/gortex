@@ -254,6 +254,13 @@ func validateNativeCatalog(m catalogManifest) error {
 				}
 				indexes[index] = value.GraphID
 			}
+		case "generation":
+			value, _, readErr := nativeCatalogRead[storage.ViewGeneration](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateNativeGeneration(m, value)
+			expectedKey = nativeGenerationKey(value.GenerationID)
 		case "publication":
 			value, _, readErr := nativeCatalogRead[storage.DedicatedBasePublication](m, key)
 			if readErr != nil {

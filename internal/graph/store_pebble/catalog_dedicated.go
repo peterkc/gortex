@@ -29,9 +29,46 @@ func validateNativeDedicatedPublication(m catalogManifest, p storage.DedicatedBa
 	} else if p.Desire.Identity != (storage.DedicatedBaseIdentity{}) {
 		return nativeCatalogInvalid("identity without dedicated desire")
 	}
-	// Claims/adoption are deliberately not exposed by this prerequisite slice.
-	if p.AttemptState != "idle" || p.Error != "" || p.Claim != (storage.DedicatedBaseBuildClaim{Desire: p.Desire, Status: "idle"}) {
-		return nativeCatalogInvalid("invalid idle dedicated publication")
+	if p.AttemptState == "idle" {
+		if p.Error != "" || p.Claim != (storage.DedicatedBaseBuildClaim{Desire: p.Desire, Status: "idle"}) {
+			return nativeCatalogInvalid("invalid idle dedicated publication")
+		}
+		return nil
+	}
+	claim := p.Claim
+	if claim.Desire != p.Desire || p.Desire.Epoch <= 0 || claim.GenerationID <= a.GenerationFloor || claim.BaseGenerationID != 0 || claim.ExpectedActiveGenerationID < 0 {
+		return nativeCatalogInvalid("invalid dedicated claim identity")
+	}
+	if err := nativeCatalogIDs(claim.AttemptToken); err != nil {
+		return err
+	}
+	if err := nativeCatalogText(claim.LayerID, claim.LowerViewFingerprint, p.Error); err != nil {
+		return err
+	}
+	if len(p.Error) > 1024 {
+		return nativeCatalogInvalid("dedicated error exceeds bound")
+	}
+	expected := nativePublicationClaim(p)
+	if claim.Status != expected.Status || claim.AlreadyAdopted != expected.AlreadyAdopted {
+		return nativeCatalogInvalid("dedicated claim status mismatch")
+	}
+	switch p.AttemptState {
+	case "building", "ready", "adopted", "failed":
+	default:
+		return nativeCatalogInvalid("invalid dedicated attempt state")
+	}
+	if p.AttemptState != "failed" && p.Error != "" {
+		return nativeCatalogInvalid("error on live dedicated claim")
+	}
+	generation, found, err := nativeCatalogRead[storage.ViewGeneration](m, nativeGenerationKey(claim.GenerationID))
+	if err != nil {
+		return err
+	}
+	if !found || generation.OwnerKind != "dedicated_graph" || generation.GenerationKind != "dedicated" || generation.GraphID != a.GraphID || generation.CheckoutID != a.Owner.CheckoutID || generation.TreeOID != p.Desire.Identity.TreeOID || generation.ConfigHash != p.Desire.Identity.ConfigHash || generation.ExtractorVersions != p.Desire.Identity.ExtractorVersions || generation.ResolverVersion != p.Desire.Identity.ResolverVersion || generation.DependencyRevision != p.Desire.Identity.DependencyRevision || generation.BaseGenerationID != claim.BaseGenerationID || generation.LayerID != claim.LayerID || generation.LowerViewFingerprint != claim.LowerViewFingerprint {
+		return nativeCatalogInvalid("dedicated claim generation mismatch")
+	}
+	if (p.AttemptState == "ready" || p.AttemptState == "adopted") && generation.State != storage.ViewGenerationReady && generation.State != storage.ViewGenerationSuperseded {
+		return nativeCatalogInvalid("dedicated claim has no ready generation")
 	}
 	return nil
 }
