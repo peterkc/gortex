@@ -58,11 +58,17 @@ func newMemoryManager(cacheDir, repoPath string) *memoryManager {
 // once. Used by the daemon path where the sidecar is opened once and
 // shared across managers.
 func newMemoryManagerFromSidecar(sidecar *persistence.SidecarStore, repoKey, legacyDir string) *memoryManager {
-	mm := &memoryManager{repoKey: repoKey}
-	if sidecar != nil {
-		mm.sidecar = sidecar
-		_ = sidecar.MigrateLegacyMemories(repoKey, legacyDir)
-		if rows, err := sidecar.LoadMemoriesRows(repoKey); err == nil {
+	if sidecar == nil {
+		return newMemoryManagerFromRecords(nil, repoKey)
+	}
+	_ = sidecar.MigrateLegacyMemories(repoKey, legacyDir)
+	return newMemoryManagerFromRecords(sidecar, repoKey)
+}
+
+func newMemoryManagerFromRecords(records memoryRecords, repoKey string) *memoryManager {
+	mm := &memoryManager{repoKey: repoKey, sidecar: records}
+	if records != nil {
+		if rows, err := records.LoadMemoriesRows(repoKey); err == nil {
 			mm.store.Entries = rows
 		}
 	}
