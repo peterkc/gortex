@@ -109,7 +109,18 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 	}
 	defer func() { checkContract(t, c.Close()) }()
 	if strings.HasPrefix(mode, "orphan-") {
+		if mode == "orphan-adopt-interrupt" {
+			c.opts.faultHook = func(name string) error {
+				if name == point {
+					os.Exit(0) // crash without Close, claim release or cleanup
+				}
+				return nil
+			}
+		}
 		runOrphanRecoveryProcess(t, c, mode)
+		if mode == "orphan-adopt-interrupt" {
+			t.Fatal("adoption fault point was not reached", point)
+		}
 		return
 	}
 	if mode == "fallback" {

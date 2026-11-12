@@ -137,6 +137,40 @@ func (s *store) FileImportCounts(scope []string) []graph.FileImportCountRow {
 	}
 	counts := map[string]int{}
 	s.read(func(r baseRows) error {
+		if scope != nil {
+			kind, err := r.dictID(string(graph.EdgeImports))
+			if err != nil || kind == 0 {
+				return err
+			}
+			for id := range allowed {
+				local, err := r.nodeLocal(id)
+				if err != nil {
+					return err
+				}
+				if local == 0 {
+					continue
+				}
+				n, err := r.nodeSummary(local)
+				if err != nil {
+					return err
+				}
+				if n == nil {
+					continue
+				}
+				count, _, err := r.adjacentCounts(numberKey('I', local, kind), nil)
+				if err != nil {
+					return err
+				}
+				if count != 0 {
+					file := n.FilePath
+					if file == "" {
+						file = n.ID
+					}
+					counts[file] += count
+				}
+			}
+			return nil
+		}
 		ids, err := r.edgeKindLocals([]graph.EdgeKind{graph.EdgeImports})
 		if err != nil {
 			return err
@@ -145,9 +179,6 @@ func (s *store) FileImportCounts(scope []string) []graph.FileImportCountRow {
 			edge, err := r.edgeSummary(id)
 			if err != nil {
 				return err
-			}
-			if scope != nil && !allowed[edge.To] {
-				continue
 			}
 			local, err := r.nodeLocal(edge.To)
 			if err != nil {

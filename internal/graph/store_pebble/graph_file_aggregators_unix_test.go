@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
 )
@@ -77,5 +78,43 @@ func TestFileAggregatorsMatchSQLiteAcrossSelectionsAndEviction(t *testing.T) {
 	}
 	if c.primary.NodeCount() != 0 {
 		t.Fatal("file projections escaped generation")
+	}
+}
+
+func TestScopedFileImportCountsDoNotReadUnrelatedEdges(t *testing.T) {
+	s := newBase(t)
+	s.AddBatch([]*graph.Node{
+		{ID: "source", Kind: graph.KindFunction, FilePath: "source.go"},
+		{ID: "selected", Kind: graph.KindFile, FilePath: "selected.go"},
+		{ID: "other", Kind: graph.KindFile, FilePath: "other.go"},
+	}, []*graph.Edge{{From: "source", To: "selected", Kind: graph.EdgeImports}, {From: "source", To: "other", Kind: graph.EdgeImports}})
+	var unrelated uint64
+	s.read(func(r baseRows) error {
+		ids, err := r.edgeKindLocals([]graph.EdgeKind{graph.EdgeImports})
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			e, err := r.edgeSummary(id)
+			if err != nil {
+				return err
+			}
+			if e.To == "other" {
+				unrelated = id
+			}
+		}
+		return nil
+	})
+	if unrelated == 0 {
+		t.Fatal("fixture omitted unrelated import")
+	}
+	checkContract(t, s.db.Set(numberKey('E', unrelated), []byte("unrelated malformed edge"), pebble.Sync))
+	got := s.FileImportCounts([]string{"selected", "selected", "missing", ""})
+	want := []graph.FileImportCountRow{{FilePath: "selected.go", Count: 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("scoped counts did not use the target index", got)
+	}
+	if s.Err() != nil {
+		t.Fatal("unrelated edge poisoned the scoped read", s.Err())
 	}
 }

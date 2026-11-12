@@ -35,11 +35,25 @@ func runOrphanRecoveryProcess(t *testing.T, c *catalog, mode string) {
 	if len(c.manifest.Routes) != 0 || len(c.manifest.Versions) != 0 {
 		t.Fatal("orphan auto-published")
 	}
-	if mode == "orphan-adopt" {
+	if mode == "orphan-adopt" || mode == "orphan-adopt-interrupt" {
 		if len(c.manifest.SealedGenerations) != 0 {
 			t.Fatal("open silently adopted orphan")
 		}
 		checkContract(t, c.Adopt(t.Context(), record.Request, locator, catalogGuard{Manifest: c.pointer.Active, Records: map[string]recordGuard{}}))
+	}
+	if mode == "orphan-complete" {
+		if len(c.manifest.SealedGenerations) == 0 {
+			checkContract(t, c.Adopt(t.Context(), record.Request, locator, catalogGuard{Manifest: c.pointer.Active, Records: map[string]recordGuard{}}))
+		}
+		claims := 0
+		for key := range c.manifest.Records {
+			if strings.HasPrefix(key, nativeCatalogPrefix+"recovered-generation/") {
+				claims++
+			}
+		}
+		if claims != 1 || c.manifest.Epoch != 1 || len(c.manifest.SealedGenerations) != 1 {
+			t.Fatal("interrupted adoption admitted more than one claim", claims, c.manifest.Epoch)
+		}
 	}
 	if c.manifest.SealedGenerations[locator.Generation] != locator {
 		t.Fatal("explicit adoption omitted SealedGenerations locator")
@@ -175,5 +189,20 @@ func TestRecoveredSealedLocatorEnablesExplicitDedicatedAdoption(t *testing.T) {
 	checkContract(t, err)
 	if string(before) != string(after) {
 		t.Fatal("adoption rewrote sealed payload")
+	}
+}
+
+func TestOrphanAdoptionCrashAdmitsOnceInNewProcess(t *testing.T) {
+	for _, point := range []string{"manifest_rename", "pointer_replace"} {
+		t.Run(point, func(t *testing.T) {
+			c := newCatalog(t)
+			b := startBuild(t, c, requestFor(c, "orphan", "V1"), "Orphan")
+			sealBuild(t, c, b)
+			root := c.root
+			checkContract(t, c.Close())
+			recoveryProcess(t, root, "orphan-adopt-interrupt", point)
+			recoveryProcess(t, root, "orphan-complete", point)
+			recoveryProcess(t, root, "orphan-inspect", point)
+		})
 	}
 }
