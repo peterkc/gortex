@@ -69,8 +69,8 @@ func TestNativeLSPRunMergeJoinBoundsReads(t *testing.T) {
 		return total
 	}
 	sparse, dense := measure(16), measure(1)
-	// Both batches cross the same key span. More probes must not multiply seeks.
-	require.LessOrEqual(t, dense, sparse+96)
+	// Dense probes traverse linearly; sparse probes skip the gaps.
+	require.LessOrEqual(t, sparse, 3*8*24)
 	require.LessOrEqual(t, dense, 3*(2*128+20))
 	runs, err := spool.readers(t.Context())
 	require.NoError(t, err)

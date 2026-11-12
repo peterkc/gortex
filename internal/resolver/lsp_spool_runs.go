@@ -192,6 +192,42 @@ func (r *lspRun) seek(key string) error {
 	}
 	return r.at(lo)
 }
+
+// advance keeps dense probes at their current cursor and skips sparse gaps
+// with exponential probes followed by a binary search inside the bracket.
+func (r *lspRun) advance(ctx context.Context, key string) error {
+	if r.index >= r.count || r.key >= key {
+		return nil
+	}
+	lo, hi := r.index+1, r.index+1
+	for step := int64(1); hi < r.count; step *= 2 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := r.at(hi); err != nil {
+			return err
+		}
+		if r.key >= key {
+			break
+		}
+		lo, hi = hi+1, min(hi+step, r.count)
+	}
+	for lo < hi {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mid := lo + (hi-lo)/2
+		if err := r.at(mid); err != nil {
+			return err
+		}
+		if r.key < key {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return r.at(lo)
+}
 func (r *lspRun) bytes() ([]byte, error) {
 	b := make([]byte, int(r.end-r.payload))
 	_, err := r.reader.ReadAt(b, r.payload)
@@ -437,15 +473,8 @@ func (runs lspRunReaders) join(ctx context.Context, ranges []lspRunRange, visit 
 				if err := run.seek(probe.lower); err != nil {
 					return err
 				}
-			} else {
-				for run.index < run.count && run.key < probe.lower {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					if err := run.at(run.index + 1); err != nil {
-						return err
-					}
-				}
+			} else if err := run.advance(ctx, probe.lower); err != nil {
+				return err
 			}
 		}
 		if err := runs.walkFrom(ctx, probe.upper, func(row *lspRun) (bool, error) { return visit(i, row) }); err != nil {
