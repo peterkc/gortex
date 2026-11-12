@@ -4,7 +4,9 @@ package persistence
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,4 +91,18 @@ func TestAuthoredStoreSharedHoldersReconcileAfterOneCloses(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), revision)
 	require.Equal(t, []AuthoredRecord{note}, records)
+}
+
+func TestAuthoredStoreMissingCurrentNamesRecovery(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "authored")
+	store := openAuthoredTestStore(t, dir)
+	require.NoError(t, store.Write([]AuthoredRecord{authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})}))
+	require.NoError(t, os.Remove(filepath.Join(dir, "CURRENT")))
+	for _, read := range []func() error{func() error { _, _, err := store.Snapshot(); return err }, func() error { return store.Write(nil) }} {
+		err := read()
+		require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
+		require.ErrorContains(t, err, "restore CURRENT from backup")
+		require.ErrorContains(t, err, "never completed a write")
+		require.False(t, strings.Contains(err.Error(), "open authored store"))
+	}
 }

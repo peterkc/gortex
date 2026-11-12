@@ -87,7 +87,11 @@ var (
 // OpenAuthoredStore opens a separate directory without importing or selecting
 // any SQLite data. The parent directory must already exist. Only CURRENT names
 // active data. Each successful open holds one reference to the absolute-path owner.
-func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
+func OpenAuthoredStore(dir string) (*AuthoredStore, error) {
+	return openAuthoredStore(dir, authoredSupportedFilesystem)
+}
+
+func openAuthoredStore(dir string, filesystem func(string) error) (_ *AuthoredStore, err error) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("open authored store on %s: %w", runtime.GOOS, ErrAuthoredUnsupportedPlatform)
 	}
@@ -111,7 +115,7 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 		}
 		return store, nil
 	}
-	if err := authoredSupportedFilesystem(dir); err != nil {
+	if err := filesystem(dir); err != nil {
 		return nil, fmt.Errorf("open authored filesystem: %w", err)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
@@ -203,7 +207,9 @@ func readAuthoredPointer(dir string) (authoredPointer, error) {
 			entries, readErr := directory.ReadDir(64)
 			for _, entry := range entries {
 				if strings.HasPrefix(entry.Name(), "manifest-") {
-					return authoredPointer{}, fmt.Errorf("open authored store: %w", ErrAuthoredMissingCurrent)
+					// A crash before the first CURRENT and a deleted committed CURRENT
+					// have the same bytes. Neither can be automatically deleted safely.
+					return authoredPointer{}, fmt.Errorf("authored manifest exists without CURRENT; restore CURRENT from backup, or remove this store only if it never completed a write: %w", ErrAuthoredMissingCurrent)
 				}
 			}
 			if readErr == io.EOF {

@@ -30,3 +30,14 @@ func TestAuthoredStoreFilesystemPolicyBeforeDirectoryCreation(t *testing.T) {
 	err = authoredSupportedFilesystem(filepath.Join(parent, "missing", "authored"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestAuthoredStoreForcedFilesystemRefusalBeforeIO(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "authored")
+	store, err := openAuthoredStore(dir, func(string) error { return ErrAuthoredUnsupportedFilesystem })
+	require.ErrorIs(t, err, ErrAuthoredUnsupportedFilesystem)
+	require.Nil(t, store)
+	_, err = os.Stat(dir)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(filepath.Join(dir, "LOCK"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
