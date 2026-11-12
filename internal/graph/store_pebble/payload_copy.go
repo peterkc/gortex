@@ -227,13 +227,21 @@ func copySidecarScope(key, raw []byte, repo string) (include, count bool, err er
 	if err != nil {
 		return false, false, err
 	}
+	if len(parts) == 0 && key[1] != manifestMetaNS || key[1] == contractReceiptKeyNS && len(parts) < 3 {
+		return false, false, invalid("invalid generation-copy key")
+	}
 	count = true
 	owner := ""
 	scoped := true
 	switch key[1] {
 	case producerNS, manifestMetaNS, manifestEntryNS, derivationNS:
 		scoped = false
-	case refFileNS, refTargetNS, constantFileNS, contractWorkScopeNS, contractReceiptOwnerNS:
+	case refFileNS, refTargetNS, constantFileNS, contractWorkScopeNS:
+		count = false
+		owner = parts[0]
+	case contractReceiptOwnerNS:
+		owner = parts[0]
+	case contractReceiptStampNS:
 		count = false
 		owner = parts[0]
 	case contractReceiptKeyNS:
@@ -278,7 +286,7 @@ func copySidecarScope(key, raw []byte, repo string) (include, count bool, err er
 		var row graph.ContractWork
 		err = json.Unmarshal(raw, &row)
 		owner = row.RepoPrefix
-	case fileMetaNS, fileMtimeNS, fileFailureNS, refFactNS, cloneNS, cloneInitializedNS, repoStateNS, enrichmentStateNS, contractInputNS, contractStateNS, contractReceiptNS, contractBaselineNS, contractReceiptStampNS, bindingNS:
+	case fileMetaNS, fileMtimeNS, fileFailureNS, refFactNS, cloneNS, cloneInitializedNS, repoStateNS, enrichmentStateNS, contractInputNS, contractStateNS, contractReceiptNS, contractBaselineNS, bindingNS:
 		owner = parts[0]
 	default:
 		return false, false, errors.New("unknown generation-copy namespace")

@@ -35,6 +35,7 @@ func TestWholeGenerationCopyCarriesEveryOwnedNamespaceAndContribution(t *testing
 	source.AddBatch([]*graph.Node{{ID: "R:a", RepoPrefix: "R", FilePath: "R/a.go"}, {ID: "external::s", RepoPrefix: "external"}}, nil)
 	checkContract(t, source.addCanonicalEdges([]edgeContribution{{Edge: &graph.Edge{From: "R:a", To: "external::s", Kind: graph.EdgeCalls, FilePath: "R/a.go"}, Owner: "extractor"}, {Edge: &graph.Edge{From: "R:a", To: "external::s", Kind: graph.EdgeCalls, FilePath: "R/a.go"}, Owner: "resolver"}}))
 	fillMetadata(t, source, "copy")
+	fillContractLedger(t, source, "copy")
 	checkContract(t, source.ReplaceSemanticBindingTypes("R", []graph.SemanticBindingType{{Site: graph.SemanticBindingSite{FilePath: "R/a.go", Name: "a", Line: 1}, TypeName: "T"}}))
 	checkContract(t, c.primary.PublishPayloadGeneration(t.Context(), from, 20))
 	to, dest := copyDestination(t, c, "destination")
@@ -90,6 +91,8 @@ func TestCooperativeRepositoryCopyMatchesSQLiteCountsAndSourceOwnership(t *testi
 	}
 	checkContract(t, c.primary.SetFileMetas("R", []graph.FileMetaRow{{FilePath: "R/a", ContentHash: "hash"}}))
 	checkContract(t, sqlite.SetFileMetas("R", []graph.FileMetaRow{{FilePath: "R/a", ContentHash: "hash"}}))
+	checkContract(t, c.primary.SetFileMetas("S", []graph.FileMetaRow{{FilePath: "S/decoy", ContentHash: "other"}}))
+	checkContract(t, sqlite.SetFileMetas("S", []graph.FileMetaRow{{FilePath: "S/decoy", ContentHash: "other"}}))
 	r := fullPayloadRequest()
 	to, dest := copyDestination(t, c, "scoped")
 	st, _, err := sqlite.BeginPayloadGenerationStore(t.Context(), r)
@@ -123,7 +126,9 @@ func TestGenerationCopiesRejectInvalidAndCancelledRequestsWithoutPayload(t *test
 	}{
 		{nil, from, to, "R", false, storage.ErrCatalogInvalidValue}, {cancelled, from, to, "R", false, context.Canceled},
 		{t.Context(), from, 0, "R", false, storage.ErrCatalogInvalidValue}, {t.Context(), -1, to, "R", false, storage.ErrCatalogInvalidValue}, {t.Context(), from, from, "R", false, storage.ErrCatalogInvalidValue},
-		{t.Context(), from, to, "", false, storage.ErrCatalogInvalidValue}, {t.Context(), 0, to, "", true, storage.ErrCatalogInvalidValue},
+		{t.Context(), from, to, "", false, storage.ErrCatalogInvalidValue},
+		{t.Context(), 9999, to, "R", false, storage.ErrCatalogNotFound},
+		{t.Context(), from, 9999, "R", false, storage.ErrPayloadGenerationSealed}, {t.Context(), 0, to, "", true, storage.ErrCatalogInvalidValue},
 	} {
 		var err error
 		if test.whole {
@@ -138,7 +143,26 @@ func TestGenerationCopiesRejectInvalidAndCancelledRequestsWithoutPayload(t *test
 			t.Fatal("refusal wrote payload")
 		}
 	}
+
+	var nilStore *store
+	if _, err := nilStore.CopyGenerationPayloadWhole(t.Context(), from, to); !errors.Is(err, storage.ErrCatalogInvalidValue) {
+		t.Fatal(err)
+	}
+	unbound := newBase(t)
+	if _, err := unbound.CopyGenerationPayloadWhole(t.Context(), from, to); !errors.Is(err, storage.ErrCatalogInvalidValue) {
+		t.Fatal(err)
+	}
+	checkContract(t, c.generations[from].attempt.payload.SetFileMetas("R", []graph.FileMetaRow{{FilePath: "R/a", ContentHash: "source"}}))
+	checkContract(t, dest.SetFileMetas("R", []graph.FileMetaRow{{FilePath: "R/a", ContentHash: "destination"}}))
+	before := sidecarSnapshot(t, dest)
+	if _, err := c.primary.CopyGenerationPayloadWhole(t.Context(), from, to); !errors.Is(err, storage.ErrGenerationBulkLoadPopulated) {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, sidecarSnapshot(t, dest)) {
+		t.Fatal("metadata collision partially overwrote destination")
+	}
 }
+
 func TestCooperativeCopyYieldsToRealQueuedWriterBeforeCommit(t *testing.T) {
 	c := newCatalog(t)
 	to, dest := copyDestination(t, c, "to")
@@ -299,3 +323,67 @@ type nativeContractCoreConsumer interface {
 }
 
 var _ nativeGenerationPayloadConsumer = (*store)(nil)
+
+func TestGenerationCopyRejectsMalformedSidecarKeys(t *testing.T) {
+	for _, key := range [][]byte{sidecarKey(fileMetaNS), sidecarKey(contractReceiptKeyNS, "kind", "key")} {
+		if _, _, err := copySidecarScope(key, []byte(`{}`), "R"); err == nil {
+			t.Fatal("malformed key accepted", key)
+		}
+	}
+}
+func TestCooperativeCopyCountsContractMembershipsLikeSQLite(t *testing.T) {
+	c := newCatalog(t)
+	sqlite, err := store_sqlite.Open(filepath.Join(t.TempDir(), "s.sqlite"))
+	checkContract(t, err)
+	t.Cleanup(func() { checkContract(t, sqlite.Close()) })
+	from, source := copyDestination(t, c, "ledger-source")
+	sfrom, ssh, err := sqlite.BeginPayloadGenerationStore(t.Context(), fullPayloadRequest())
+	checkContract(t, err)
+	type ledger interface {
+		SetContractInputStateWithWorkAndReceiptsContext(context.Context, *graph.ContractInputState, graph.ContractInputState, []graph.ContractWork, []graph.ContractBoundaryReceipt) error
+		SetContractBoundaryReceiptBaselineContext(context.Context, graph.ContractBoundaryReceiptBaseline) error
+		SetContractState(graph.ContractState) error
+	}
+	for _, s := range []ledger{source, ssh.(*store_sqlite.Store)} {
+		state := graph.ContractInputState{RepoPrefix: "R", CheckoutID: "actor", InputVersion: "input-v1", InputFingerprint: "copy", Accepted: true}
+		work := workFixture("debt-copy")
+		work.CheckoutID = "actor"
+		row := receiptFixture("nested/a.go", "copy")
+		row.CheckoutID = "actor"
+		row.Accepted = true
+		checkContract(t, s.SetContractInputStateWithWorkAndReceiptsContext(t.Context(), nil, state, []graph.ContractWork{work}, []graph.ContractBoundaryReceipt{row}))
+		checkContract(t, s.SetContractBoundaryReceiptBaselineContext(t.Context(), graph.ContractBoundaryReceiptBaseline{RepoPrefix: "R", CheckoutID: "actor", Version: "boundary-v1", Fingerprint: "complete-copy"}))
+		checkContract(t, s.SetContractState(graph.ContractState{RepoPrefix: "R", IndexedSHA: "copy", CompletedAt: 123}))
+	}
+	to, dest := copyDestination(t, c, "ledger-copy")
+	sid, _, err := sqlite.BeginPayloadGenerationStore(t.Context(), storage.PayloadGenerationRequest{OwnerKind: "dedicated_graph", GenerationKind: "dedicated", LayerID: "copy-target"})
+	checkContract(t, err)
+	got, err := c.primary.CopyPayloadGenerationCooperatively(t.Context(), from, to, "R")
+	checkContract(t, err)
+	want, err := sqlite.CopyPayloadGenerationCooperatively(t.Context(), sfrom, sid, "R")
+	checkContract(t, err)
+	want.WALBytes = 0
+	if got != want {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+	if !reflect.DeepEqual(sidecarSnapshot(t, source), sidecarSnapshot(t, dest)) {
+		t.Fatal("contract metadata changed during copy")
+	}
+}
+
+func TestPayloadBeforeCommitCancellationRollsBackWholeBatch(t *testing.T) {
+	s := newBase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	before := s.MutationRevision()
+	err := s.write(func(w *baseWrite) error {
+		if err := w.putNode(&graph.Node{ID: "R:a", RepoPrefix: "R"}); err != nil {
+			return err
+		}
+		w.beforeCommit = func() error { cancel(); return &rejectedWrite{ctx.Err()} }
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || s.NodeCount() != 0 || s.MutationRevision() != before || s.Err() != nil {
+		t.Fatal(err, s.NodeCount(), s.MutationRevision(), s.Err())
+	}
+}

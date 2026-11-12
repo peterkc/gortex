@@ -112,7 +112,18 @@ func TestProducerWithdrawalRefusalsHaveNoCatalogEffects(t *testing.T) {
 		}
 		nativeUnchanged(t, c, before, files)
 	}
+
+	before, files := c.pointer, fileNames(t, c.root)
+	if err := c.primary.WithdrawProducer(t.Context(), id, "one", string([]byte{255})); !errors.Is(err, storage.ErrCatalogInvalidValue) {
+		t.Fatal(err)
+	}
+	nativeUnchanged(t, c, before, files)
+	var nilStore *store
+	if err := nilStore.WithdrawProducer(t.Context(), id, "one", "why"); !errors.Is(err, storage.ErrCatalogInvalidValue) {
+		t.Fatal(err)
+	}
 }
+
 func TestRequiredProducerWithdrawalFencesSealAndPreparedPublication(t *testing.T) {
 	for _, sealedFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "before-seal", true: "after-seal"}[sealedFirst], func(t *testing.T) {
