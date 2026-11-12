@@ -3,6 +3,7 @@
 package persistence
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -57,5 +58,35 @@ func TestAuthoredStoreEmptyReaderDuringFirstPublication(t *testing.T) {
 	revision, records, err = store.Snapshot()
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), revision)
+	require.Equal(t, []AuthoredRecord{note}, records)
+}
+
+func TestAuthoredStoreSharedHoldersReconcileAfterOneCloses(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "authored")
+	a, err := OpenAuthoredStore(dir)
+	require.NoError(t, err)
+	defer a.Close()
+	b, err := OpenAuthoredStore(dir)
+	require.NoError(t, err)
+	require.NoError(t, a.Close())
+	note := authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})
+	require.NoError(t, b.Write([]AuthoredRecord{note}))
+	b.syncDirectory = func(dir string) error {
+		raw, err := readAuthoredPointer(dir)
+		if err == nil && raw.Revision == 2 {
+			return errors.New("pointer directory sync failed")
+		}
+		return syncAuthoredDirectory(dir)
+	}
+	note.Revision = 2
+	require.ErrorIs(t, b.Write([]AuthoredRecord{note}), ErrAuthoredIndeterminate)
+	b.syncDirectory = syncAuthoredDirectory
+	c, err := OpenAuthoredStore(dir)
+	require.NoError(t, err)
+	defer c.Close()
+	require.NoError(t, b.Close())
+	revision, records, err := c.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), revision)
 	require.Equal(t, []AuthoredRecord{note}, records)
 }

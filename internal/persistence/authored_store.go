@@ -71,6 +71,7 @@ type AuthoredStore struct {
 	objects       map[authoredKey]string
 	segments      []authoredSegment
 	segmentKeys   [][]authoredKey
+	holders       int // protected by authoredCacheMu
 	publishing    bool
 	closed        bool
 	indeterminate bool
@@ -85,7 +86,7 @@ var (
 
 // OpenAuthoredStore opens a separate directory without importing or selecting
 // any SQLite data. The parent directory must already exist. Only CURRENT names
-// active data. Open handles are shared by absolute path until the owner closes.
+// active data. Each successful open holds one reference to the absolute-path owner.
 func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("open authored store on %s: %w", runtime.GOOS, ErrAuthoredUnsupportedPlatform)
@@ -98,8 +99,16 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 		return nil, err
 	}
 	authoredCacheMu.Lock()
-	defer authoredCacheMu.Unlock()
-	if store := authoredCache[dir]; store != nil {
+	store := authoredCache[dir]
+	if store != nil {
+		store.holders++
+	}
+	authoredCacheMu.Unlock()
+	if store != nil {
+		if err := store.reconcile(); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
 		return store, nil
 	}
 	if err := authoredSupportedFilesystem(dir); err != nil {
@@ -128,8 +137,58 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	if err := s.cleanup(); err != nil {
 		return nil, err
 	}
-	authoredCache[dir] = s
+	authoredCacheMu.Lock()
+	store = authoredCache[dir]
+	if store == nil {
+		s.holders = 1
+		authoredCache[dir] = s
+	} else {
+		store.holders++
+	}
+	authoredCacheMu.Unlock()
+	if store != nil {
+		if err := owner.lock.Unlock(); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		_ = owner.lock.Close()
+		if err := store.reconcile(); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		return store, nil
+	}
 	return s, nil
+}
+
+// Reopening reconciles an uncertain publication for every remaining holder.
+func (s *AuthoredStore) reconcile() (err error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.mu.Lock()
+	uncertain := s.indeterminate
+	s.mu.Unlock()
+	if !uncertain {
+		return nil
+	}
+	if err := s.lockWriter(); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, s.lock.Unlock()) }()
+	loaded, err := loadAuthoredSnapshot(s.dir)
+	if err != nil {
+		return err
+	}
+	loaded.syncDirectory = s.syncDirectory
+	if err := loaded.cleanup(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.current, s.records, s.objects = loaded.current, loaded.records, loaded.objects
+	s.segments, s.segmentKeys = loaded.segments, loaded.segmentKeys
+	s.indeterminate = false
+	s.mu.Unlock()
+	return nil
 }
 
 func readAuthoredPointer(dir string) (authoredPointer, error) {
@@ -558,18 +617,25 @@ func syncAuthoredDirectory(dir string) error {
 	return errors.Join(file.Sync(), file.Close())
 }
 
-// Close removes this shared handle after its users have drained. Durable
-// records stay on disk, independently of graph cleanup, rebuild and rollback.
+// Close releases one successful OpenAuthoredStore call. The last release
+// waits for the writer and closes the cached owner; records stay on disk.
 func (s *AuthoredStore) Close() error {
 	authoredCacheMu.Lock()
-	defer authoredCacheMu.Unlock()
+	if authoredCache[s.dir] != s {
+		authoredCacheMu.Unlock()
+		return nil
+	}
+	s.holders--
+	if s.holders != 0 {
+		authoredCacheMu.Unlock()
+		return nil
+	}
+	delete(authoredCache, s.dir)
+	authoredCacheMu.Unlock()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if authoredCache[s.dir] == s {
-		delete(authoredCache, s.dir)
-	}
 	s.closed = true
 	return s.lock.Close()
 }
