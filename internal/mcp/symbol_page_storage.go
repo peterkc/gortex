@@ -2,19 +2,20 @@ package mcp
 
 import (
 	"context"
-	"database/sql"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
-	_ "modernc.org/sqlite"
+	"github.com/zzet/gortex/internal/graph"
 )
 
-// Small walks never open a database. A large walk spills compact values into
+// Small walks stay in memory. A large walk spills compact values into
 // a private temporary artifact, not the application store. Calls open and
-// close it independently; no connection or transaction is cached across calls.
+// close it independently; no file handle is cached across calls.
 type symbolPageStorage struct {
 	memory *symbolPageMemory
 	path   string
@@ -28,8 +29,10 @@ type symbolPageMemory struct {
 type symbolPageTransaction struct {
 	storage        *symbolPageStorage
 	draft          *symbolPageMemory
-	database       *sql.DB
-	tx             *sql.Tx
+	disk           *symbolPageDisk
+	readers        symbolRunReaders
+	added          []symbolPageCandidate
+	ordinals       map[string]int
 	total, pending int
 }
 
@@ -42,17 +45,11 @@ func (storage *symbolPageStorage) close() {
 		storage.path = ""
 	}
 }
-func openSymbolPageArtifact(ctx context.Context, path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
+func openSymbolPageArtifact(ctx context.Context, path string) (*symbolPageDisk, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	if _, err = db.ExecContext(ctx, "PRAGMA synchronous=OFF; PRAGMA cache_size=-1024"); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return db, nil
+	return openSymbolPageDisk(path)
 }
 func candidateBytes(candidate symbolPageCandidate) int {
 	return len(candidate.id) + len(candidate.node) + len(candidate.row) + len(candidate.rank) + 128
@@ -65,26 +62,20 @@ func (storage *symbolPageStorage) spill(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, "sequence.sqlite")
+	path := filepath.Join(dir, "sequence")
 	success := false
 	defer func() {
 		if !success {
 			_ = os.RemoveAll(dir)
 		}
 	}()
-	db, err := openSymbolPageArtifact(ctx, path)
+	if err = os.Mkdir(path, 0o700); err != nil {
+		return err
+	}
+	disk, err := openSymbolPageArtifact(ctx, path)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	if _, err = db.ExecContext(ctx, `CREATE TABLE candidates(id TEXT PRIMARY KEY, ordinal INTEGER NOT NULL UNIQUE, node BLOB, row BLOB, rank BLOB, emitted INTEGER NOT NULL); CREATE INDEX pending_candidates ON candidates(emitted,ordinal); CREATE TABLE pages(position INTEGER PRIMARY KEY, result BLOB NOT NULL, nodes BLOB NOT NULL)`); err != nil {
-		return err
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
 	pending := make(map[string]bool, len(storage.memory.pending))
 	for _, candidate := range storage.memory.pending {
 		pending[candidate.id] = true
@@ -96,33 +87,32 @@ func (storage *symbolPageStorage) spill(ctx context.Context) error {
 		}
 	}
 	sort.Strings(retired)
+	var rows []symbolRunRecord
 	ordinal := 0
 	for _, id := range retired {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO candidates(id,ordinal,emitted) VALUES(?,?,1)", id, ordinal); err != nil {
-			return err
-		}
+		rows = append(rows, symbolRunRecord{"d" + id, symbolOrdinalBytes(ordinal)})
 		ordinal++
 	}
 	for _, candidate := range storage.memory.pending {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO candidates VALUES(?,?,?,?,?,0)", candidate.id, ordinal, []byte(candidate.node), []byte(candidate.row), []byte(candidate.rank)); err != nil {
-			return err
+		payload, encodeErr := marshalSymbolCandidate(candidate)
+		if encodeErr != nil {
+			return encodeErr
 		}
+		rows = append(rows, symbolRunRecord{"d" + candidate.id, symbolOrdinalBytes(ordinal)}, symbolRunRecord{"q" + string(symbolOrdinalBytes(ordinal)), payload})
 		ordinal++
 	}
 	for position, replay := range storage.memory.pages {
-		result, marshalErr := json.Marshal(replay.result)
-		if marshalErr != nil {
-			return marshalErr
+		payload, encodeErr := marshalSymbolReplay(replay)
+		if encodeErr != nil {
+			return encodeErr
 		}
-		nodes, marshalErr := json.Marshal(replay.nodes)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO pages VALUES(?,?,?)", position, result, nodes); err != nil {
-			return err
-		}
+		rows = append(rows, symbolRunRecord{"p" + string(symbolOrdinalBytes(position)), payload})
 	}
-	if err = tx.Commit(); err != nil {
+	// Even an empty spill has a selected native state.
+	if len(rows) == 0 {
+		rows = append(rows, symbolRunRecord{"empty", nil})
+	}
+	if err = disk.appendRun(ctx, rows, ordinal, len(storage.memory.pending), len(retired)); err != nil {
 		return err
 	}
 	storage.path = path
@@ -135,27 +125,24 @@ func (storage *symbolPageStorage) replay(ctx context.Context, position int) (sym
 		replay, ok := storage.memory.pages[position]
 		return replay, ok, nil
 	}
-	db, err := openSymbolPageArtifact(ctx, storage.path)
+	disk, err := openSymbolPageArtifact(ctx, storage.path)
 	if err != nil {
 		return symbolPageReplay{}, false, err
 	}
-	defer db.Close()
-	var result, nodes []byte
-	err = db.QueryRowContext(ctx, "SELECT result,nodes FROM pages WHERE position=?", position).Scan(&result, &nodes)
-	if err == sql.ErrNoRows {
-		return symbolPageReplay{}, false, nil
-	}
+	readers, err := disk.readers(ctx)
 	if err != nil {
 		return symbolPageReplay{}, false, err
 	}
-	replay := symbolPageReplay{result: &mcplib.CallToolResult{}}
-	if err = json.Unmarshal(result, replay.result); err != nil {
+	defer readers.close()
+	payload, ok, err := symbolPoint(ctx, readers, "p"+string(symbolOrdinalBytes(position)))
+	if err != nil || !ok {
+		return symbolPageReplay{}, ok, err
+	}
+	var replay symbolReplayWire
+	if err = json.Unmarshal(payload, &replay); err != nil {
 		return symbolPageReplay{}, false, err
 	}
-	if err = json.Unmarshal(nodes, &replay.nodes); err != nil {
-		return symbolPageReplay{}, false, err
-	}
-	return replay, true, nil
+	return symbolPageReplay{result: replay.Result, nodes: replay.Nodes}, true, nil
 }
 func (storage *symbolPageStorage) begin(ctx context.Context, candidates []symbolPageCandidate) (*symbolPageTransaction, error) {
 	if storage.path == "" {
@@ -190,63 +177,75 @@ func (storage *symbolPageStorage) begin(ctx context.Context, candidates []symbol
 		stage.pending = len(stage.draft.pending)
 		return stage, nil
 	}
-	db, err := openSymbolPageArtifact(ctx, storage.path)
+	disk, err := openSymbolPageArtifact(ctx, storage.path)
 	if err != nil {
 		return nil, err
 	}
-	stage.database = db
-	tx, err := db.BeginTx(ctx, nil)
+	stage.disk = disk
+	stage.readers, err = disk.readers(ctx)
 	if err != nil {
-		_ = db.Close()
 		return nil, err
 	}
-	stage.tx = tx
 	success := false
 	defer func() {
 		if !success {
 			stage.rollback()
 		}
 	}()
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM candidates").Scan(&stage.total); err != nil {
-		return nil, err
-	}
+	stage.total, stage.pending = disk.total, disk.pending
+	stage.ordinals = map[string]int{}
 	for _, candidate := range candidates {
-		result, insertErr := tx.ExecContext(ctx, "INSERT OR IGNORE INTO candidates VALUES(?,?,?,?,?,0)", candidate.id, stage.total, []byte(candidate.node), []byte(candidate.row), []byte(candidate.rank))
-		if insertErr != nil {
-			return nil, insertErr
+		if _, added := stage.ordinals[candidate.id]; added {
+			continue
 		}
-		n, insertErr := result.RowsAffected()
-		if insertErr != nil {
-			return nil, insertErr
+		_, found, readErr := symbolPoint(ctx, stage.readers, "d"+candidate.id)
+		if readErr != nil {
+			return nil, readErr
 		}
-		stage.total += int(n)
-	}
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM candidates WHERE emitted=0").Scan(&stage.pending); err != nil {
-		return nil, err
+		if found {
+			continue
+		}
+		stage.ordinals[candidate.id] = stage.total
+		stage.added = append(stage.added, candidate)
+		stage.total++
+		stage.pending++
 	}
 	success = true
 	return stage, nil
 }
 func (stage *symbolPageTransaction) page(ctx context.Context, limit int) ([]symbolPageCandidate, error) {
-	if stage.tx == nil {
+	if limit == 0 {
+		return nil, nil
+	}
+	if stage.disk == nil {
 		return stage.draft.pending[:min(limit, len(stage.draft.pending))], nil
 	}
-	rows, err := stage.tx.QueryContext(ctx, "SELECT id,node,row,rank FROM candidates WHERE emitted=0 ORDER BY ordinal LIMIT ?", limit)
+	var page []symbolPageCandidate
+	err := stage.readers.walk(ctx, "q"+string(symbolOrdinalBytes(stage.disk.head)), "r", func(row *symbolRun) (bool, error) {
+		if row.end == row.payload {
+			return false, nil
+		}
+		payload, err := row.bytes()
+		if err != nil {
+			return false, err
+		}
+		candidate, err := unmarshalSymbolCandidate(payload)
+		if err != nil {
+			return false, err
+		}
+		page = append(page, candidate)
+		return len(page) >= limit, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var page []symbolPageCandidate
-	for rows.Next() {
-		var candidate symbolPageCandidate
-		var node, row, rank []byte
-		if err = rows.Scan(&candidate.id, &node, &row, &rank); err != nil {
-			return nil, err
+	for _, candidate := range stage.added {
+		if len(page) >= limit {
+			break
 		}
-		candidate.node, candidate.row, candidate.rank = node, row, rank
 		page = append(page, candidate)
 	}
-	return page, rows.Err()
+	return page, nil
 }
 func (stage *symbolPageTransaction) commit(ctx context.Context, position int, replay symbolPageReplay, returned []symbolPageCandidate) error {
 	if err := ctx.Err(); err != nil {
@@ -260,7 +259,7 @@ func (stage *symbolPageTransaction) commit(ctx context.Context, position int, re
 	if err != nil {
 		return err
 	}
-	if stage.tx == nil && stage.draft.bytes+len(result)+len(nodes) > symbolPageSequenceBytes {
+	if stage.disk == nil && stage.draft.bytes+len(result)+len(nodes) > symbolPageSequenceBytes {
 		// Spill only committed history, then stage this call again. Prior cursor
 		// replay remains usable if the filesystem or cancellation rejects the spill.
 		if err = stage.storage.spill(ctx); err != nil {
@@ -273,7 +272,7 @@ func (stage *symbolPageTransaction) commit(ctx context.Context, position int, re
 		defer next.rollback()
 		return next.commit(ctx, position, replay, returned)
 	}
-	if stage.tx == nil {
+	if stage.disk == nil {
 		seen := make(map[string]bool, len(returned))
 		for _, candidate := range returned {
 			seen[candidate.id] = true
@@ -295,21 +294,104 @@ func (stage *symbolPageTransaction) commit(ctx context.Context, position int, re
 		stage.storage.memory = stage.draft
 		return nil
 	}
-	for _, candidate := range returned {
-		if _, err = stage.tx.ExecContext(ctx, "UPDATE candidates SET emitted=1,node=NULL,row=NULL,rank=NULL WHERE id=?", candidate.id); err != nil {
-			return err
+	rows := make([]symbolRunRecord, 0, len(stage.added)*2+len(returned)+1)
+	for _, candidate := range stage.added {
+		ordinal := stage.ordinals[candidate.id]
+		payload, encodeErr := marshalSymbolCandidate(candidate)
+		if encodeErr != nil {
+			return encodeErr
 		}
+		rows = append(rows, symbolRunRecord{"d" + candidate.id, symbolOrdinalBytes(ordinal)}, symbolRunRecord{"q" + string(symbolOrdinalBytes(ordinal)), payload})
 	}
-	if _, err = stage.tx.ExecContext(ctx, "INSERT INTO pages VALUES(?,?,?)", position, result, nodes); err != nil {
+	emitted := map[int]bool{}
+	for _, candidate := range returned {
+		ordinal, found := stage.ordinals[candidate.id]
+		if !found {
+			payload, ok, readErr := symbolPoint(ctx, stage.readers, "d"+candidate.id)
+			if readErr != nil {
+				return readErr
+			}
+			if !ok {
+				continue
+			}
+			if len(payload) != 8 {
+				return fmt.Errorf("invalid symbol ordinal")
+			}
+			ordinal = int(binary.BigEndian.Uint64(payload))
+		}
+		emitted[ordinal] = true
+		rows = append(rows, symbolRunRecord{"q" + string(symbolOrdinalBytes(ordinal)), nil})
+	}
+	payload, err := marshalSymbolReplay(replay)
+	if err != nil {
 		return err
 	}
-	return stage.tx.Commit()
+	rows = append(rows, symbolRunRecord{"p" + string(symbolOrdinalBytes(position)), payload})
+	head := stage.total
+	err = stage.readers.walk(ctx, "q"+string(symbolOrdinalBytes(stage.disk.head)), "r", func(row *symbolRun) (bool, error) {
+		if len(row.key) != 9 {
+			return false, fmt.Errorf("invalid symbol queue key")
+		}
+		ordinal := int(binary.BigEndian.Uint64([]byte(row.key[1:])))
+		if row.end > row.payload && !emitted[ordinal] {
+			head = ordinal
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		return err
+	}
+	if head == stage.total {
+		for _, candidate := range stage.added {
+			ordinal := stage.ordinals[candidate.id]
+			if !emitted[ordinal] {
+				head = ordinal
+				break
+			}
+		}
+	}
+	stage.readers.close()
+	stage.readers = nil
+	return stage.disk.appendRun(ctx, rows, stage.total, stage.pending-len(emitted), head)
 }
-func (stage *symbolPageTransaction) rollback() {
-	if stage.tx != nil {
-		_ = stage.tx.Rollback()
-	}
-	if stage.database != nil {
-		_ = stage.database.Close()
-	}
+func (stage *symbolPageTransaction) rollback() { stage.readers.close(); stage.readers = nil }
+
+type symbolCandidateWire struct {
+	ID   string `json:"id"`
+	Node []byte `json:"node"`
+	Row  []byte `json:"row"`
+	Rank []byte `json:"rank"`
+}
+type symbolReplayWire struct {
+	Result *mcplib.CallToolResult `json:"result"`
+	Nodes  []*graph.Node          `json:"nodes"`
+}
+
+func symbolOrdinalBytes(ordinal int) []byte {
+	var value [8]byte
+	binary.BigEndian.PutUint64(value[:], uint64(ordinal))
+	return value[:]
+}
+func marshalSymbolCandidate(candidate symbolPageCandidate) ([]byte, error) {
+	return json.Marshal(symbolCandidateWire{candidate.id, candidate.node, candidate.row, candidate.rank})
+}
+func unmarshalSymbolCandidate(payload []byte) (symbolPageCandidate, error) {
+	var wire symbolCandidateWire
+	err := json.Unmarshal(payload, &wire)
+	return symbolPageCandidate{wire.ID, wire.Node, wire.Row, wire.Rank}, err
+}
+func marshalSymbolReplay(replay symbolPageReplay) ([]byte, error) {
+	return json.Marshal(symbolReplayWire{replay.result, replay.nodes})
+}
+func symbolPoint(ctx context.Context, readers symbolRunReaders, key string) ([]byte, bool, error) {
+	var payload []byte
+	found := false
+	err := readers.walk(ctx, key, key+"\x00", func(row *symbolRun) (bool, error) {
+		var err error
+		payload, err = row.bytes()
+		found = true
+		return true, err
+	})
+	return payload, found, err
 }
