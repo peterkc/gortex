@@ -442,7 +442,7 @@ func TestContractAttachmentManifestRefusesBrokenProofIndexes(t *testing.T) {
 	ref := c.manifest.SealedGenerations[target.Attachment.PayloadGeneration]
 	_, err = readJSON(filepath.Join(c.root, "objects", ref.Seal, "seal.json"), &seal)
 	checkContract(t, err)
-	if !slices.Equal(seal.Attempt.Request.Inputs.ContractWitnesses, target.Witnesses) || catalogFormat != 4 {
+	if !slices.Equal(seal.Attempt.Request.Inputs.ContractWitnesses, target.Witnesses) || catalogFormat != 5 {
 		t.Fatal("seal omitted physical identity or format bump")
 	}
 }

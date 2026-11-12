@@ -17,12 +17,14 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
+// Format 5 adds the complete native payload request to immutable attempt/seal
+// records. Older readers cannot interpret this build identity.
 // Format 4 adds immutable exact contract attachments and their source indexes,
 // and changes build digests through contract_witnesses. The pre-generation
 // predecessor was format 1, not 2. Format 3 changed build digests by preserving
 // contract_inputs nil versus explicit empty.
 // Earlier formats cannot certify this publication authority.
-const catalogFormat = 4
+const catalogFormat = 5
 const maxCatalogBytes = 64 << 20
 
 type errorKind string

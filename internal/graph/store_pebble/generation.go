@@ -110,6 +110,9 @@ func (c *catalog) loadGenerationIdentities() error {
 			return fail(corruptPayload, "load generations", record.Request.Inputs.Version, errors.New("duplicate or mismatched numeric generation"))
 		}
 		g.record = record
+		if err := c.loadPayloadRequest(g); err != nil {
+			return err
+		}
 		c.generationHighWater = max(c.generationHighWater, record.Generation)
 	}
 	return nil
@@ -277,6 +280,9 @@ func writeAttemptRecord(dir string, record attemptRecord) error {
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxCatalogBytes {
+		return fail(resourceCap, "write attempt", record.Request.Inputs.Version, errors.New("catalog object exceeds 64 MiB"))
 	}
 	f, err := os.CreateTemp(dir, ".attempt-")
 	if err != nil {

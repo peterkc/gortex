@@ -20,6 +20,7 @@ type catalog struct {
 	primary             *store
 	generations         map[int64]*generationEntry // guarded by mu
 	generationHighWater int64
+	payloadBuilds       map[string]*generationEntry // exact named request identity, guarded by mu
 
 	validationMu   sync.Mutex
 	validatedSeals map[sealedReference]struct{}

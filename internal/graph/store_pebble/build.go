@@ -34,6 +34,8 @@ type baseInputs struct {
 	ContractInputs []graph.ContractInputState `json:"contract_inputs"`
 
 	ContractWitnesses []graph.ContractInputWitness `json:"contract_witnesses"`
+
+	PayloadRequest *storage.PayloadGenerationRequest `json:"payload_request,omitempty"`
 }
 type baseBuildRequest struct {
 	Operation string       `json:"operation"`
@@ -88,6 +90,10 @@ type sealedBase struct {
 
 func captureBuildRequest(req baseBuildRequest) (baseBuildRequest, string, error) {
 	i := req.Inputs
+	if i.PayloadRequest != nil {
+		request := *i.PayloadRequest
+		i.PayloadRequest = &request
+	}
 	if !validBuildRequestText(req) {
 		return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
 	}
@@ -323,6 +329,11 @@ func (c *catalog) recordBuildFailure(b *buildAttempt) error {
 
 func validBuildRequestText(req baseBuildRequest) bool {
 	i := req.Inputs
+	if i.PayloadRequest != nil {
+		if _, err := payloadRequestIdentity(*i.PayloadRequest); err != nil {
+			return false
+		}
+	}
 	texts := []string{req.Operation, i.Version.Repository, i.Version.View, i.Version.Version, i.SourceManifest, i.LowerViewFingerprint, i.ConfigRecipe, i.ResolverRecipe, i.SourceProvenance, i.MasksFingerprint, req.Expected.Manifest}
 	texts = append(texts, i.RequiredCapabilities...)
 	texts = append(texts, i.RequiredProducers...)
