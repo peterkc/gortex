@@ -165,6 +165,12 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.beginCaptured(req, fingerprint)
+}
+
+// Caller holds c.mu across coalescing and allocation.
+func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*baseBuild, error) {
+	var err error
 	if err = c.check("build"); err != nil {
 		return nil, err
 	}
