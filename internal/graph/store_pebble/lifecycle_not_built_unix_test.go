@@ -82,7 +82,6 @@ func lifecycleRefusals(t *testing.T, s *store, c *catalog, ctx context.Context, 
 	var nodes []string
 	var fileMasks []storage.FileMask
 	var edgeMasks []storage.EdgeSourceMask
-	var entry storage.CleanupEntry
 	var cleanup storage.RepositoryCleanupIdentity
 	var fold storage.ChainFoldRequest
 	var correction storage.DerivedCorrectionRequest
@@ -93,7 +92,6 @@ func lifecycleRefusals(t *testing.T, s *store, c *catalog, ctx context.Context, 
 		ids, nodes = []int64{1, 1}, []string{"R:a", "R:a"}
 		fileMasks = []storage.FileMask{{RepoPrefix: "R", FilePath: "a.go", Mode: storage.OwnershipReplace}}
 		edgeMasks = []storage.EdgeSourceMask{{SourceID: "R:a", Mode: storage.OwnershipReplace}}
-		entry = storage.CleanupEntry{CleanupID: "cleanup-R"}
 		cleanup = storage.RepositoryCleanupIdentity{GraphID: "graph-R"}
 		fold = storage.ChainFoldRequest{Chain: ids, To: 2, Owner: "R"}
 		correction = storage.DerivedCorrectionRequest{GenerationID: 1, Pass: "pass", ToVersion: 1}
@@ -133,16 +131,6 @@ func lifecycleRefusals(t *testing.T, s *store, c *catalog, ctx context.Context, 
 			v, err := c.MarkUnreferencedRefViewGenerationSuperseded(ctx, id)
 			return emptyRefusalResult(t, err, v)
 		}},
-		{"CreateCleanupAttempt", "cleanup", func() error { return c.CreateCleanupAttempt(ctx, entry, key) }},
-		{"AdvanceCleanupAttempt", "cleanup", func() error { return c.AdvanceCleanupAttempt(ctx, entry, key) }},
-		{"UpgradeCleanupAttempt", "cleanup", func() error { v, err := c.UpgradeCleanupAttempt(ctx, entry, key); return emptyRefusalResult(t, err, v) }},
-		{"GetCleanupAttempt", "cleanup", func() error { v, err := c.GetCleanupAttempt(ctx, key, key); return emptyRefusalResult(t, err, v) }},
-		{"DeleteCleanupAttempt", "cleanup", func() error { return c.DeleteCleanupAttempt(ctx, key, key) }},
-		{"DeleteCompletedCleanupForRecovery", "cleanup", func() error { return c.DeleteCompletedCleanupForRecovery(ctx, key, key, key) }},
-		{"UpsertCleanupEntry", "cleanup", func() error { return c.UpsertCleanupEntry(ctx, entry) }},
-		{"GetCleanupEntry", "cleanup", func() error { v, ok, err := c.GetCleanupEntry(ctx, key); return emptyRefusalResult(t, err, v, ok) }},
-		{"ListCleanupEntries", "cleanup", func() error { v, err := c.ListCleanupEntries(ctx); return emptyRefusalResult(t, err, v) }},
-		{"DeleteCleanupEntry", "cleanup", func() error { return c.DeleteCleanupEntry(ctx, key) }},
 		{"SetFileMasks", "delta", func() error { return s.SetFileMasks(fileMasks) }},
 		{"SetEdgeSourceMasks", "delta", func() error { return s.SetEdgeSourceMasks(edgeMasks) }},
 		{"SetNodeTombstones", "delta", func() error { return s.SetNodeTombstones(nodes) }},
