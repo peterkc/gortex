@@ -7,8 +7,8 @@ import (
 )
 
 // Build once under the same cross-process lock that reloads and publishes.
-// Peer writers queue behind the SQLite-equivalent busy bound, not a finite
-// number of optimistic retries. Public Write keeps replay idempotency.
+// The five-second native lock wait can refuse under contention; it is not a
+// fair SQLite-equivalent queue. Public Write keeps replay idempotency.
 func (s *AuthoredStore) mutateAuthored(reads []authoredRead, build func([]AuthoredRecord) ([]AuthoredRecord, error)) error {
 	return s.write(nil, authoredWriteOptions{build: func() ([]AuthoredRecord, error) {
 		s.mu.Lock()
