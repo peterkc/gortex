@@ -1,7 +1,6 @@
 package resolver
 
 import (
-	"database/sql"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -64,7 +63,7 @@ func (h *flippingLSPHelper) callCount() int {
 func lspSpoolCounts(t *testing.T, spool *deferredLSPSpool) (total, carried int) {
 	t.Helper()
 	require.NotNil(t, spool)
-	require.NoError(t, spool.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(carried),0) FROM work`).Scan(&total, &carried))
+	require.NoError(t, readNativeLSPCounts(spool, &total, &carried))
 	return total, carried
 }
 
@@ -320,7 +319,7 @@ func TestSpoolFailureLeavesRowsDurable(t *testing.T) {
 		{edge: edges[0], target: "Alpha"},
 		{edge: edges[1], target: "Beta"},
 	}))
-	require.NoError(t, spool.db.Close())
+	require.NoError(t, closeNativeLSPHandle(spool))
 
 	keys := []deferredLSPWorkKey{deferredLSPWorkKeyForEdge(edges[0])}
 	assert.Error(t, spool.markCarried(keys))
@@ -329,11 +328,11 @@ func TestSpoolFailureLeavesRowsDurable(t *testing.T) {
 	_, _, err = spool.keysPage(nil, nil, 4)
 	assert.Error(t, err)
 
-	reopened, err := sql.Open("sqlite", path)
+	reopened, err := openDeferredLSPSpool(path)
 	require.NoError(t, err)
-	defer reopened.Close()
+	defer reopened.close()
 	var total int
-	require.NoError(t, reopened.QueryRow(`SELECT COUNT(*) FROM work`).Scan(&total))
+	require.NoError(t, readNativeLSPCounts(reopened, &total, nil))
 	assert.Equal(t, 2, total, "no retry work may disappear when spool mutation fails")
 }
 

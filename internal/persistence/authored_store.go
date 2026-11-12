@@ -427,7 +427,7 @@ func (s *AuthoredStore) Snapshot() (uint64, []AuthoredRecord, error) {
 	}
 	s.mu.Unlock()
 	pointer, err := readAuthoredPointer(s.dir)
-	if err != nil && !(before.Revision == 0 && errors.Is(err, ErrAuthoredMissingCurrent)) {
+	if err != nil && (before.Revision != 0 || !errors.Is(err, ErrAuthoredMissingCurrent)) {
 		return 0, nil, err
 	}
 	var loaded *AuthoredStore

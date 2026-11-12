@@ -1,0 +1,134 @@
+package resolver
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+type lspCountingReader struct {
+	io.ReaderAt
+	reads int
+}
+
+func (r *lspCountingReader) ReadAt(b []byte, offset int64) (int, error) {
+	r.reads++
+	return r.ReaderAt.ReadAt(b, offset)
+}
+
+func TestNativeLSPRunMergeJoinBoundsReads(t *testing.T) {
+	spool, err := openDeferredLSPSpool(t.TempDir())
+	require.NoError(t, err)
+	for batch := 0; batch < 7; batch++ {
+		var rows []lspRunRecord
+		for i := 0; i < 128; i++ {
+			key := fmt.Sprintf("k%03d", i)
+			rows = append(rows, lspRunRecord{key, []byte(fmt.Sprint(batch))})
+		}
+		require.NoError(t, spool.appendRun(t.Context(), rows, 0))
+	}
+	measure := func(step int) int {
+		runs, err := spool.readers(t.Context())
+		require.NoError(t, err)
+		defer runs.close()
+		require.Len(t, runs, 3)
+		var counters []*lspCountingReader
+		for _, run := range runs {
+			counter := &lspCountingReader{ReaderAt: run.file}
+			run.reader = counter
+			counters = append(counters, counter)
+			// Exactly one index pread and one complete metadata pread.
+			require.NoError(t, run.at(0))
+			require.Equal(t, 2, counter.reads)
+			counter.reads = 0
+		}
+		var ranges []lspRunRange
+		var want []string
+		for i := 0; i < 128; i += step {
+			key := fmt.Sprintf("k%03d", i)
+			ranges = append(ranges, lspRunRange{key, key + "\x00"})
+			want = append(want, key)
+		}
+		var got []string
+		require.NoError(t, runs.join(t.Context(), ranges, func(_ int, row *lspRun) (bool, error) {
+			got = append(got, row.key)
+			return false, nil
+		}))
+		require.Equal(t, want, got)
+		total := 0
+		for _, counter := range counters {
+			total += counter.reads
+		}
+		return total
+	}
+	sparse, dense := measure(16), measure(1)
+	// Both batches cross the same key span. More probes must not multiply seeks.
+	require.LessOrEqual(t, dense, sparse+96)
+	require.LessOrEqual(t, dense, 3*(2*128+20))
+	runs, err := spool.readers(t.Context())
+	require.NoError(t, err)
+	defer runs.close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, runs.join(ctx, []lspRunRange{{"k000", "l"}}, func(_ int, _ *lspRun) (bool, error) { t.Fatal("cancelled lookup visited a row"); return false, nil }), context.Canceled)
+	failure := fmt.Errorf("visit refused")
+	require.ErrorIs(t, runs.join(t.Context(), []lspRunRange{{"k000", "k001"}}, func(_ int, _ *lspRun) (bool, error) { return false, failure }), failure)
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	require.ErrorIs(t, runs.join(ctx, []lspRunRange{{"k000", "k001"}, {"k127", "l"}}, func(_ int, _ *lspRun) (bool, error) { cancel(); return false, nil }), context.Canceled)
+
+}
+
+func TestNativeLSPRunRejectsMetadataLengths(t *testing.T) {
+	for _, mode := range []string{"short", "past-end", "key", "metadata-read", "index-read"} {
+		t.Run(mode, func(t *testing.T) {
+			spool, err := openDeferredLSPSpool(t.TempDir())
+			require.NoError(t, err)
+			rows := []lspRunRecord{{"key", []byte(fmt.Sprint(1))}}
+			require.NoError(t, spool.appendRun(t.Context(), rows, 0))
+			name := spool.levels[0]
+			path := filepath.Join(spool.path, name)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			switch mode {
+			case "short":
+				binary.BigEndian.PutUint64(data[24:32], 0)
+			case "past-end":
+				binary.BigEndian.PutUint64(data[24:32], math.MaxUint64)
+			case "key":
+				offset := binary.BigEndian.Uint64(data[16:24])
+				binary.BigEndian.PutUint32(data[offset:], math.MaxUint32)
+			}
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			run, err := openLSPRun(path)
+			require.NoError(t, err)
+			defer run.file.Close()
+			if mode == "metadata-read" {
+				run.reader = lspFailingReader{ReaderAt: run.file, offset: int64(binary.BigEndian.Uint64(data[16:24]))}
+			}
+			if mode == "index-read" {
+				run.reader = lspFailingReader{ReaderAt: run.file, offset: 16}
+			}
+			require.Error(t, run.at(0))
+		})
+	}
+}
+
+type lspFailingReader struct {
+	io.ReaderAt
+	offset int64
+}
+
+func (r lspFailingReader) ReadAt(b []byte, offset int64) (int, error) {
+	if offset == r.offset {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return r.ReaderAt.ReadAt(b, offset)
+}

@@ -91,7 +91,7 @@ func TestNativeSymbolRunRejectsMetadataLengths(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			spool, err := openSymbolPageArtifact(t.Context(), t.TempDir())
 			require.NoError(t, err)
-			rows := []symbolRunRecord{symbolRunRecord{"key", []byte(fmt.Sprint(1))}}
+			rows := []symbolRunRecord{{"key", []byte(fmt.Sprint(1))}}
 			require.NoError(t, spool.appendRun(t.Context(), rows, 0, 0, 0))
 			name := spool.levels[0]
 			path := filepath.Join(spool.path, name)

@@ -835,6 +835,14 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.lspDeferredSpool != nil {
+		r.lspDeferredSpool.ctx = ctx
+	}
+	defer func() {
+		if r.lspDeferredSpool != nil {
+			r.lspDeferredSpool.ctx = nil
+		}
+	}()
 	r.refreshGoModules()
 	if err := ctx.Err(); err != nil {
 		return &ResolveStats{}, err
@@ -1027,6 +1035,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 			r.logger.Error("resolver: create deferred LSP spool", zap.Error(err))
 			return &ResolveStats{PendingBefore: pendingBefore, PendingAfter: pendingAfter}, err
 		}
+		r.lspDeferredSpool.ctx = ctx
 		if len(r.lspDeferredRetry) > 0 {
 			carried := make([]deferredLSPEdge, 0, len(r.lspDeferredRetry))
 			for _, deferred := range r.lspDeferredRetry {

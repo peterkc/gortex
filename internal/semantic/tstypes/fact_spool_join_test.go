@@ -93,7 +93,7 @@ func TestNativeFactRunRejectsMetadataLengths(t *testing.T) {
 			spool, err := newFactSpool()
 			require.NoError(t, err)
 			t.Cleanup(spool.close)
-			rows := []factRunRecord{factRunRecord{"key", fmt.Sprint(1), []byte(fmt.Sprint(1))}}
+			rows := []factRunRecord{{"key", fmt.Sprint(1), []byte(fmt.Sprint(1))}}
 			require.NoError(t, spool.appendRun(rows, 0))
 			name := spool.levels[0]
 			path := filepath.Join(spool.path, name)
