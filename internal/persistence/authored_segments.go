@@ -17,21 +17,16 @@ func authoredEvent(kind AuthoredKind) bool {
 
 // Event payloads belong to sealed objects, never to a mutable append target.
 // Replacing a tail retains its old digest through CURRENT.Previous.
-func (s *AuthoredStore) writeEventSegments(next map[authoredKey]AuthoredRecord, changed map[authoredKey]bool) ([]authoredSegment, [][]authoredKey, error) {
+func (s *AuthoredStore) writeEventSegments(next map[authoredKey]AuthoredRecord, changed map[authoredKey]bool, cache *authoredObjectCache) ([]authoredSegment, [][]authoredKey, error) {
 	segments, keys := slices.Clone(s.segments), slices.Clone(s.segmentKeys)
-	locations := make(map[authoredKey]int)
-	for i, group := range keys {
-		for _, key := range group {
-			locations[key] = i
-		}
-	}
+
 	dirty := make(map[int]bool)
 	additions := make(map[authoredKey]AuthoredRecord)
 	for key := range changed {
 		if !authoredEvent(key.kind) {
 			continue
 		}
-		if index, found := locations[key]; found {
+		if index, found := s.locations[key]; found {
 			dirty[index] = true
 		} else {
 			additions[key] = next[key]
@@ -53,7 +48,11 @@ func (s *AuthoredStore) writeEventSegments(next map[authoredKey]AuthoredRecord, 
 	for index := range dirty {
 		records := make([]AuthoredRecord, 0, len(keys[index]))
 		for _, key := range keys[index] {
-			records = append(records, next[key])
+			record, changed := next[key]
+			if !changed {
+				record = s.records[key]
+			}
+			records = append(records, record)
 		}
 		data, err := json.Marshal(records)
 		if err != nil {
@@ -64,6 +63,7 @@ func (s *AuthoredStore) writeEventSegments(next map[authoredKey]AuthoredRecord, 
 			return nil, nil, fmt.Errorf("write authored segment: %w", err)
 		}
 		segments[index] = authoredSegment{Digest: digest, Count: len(records)}
+		cache.segments[digest] = records
 	}
 	return segments, keys, nil
 }
@@ -71,18 +71,22 @@ func (s *AuthoredStore) writeEventSegments(next map[authoredKey]AuthoredRecord, 
 // Only the two complete durable roots retain objects. Writers call cleanup
 // after CURRENT's directory sync; open and the next Write finish crash leftovers.
 func (s *AuthoredStore) cleanup() error {
+	cache := s.cache.clone()
 	roots := make(map[string]bool)
 	for _, digest := range []string{s.current.Active, s.current.Previous} {
 		if digest == "" {
 			continue
 		}
-		data, err := s.readObject("manifest", digest)
-		if err != nil {
-			return err
-		}
-		var manifest authoredManifest
-		if err := decodeAuthoredJSON(data, &manifest); err != nil {
-			return fmt.Errorf("cleanup authored manifest: %w: %w", ErrAuthoredInvalid, err)
+		manifest, found := cache.manifests[digest]
+		if !found {
+			data, err := s.readObject("manifest", digest)
+			if err != nil {
+				return err
+			}
+			if err := decodeAuthoredJSON(data, &manifest); err != nil {
+				return fmt.Errorf("cleanup authored manifest: %w: %w", ErrAuthoredInvalid, err)
+			}
+			cache.manifests[digest] = manifest
 		}
 		if manifest.Schema != authoredSchema {
 			return fmt.Errorf("cleanup authored manifest schema %d, supported %d: %w", manifest.Schema, authoredSchema, ErrAuthoredInvalid)
@@ -137,7 +141,12 @@ func (s *AuthoredStore) cleanup() error {
 		}
 	}
 	if removed {
-		return s.syncDirectory(s.dir)
+		if err := s.syncDirectory(s.dir); err != nil {
+			return err
+		}
 	}
+	s.mu.Lock()
+	s.cache = cache
+	s.mu.Unlock()
 	return nil
 }

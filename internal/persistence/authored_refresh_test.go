@@ -4,6 +4,7 @@ package persistence
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,5 +105,50 @@ func TestAuthoredStoreMissingCurrentNamesRecovery(t *testing.T) {
 		require.ErrorContains(t, err, "restore CURRENT from backup")
 		require.ErrorContains(t, err, "never completed a write")
 		require.False(t, strings.Contains(err.Error(), "open authored store"))
+	}
+}
+
+func TestAuthoredStoreWritesReadOnlyChangedObjects(t *testing.T) {
+	for _, size := range []int{1024, 8192} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+			updates := make([]AuthoredRecord, 0, size)
+			for id := 0; id < size; id++ {
+				updates = append(updates, authoredTestRecord(t, AuthoredCLIEvents, "", fmt.Sprint(id+1), 1, CLIEvent{Verb: "query"}))
+			}
+			updates = append(updates,
+				authoredTestRecord(t, AuthoredNotes, "repo", "a", 1, NoteEntry{ID: "a"}),
+				authoredTestRecord(t, AuthoredNotes, "repo", "b", 1, NoteEntry{ID: "b"}))
+			require.NoError(t, store.Write(updates))
+			recordMap, locationMap := fmt.Sprintf("%p", store.records), fmt.Sprintf("%p", store.locations)
+			reads := 0
+			store.readFile = func(path string) ([]byte, error) { reads++; return readAuthoredFile(path) }
+			require.NoError(t, store.Write(nil))
+			require.Zero(t, reads, "same CURRENT no-op must not reload any immutable object")
+			local := authoredTestRecord(t, AuthoredCLIEvents, "", fmt.Sprint(size+1), 1, CLIEvent{Verb: "status"})
+			require.NoError(t, store.Write([]AuthoredRecord{local}))
+			require.Zero(t, reads, "same CURRENT append must use the loaded segment and location map")
+			require.Equal(t, recordMap, fmt.Sprintf("%p", store.records), "do not rebuild the record map when CURRENT did not move")
+			require.Equal(t, locationMap, fmt.Sprintf("%p", store.locations), "do not rebuild event locations when CURRENT did not move")
+			// A separate process changes one segment. Reuse all unchanged digests.
+			peer := startAuthoredPeer(t, filepath.Dir(store.dir), false)
+			external := authoredTestRecord(t, AuthoredCLIEvents, "", fmt.Sprint(size+2), 1, CLIEvent{Verb: "help"})
+			reply := peer.call(t, external)
+			require.False(t, reply.Conflict)
+			another := authoredTestRecord(t, AuthoredCLIEvents, "", fmt.Sprint(size+3), 1, CLIEvent{Verb: "query"})
+			require.NoError(t, store.Write([]AuthoredRecord{another}))
+			require.Equal(t, 2, reads, "one new manifest and one replaced tail, not the old segment JSON")
+			revision, records, err := store.Snapshot()
+			require.NoError(t, err)
+			require.Equal(t, uint64(4), revision)
+			require.Len(t, records, size+5)
+			require.NoError(t, store.Close())
+			reopened, err := OpenAuthoredStore(store.dir)
+			require.NoError(t, err)
+			defer reopened.Close()
+			_, got, err := reopened.Snapshot()
+			require.NoError(t, err)
+			require.Equal(t, records, got)
+		})
 	}
 }
