@@ -57,8 +57,20 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 	if root == "" {
 		return
 	}
-	c, err := openCatalog(root, catalogOptions{})
+	opts := catalogOptions{}
+	if mode == "fallback-interrupt" {
+		opts.faultHook = func(name string) error {
+			if name == point {
+				os.Exit(0)
+			}
+			return nil
+		}
+	}
+	c, err := openCatalog(root, opts)
 	checkContract(t, err)
+	if mode == "fallback-interrupt" {
+		t.Fatal("fallback fault point was not reached", point)
+	}
 	if mode == "interrupt" {
 		stop := errors.New("interrupted catalog boundary")
 		seen := false

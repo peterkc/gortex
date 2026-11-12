@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/zzet/gortex/internal/storage"
 )
 
 func recoveryVector(t *testing.T, c *catalog, suffix string) (*baseBuild, *baseBuild) {
@@ -156,7 +158,10 @@ func TestFallbackManifestWitnessAndDigestRefusals(t *testing.T) {
 			}
 			pointer.Previous = key
 			if name == "digest" {
-				checkContract(t, os.WriteFile(filepath.Join(c.root, "catalog", key+".json"), []byte(`{}`), 0600))
+				previous.Records["tampered"] = catalogRecord{Revision: 1, Fingerprint: "wrong-bytes", Value: json.RawMessage(`{}`)}
+				tampered, err := marshalCatalogManifest(previous)
+				checkContract(t, err)
+				checkContract(t, os.WriteFile(filepath.Join(c.root, "catalog", key+".json"), tampered, 0600))
 			}
 			pointer.Checksum = pointerChecksum(pointer)
 			checkContract(t, os.Remove(filepath.Join(c.root, "current")))
@@ -168,6 +173,45 @@ func TestFallbackManifestWitnessAndDigestRefusals(t *testing.T) {
 			if err == nil {
 				t.Fatal("unproven fallback accepted")
 			}
+		})
+	}
+}
+
+func TestInterruptedFallbackRecoversInNewOwnerProcess(t *testing.T) {
+	for _, point := range baseFaultPoints[7:] {
+		t.Run(point, func(t *testing.T) {
+			c := newCatalog(t)
+			recoveryVector(t, c, "0")
+			b := startBuild(t, c, requestFor(c, "R1", "R1"), "R1")
+			sealed := publishBuild(t, c, b, changesFor(b.Version))
+			root, suspect := c.root, c.pointer.Active
+			checkContract(t, c.Close())
+			checkContract(t, os.RemoveAll(filepath.Join(root, "objects", sealed.reference.Seal, "graph")))
+			recoveryProcess(t, root, "fallback-interrupt", point)
+			recoveryProcess(t, root, "fallback", suspect)
+		})
+	}
+}
+
+func TestNativeSelectionRootsRequireCompleteLocators(t *testing.T) {
+	c := newCatalog(t)
+	b := startBuild(t, c, requestFor(c, "selected", "V1"), "Selected")
+	sealed := sealBuild(t, c, b)
+	for _, kind := range []string{"graph", "ref", "route"} {
+		t.Run(kind, func(t *testing.T) {
+			m := emptyManifest()
+			key := nativeCatalogKey(kind, "root")
+			switch kind {
+			case "graph":
+				checkContract(t, nativeCatalogPut(&m, key, storage.DedicatedGraph{ActiveGenerationID: sealed.reference.Generation}))
+			case "ref":
+				checkContract(t, nativeCatalogPut(&m, key, storage.RefView{ActiveGenerationID: sealed.reference.Generation}))
+			case "route":
+				checkContract(t, nativeCatalogPut(&m, key, storage.CheckoutRoute{CommitGenerationID: sealed.reference.Generation, State: storage.RouteActive}))
+			}
+			wantKind(t, c.validateRecoverySelection(m), corruptPayload)
+			m.SealedGenerations[sealed.reference.Generation] = sealed.reference
+			checkContract(t, c.validateRecoverySelection(m))
 		})
 	}
 }
