@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 )
 
 var ErrAuthoredRetryLimit = errors.New("authored mutation retry limit reached")
@@ -82,4 +84,31 @@ func (s *AuthoredStore) loadAuthored(kind AuthoredKind, repo string) ([]Authored
 		}
 	}
 	return rows, nil
+}
+
+// Event allocation retains the old AUTOINCREMENT clock, including tombstones.
+// Inspect imported identities too, so an incomplete clock cannot replace data.
+func authoredNextEvent(records []AuthoredRecord, kind AuthoredKind) (int64, AuthoredRecord, error) {
+	prior := authoredPrior(records, AuthoredSequences, "", string(kind))
+	var sequence authoredSequence
+	if prior.Revision > 0 && !prior.Tombstone {
+		if err := decodeAuthoredJSON(prior.Data, &sequence); err != nil {
+			return 0, AuthoredRecord{}, err
+		}
+	}
+	for _, record := range records {
+		if record.Kind == kind {
+			id, err := strconv.ParseInt(record.ID, 10, 64)
+			if err != nil {
+				return 0, AuthoredRecord{}, err
+			}
+			sequence.Value = max(sequence.Value, id)
+		}
+	}
+	if sequence.Value == math.MaxInt64 {
+		return 0, AuthoredRecord{}, fmt.Errorf("authored %s sequence exhausted: %w", kind, ErrAuthoredInvalid)
+	}
+	sequence.Value++
+	row, err := authoredUpdate(records, AuthoredSequences, "", string(kind), sequence)
+	return sequence.Value, row, err
 }
