@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/storage"
@@ -99,6 +100,8 @@ type catalogGuard struct {
 	Records  map[string]recordGuard `json:"records"`
 }
 type operationWitness struct {
+	CatalogTransition bool `json:"catalog_transition,omitempty"`
+
 	Operation         string                `json:"operation"`
 	InputDigest       string                `json:"input_digest"`
 	PublicationDigest string                `json:"publication_digest"`
@@ -198,14 +201,20 @@ func readJSON(path string, out any) (raw []byte, err error) {
 	return raw, nil
 }
 
-// writeSyncedJSON creates an exclusive private failure record in place.
-// Attempt records and current pointers use a temporary file and atomic rename.
+// writeSyncedJSON installs a complete private marker atomically. The store's
+// exclusive owner and attempt exclusion serialize final-name creation.
 func writeSyncedJSON(path string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if _, err := os.Lstat(path); err == nil {
+		return os.ErrExist
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
@@ -213,7 +222,14 @@ func writeSyncedJSON(path string, value any) error {
 	if err == nil {
 		err = f.Sync()
 	}
-	return errors.Join(err, f.Close())
+	err = errors.Join(err, f.Close())
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return syncDirectory(dir)
 }
 func pointerChecksum(p currentPointer) string {
 	p.Checksum = ""

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 	"slices"
@@ -65,6 +66,9 @@ func nativeCatalogRead[T any](m catalogManifest, key string) (T, bool, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&out); err != nil {
 		return out, false, fail(corruptPayload, "catalog record", versionRef{}, err)
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return out, false, fail(corruptPayload, "catalog record", versionRef{}, errors.New("native record has trailing data"))
 	}
 	return out, true, nil
 }
@@ -132,9 +136,14 @@ func (c *catalog) changeRecords(ctx context.Context, operation string, change fu
 	if err != nil {
 		return fail(invalidInput, operation, versionRef{}, err)
 	}
-	witness := operationWitness{Operation: "catalog:" + token, InputDigest: digest(rowBytes), PublicationDigest: digest(rowBytes), PublishedAt: time.Now().Unix(), Epoch: next.Epoch, Predecessor: next.Predecessor, Versions: map[string]versionRef{}}
+	witness := operationWitness{CatalogTransition: true, Operation: "catalog:" + token, InputDigest: digest(rowBytes), PublicationDigest: digest(rowBytes), PublishedAt: time.Now().Unix(), Epoch: next.Epoch, Predecessor: next.Predecessor, Versions: map[string]versionRef{}}
 	for key, ref := range next.Versions {
 		witness.Versions[key] = ref.Version
+	}
+	for key, old := range next.Operations {
+		if old.CatalogTransition {
+			delete(next.Operations, key)
+		}
 	}
 	next.Operations[witness.Operation] = witness
 	if err := validateManifest(next); err != nil {

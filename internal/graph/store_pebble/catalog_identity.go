@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -86,19 +87,7 @@ func (c *catalog) ListCheckouts(ctx context.Context, family string) ([]storage.C
 		}
 	}
 	slices.SortFunc(out, func(a, b storage.Checkout) int {
-		if a.AdminName < b.AdminName {
-			return -1
-		}
-		if a.AdminName > b.AdminName {
-			return 1
-		}
-		if a.Incarnation < b.Incarnation {
-			return -1
-		}
-		if a.Incarnation > b.Incarnation {
-			return 1
-		}
-		return 0
+		return cmp.Or(cmp.Compare(a.AdminName, b.AdminName), cmp.Compare(a.Incarnation, b.Incarnation))
 	})
 	return out, nil
 }
@@ -181,6 +170,9 @@ func (c *catalog) UpsertDedicatedGraph(ctx context.Context, g storage.DedicatedG
 			}
 			g.ActiveGenerationID = old.ActiveGenerationID
 		}
+		if exists && g == old {
+			return nil
+		}
 		if _, found := m.Records[nativeCatalogKey("family", g.FamilyID)]; !found {
 			return nativeCatalogInvalid("graph family missing")
 		}
@@ -189,7 +181,7 @@ func (c *catalog) UpsertDedicatedGraph(ctx context.Context, g storage.DedicatedG
 				return nativeCatalogInvalid("graph owner missing")
 			}
 		}
-		if g.ActiveGenerationID > 0 {
+		if g.ActiveGenerationID > 0 && (!exists || g.ActiveGenerationID != old.ActiveGenerationID) {
 			entry := c.generations[g.ActiveGenerationID]
 			if entry == nil {
 				return fmt.Errorf("%w: generation %d", storage.ErrCatalogNotFound, g.ActiveGenerationID)
@@ -247,9 +239,7 @@ func (c *catalog) SetPrimaryDedicatedGraph(ctx context.Context, req storage.SetP
 		if err != nil {
 			return err
 		}
-		if !found || g.FamilyID != req.FamilyID {
-			return storage.ErrCatalogNotFound
-		}
+		graphFound := found
 		if g.State == storage.DedicatedGraphClosing {
 			return storage.ErrCatalogGraphClosing
 		}
@@ -259,6 +249,9 @@ func (c *catalog) SetPrimaryDedicatedGraph(ctx context.Context, req storage.SetP
 		}
 		if !found || f.PrimaryEpoch != req.ExpectedPrimaryEpoch || f.PrimaryEpoch == math.MaxInt64 {
 			return nativeCatalogStale("family primary epoch changed or exhausted")
+		}
+		if !graphFound || g.FamilyID != req.FamilyID {
+			return storage.ErrCatalogNotFound
 		}
 		previous, exists, err := nativeCatalogRead[string](*m, nativeCatalogKey("primary", req.FamilyID))
 		if err != nil {

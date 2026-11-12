@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"unicode/utf8"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -75,16 +73,12 @@ func (s *store) BeginPayloadGenerationStoreWithStatus(ctx context.Context, req s
 		if g := c.payloadBuilds[identity]; g != nil {
 			if _, ready := c.manifest.SealedGenerations[g.identity.id]; !ready {
 				if g.attempt == nil {
-					var failure buildFailure
-					_, err := readJSON(filepath.Join(c.root, "builds", digest([]byte(g.record.Request.Operation)), "failure.json"), &failure)
-					if errors.Is(err, os.ErrNotExist) {
-						return 0, nil, false, fail(staleOwner, "begin payload generation", g.record.Request.Inputs.Version, errors.New("prior incarnation owns this attempt; explicit recovery/adoption is required"))
-					}
+					terminal, err := c.priorAttemptTerminal(g)
 					if err != nil {
-						return 0, nil, false, fail(corruptPayload, "begin payload generation", g.record.Request.Inputs.Version, err)
+						return 0, nil, false, err
 					}
-					if failure.Format != catalogFormat || failure.Operation != g.record.Request.Operation || failure.InputDigest != g.record.InputDigest {
-						return 0, nil, false, fail(corruptPayload, "begin payload generation", g.record.Request.Inputs.Version, errors.New("invalid durable failure record"))
+					if !terminal {
+						return 0, nil, false, fail(staleOwner, "begin payload generation", g.record.Request.Inputs.Version, errors.New("prior incarnation owns this attempt; explicit recovery/adoption is required"))
 					}
 				} else if g.attempt.state.Load() == building || c.flights[g.identity.id] != nil {
 					if err := c.checkClaim(g.attempt); err != nil {

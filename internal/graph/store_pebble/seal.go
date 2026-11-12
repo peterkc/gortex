@@ -89,9 +89,13 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		var stop *faultStop
-		if !errors.As(err, &stop) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			// recordBuildFailure rechecks the claim while Close cannot release OWNER.
-			err = errors.Join(err, c.recordBuildFailure(b))
+		if !errors.As(err, &stop) {
+			// Markers recheck the claim while Close cannot release OWNER.
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				err = errors.Join(err, c.recordBuildStop(b))
+			} else {
+				err = errors.Join(err, c.recordBuildFailure(b))
+			}
 		}
 		b.state.Store(failed)
 		return nil, err
@@ -101,6 +105,10 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 	if err = c.checkClaim(b); err != nil {
 		b.state.Store(failed)
 		return nil, err
+	}
+	if err = writeSyncedJSON(filepath.Join(c.root, "builds", digest([]byte(b.record.Request.Operation)), "sealed.json"), candidate.reference); err != nil {
+		b.state.Store(failed)
+		return nil, fail(ioFailure, "seal", b.record.Request.Inputs.Version, err)
 	}
 	c.validationMu.Lock()
 	if c.validatedSeals == nil {

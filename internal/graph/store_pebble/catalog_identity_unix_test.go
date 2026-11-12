@@ -879,8 +879,8 @@ func TestNativeCatalogIdentityUpdatesRemoveOnlyOldIndexes(t *testing.T) {
 	}
 	c.manifest.CleanupFences[b.attempt.record.Request.Inputs.Version.key()] = "fenced"
 	before, files := c.pointer, fileNames(t, c.root)
-	if err := c.UpsertDedicatedGraph(ctx, g); !errors.Is(err, storage.ErrCatalogGenerationRetiring) {
-		t.Fatal(err)
+	if err := c.UpsertDedicatedGraph(ctx, g); err != nil {
+		t.Fatal("unchanged graph must not re-admit its fenced active pointer", err)
 	}
 	nativeUnchanged(t, c, before, files)
 }
