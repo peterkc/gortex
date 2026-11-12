@@ -116,6 +116,10 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 		verifyFallbackProcess(t, c, point)
 		return
 	}
+	if mode == "unsealed-selection" {
+		verifyUnsealedSelectionProcess(t, c)
+		return
+	}
 	if mode != "verify" {
 		t.Fatal("unknown recovery mode", mode)
 	}

@@ -122,7 +122,12 @@ func (c *catalog) validateRecoverySelection(m catalogManifest) error {
 		}
 		reference, found := m.SealedGenerations[id]
 		if !found {
-			return fail(corruptPayload, "recover selection", versionRef{}, errors.New("selected generation has no sealed locator"))
+			if id < 0 || id > m.GenerationHighWater {
+				return fail(corruptPayload, "recover selection", versionRef{}, errors.New("selected generation is outside the recorded allocation"))
+			}
+			// Like SQLite, catalog routes/graphs/refs may name Building work.
+			// This metadata reference neither seals it nor adopts its writer.
+			return nil
 		}
 		references[id] = reference
 		return nil
