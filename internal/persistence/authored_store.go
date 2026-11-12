@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,11 +20,12 @@ import (
 )
 
 var (
-	ErrAuthoredInvalid       = errors.New("invalid authored record store")
-	ErrAuthoredConflict      = errors.New("authored revision conflict")
-	ErrAuthoredBusy          = errors.New("authored record store is already open")
-	ErrAuthoredClosed        = errors.New("authored record store is closed")
-	ErrAuthoredIndeterminate = errors.New("authored publication needs close and reopen to reconcile")
+	ErrAuthoredUnsupportedPlatform = errors.New("authored record store requires darwin or linux")
+	ErrAuthoredInvalid             = errors.New("invalid authored record store")
+	ErrAuthoredConflict            = errors.New("authored revision conflict")
+	ErrAuthoredBusy                = errors.New("authored record store is already open")
+	ErrAuthoredClosed              = errors.New("authored record store is closed")
+	ErrAuthoredIndeterminate       = errors.New("authored publication needs close and reopen to reconcile")
 )
 
 const authoredSchema = 1
@@ -63,6 +65,9 @@ type AuthoredStore struct {
 // names active data; abandoned temporary files and unreferenced immutable
 // objects never block recovery or become active.
 func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return nil, fmt.Errorf("open authored store on %s: %w", runtime.GOOS, ErrAuthoredUnsupportedPlatform)
+	}
 	if dir == "" {
 		return nil, fmt.Errorf("open authored store: empty directory: %w", ErrAuthoredInvalid)
 	}
