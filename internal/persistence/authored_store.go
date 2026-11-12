@@ -139,7 +139,7 @@ func readAuthoredPointer(dir string) (authoredPointer, error) {
 		for {
 			entries, readErr := directory.ReadDir(64)
 			for _, entry := range entries {
-				if strings.HasPrefix(entry.Name(), "manifest-") || strings.HasPrefix(entry.Name(), "record-") || strings.HasPrefix(entry.Name(), "segment-") {
+				if strings.HasPrefix(entry.Name(), "manifest-") {
 					return authoredPointer{}, fmt.Errorf("open authored store: %w", ErrAuthoredMissingCurrent)
 				}
 			}
@@ -406,6 +406,14 @@ func (s *AuthoredStore) Write(updates []AuthoredRecord) (err error) {
 	if err := s.cleanup(); err != nil {
 		return err
 	}
+	firstPublication, replaced := s.current.Revision == 0, false
+	defer func() {
+		if err != nil && firstPublication && !replaced {
+			// The lock excludes other writers; startup cleanup removed record-only
+			// leftovers before this attempt. Only this Write's objects can remain.
+			err = errors.Join(err, s.cleanup())
+		}
+	}()
 	next := make(map[authoredKey]AuthoredRecord, len(s.records)+len(updates))
 	for key, record := range s.records {
 		next[key] = record
@@ -473,7 +481,7 @@ func (s *AuthoredStore) Write(updates []AuthoredRecord) (err error) {
 	if err != nil {
 		return err
 	}
-	replaced, err := s.writeAtomic("CURRENT", pointerData)
+	replaced, err = s.writeAtomic("CURRENT", pointerData)
 	if err != nil {
 		if replaced {
 			s.mu.Lock()

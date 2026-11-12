@@ -535,7 +535,7 @@ func TestAuthoredStoreAtomicFileFailures(t *testing.T) {
 }
 
 func TestAuthoredStoreMissingCurrentRefusesExistingObjects(t *testing.T) {
-	for _, kind := range []string{"record", "manifest", "snapshot"} {
+	for _, kind := range []string{"manifest", "snapshot"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "authored")
 			store := openAuthoredTestStore(t, dir)

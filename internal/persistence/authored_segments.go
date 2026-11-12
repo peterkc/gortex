@@ -71,9 +71,6 @@ func (s *AuthoredStore) writeEventSegments(next map[authoredKey]AuthoredRecord, 
 // Only the two complete durable roots retain objects. Writers call cleanup
 // after CURRENT's directory sync; open and the next Write finish crash leftovers.
 func (s *AuthoredStore) cleanup() error {
-	if s.current.Active == "" {
-		return nil
-	}
 	roots := make(map[string]bool)
 	for _, digest := range []string{s.current.Active, s.current.Previous} {
 		if digest == "" {
