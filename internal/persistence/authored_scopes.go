@@ -24,11 +24,3 @@ func (s *AuthoredStore) UpsertScope(row ScopeRow) error {
 func (s *AuthoredStore) DeleteScope(name string) error {
 	return s.deleteAuthored(AuthoredScopes, "", name)
 }
-
-func (s *AuthoredStore) ScopeCount() int {
-	rows, err := s.LoadScopes()
-	if err != nil {
-		return 0
-	}
-	return len(rows)
-}

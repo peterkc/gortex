@@ -54,7 +54,9 @@ func TestAuthoredSavingsMatchSQLiteBatchesImportResetAndReopen(t *testing.T) {
 	}
 	compare()
 	require.NoError(t, native.AddSavingsObservations(nil))
-	require.Zero(t, native.SavingsCommitCount())
+	revision, _, err := native.Snapshot()
+	require.NoError(t, err)
+	require.Zero(t, revision)
 	var events []SavingsEvent
 	for i := 0; i < 12; i++ {
 		event := SavingsEvent{TS: time.Unix(5, 1), SessionID: "s\x00nested", Tool: "z", Repo: "repo", Language: "go", Model: "model", Client: "client", Returned: 3, Saved: 7}
@@ -79,7 +81,9 @@ func TestAuthoredSavingsMatchSQLiteBatchesImportResetAndReopen(t *testing.T) {
 	require.NoError(t, sqlite.AddSavingsObservations(events))
 	require.NoError(t, native.AddSavingsObservations(events))
 	require.Equal(t, before, events)
-	require.Equal(t, int64(1), native.SavingsCommitCount())
+	revision, _, err = native.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), revision)
 	compare()
 	late := SavingsEvent{TS: time.Unix(3, 1), Tool: "late", Repo: "repo", Saved: 2, Returned: 1}
 	require.NoError(t, sqlite.AddSavingsObservation(late))
@@ -147,7 +151,6 @@ func TestAuthoredSavingsConstructorClosedNilAndSequenceRefusals(t *testing.T) {
 	require.NoError(t, missing.ResetSavings())
 	require.NoError(t, missing.ImportLegacySavings(nil, time.Time{}, time.Time{}, nil))
 	require.True(t, missing.SavingsLegacyImportDone())
-	require.Zero(t, missing.SavingsCommitCount())
 	rows, first, last, err := missing.SavingsTotals()
 	require.NoError(t, err)
 	require.Empty(t, rows)
@@ -165,5 +168,4 @@ func TestAuthoredSavingsConstructorClosedNilAndSequenceRefusals(t *testing.T) {
 	after, _, err := s.Snapshot()
 	require.NoError(t, err)
 	require.Equal(t, revision, after)
-	require.Zero(t, s.SavingsCommitCount())
 }

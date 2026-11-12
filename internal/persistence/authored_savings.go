@@ -5,20 +5,8 @@ import (
 	"math"
 	"sort"
 	"strconv"
-	"sync/atomic"
 	"time"
 )
-
-func (s *AuthoredStore) SavingsCommitCount() int64 {
-	if s == nil {
-		return 0
-	}
-	value, ok := savingsCommits.Load(s)
-	if !ok {
-		return 0
-	}
-	return value.(*atomic.Int64).Load()
-}
 
 func (s *AuthoredStore) AddSavingsObservation(event SavingsEvent) error {
 	return s.AddSavingsObservations([]SavingsEvent{event})
@@ -60,10 +48,7 @@ func (s *AuthoredStore) AddSavingsObservations(events []SavingsEvent) error {
 	err := s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		return authoredSavingsUpdates(records, rows, buckets, map[string]int64{"first_seen": first, "last_updated": last})
 	})
-	if err == nil {
-		value, _ := savingsCommits.LoadOrStore(s, new(atomic.Int64))
-		value.(*atomic.Int64).Add(1)
-	}
+
 	return err
 }
 

@@ -28,7 +28,6 @@ func TestAuthoredScopesMatchSQLiteAndReopen(t *testing.T) {
 		got, err := native.LoadScopes()
 		require.NoError(t, err)
 		require.Equal(t, want, got)
-		require.Equal(t, sqlite.ScopeCount(), native.ScopeCount())
 	}
 	compare()
 	for _, name := range []string{"z", "z", "missing"} {
@@ -58,5 +57,4 @@ func TestAuthoredScopesConstructorAndClosedRefusals(t *testing.T) {
 	require.ErrorIs(t, err, ErrAuthoredClosed)
 	require.ErrorIs(t, s.UpsertScope(ScopeRow{Name: "n"}), ErrAuthoredClosed)
 	require.ErrorIs(t, s.DeleteScope("n"), ErrAuthoredClosed)
-	require.Zero(t, s.ScopeCount())
 }
