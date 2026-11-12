@@ -8,7 +8,7 @@ func contractOwnerKind(kind graph.EdgeKind) bool {
 
 // fileEvictionNodes follows only the original node frontier and its ownership
 // targets. An edge's recording file alone does not put it in that frontier.
-func (w *baseWrite) fileEvictionNodes(path string, original map[uint64]*graph.Node, removedEdges map[uint64]*graph.Edge) (map[uint64]*graph.Node, error) {
+func (w *baseWrite) fileEvictionNodes(paths map[string]bool, original map[uint64]*graph.Node, removedEdges map[uint64]*graph.Edge) (map[uint64]*graph.Node, error) {
 	doomed := make(map[uint64]*graph.Node)
 	touched := make(map[uint64]*graph.Node)
 	liveOwners := make(map[uint64]int)
@@ -30,7 +30,7 @@ func (w *baseWrite) fileEvictionNodes(path string, original map[uint64]*graph.No
 		touched[local] = n
 		removed, _ := n.Meta["contract_owner_removed"].(bool)
 		backed, _ := n.Meta["contract_owner_record"].(bool)
-		legacySurvives[local] = n.FilePath != path && !removed && !backed
+		legacySurvives[local] = !paths[n.FilePath] && !removed && !backed
 		// Resolve sources from this same indexed batch, before deleting anything.
 		err := w.scan(numberKey('I', local), func(_, raw []byte) (bool, error) {
 			eid, err := parseLocal(raw)
@@ -41,7 +41,7 @@ func (w *baseWrite) fileEvictionNodes(path string, original map[uint64]*graph.No
 			if err != nil {
 				return false, err
 			}
-			if !contractOwnerKind(e.Kind) || e.FilePath == path {
+			if !contractOwnerKind(e.Kind) || paths[e.FilePath] {
 				return true, nil
 			}
 			source, err := w.local(logicalKey(e.From))
@@ -55,7 +55,7 @@ func (w *baseWrite) fileEvictionNodes(path string, original map[uint64]*graph.No
 			if err != nil {
 				return false, err
 			}
-			if node == nil || node.FilePath == path {
+			if node == nil || paths[node.FilePath] {
 				return true, nil
 			}
 			if repo, explicit := e.Meta["contract_owner_repo_prefix"].(string); explicit && repo != node.RepoPrefix {
@@ -128,7 +128,7 @@ func (w *baseWrite) fileEvictionNodes(path string, original map[uint64]*graph.No
 		}
 		removed, _ := n.Meta["contract_owner_removed"].(bool)
 		backed, _ := n.Meta["contract_owner_record"].(bool)
-		if n.FilePath == path && !removed && !backed {
+		if paths[n.FilePath] && !removed && !backed {
 			if n.Meta == nil {
 				n.Meta = make(map[string]any)
 			}
@@ -147,7 +147,7 @@ func (w *baseWrite) fileEvictionNodes(path string, original map[uint64]*graph.No
 			if err != nil {
 				return false, err
 			}
-			if contractOwnerKind(e.Kind) && e.FilePath == path {
+			if contractOwnerKind(e.Kind) && paths[e.FilePath] {
 				removedEdges[eid] = e
 			}
 			return true, nil

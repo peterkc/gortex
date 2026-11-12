@@ -450,7 +450,7 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 			return err
 		}
 		if prefix == 'P' {
-			nodes, err = w.fileEvictionNodes(value, nodes, edges)
+			nodes, err = w.fileEvictionNodes(map[string]bool{value: true}, nodes, edges)
 			if err != nil {
 				return err
 			}
