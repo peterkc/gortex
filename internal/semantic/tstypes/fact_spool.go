@@ -289,7 +289,10 @@ func (s *factSpool) pageClass(ctx context.Context, class factClass, after string
 				if readErr != nil {
 					return false, readErr
 				}
-				return true, unmarshalClassPayload(facts, classImports, payload)
+				if err := unmarshalClassPayload(facts, classImports, payload); err != nil {
+					return false, fmt.Errorf("decode imports for %s: %w", facts.file, err)
+				}
+				return true, nil
 			}); err != nil {
 				return nil, last, stats, err
 			}

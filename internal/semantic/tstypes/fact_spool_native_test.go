@@ -260,3 +260,15 @@ func redirectNativeFactTempRoot(t *testing.T, path string) {
 		t.Skipf("temp root not redirectable on this platform: %q", os.TempDir())
 	}
 }
+
+func TestNativeFactSpoolImportsFailureNamesFile(t *testing.T) {
+	spool, err := newFactSpool()
+	require.NoError(t, err)
+	defer spool.close()
+	record := nativeFactRecord(t, "broken-imports.ts", "repo", "run")
+	record.payloads[classImports] = []byte("!")
+	require.NoError(t, spool.appendFiles([]stagedFileFacts{record}))
+	page, _, _, err := spool.pageClass(t.Context(), classCalls, "")
+	require.ErrorContains(t, err, "broken-imports.ts")
+	require.Nil(t, page)
+}
