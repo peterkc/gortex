@@ -10,6 +10,12 @@ import (
 
 // The manifest keeps only identity and a content key. The immutable object owns
 // the full work batch, witnesses and acknowledgment tokens.
+type attachmentProofFlight struct {
+	done   chan struct{}
+	record contractAttachmentRecord
+	err    error
+}
+
 type attachmentProofObject struct {
 	Format int                      `json:"format"`
 	Record contractAttachmentRecord `json:"record"`
@@ -34,42 +40,99 @@ func marshalCatalogManifest(manifest catalogManifest) ([]byte, error) {
 	return json.Marshal(manifest)
 }
 
+func validateAttachmentHeader(reference contractAttachmentRecord) error {
+	if !validDigest(reference.ProofDigest) {
+		return fail(corruptPayload, "attachment proof", versionRef{}, errors.New("invalid attachment proof locator"))
+	}
+	if !reflect.DeepEqual(reference, attachmentReference(reference)) || len(reference.InputKeys) == 0 || reference.SourceKeys == nil || reference.SourceGenerations == nil {
+		return fail(corruptPayload, "attachment proof", versionRef{}, errors.New("invalid attachment proof header"))
+	}
+	for _, keys := range [][]string{reference.InputKeys, reference.SourceKeys} {
+		for i, key := range keys {
+			if key == "" || i > 0 && keys[i-1] >= key {
+				return invalid("invalid attachment proof index summary")
+			}
+		}
+	}
+	for i, id := range reference.SourceGenerations {
+		if id <= 0 || i > 0 && reference.SourceGenerations[i-1] >= id {
+			return invalid("invalid attachment proof generation summary")
+		}
+	}
+	return nil
+}
 func (c *catalog) readCatalogManifest(path string, manifest *catalogManifest) ([]byte, error) {
 	raw, err := readJSON(path, manifest)
 	if err != nil {
 		return nil, err
 	}
-	for key, reference := range manifest.Attachments {
-		record, err := c.readAttachmentProof(reference.ProofDigest)
-		if err != nil {
+	for _, reference := range manifest.Attachments {
+		if err := validateAttachmentHeader(reference); err != nil {
 			return nil, err
 		}
-		if !reflect.DeepEqual(reference, attachmentReference(record)) {
-			return nil, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof header mismatch"))
-		}
-		manifest.Attachments[key] = record
 	}
 	return raw, nil
 }
-
-func (c *catalog) readAttachmentProof(key string) (contractAttachmentRecord, error) {
-	c.validationMu.Lock()
-	defer c.validationMu.Unlock()
-	if !validDigest(key) {
-		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("invalid attachment proof locator"))
-	}
-	if record, ok := c.attachmentProofs[key]; ok {
-		return record, nil
-	}
-	record, err := readAttachmentProofFile(filepath.Join(c.root, "catalog", key+".proof"), key)
-	if err != nil {
-		return contractAttachmentRecord{}, err
-	}
+func (c *catalog) cachedAttachmentProof(reference contractAttachmentRecord) (contractAttachmentRecord, bool) {
+	c.proofMu.Lock()
+	record, ok := c.attachmentProofs[reference.ProofDigest]
+	c.proofMu.Unlock()
+	return record, ok && reflect.DeepEqual(reference, attachmentReference(record))
+}
+func (c *catalog) cacheAttachmentProof(record contractAttachmentRecord) {
+	c.proofMu.Lock()
+	defer c.proofMu.Unlock()
 	if c.attachmentProofs == nil {
 		c.attachmentProofs = make(map[string]contractAttachmentRecord)
 	}
-	c.attachmentProofs[key] = record
-	return record, nil
+	c.attachmentProofs[record.ProofDigest] = record
+}
+func (c *catalog) loadAttachmentProof(reference contractAttachmentRecord) (contractAttachmentRecord, error) {
+	key := reference.ProofDigest
+	if !validDigest(key) {
+		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("invalid attachment proof locator"))
+	}
+	c.proofMu.Lock()
+	if record, ok := c.attachmentProofs[key]; ok {
+		c.proofMu.Unlock()
+		if !reflect.DeepEqual(reference, attachmentReference(record)) {
+			return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof header mismatch"))
+		}
+		return record, nil
+	}
+	if flight := c.proofFlights[key]; flight != nil {
+		c.proofMu.Unlock()
+		<-flight.done
+		if flight.err == nil && !reflect.DeepEqual(reference, attachmentReference(flight.record)) {
+			return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof header mismatch"))
+		}
+		return flight.record, flight.err
+	}
+	flight := &attachmentProofFlight{done: make(chan struct{})}
+	if c.proofFlights == nil {
+		c.proofFlights = make(map[string]*attachmentProofFlight)
+	}
+	c.proofFlights[key] = flight
+	c.proofMu.Unlock()
+	// Only this digest's readers wait. No cache mutex spans file I/O, and seal
+	// validation and publication selection remain independent.
+	record, err := readAttachmentProofFile(filepath.Join(c.root, "catalog", key+".proof"), key)
+	if err == nil && !reflect.DeepEqual(reference, attachmentReference(record)) {
+		record = contractAttachmentRecord{}
+		err = fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof header mismatch"))
+	}
+	c.proofMu.Lock()
+	if err == nil {
+		if c.attachmentProofs == nil {
+			c.attachmentProofs = make(map[string]contractAttachmentRecord)
+		}
+		c.attachmentProofs[key] = record
+	}
+	flight.record, flight.err = record, err
+	delete(c.proofFlights, key)
+	close(flight.done)
+	c.proofMu.Unlock()
+	return record, err
 }
 
 func readAttachmentProofFile(path, key string) (contractAttachmentRecord, error) {
@@ -85,12 +148,16 @@ func readAttachmentProofFile(path, key string) (contractAttachmentRecord, error)
 		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("invalid attachment proof format"))
 	}
 	object.Record.ProofDigest = key
+	if err := validateAttachmentProof(object.Record); err != nil {
+		return contractAttachmentRecord{}, err
+	}
 	return object.Record, nil
 }
 
 // Proof objects use the existing catalog durable boundaries. A fault leaves an
 // unreferenced temp/object, never a manifest that names unsynced proof bytes.
 func (c *catalog) writeAttachmentProof(record contractAttachmentRecord) (contractAttachmentRecord, error) {
+	record = summarizeAttachment(record)
 	raw, err := json.Marshal(attachmentProofObject{Format: catalogFormat, Record: record})
 	if err != nil {
 		return contractAttachmentRecord{}, err
@@ -121,11 +188,6 @@ func (c *catalog) writeAttachmentProof(record contractAttachmentRecord) (contrac
 	if err = c.point("catalog_dir_sync"); err != nil {
 		return contractAttachmentRecord{}, err
 	}
-	c.validationMu.Lock()
-	if c.attachmentProofs == nil {
-		c.attachmentProofs = make(map[string]contractAttachmentRecord)
-	}
-	c.attachmentProofs[key] = record
-	c.validationMu.Unlock()
+	c.cacheAttachmentProof(record)
 	return record, nil
 }

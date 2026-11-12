@@ -145,7 +145,7 @@ func (c *catalog) changeRecords(ctx context.Context, operation string, change fu
 			delete(next.Operations, key)
 		}
 	}
-	next.Operations[witness.Operation] = witness
+	retainOperationWitness(&next, witness)
 	if err := validateManifest(next); err != nil {
 		return err
 	}

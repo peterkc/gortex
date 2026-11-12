@@ -18,6 +18,7 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
+// Format 7 keeps proof headers in memory, with exact index/epoch summaries.
 // Format 6 stores attachment proof bodies in content-addressed catalog objects.
 // Format 5 adds the complete native payload request to immutable attempt/seal
 // records. Older readers cannot interpret this build identity.
@@ -26,7 +27,7 @@ import (
 // predecessor was format 1, not 2. Format 3 changed build digests by preserving
 // contract_inputs nil versus explicit empty.
 // Earlier formats cannot certify this publication authority.
-const catalogFormat = 6
+const catalogFormat = 7
 const maxCatalogBytes = 64 << 20
 
 type errorKind string
@@ -100,7 +101,8 @@ type catalogGuard struct {
 	Records  map[string]recordGuard `json:"records"`
 }
 type operationWitness struct {
-	CatalogTransition bool `json:"catalog_transition,omitempty"`
+	CatalogTransition  bool `json:"catalog_transition,omitempty"`
+	AdapterPublication bool `json:"adapter_publication,omitempty"`
 
 	Operation         string                `json:"operation"`
 	InputDigest       string                `json:"input_digest"`
@@ -136,11 +138,15 @@ type catalogManifest struct {
 
 // Attachment proofs are catalog records, not mutable generation sidecars.
 type contractAttachmentRecord struct {
-	Attachment  graph.ContractAttachment     `json:"attachment"`
-	Witnesses   []graph.ContractInputWitness `json:"witnesses,omitempty"`
-	Work        []graph.ContractWork         `json:"work,omitempty"`
-	PublishedAt int64                        `json:"published_at"`
-	ProofDigest string                       `json:"proof_digest,omitempty"`
+	Epoch             uint64                       `json:"epoch"`
+	InputKeys         []string                     `json:"input_keys"`
+	SourceKeys        []string                     `json:"source_keys"`
+	SourceGenerations []int64                      `json:"source_generations"`
+	Attachment        graph.ContractAttachment     `json:"attachment"`
+	Witnesses         []graph.ContractInputWitness `json:"witnesses,omitempty"`
+	Work              []graph.ContractWork         `json:"work,omitempty"`
+	PublishedAt       int64                        `json:"published_at"`
+	ProofDigest       string                       `json:"proof_digest,omitempty"`
 }
 
 type currentPointer struct {
@@ -224,10 +230,10 @@ func writeSyncedJSON(path string, value any) error {
 	}
 	err = errors.Join(err, f.Close())
 	if err != nil {
-		return err
+		return errors.Join(err, os.Remove(f.Name()))
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
-		return err
+		return errors.Join(err, os.Remove(f.Name()))
 	}
 	return syncDirectory(dir)
 }

@@ -19,18 +19,7 @@ func (c *catalog) recordBuildStop(b *buildAttempt) error {
 	}
 	marker := buildStop{Format: catalogFormat, Operation: b.record.Request.Operation, InputDigest: b.record.InputDigest}
 	path := filepath.Join(c.root, "builds", digest([]byte(marker.Operation)), "stopped.json")
-	err := writeSyncedJSON(path, marker)
-	if errors.Is(err, os.ErrExist) {
-		var old buildStop
-		if _, err := readJSON(path, &old); err != nil {
-			return err
-		}
-		if old != marker {
-			return fail(corruptPayload, "build stop", b.record.Request.Inputs.Version, errors.New("invalid durable stopped record"))
-		}
-		return nil
-	}
-	return err
+	return writeSyncedJSON(path, marker)
 }
 
 // Only the newest exact request reaches this path. A terminal marker grants a
@@ -72,7 +61,6 @@ func (c *catalog) priorAttemptTerminal(g *generationEntry) (bool, error) {
 	if err != nil {
 		return false, wrapPriorAttemptError(record, err)
 	}
-	g.reference = sealed
 	return true, nil
 }
 

@@ -109,6 +109,15 @@ func (c *catalog) loadGenerationIdentities() error {
 			return fail(corruptPayload, "load generations", record.Request.Inputs.Version, errors.New("duplicate or mismatched numeric generation"))
 		}
 		g.record = record
+		// Discover an orphan's read-only locator at owner open, not as a side
+		// effect of Begin. An invalid optional marker grants no locator; the
+		// exact Begin path still reports its retained marker error.
+		if g.reference.Generation == 0 {
+			var sealed sealedReference
+			if _, err := readJSON(filepath.Join(c.root, "builds", entry.Name(), "sealed.json"), &sealed); err == nil && sealed.Generation == record.Generation && sealed.Version == record.Request.Inputs.Version && sealed.InputDigest == record.InputDigest && validDigest(sealed.Seal) {
+				g.reference = sealed
+			}
+		}
 		if err := c.loadPayloadRequest(g); err != nil {
 			return err
 		}

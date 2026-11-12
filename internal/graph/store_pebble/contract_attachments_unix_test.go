@@ -427,7 +427,7 @@ func TestContractAttachmentManifestRefusesBrokenProofIndexes(t *testing.T) {
 			case "payload":
 				delete(m.SealedGenerations, r.Attachment.PayloadGeneration)
 			case "witness":
-				r.Witnesses[0].State.InputFingerprint = "wrong"
+				r.SourceKeys = []string{"wrong"}
 				m.Attachments[key] = r
 			case "ack":
 				r.Attachment.CompletedTokens = []string{"wrong"}
@@ -442,7 +442,7 @@ func TestContractAttachmentManifestRefusesBrokenProofIndexes(t *testing.T) {
 	ref := c.manifest.SealedGenerations[target.Attachment.PayloadGeneration]
 	_, err = readJSON(filepath.Join(c.root, "objects", ref.Seal, "seal.json"), &seal)
 	checkContract(t, err)
-	if !slices.Equal(seal.Attempt.Request.Inputs.ContractWitnesses, target.Witnesses) || catalogFormat != 6 {
+	if !slices.Equal(seal.Attempt.Request.Inputs.ContractWitnesses, target.Witnesses) || catalogFormat != 7 {
 		t.Fatal("seal omitted physical identity or format bump")
 	}
 }

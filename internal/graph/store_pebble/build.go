@@ -188,6 +188,9 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 		return &baseBuild{Version: req.Inputs.Version, Operation: req.Operation, Completed: cloneWitness(witness)}, nil
 	}
 	if existing := c.builds[req.Operation]; existing != nil {
+		if c.manifest.SealedGenerations[existing.record.Generation].Generation != 0 {
+			return nil, storage.ErrCatalogNotFound
+		}
 		if existing.record.InputDigest != fingerprint {
 			return nil, fail(invalidInput, "build", req.Inputs.Version, errors.New("operation ID has different inputs"))
 		}
@@ -200,6 +203,9 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 	var previous attemptRecord
 	_, err = readJSON(filepath.Join(dir, "attempt.json"), &previous)
 	if err == nil {
+		if c.manifest.SealedGenerations[previous.Generation].Generation != 0 {
+			return nil, storage.ErrCatalogNotFound
+		}
 		if previous.Format != catalogFormat {
 			return nil, fail(unsupported, "build", req.Inputs.Version, errors.New("unsupported attempt format"))
 		}

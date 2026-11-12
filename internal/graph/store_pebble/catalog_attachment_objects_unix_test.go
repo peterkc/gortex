@@ -55,6 +55,7 @@ func TestAttachmentProofTotalsExceedManifestBound(t *testing.T) {
 	}
 	manifestRaw, err := os.ReadFile(filepath.Join(c.root, "catalog", c.pointer.Active+".json"))
 	checkContract(t, err)
+	t.Logf("proof objects=%d body bytes=%d manifest bytes=%d", len(c.manifest.Attachments), proofBytes, len(manifestRaw))
 	if proofBytes <= maxCatalogBytes || len(manifestRaw) >= 1<<20 || bytes.Contains(manifestRaw, []byte("proof-body-")) {
 		t.Fatalf("proof bytes=%d manifest bytes=%d; proof bodies must not enter manifest", proofBytes, len(manifestRaw))
 	}
@@ -63,6 +64,18 @@ func TestAttachmentProofTotalsExceedManifestBound(t *testing.T) {
 	reopened, err := openCatalog(root, catalogOptions{})
 	checkContract(t, err)
 	defer func() { checkContract(t, reopened.Close()) }()
+	if len(reopened.attachmentProofs) != 0 {
+		t.Fatal("open eagerly hydrated proof bodies")
+	}
+	for _, record := range reopened.manifest.Attachments {
+		if record.Witnesses != nil || record.Work != nil || record.Attachment.CompletedTokens != nil {
+			t.Fatal("live manifest hydrated a body")
+		}
+	}
+	checkContract(t, reopened.UpsertRepositoryFamily(ctx, storage.RepositoryFamily{FamilyID: "header-only", CommonDirIdentity: "/header-only", State: "present"}))
+	if len(reopened.attachmentProofs) != 0 {
+		t.Fatal("unrelated catalog commit hydrated proofs")
+	}
 	for _, target := range targets {
 		key := contractStateKey(target.Expected)
 		a, witnesses, err := reopened.primary.ContractAttachmentProofContext(ctx, key)
@@ -153,7 +166,7 @@ func replaceProofManifest(t *testing.T, c *catalog, record contractAttachmentRec
 }
 
 func TestAttachmentProofObjectRefusals(t *testing.T) {
-	for _, kind := range []string{"missing", "digest", "truncated", "unknown field", "format", "nested proof", "header", "work", "locator", "inline"} {
+	for _, kind := range []string{"missing", "digest", "truncated", "unknown field", "format", "nested proof", "header", "work", "witness", "ack", "locator", "inline"} {
 		t.Run(kind, func(t *testing.T) {
 			c := newCatalog(t)
 			target := publishProofFixture(t, c)
@@ -170,7 +183,7 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 				checkContract(t, os.WriteFile(path, []byte(`{"format":`), 0600))
 			case "unknown field":
 				checkContract(t, os.WriteFile(path, []byte(`{"unknown":true}`), 0600))
-			case "format", "nested proof", "header", "work":
+			case "format", "nested proof", "header", "work", "witness", "ack":
 				var object attachmentProofObject
 				checkContract(t, json.Unmarshal(raw, &object))
 				switch kind {
@@ -182,6 +195,10 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 					object.Record.PublishedAt++
 				case "work":
 					object.Record.Work[0].State = graph.ContractWorkComplete
+				case "witness":
+					object.Record.Witnesses[0].State.InputFingerprint = "wrong"
+				case "ack":
+					object.Record.Attachment.CompletedTokens = []string{"wrong"}
 				}
 				raw, err = json.Marshal(object)
 				checkContract(t, err)
@@ -192,6 +209,8 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 				record.ProofDigest = "../alias"
 				replaceProofManifest(t, c, record)
 			case "inline":
+				record.Work = []graph.ContractWork{{Token: "inline"}}
+				c.manifest.Attachments[contractAttachmentKey(contractStateKey(target.Expected))] = record
 				raw, err := json.Marshal(c.manifest)
 				checkContract(t, err)
 				c.pointer.Active = digest(raw)
@@ -204,52 +223,123 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 			root := c.root
 			checkContract(t, c.Close())
 			reopened, err := openCatalog(root, catalogOptions{})
-			if reopened != nil {
-				checkContract(t, reopened.Close())
-			}
-			var failure *lifecycleError
-			if kind == "locator" && (err == nil || !strings.Contains(err.Error(), "invalid attachment proof locator")) {
-				t.Fatalf("locator did not refuse before path lookup: %v", err)
-			}
-			if kind == "work" {
-				if !errors.Is(err, storage.ErrCatalogInvalidValue) {
-					t.Fatalf("invalid work proof=%v", err)
+			if kind == "locator" || kind == "inline" {
+				if reopened != nil {
+					checkContract(t, reopened.Close())
 				}
-			} else if err == nil || !errors.As(err, &failure) || failure.Kind != corruptPayload {
-				t.Fatalf("%s proof accepted or wrong refusal: %v", kind, err)
+				var failure *lifecycleError
+				if err == nil || !errors.As(err, &failure) || failure.Kind != corruptPayload {
+					t.Fatalf("%s accepted at open: %v", kind, err)
+				}
+				if kind == "locator" && !strings.Contains(err.Error(), "invalid attachment proof locator") {
+					t.Fatalf("locator did not refuse before lookup: %v", err)
+				}
+				return
 			}
+			checkContract(t, err)
+			defer func() { checkContract(t, reopened.Close()) }()
+			before := catalogState(t, reopened)
+			key := contractStateKey(target.Expected)
+			var first string
+			messages := map[string]string{"missing": "no such file", "digest": "digest mismatch", "truncated": "unexpected EOF", "unknown field": "unknown field", "format": "invalid attachment proof format", "nested proof": "invalid attachment proof format", "header": "header mismatch", "work": "attachment work namespace/state", "witness": "invalid or unavailable contract input vector", "ack": "attachment acknowledgment batch"}
+			for read := 0; read < 2; read++ {
+				a, witnesses, err := reopened.primary.ContractAttachmentProofContext(context.Background(), key)
+				if a != nil || witnesses != nil || err == nil {
+					t.Fatalf("%s returned partial proof: %+v %+v %v", kind, a, witnesses, err)
+				}
+				var failure *lifecycleError
+				if kind == "witness" {
+					if !errors.Is(err, graph.ErrContractInputVector) {
+						t.Fatalf("witness error kind: %v", err)
+					}
+				} else if kind == "work" || kind == "ack" {
+					if !errors.Is(err, storage.ErrCatalogInvalidValue) {
+						t.Fatalf("work error kind: %v", err)
+					}
+				} else if !errors.As(err, &failure) || failure.Kind != corruptPayload {
+					t.Fatalf("%s error kind: %v", kind, err)
+				}
+				if !strings.Contains(err.Error(), messages[kind]) {
+					t.Fatalf("%s error message: %v", kind, err)
+				}
+				if read == 0 {
+					first = err.Error()
+				} else if err.Error() != first {
+					t.Fatalf("repeat changed error: %v / %s", err, first)
+				}
+			}
+			if len(reopened.attachmentProofs) != 0 {
+				t.Fatal("bad proof became cached success")
+			}
+			target.Store = reopened.primary.AtGenerationStore(target.Witnesses[0].GenerationID)
+			results, err := reopened.primary.PublishContractAttachmentsWithInputsContext(context.Background(), []storage.ContractAttachmentPublishTarget{target}, 2)
+			if results != nil || err == nil || err.Error() != first || catalogState(t, reopened) != before {
+				t.Fatalf("%s duplicate publication returned partial result or changed catalog: %v %v", kind, results, err)
+			}
+
 		})
 	}
 }
 
 func TestAttachmentProofFaultsLeaveOldPublication(t *testing.T) {
+	// The same names describe the proof write first and the manifest write
+	// second. Both occurrences must retain the old selected publication.
 	for _, point := range []string{"manifest_write", "manifest_sync", "manifest_rename", "catalog_dir_sync"} {
-		t.Run(point, func(t *testing.T) {
-			c := newCatalog(t)
-			s, physical, work := contractCore(t, c, "R", "actor", "one")
-			target := contractTarget(t, c, s, physical, []graph.ContractWork{work}, "payload")
-			old := c.pointer.Active
-			c.opts.faultHook = func(name string) error {
-				if name == point {
-					return errors.New("stop proof")
+		for occurrence := 1; occurrence <= 2; occurrence++ {
+			t.Run(fmt.Sprintf("%s/%d", point, occurrence), func(t *testing.T) {
+				c := newCatalog(t)
+				s, physical, work := contractCore(t, c, "R", "actor", "one")
+				target := contractTarget(t, c, s, physical, []graph.ContractWork{work}, "payload")
+				old, seen := c.pointer.Active, 0
+				c.opts.faultHook = func(name string) error {
+					if name == point {
+						seen++
+						if seen == occurrence {
+							return errors.New("stop proof/manifest")
+						}
+					}
+					return nil
 				}
-				return nil
-			}
-			_, err := c.primary.PublishContractAttachmentsWithInputsContext(context.Background(), []storage.ContractAttachmentPublishTarget{target}, 1)
-			if err == nil {
-				t.Fatal("proof fault ignored")
-			}
-			root := c.root
-			checkContract(t, c.Close())
-			// A torn proof temp grants no authority and does not block reopen.
-			checkContract(t, os.WriteFile(filepath.Join(root, "catalog", ".proof-torn"), []byte(`{"format":`), 0600))
-			reopened, err := openCatalog(root, catalogOptions{})
-			checkContract(t, err)
-			defer func() { checkContract(t, reopened.Close()) }()
-			if reopened.pointer.Active != old || len(reopened.manifest.Attachments) != 0 {
-				t.Fatal("unreferenced proof changed publication")
-			}
-		})
+				_, err := c.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{target}, 1)
+				if err == nil || seen != occurrence {
+					t.Fatalf("fault occurrence not reached: %v %d", err, seen)
+				}
+				if occurrence == 2 {
+					entries, err := os.ReadDir(filepath.Join(c.root, "catalog"))
+					checkContract(t, err)
+					proofs := 0
+					for _, entry := range entries {
+						if strings.HasSuffix(entry.Name(), ".proof") {
+							key := strings.TrimSuffix(entry.Name(), ".proof")
+							_, err := readAttachmentProofFile(filepath.Join(c.root, "catalog", entry.Name()), key)
+							checkContract(t, err)
+							proofs++
+						}
+					}
+					if proofs != 1 {
+						t.Fatalf("second stop lacks durable unreferenced proof: %d", proofs)
+					}
+				}
+				root := c.root
+				checkContract(t, c.Close())
+				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", ".proof-torn"), []byte(`{"format":`), 0600))
+				reopened, err := openCatalog(root, catalogOptions{})
+				checkContract(t, err)
+				defer func() { checkContract(t, reopened.Close()) }()
+				if reopened.pointer.Active != old || len(reopened.manifest.Attachments) != 0 {
+					t.Fatal("orphan proof changed publication")
+				}
+				// New owner retries the logical request with a fresh reservation;
+				// the old sealed writer is not transferred implicitly.
+				source := reopened.primary.AtGenerationStore(target.Witnesses[0].GenerationID).(*store)
+				retry := contractTarget(t, reopened, source, physical, []graph.ContractWork{work}, "retry")
+				results, err := reopened.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{retry}, 2)
+				checkContract(t, err)
+				if len(results) != 1 || results[0].PayloadGeneration != retry.Attachment.PayloadGeneration {
+					t.Fatal("logical retry lost result")
+				}
+			})
+		}
 	}
 }
 

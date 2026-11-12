@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"encoding/json"
 	"maps"
 	"reflect"
 )
@@ -24,10 +25,18 @@ func (c *catalog) onlyAddedAttachments(before, current catalogManifest) bool {
 		return false
 	}
 	attached := map[int64]bool{}
+	epochs := map[uint64]bool{}
 	highWater := before.GenerationHighWater
 	for _, row := range added {
+		if _, verified := c.cachedAttachmentProof(row); !verified || row.Epoch <= before.Epoch || row.Epoch > current.Epoch {
+			return false
+		}
+		epochs[row.Epoch] = true
 		attached[row.Attachment.PayloadGeneration] = true
 		highWater = max(highWater, row.Attachment.PayloadGeneration)
+	}
+	if uint64(len(epochs)) != current.Epoch-before.Epoch {
+		return false
 	}
 	if current.GenerationHighWater < highWater || current.GenerationHighWater > c.generationHighWater {
 		return false
@@ -74,20 +83,28 @@ func (c *catalog) onlyAddedAttachments(before, current catalogManifest) bool {
 	operations := maps.Clone(current.Operations)
 	for key, old := range before.Operations {
 		row, found := operations[key]
-		if !found || !reflect.DeepEqual(row, old) {
+		if !found {
+			if !old.AdapterPublication {
+				return false
+			}
+		} else if !reflect.DeepEqual(row, old) {
 			return false
 		}
 		delete(operations, key)
 	}
-	if uint64(len(operations)) != current.Epoch-before.Epoch {
+	if len(operations) != 1 {
 		return false
 	}
 	versions := make(map[string]versionRef, len(before.Versions))
 	for key, reference := range before.Versions {
 		versions[key] = reference.Version
 	}
+	raw, err := json.Marshal(attachmentReferences(current.Attachments))
+	if err != nil {
+		return false
+	}
 	for key, row := range operations {
-		if key != "contract-attachments-"+row.InputDigest || row.Operation != key || !validDigest(row.InputDigest) || row.InputDigest != row.PublicationDigest || row.Epoch <= before.Epoch || row.Epoch > current.Epoch || !maps.Equal(row.Versions, versions) {
+		if !row.AdapterPublication || row.CatalogTransition || row.InputDigest != digest(raw) || key != "contract-attachments-"+row.InputDigest || row.Operation != key || !validDigest(row.InputDigest) || row.InputDigest != row.PublicationDigest || row.Epoch != current.Epoch || !maps.Equal(row.Versions, versions) {
 			return false
 		}
 	}

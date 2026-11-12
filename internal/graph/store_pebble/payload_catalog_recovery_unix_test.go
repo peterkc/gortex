@@ -82,6 +82,11 @@ func TestNewestSealedRefusedAttemptRestartsAsRetainedOrphan(t *testing.T) {
 	reopened, err := openCatalog(root, catalogOptions{})
 	checkContract(t, err)
 	defer func() { checkContract(t, reopened.Close()) }()
+	oldBeforeBegin, err := reopened.primary.AtManagedGenerationStore(id)
+	checkContract(t, err)
+	if oldBeforeBegin.GetNode("R:old") == nil {
+		t.Fatal("orphan locator depends on Begin side effect")
+	}
 	next, handle, adopted, err := reopened.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)
 	checkContract(t, err)
 	if next <= id || adopted || handle == nil || handle.GetNode("R:old") != nil {

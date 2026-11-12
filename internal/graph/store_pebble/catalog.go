@@ -27,7 +27,9 @@ type catalog struct {
 	validationMu   sync.Mutex
 	validatedSeals map[sealedReference]struct{}
 
-	attachmentProofs map[string]contractAttachmentRecord // immutable verified objects, guarded by validationMu
+	proofMu          sync.Mutex                          // independent of payload validation; never held over file I/O
+	attachmentProofs map[string]contractAttachmentRecord // immutable verified objects, guarded by proofMu
+	proofFlights     map[string]*attachmentProofFlight   // one validation per in-flight digest
 
 	mapMu       sync.Mutex // serializes physical maps, not publication selection
 	mu          sync.Mutex // publication, pin selection and later cleanup share this exclusion

@@ -55,36 +55,53 @@ func (c *catalog) installContractHistory() {
 }
 
 func addContractIndexes(m *catalogManifest, record contractAttachmentRecord) {
+	for _, key := range record.InputKeys {
+		m.PublishedInputs[key] = true
+	}
+	for _, key := range record.SourceKeys {
+		m.PublishedSources[key] = true
+	}
+}
+func summarizeAttachment(record contractAttachmentRecord) contractAttachmentRecord {
+	inputs, sources, generations := map[string]bool{}, map[string]bool{}, map[int64]bool{}
 	a := record.Attachment
-	m.PublishedInputs[contractLogicalKey(graph.ContractInputState{RepoPrefix: a.RepoPrefix, InputVersion: a.InputVersion, InputFingerprint: a.InputFingerprint})] = true
+	inputs[contractLogicalKey(graph.ContractInputState{RepoPrefix: a.RepoPrefix, InputVersion: a.InputVersion, InputFingerprint: a.InputFingerprint})] = true
 	effective := graph.EffectiveContractInputSlots(record.Witnesses)
 	for _, w := range record.Witnesses {
-		if !effective[graph.ContractWitnessSlot(w)] {
-			continue
+		if w.GenerationID > 0 {
+			generations[w.GenerationID] = true
 		}
-		m.PublishedInputs[contractLogicalKey(w.State)] = true
-		m.PublishedSources[contractSourceKey(w)] = true
+		if effective[graph.ContractWitnessSlot(w)] {
+			inputs[contractLogicalKey(w.State)], sources[contractSourceKey(w)] = true, true
+		}
 	}
+	record.InputKeys, record.SourceKeys, record.SourceGenerations = []string{}, []string{}, []int64{}
+	for key := range inputs {
+		record.InputKeys = append(record.InputKeys, key)
+	}
+	for key := range sources {
+		record.SourceKeys = append(record.SourceKeys, key)
+	}
+	for id := range generations {
+		record.SourceGenerations = append(record.SourceGenerations, id)
+	}
+	slices.Sort(record.InputKeys)
+	slices.Sort(record.SourceKeys)
+	slices.Sort(record.SourceGenerations)
+	return record
 }
 func validateContractAttachments(m catalogManifest) error {
 	indexes := emptyManifest()
 	for key, record := range m.Attachments {
 		a := record.Attachment
-		if key != contractAttachmentKey(attachmentKeyOf(a)) || a.PayloadGeneration <= 0 || !validDigest(record.ProofDigest) || record.PublishedAt < 0 || m.SealedGenerations[a.PayloadGeneration].Generation != a.PayloadGeneration {
+		if key != contractAttachmentKey(attachmentKeyOf(a)) || a.PayloadGeneration <= 0 || !validDigest(record.ProofDigest) || record.PublishedAt < 0 || record.Epoch == 0 || record.Epoch > m.Epoch || m.SealedGenerations[a.PayloadGeneration].Generation != a.PayloadGeneration {
 			return invalid("invalid contract attachment reference")
 		}
-		if err := validateContractWitnessShape(record.Witnesses); err != nil {
+		if err := validateAttachmentHeader(record); err != nil {
 			return err
 		}
-		logical, err := graph.ComposeContractInputState(a.RepoPrefix, a.CheckoutID, record.Witnesses)
-		if err != nil || !logical.Accepted || logical.InputVersion != a.InputVersion || logical.InputFingerprint != a.InputFingerprint {
-			return graph.ErrContractInputVector
-		}
-		if err := validateAttachmentWork(logical, record.Witnesses, a, record.Work); err != nil {
-			return err
-		}
-		for _, witness := range record.Witnesses {
-			if witness.GenerationID > 0 && m.SealedGenerations[witness.GenerationID].Generation != witness.GenerationID {
+		for _, id := range record.SourceGenerations {
+			if id <= 0 || m.SealedGenerations[id].Generation != id {
 				return invalid("attachment source has no retained generation")
 			}
 		}
@@ -92,6 +109,24 @@ func validateContractAttachments(m catalogManifest) error {
 	}
 	if !maps.Equal(indexes.PublishedInputs, m.PublishedInputs) || !maps.Equal(indexes.PublishedSources, m.PublishedSources) {
 		return invalid("contract publication index mismatch")
+	}
+	return nil
+}
+func validateAttachmentProof(record contractAttachmentRecord) error {
+	a := record.Attachment
+	if err := validateContractWitnessShape(record.Witnesses); err != nil {
+		return err
+	}
+	logical, err := graph.ComposeContractInputState(a.RepoPrefix, a.CheckoutID, record.Witnesses)
+	if err != nil || !logical.Accepted || logical.InputVersion != a.InputVersion || logical.InputFingerprint != a.InputFingerprint {
+		return graph.ErrContractInputVector
+	}
+	if err := validateAttachmentWork(logical, record.Witnesses, a, record.Work); err != nil {
+		return err
+	}
+	summary := summarizeAttachment(record)
+	if !slices.Equal(record.InputKeys, summary.InputKeys) || !slices.Equal(record.SourceKeys, summary.SourceKeys) || !slices.Equal(record.SourceGenerations, summary.SourceGenerations) {
+		return invalid("attachment proof index summary mismatch")
 	}
 	return nil
 }
@@ -130,15 +165,21 @@ func (s *store) contractAttachmentRecord(ctx context.Context, key graph.Contract
 	}
 	c := s.catalog
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err := c.check("read contract attachment"); err != nil {
+		c.mu.Unlock()
 		return contractAttachmentRecord{}, false, err
 	}
 	record, found := c.manifest.Attachments[contractAttachmentKey(key)]
-	if found && c.manifest.SealedGenerations[record.Attachment.PayloadGeneration].Generation == 0 {
+	retired := found && c.manifest.SealedGenerations[record.Attachment.PayloadGeneration].Generation == 0
+	c.mu.Unlock()
+	if retired {
 		return contractAttachmentRecord{}, false, graph.ErrContractPredecessorRetired
 	}
-	return record, found, nil // callers never expose mutable record slices
+	if !found {
+		return contractAttachmentRecord{}, false, nil
+	}
+	record, err := c.loadAttachmentProof(record)
+	return record, err == nil, err
 }
 func (s *store) GetContractAttachmentContext(ctx context.Context, key graph.ContractAttachmentKey) (*graph.ContractAttachment, error) {
 	record, found, err := s.contractAttachmentRecord(ctx, key)
@@ -246,6 +287,17 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 		reservations[target.Attachment.PayloadGeneration], keys[key] = true, true
 		stores[i] = native
 	}
+	c := s.catalog
+	c.mu.Lock()
+	preload := cloneManifest(c.manifest)
+	c.mu.Unlock()
+	for key := range keys {
+		if reference, ok := preload.Attachments[key]; ok {
+			if _, err := c.loadAttachmentProof(reference); err != nil {
+				return nil, err
+			}
+		}
+	}
 	s.identity.writeMu.Lock()
 	locked := true
 	defer func() {
@@ -253,7 +305,6 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 			s.identity.writeMu.Unlock()
 		}
 	}()
-	c := s.catalog
 	c.mu.Lock()
 	if err := c.check("publish contract attachments"); err != nil {
 		c.mu.Unlock()
@@ -289,7 +340,11 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 		if !reservationExists {
 			return nil, storage.ErrCatalogNotFound
 		}
-		if existing, ok := manifest.Attachments[contractAttachmentKey(attachmentKeyOf(a))]; ok {
+		if reference, ok := manifest.Attachments[contractAttachmentKey(attachmentKeyOf(a))]; ok {
+			existing, loaded := c.cachedAttachmentProof(reference)
+			if !loaded {
+				return nil, storage.ErrCatalogStaleGuard
+			}
 			if !maps.Equal(contractProofIdentity(existing.Witnesses), contractProofIdentity(target.Witnesses)) {
 				return nil, storage.ErrCatalogStaleGuard
 			}
@@ -355,11 +410,11 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 		a.CompletedTokens = slices.Clone(a.CompletedTokens)
 		slices.Sort(a.CompletedTokens)
 		// The durable object detaches scopes and every caller-owned proof slice.
-		record, err := c.writeAttachmentProof(contractAttachmentRecord{Attachment: a, Witnesses: targets[i].Witnesses, Work: targets[i].Work, PublishedAt: publishedAt})
+		record, err := c.writeAttachmentProof(contractAttachmentRecord{Epoch: manifest.Epoch + 1, Attachment: a, Witnesses: targets[i].Witnesses, Work: targets[i].Work, PublishedAt: publishedAt})
 		if err != nil {
 			return nil, err
 		}
-		manifest.Attachments[contractAttachmentKey(attachmentKeyOf(a))] = record
+		manifest.Attachments[contractAttachmentKey(attachmentKeyOf(a))] = attachmentReference(record)
 		addContractIndexes(&manifest, record)
 		results[i].PayloadGeneration = a.PayloadGeneration
 		changed = true
@@ -412,8 +467,8 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 	for key, reference := range manifest.Versions {
 		versions[key] = reference.Version
 	}
-	witness := operationWitness{Operation: operation, InputDigest: digest(rawTargets), PublicationDigest: digest(rawTargets), PublishedAt: publishedAt, Epoch: manifest.Epoch, Versions: versions, Predecessor: predecessor}
-	manifest.Operations[operation] = witness
+	witness := operationWitness{AdapterPublication: true, Operation: operation, InputDigest: digest(rawTargets), PublicationDigest: digest(rawTargets), PublishedAt: publishedAt, Epoch: manifest.Epoch, Versions: versions, Predecessor: predecessor}
+	retainOperationWitness(&manifest, witness)
 	if err := validateManifest(manifest); err != nil {
 		return nil, err
 	}

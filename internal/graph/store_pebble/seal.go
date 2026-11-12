@@ -107,6 +107,7 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 		return nil, err
 	}
 	if err = writeSyncedJSON(filepath.Join(c.root, "builds", digest([]byte(b.record.Request.Operation)), "sealed.json"), candidate.reference); err != nil {
+		err = errors.Join(err, c.recordBuildFailure(b))
 		b.state.Store(failed)
 		return nil, fail(ioFailure, "seal", b.record.Request.Inputs.Version, err)
 	}

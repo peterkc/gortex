@@ -108,8 +108,8 @@ func (c *catalog) prepare(ctx context.Context, candidate *sealedBase, changes pu
 	if target == physicalPublication {
 		changesRaw = append([]byte("physical:"), changesRaw...)
 	}
-	witness := operationWitness{Operation: b.record.Request.Operation, InputDigest: b.record.InputDigest, PublicationDigest: digest(changesRaw), Epoch: manifest.Epoch, Versions: versions, Predecessor: manifest.Predecessor}
-	manifest.Operations[witness.Operation] = witness
+	witness := operationWitness{AdapterPublication: target == physicalPublication, Operation: b.record.Request.Operation, InputDigest: b.record.InputDigest, PublicationDigest: digest(changesRaw), Epoch: manifest.Epoch, Versions: versions, Predecessor: manifest.Predecessor}
+	retainOperationWitness(&manifest, witness)
 	if err = validateManifest(manifest); err != nil {
 		return nil, err
 	}
@@ -131,6 +131,47 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	}
 	c, b := p.owner, p.candidate.attempt
 	witness := p.witness
+	expected := b.record.Request.Expected
+	c.mu.Lock()
+	if err := c.check("publish"); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if prior, ok := c.manifest.Operations[witness.Operation]; ok {
+		c.mu.Unlock()
+		if prior.InputDigest != witness.InputDigest || prior.PublicationDigest != witness.PublicationDigest {
+			return fail(invalidInput, "publish", p.candidate.reference.Version, errors.New("operation ID has different publication inputs"))
+		}
+		return nil
+	}
+	snapshot := cloneManifest(c.manifest)
+	sameManifest := c.pointer.Active == expected.Manifest
+	c.mu.Unlock()
+	// An already-attached candidate is a stale publication, not authority to
+	// load a forged proof header that aliases its generation.
+	if snapshot.SealedGenerations[p.candidate.reference.Generation].Generation != 0 {
+		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
+	}
+	baseline := snapshot
+	if p.target == selectedPublication && !sameManifest {
+		baseline = emptyManifest()
+		if expected.Manifest != "" {
+			raw, err := c.readCatalogManifest(filepath.Join(c.root, "catalog", expected.Manifest+".json"), &baseline)
+			if err != nil {
+				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, err)
+			}
+			if digest(raw) != expected.Manifest {
+				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, errors.New("expected manifest digest mismatch"))
+			}
+		}
+		for key, reference := range snapshot.Attachments {
+			if _, old := baseline.Attachments[key]; !old {
+				if _, err := c.loadAttachmentProof(reference); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	c.identity.writeMu.Lock()
 	defer c.identity.writeMu.Unlock()
 	// A completed operation wins before mutable input validation. The owner
@@ -147,25 +188,7 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 		}
 		return nil
 	}
-	expected := b.record.Request.Expected
-	var baseline catalogManifest
-	sameManifest := c.pointer.Active == expected.Manifest
-	if sameManifest {
-		baseline = c.manifest
-	}
 	c.mu.Unlock()
-	if p.target == selectedPublication && !sameManifest {
-		baseline = emptyManifest()
-		if expected.Manifest != "" {
-			raw, err := c.readCatalogManifest(filepath.Join(c.root, "catalog", expected.Manifest+".json"), &baseline)
-			if err != nil {
-				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, err)
-			}
-			if digest(raw) != expected.Manifest {
-				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, errors.New("expected manifest digest mismatch"))
-			}
-		}
-	}
 	if err := b.payload.validatePayloadWitness(ctx, p.inputWitness); err != nil {
 		return err
 	}
@@ -226,7 +249,7 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	for key, reference := range manifest.Versions {
 		witness.Versions[key] = reference.Version
 	}
-	manifest.Operations[witness.Operation] = witness
+	retainOperationWitness(&manifest, witness)
 	if err := validateManifest(manifest); err != nil {
 		return err
 	}
