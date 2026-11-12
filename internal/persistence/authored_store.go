@@ -30,6 +30,7 @@ var (
 )
 
 const authoredSchema = 1
+const maxAuthoredFileBytes = 64 << 20
 
 type authoredManifest struct {
 	Schema   int      `json:"schema"`
@@ -77,9 +78,13 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	}
 	lock := flock.New(filepath.Join(dir, "LOCK"))
 	locked, err := lock.TryLock()
-	if err != nil || !locked {
+	if err != nil {
 		_ = lock.Close()
-		return nil, fmt.Errorf("open authored owner: %w", errors.Join(ErrAuthoredBusy, err))
+		return nil, fmt.Errorf("open authored owner: %w", err)
+	}
+	if !locked {
+		_ = lock.Close()
+		return nil, fmt.Errorf("open authored owner: %w", ErrAuthoredBusy)
 	}
 	defer func() {
 		if err != nil {
@@ -94,7 +99,7 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 		return nil, fmt.Errorf("open authored parent sync: %w", err)
 	}
 	s := &AuthoredStore{dir: dir, lock: lock, records: make(map[authoredKey]AuthoredRecord), objects: make(map[authoredKey]string), syncDirectory: syncAuthoredDirectory, syncFile: (*os.File).Sync}
-	pointer, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+	pointer, err := readAuthoredFile(filepath.Join(dir, "CURRENT"))
 	if errors.Is(err, os.ErrNotExist) {
 		directory, openErr := os.Open(dir)
 		if openErr != nil {
@@ -122,9 +127,12 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	if err := decodeAuthoredJSON(pointer, &s.current); err != nil {
 		return nil, fmt.Errorf("decode authored pointer: %w: %w", ErrAuthoredInvalid, err)
 	}
-	if s.current.Schema != authoredSchema || s.current.Revision == 0 ||
+	if s.current.Schema != authoredSchema {
+		return nil, fmt.Errorf("authored pointer schema %d, supported %d: %w", s.current.Schema, authoredSchema, ErrAuthoredInvalid)
+	}
+	if s.current.Revision == 0 ||
 		(s.current.Previous != "" && !authoredDigestValid(s.current.Previous)) {
-		return nil, fmt.Errorf("authored pointer schema, revision or previous digest: %w", ErrAuthoredInvalid)
+		return nil, fmt.Errorf("authored pointer revision or previous digest: %w", ErrAuthoredInvalid)
 	}
 	manifestData, err := s.readObject("manifest", s.current.Active)
 	if err != nil {
@@ -134,8 +142,11 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	if err := decodeAuthoredJSON(manifestData, &manifest); err != nil {
 		return nil, fmt.Errorf("decode authored manifest: %w: %w", ErrAuthoredInvalid, err)
 	}
-	if manifest.Schema != authoredSchema || manifest.Revision != s.current.Revision {
-		return nil, fmt.Errorf("authored manifest schema or revision: %w", ErrAuthoredInvalid)
+	if manifest.Schema != authoredSchema {
+		return nil, fmt.Errorf("authored manifest schema %d, supported %d: %w", manifest.Schema, authoredSchema, ErrAuthoredInvalid)
+	}
+	if manifest.Revision != s.current.Revision {
+		return nil, fmt.Errorf("authored manifest revision: %w", ErrAuthoredInvalid)
 	}
 	for _, digest := range manifest.Records {
 		data, err := s.readObject("record", digest)
@@ -173,7 +184,7 @@ func (s *AuthoredStore) readObject(kind, digest string) ([]byte, error) {
 	if !authoredDigestValid(digest) {
 		return nil, fmt.Errorf("authored %s digest: %w", kind, ErrAuthoredInvalid)
 	}
-	data, err := os.ReadFile(filepath.Join(s.dir, kind+"-"+digest+".json"))
+	data, err := readAuthoredFile(filepath.Join(s.dir, kind+"-"+digest+".json"))
 	if err != nil {
 		return nil, fmt.Errorf("read authored %s %s: %w", kind, digest, err)
 	}
@@ -293,14 +304,17 @@ func (s *AuthoredStore) Write(expectedRevision uint64, updates []AuthoredRecord)
 	if _, err := s.writeAtomic("manifest-"+digest+".json", manifestData); err != nil {
 		return fmt.Errorf("write authored manifest: %w", err)
 	}
+	if err := s.syncDirectory(s.dir); err != nil {
+		return fmt.Errorf("sync authored objects: %w", err)
+	}
 	pointer := authoredPointer{Schema: authoredSchema, Revision: manifest.Revision, Active: digest, Previous: s.current.Active}
 	pointerData, err := json.Marshal(pointer)
 	if err != nil {
 		return err
 	}
+	replaced, err := s.writeAtomic("CURRENT", pointerData)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	replaced, err := s.writeAtomic("CURRENT", pointerData)
 	if err != nil {
 		if replaced {
 			s.indeterminate = true
@@ -316,7 +330,11 @@ func (s *AuthoredStore) Write(expectedRevision uint64, updates []AuthoredRecord)
 // writeAtomic validates the exact bytes read back from the synced temporary
 // file. The input was marshaled only after schema validation. A rename without
 // successful directory sync returns replaced=true, never a success reply.
+// The caller syncs the immutable-object directory once before writing CURRENT.
 func (s *AuthoredStore) writeAtomic(name string, data []byte) (replaced bool, err error) {
+	if len(data) > maxAuthoredFileBytes {
+		return false, fmt.Errorf("authored file exceeds %d bytes: %w", maxAuthoredFileBytes, ErrAuthoredInvalid)
+	}
 	file, err := os.CreateTemp(s.dir, ".authored-*")
 	if err != nil {
 		return false, err
@@ -347,7 +365,10 @@ func (s *AuthoredStore) writeAtomic(name string, data []byte) (replaced bool, er
 	if err := os.Rename(file.Name(), filepath.Join(s.dir, name)); err != nil {
 		return false, err
 	}
-	return true, s.syncDirectory(s.dir)
+	if name == "CURRENT" {
+		return true, s.syncDirectory(s.dir)
+	}
+	return true, nil
 }
 
 func syncAuthoredDirectory(dir string) error {
@@ -367,4 +388,20 @@ func (s *AuthoredStore) Close() error {
 	defer s.mu.Unlock()
 	s.closed = true
 	return s.lock.Close()
+}
+
+func readAuthoredFile(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxAuthoredFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxAuthoredFileBytes {
+		return nil, fmt.Errorf("authored file exceeds %d bytes: %w", maxAuthoredFileBytes, ErrAuthoredInvalid)
+	}
+	return data, nil
 }

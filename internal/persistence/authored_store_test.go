@@ -85,6 +85,12 @@ func TestAuthoredStoreRecordsRoundTrip(t *testing.T) {
 	require.NoError(t, store.Write(0, updates))
 	// A caller must not retain a mutable alias of published bytes.
 	updates[0].Data[0] = '!'
+	_, owned, err := store.Snapshot()
+	require.NoError(t, err)
+	require.Len(t, owned, len(fixtures))
+	for _, record := range owned {
+		require.NotEqual(t, byte('!'), record.Data[0])
+	}
 	authoredAssertNoTemps(t, dir)
 	require.NoError(t, store.Close())
 	// A torn temporary file and an orphan immutable object are never selected.
@@ -365,7 +371,7 @@ func TestAuthoredStoreOwnerFailureCleanupAndReopen(t *testing.T) {
 }
 
 func TestAuthoredStorePublicationFailureAndReconcile(t *testing.T) {
-	for _, boundary := range []string{"record", "manifest", "pointer"} {
+	for _, boundary := range []string{"objects", "pointer"} {
 		t.Run(boundary, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "authored")
 			store := openAuthoredTestStore(t, dir)
@@ -395,7 +401,7 @@ func TestAuthoredStorePublicationFailureAndReconcile(t *testing.T) {
 				if err := json.Unmarshal(data, &current); err != nil {
 					return err
 				}
-				if boundary == "record" && records > 1 || boundary == "manifest" && manifests > 1 || boundary == "pointer" && current.Revision == 2 {
+				if boundary == "objects" && records > 1 && manifests > 1 || boundary == "pointer" && current.Revision == 2 {
 					return failure
 				}
 				return syncAuthoredDirectory(dir)
@@ -613,5 +619,112 @@ func authoredTestWire(kind AuthoredKind, data any) any {
 		return authoredSavingsMeta(value)
 	default:
 		return data
+	}
+}
+
+func TestAuthoredStoreBoundedReadWriteAndOwnerErrors(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "authored")
+	store := openAuthoredTestStore(t, dir)
+	path := filepath.Join(dir, "oversized")
+	file, err := os.Create(path)
+	require.NoError(t, err)
+	require.NoError(t, file.Truncate(maxAuthoredFileBytes+1))
+	require.NoError(t, file.Close())
+	_, err = readAuthoredFile(path)
+	require.ErrorIs(t, err, ErrAuthoredInvalid)
+	replaced, err := store.writeAtomic("too-large", make([]byte, maxAuthoredFileBytes+1))
+	require.False(t, replaced)
+	require.ErrorIs(t, err, ErrAuthoredInvalid)
+	_, err = os.Stat(filepath.Join(dir, "too-large"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	authoredAssertNoTemps(t, dir)
+	// Oversized pointer and object reads use the same bounded boundary.
+	require.NoError(t, os.Rename(path, filepath.Join(dir, "CURRENT")))
+	require.NoError(t, store.Close())
+	_, err = OpenAuthoredStore(dir)
+	require.ErrorIs(t, err, ErrAuthoredInvalid)
+	blocked := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
+	_, err = OpenAuthoredStore(blocked)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrAuthoredBusy)
+}
+func TestAuthoredStoreSnapshotDoesNotWaitForPointerIO(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "authored")
+	store := openAuthoredTestStore(t, dir)
+	note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "body"})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	syncs := 0
+	store.syncDirectory = func(path string) error {
+		syncs++
+		if syncs == 2 {
+			close(entered)
+			<-release
+		}
+		return syncAuthoredDirectory(path)
+	}
+	go func() { done <- store.Write(0, []AuthoredRecord{note}) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pointer sync not reached")
+	}
+	snapshot := make(chan error, 1)
+	go func() {
+		revision, records, err := store.Snapshot()
+		if err == nil && (revision != 0 || len(records) != 0) {
+			err = errors.New("snapshot changed before acknowledgement")
+		}
+		snapshot <- err
+	}()
+	select {
+	case err := <-snapshot:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		once.Do(func() { close(release) })
+		<-done
+		t.Fatal("Snapshot blocked on pointer I/O")
+	}
+	once.Do(func() { close(release) })
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("write did not finish")
+	}
+	require.Equal(t, 2, syncs)
+}
+
+func TestAuthoredStoreSchemaRefusalNamesVersions(t *testing.T) {
+	for _, kind := range []string{"pointer", "manifest"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "authored")
+			store := openAuthoredTestStore(t, dir)
+			require.NoError(t, store.Write(0, []AuthoredRecord{authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})}))
+			pointer := store.current
+			require.NoError(t, store.Close())
+			if kind == "pointer" {
+				pointer.Schema = 73
+			} else {
+				raw, err := os.ReadFile(filepath.Join(dir, "manifest-"+pointer.Active+".json"))
+				require.NoError(t, err)
+				var manifest authoredManifest
+				require.NoError(t, json.Unmarshal(raw, &manifest))
+				manifest.Schema = 73
+				raw, err = json.Marshal(manifest)
+				require.NoError(t, err)
+				pointer.Active = authoredWriteFixture(t, dir, "manifest", raw)
+			}
+			raw, err := json.Marshal(pointer)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "CURRENT"), raw, 0o600))
+			_, err = OpenAuthoredStore(dir)
+			require.ErrorIs(t, err, ErrAuthoredInvalid)
+			require.Contains(t, err.Error(), "schema 73, supported 1")
+		})
 	}
 }
