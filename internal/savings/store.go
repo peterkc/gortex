@@ -119,6 +119,7 @@ type Observation struct {
 // persistently failing.
 type Store struct {
 	mu        sync.Mutex
+	closed    atomic.Bool
 	sc        ledgerRecords
 	mem       File    // in-memory accumulation when sc == nil
 	memEvents []Event // in-memory event log when sc == nil
@@ -620,9 +621,12 @@ func (s *Store) Close() error {
 	if s == nil || s.sc == nil {
 		return nil
 	}
-	ferr := s.flushShared()
 	sc := s.sc
 	_, native := sc.(*persistence.AuthoredStore)
+	if native && !s.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	ferr := s.flushShared()
 	if native {
 		// A native Close releases this holder, not the surviving peers.
 		openStoresMu.Lock()
@@ -635,9 +639,6 @@ func (s *Store) Close() error {
 		forgetSidecar(sc)
 	}
 	err := sc.Close()
-	if native {
-		s.sc = nil
-	}
 	if err != nil {
 		return err
 	}
