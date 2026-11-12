@@ -405,13 +405,11 @@ func (s *store) RemoveEdge(from, to string, kind graph.EdgeKind) bool {
 	return changed
 }
 func (s *store) evict(prefix byte, value string) (int, int) {
+	if prefix == 'P' {
+		return s.evictFiles(map[string]bool{value: true})
+	}
 	nodesRemoved, edgesRemoved := 0, 0
 	err := s.write(func(w *baseWrite) error {
-		if prefix == 'P' {
-			if err := deleteFileBindings(w, value); err != nil {
-				return err
-			}
-		}
 		if prefix == 'R' {
 			if err := deleteBindings(w, sidecarKey(bindingNS, value)); err != nil {
 				return err
@@ -436,34 +434,18 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 				return false, err
 			}
 			nodes[local] = n
-			if prefix != 'P' {
-				adjacent, err := w.incident(local)
-				if err != nil {
-					return false, err
-				}
-				for eid, e := range adjacent {
-					edges[eid] = e
-				}
+			adjacent, err := w.incident(local)
+			if err != nil {
+				return false, err
+			}
+			for eid, e := range adjacent {
+				edges[eid] = e
 			}
 			return true, nil
 		}); err != nil {
 			return err
 		}
-		if prefix == 'P' {
-			nodes, err = w.fileEvictionNodes(map[string]bool{value: true}, nodes, edges)
-			if err != nil {
-				return err
-			}
-			for local := range nodes {
-				adjacent, err := w.incident(local)
-				if err != nil {
-					return err
-				}
-				for eid, e := range adjacent {
-					edges[eid] = e
-				}
-			}
-		}
+
 		for eid, e := range edges {
 			if err = w.deleteEdge(eid, e); err != nil {
 				return err
@@ -473,9 +455,6 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 		for local, n := range nodes {
 			if n == nil {
 				return invalid("missing indexed node")
-			}
-			if prefix == 'P' {
-				w.receiptEvictedNode(n)
 			}
 			if err = w.nodeIndexes(n, local, -1); err != nil {
 				return err
@@ -488,7 +467,7 @@ func (s *store) evict(prefix byte, value string) (int, int) {
 			}
 			nodesRemoved++
 		}
-		if prefix != 'P' && (nodesRemoved != 0 || edgesRemoved != 0) {
+		if nodesRemoved != 0 || edgesRemoved != 0 {
 			w.receipt.incomplete("evict")
 		}
 		return nil

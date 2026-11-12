@@ -52,13 +52,17 @@ func (s *store) GetRepoNodesLight(repo string) []*graph.Node {
 	return out
 }
 
-func (s *store) EvictFiles(files []string) (nodesRemoved, edgesRemoved int) {
+func (s *store) EvictFiles(files []string) (int, int) {
 	paths := make(map[string]bool, len(files))
 	for _, path := range files {
 		if path != "" {
 			paths[path] = true
 		}
 	}
+	return s.evictFiles(paths)
+}
+
+func (s *store) evictFiles(paths map[string]bool) (nodesRemoved, edgesRemoved int) {
 	if len(paths) == 0 {
 		return 0, 0
 	}
