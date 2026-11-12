@@ -28,7 +28,7 @@ func (c *catalog) onlyAddedAttachments(before, current catalogManifest) bool {
 	epochs := map[uint64]bool{}
 	highWater := before.GenerationHighWater
 	for _, row := range added {
-		if _, verified := c.cachedAttachmentProof(row); !verified || row.Epoch <= before.Epoch || row.Epoch > current.Epoch {
+		if !c.attachmentProofVerified(row) || row.Epoch <= before.Epoch || row.Epoch > current.Epoch {
 			return false
 		}
 		epochs[row.Epoch] = true

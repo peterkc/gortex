@@ -172,12 +172,12 @@ func TestPayloadBeginRestartPreservesIdentityWithoutWriterTransfer(t *testing.T)
 	checkContract(t, c.Close())
 	c, err = openCatalog(dir, catalogOptions{})
 	checkContract(t, err)
-	before := c.generationHighWater
 	got, h, adopted, err := c.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)
-	var ownership *lifecycleError
-	if !errors.As(err, &ownership) || ownership.Kind != staleOwner || got != 0 || h != nil || adopted || c.generationHighWater != before {
+	checkContract(t, err)
+	if got <= id || h == nil || adopted || c.primary.AtGenerationStore(id) != nil {
 		t.Fatal("restart transferred private authority", got, adopted, err)
 	}
+	checkContract(t, c.primary.PublishPayloadGeneration(t.Context(), got, 1))
 	changed := req
 	changed.DependencyRevision += "new"
 	next, _, err := c.primary.BeginPayloadGenerationStore(t.Context(), changed)

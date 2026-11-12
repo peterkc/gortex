@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -291,11 +292,14 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 	c.mu.Lock()
 	preload := cloneManifest(c.manifest)
 	c.mu.Unlock()
+	proofs := make(map[string]contractAttachmentRecord)
 	for key := range keys {
 		if reference, ok := preload.Attachments[key]; ok {
-			if _, err := c.loadAttachmentProof(reference); err != nil {
+			record, err := c.loadAttachmentProof(reference)
+			if err != nil {
 				return nil, err
 			}
+			proofs[key] = record
 		}
 	}
 	s.identity.writeMu.Lock()
@@ -341,8 +345,8 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 			return nil, storage.ErrCatalogNotFound
 		}
 		if reference, ok := manifest.Attachments[contractAttachmentKey(attachmentKeyOf(a))]; ok {
-			existing, loaded := c.cachedAttachmentProof(reference)
-			if !loaded {
+			existing, loaded := proofs[contractAttachmentKey(attachmentKeyOf(a))]
+			if !loaded || !reflect.DeepEqual(reference, attachmentReference(existing)) {
 				return nil, storage.ErrCatalogStaleGuard
 			}
 			if !maps.Equal(contractProofIdentity(existing.Witnesses), contractProofIdentity(target.Witnesses)) {

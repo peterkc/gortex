@@ -55,7 +55,6 @@ func TestAttachmentProofTotalsExceedManifestBound(t *testing.T) {
 	}
 	manifestRaw, err := os.ReadFile(filepath.Join(c.root, "catalog", c.pointer.Active+".json"))
 	checkContract(t, err)
-	t.Logf("proof objects=%d body bytes=%d manifest bytes=%d", len(c.manifest.Attachments), proofBytes, len(manifestRaw))
 	if proofBytes <= maxCatalogBytes || len(manifestRaw) >= 1<<20 || bytes.Contains(manifestRaw, []byte("proof-body-")) {
 		t.Fatalf("proof bytes=%d manifest bytes=%d; proof bodies must not enter manifest", proofBytes, len(manifestRaw))
 	}

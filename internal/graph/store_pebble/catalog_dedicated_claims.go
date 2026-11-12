@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -115,9 +113,6 @@ func (c *catalog) ClaimDedicatedBaseBuild(ctx context.Context, req storage.Claim
 					return err
 				}
 				_, ready := m.SealedGenerations[p.Claim.GenerationID]
-				if !ready && (entry == nil || entry.attempt == nil) {
-					return fail(staleOwner, "claim dedicated build", versionRef{}, errors.New("prior incarnation owns this attempt; explicit recovery/adoption is required"))
-				}
 				if physicalFailed {
 					return dedicatedCandidate("claimed physical build failed")
 				}
@@ -196,8 +191,14 @@ func (c *catalog) ClaimDedicatedBaseBuild(ctx context.Context, req storage.Claim
 			return err
 		}
 		build, err := c.beginCaptured(request, fingerprint)
+		if errors.Is(err, storage.ErrCatalogNotFound) {
+			return nativeCatalogStale("dedicated operation was retired")
+		}
 		if err != nil {
 			return err
+		}
+		if build.attempt == nil {
+			return nativeCatalogStale("dedicated operation already completed")
 		}
 		out.GenerationID, out.LayerID, out.LowerViewFingerprint, out.Status = build.attempt.record.Generation, r.LayerID, r.LowerViewFingerprint, "building"
 		m.GenerationHighWater = c.generationHighWater
@@ -374,8 +375,9 @@ func (c *catalog) AdoptDedicatedBaseGeneration(ctx context.Context, req storage.
 	return out, nil
 }
 
-// Only a verified terminal marker may replace a prior incarnation's private
-// claim. A sealed but unpublished orphan still needs explicit recovery/adoption.
+// Exclusive ownership proves that a prior incarnation has no live writer.
+// Sealed unpublished work cannot yet be adopted by this catalog, so a new
+// claim retains its orphan locator and allocates a fresh physical attempt.
 func (c *catalog) dedicatedAttemptEnded(entry *generationEntry) (bool, error) {
 	if entry == nil {
 		return false, nil
@@ -383,21 +385,8 @@ func (c *catalog) dedicatedAttemptEnded(entry *generationEntry) (bool, error) {
 	if entry.attempt != nil {
 		return entry.attempt.state.Load() == failed, nil
 	}
-	record := entry.record
-	dir := filepath.Join(c.root, "builds", digest([]byte(record.Request.Operation)))
-	for _, name := range []string{"failure.json", "stopped.json"} {
-		var marker buildFailure
-		_, err := readJSON(filepath.Join(dir, name), &marker)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return false, fail(corruptPayload, "claim dedicated build", record.Request.Inputs.Version, err)
-		}
-		if marker != (buildFailure{Format: catalogFormat, Operation: record.Request.Operation, InputDigest: record.InputDigest}) {
-			return false, dedicatedCandidate("terminal attempt marker identity mismatch")
-		}
-		return true, nil
+	if _, ready := c.manifest.SealedGenerations[entry.identity.id]; ready {
+		return false, nil
 	}
-	return false, nil
+	return c.priorAttemptTerminal(entry)
 }

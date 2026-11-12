@@ -370,16 +370,16 @@ func TestDedicatedNativePriorWriterIsNotTransferred(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	before, files := reopened.pointer, fileNames(t, root)
 	got, err := reopened.ClaimDedicatedBaseBuild(context.Background(), storage.ClaimDedicatedBaseBuildRequest{Desire: d, AttemptToken: "follower"})
-	var lifecycle *lifecycleError
-	if err == nil || !errors.As(err, &lifecycle) || lifecycle.Kind != staleOwner || !strings.Contains(err.Error(), "explicit recovery/adoption") || got.GenerationID != 0 {
-		t.Fatalf("%+v %v", got, err)
+	checkContract(t, err)
+	if got.GenerationID <= claim.GenerationID || got.AttemptToken != "follower" || got.Status != "allocated" {
+		t.Fatal(got)
 	}
-	nativeUnchanged(t, reopened, before, files)
 	if reopened.primary.AtGenerationStore(claim.GenerationID) != nil {
 		t.Fatal("abandoned writer transferred")
 	}
+	nativePublishClaim(t, reopened, got)
+	nativeAdoptClaim(t, reopened, got)
 }
 func TestDedicatedNativeAdoptionObserversReadCommittedState(t *testing.T) {
 	c := newCatalog(t)

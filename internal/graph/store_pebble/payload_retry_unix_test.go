@@ -113,8 +113,8 @@ func TestPayloadBeginDurableFailureDoesNotBlockAfterRestarts(t *testing.T) {
 	}
 }
 
-func TestPayloadBeginPriorOwnerNamesRecoveryAndRejectsBadFailure(t *testing.T) {
-	for _, variant := range []string{"missing", "format", "operation", "digest", "schema"} {
+func TestPayloadBeginPriorOwnerRejectsBadFailure(t *testing.T) {
+	for _, variant := range []string{"format", "operation", "digest", "schema"} {
 		t.Run(variant, func(t *testing.T) {
 			c := newCatalog(t)
 			req := fullPayloadRequest()
@@ -147,14 +147,7 @@ func TestPayloadBeginPriorOwnerNamesRecoveryAndRejectsBadFailure(t *testing.T) {
 			defer func() { checkContract(t, opened.Close()) }()
 			before := fileNames(t, opened.root)
 			got, h, adopted, err := opened.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)
-			kind := corruptPayload
-			if variant == "missing" {
-				kind = staleOwner
-			}
-			wantKind(t, err, kind)
-			if variant == "missing" && (!strings.Contains(err.Error(), "prior incarnation owns this attempt; explicit recovery/adoption is required") || errors.Is(err, storage.ErrCatalogStaleGuard)) {
-				t.Fatal("missing recovery looked like a catalog race", err)
-			}
+			wantKind(t, err, corruptPayload)
 			if got != 0 || h != nil || adopted || opened.generationHighWater != id || !reflect.DeepEqual(before, fileNames(t, opened.root)) {
 				t.Fatal("refused prior owner allocated work")
 			}

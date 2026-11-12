@@ -31,7 +31,6 @@ func TestAdapterWitnessPruningPreservesSelectedAndReplay(t *testing.T) {
 		b = startBuild(t, c, req, name)
 		checkContract(t, c.primary.PublishPayloadGeneration(ctx, b.attempt.record.Generation, int64(i+1)))
 	}
-	t.Logf("selected caller witnesses=%d internal publications=%d retained witnesses=%d retained locators=%d selected versions=%d", len(selected), len(internal), len(c.manifest.Operations), len(c.manifest.SealedGenerations), len(c.manifest.Versions))
 	if len(c.manifest.Operations) != len(selected)+1 {
 		t.Fatalf("witness count grew with internal history: %d", len(c.manifest.Operations))
 	}
@@ -83,7 +82,7 @@ func TestAdapterWitnessPruningPreservesSelectedAndReplay(t *testing.T) {
 }
 
 func TestPrunedAttachmentWitnessReplayAndClosedGuard(t *testing.T) {
-	for _, kind := range []string{"native pruning", "remove caller", "edit caller", "untyped pruning", "extra epoch"} {
+	for _, kind := range []string{"native pruning", "remove caller", "edit caller", "untyped pruning", "extra epoch", "forged digest"} {
 		t.Run(kind, func(t *testing.T) {
 			c := newCatalog(t)
 			s, state, work := contractCore(t, c, "R", "actor", "one")
@@ -124,6 +123,16 @@ func TestPrunedAttachmentWitnessReplayAndClosedGuard(t *testing.T) {
 				row := beforeManifest.Operations[physical.Operation]
 				row.AdapterPublication = false
 				beforeManifest.Operations[physical.Operation] = row
+			case "forged digest":
+				for key, row := range attachmentManifest.Operations {
+					if row.AdapterPublication && key == firstOperation {
+						delete(attachmentManifest.Operations, key)
+						row.InputDigest = digest([]byte("forged"))
+						row.PublicationDigest = row.InputDigest
+						row.Operation = "contract-attachments-" + row.InputDigest
+						attachmentManifest.Operations[row.Operation] = row
+					}
+				}
 			case "extra epoch":
 				attachmentManifest.Epoch++
 				for key, row := range attachmentManifest.Operations {

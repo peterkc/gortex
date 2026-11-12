@@ -22,8 +22,9 @@ func (c *catalog) recordBuildStop(b *buildAttempt) error {
 	return writeSyncedJSON(path, marker)
 }
 
-// Only the newest exact request reaches this path. A terminal marker grants a
-// fresh attempt, not transfer of the old writer or publication of its payload.
+// Only a prior-incarnation attempt reaches this path under exclusive ownership.
+// Unsealed private work is failed durably before allocating its replacement.
+// A terminal marker grants fresh work, never transfer of an old writer.
 // Sealed locators keep orphan bytes readable for later explicit adoption/reclaim.
 func (c *catalog) priorAttemptTerminal(g *generationEntry) (bool, error) {
 	record := g.record
@@ -53,7 +54,9 @@ func (c *catalog) priorAttemptTerminal(g *generationEntry) (bool, error) {
 	var sealed sealedReference
 	_, err = readJSON(filepath.Join(dir, "sealed.json"), &sealed)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		failure := buildFailure{Format: catalogFormat, Operation: record.Request.Operation, InputDigest: record.InputDigest}
+		err := writeSyncedJSON(filepath.Join(dir, "failure.json"), failure)
+		return err == nil, wrapPriorAttemptError(record, err)
 	}
 	if err == nil && (sealed.Generation != record.Generation || sealed.Version != record.Request.Inputs.Version || sealed.InputDigest != record.InputDigest || !validDigest(sealed.Seal)) {
 		err = errors.New("invalid durable sealed record")

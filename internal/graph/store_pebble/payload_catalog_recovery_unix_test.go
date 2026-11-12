@@ -105,22 +105,22 @@ func TestNewestSealedRefusedAttemptRestartsAsRetainedOrphan(t *testing.T) {
 	}
 }
 
-func TestNewestUnsealedAttemptStillRequiresRecovery(t *testing.T) {
+func TestNewestUnsealedAttemptRestartsAsFreshWork(t *testing.T) {
 	c := newCatalog(t)
 	req := fullPayloadRequest()
-	_, _, err := c.primary.BeginPayloadGenerationStore(t.Context(), req)
+	old, _, err := c.primary.BeginPayloadGenerationStore(t.Context(), req)
 	checkContract(t, err)
 	root := c.root
 	checkContract(t, c.Close())
 	reopened, err := openCatalog(root, catalogOptions{})
 	checkContract(t, err)
 	defer func() { checkContract(t, reopened.Close()) }()
-	before, files := reopened.pointer, fileNames(t, root)
 	id, handle, adopted, err := reopened.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)
-	if err == nil || !strings.Contains(err.Error(), "explicit recovery/adoption is required") || errors.Is(err, storage.ErrCatalogStaleGuard) || id != 0 || handle != nil || adopted {
-		t.Fatal("unsealed writer ownership changed", err)
+	checkContract(t, err)
+	if id <= old || handle == nil || adopted || reopened.primary.AtGenerationStore(old) != nil {
+		t.Fatal("old unsealed writer transferred")
 	}
-	nativeUnchanged(t, reopened, before, files)
+	checkContract(t, reopened.primary.PublishPayloadGeneration(t.Context(), id, 1))
 }
 
 func TestAttemptMarkersRejectMismatchedIdentity(t *testing.T) {
@@ -309,10 +309,10 @@ func TestTornAttemptMarkerTempsGrantNoRestartAuthority(t *testing.T) {
 	reopened, err := openCatalog(root, catalogOptions{})
 	checkContract(t, err)
 	defer func() { checkContract(t, reopened.Close()) }()
-	before, files := reopened.pointer, fileNames(t, root)
-	next, handle, _, err := reopened.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)
-	if err == nil || !strings.Contains(err.Error(), "explicit recovery/adoption is required") || next != 0 || handle != nil {
-		t.Fatal("torn temp granted or corrupted attempt authority", err)
+	next, handle, adopted, err := reopened.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)
+	checkContract(t, err)
+	if next <= id || handle == nil || adopted || reopened.primary.AtGenerationStore(id) != nil {
+		t.Fatal("torn temp granted old writer authority")
 	}
-	nativeUnchanged(t, reopened, before, files)
+	checkContract(t, reopened.primary.PublishPayloadGeneration(t.Context(), next, 1))
 }

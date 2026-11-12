@@ -73,12 +73,8 @@ func (s *store) BeginPayloadGenerationStoreWithStatus(ctx context.Context, req s
 		if g := c.payloadBuilds[identity]; g != nil {
 			if _, ready := c.manifest.SealedGenerations[g.identity.id]; !ready {
 				if g.attempt == nil {
-					terminal, err := c.priorAttemptTerminal(g)
-					if err != nil {
+					if _, err := c.priorAttemptTerminal(g); err != nil {
 						return 0, nil, false, err
-					}
-					if !terminal {
-						return 0, nil, false, fail(staleOwner, "begin payload generation", g.record.Request.Inputs.Version, errors.New("prior incarnation owns this attempt; explicit recovery/adoption is required"))
 					}
 				} else if g.attempt.state.Load() == building || c.flights[g.identity.id] != nil {
 					if err := c.checkClaim(g.attempt); err != nil {

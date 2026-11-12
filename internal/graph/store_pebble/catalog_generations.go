@@ -88,7 +88,6 @@ func (c *catalog) GetViewGeneration(ctx context.Context, id int64) (storage.View
 	g = generationFromRequest(id, *entry.record.Request.Inputs.PayloadRequest)
 	if _, ready := c.manifest.SealedGenerations[id]; ready {
 		g.State = storage.ViewGenerationReady
-		g.PublishedAt = c.manifest.Operations[entry.record.Request.Operation].PublishedAt
 		return g, true, nil
 	}
 	if entry.attempt != nil && entry.attempt.state.Load() == failed {

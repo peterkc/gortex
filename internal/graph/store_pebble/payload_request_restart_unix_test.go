@@ -7,8 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -93,7 +91,7 @@ func TestPayloadBeginNewestPublishedSiblingWinsAfterRestart(t *testing.T) {
 	}
 }
 
-func TestPayloadBeginNewestAbandonedSiblingKeepsRecoveryRefusal(t *testing.T) {
+func TestPayloadBeginNewestAbandonedSiblingRestartsAsFreshWork(t *testing.T) {
 	c := newCatalog(t)
 	req := fullPayloadRequest()
 	first, raw, err := c.primary.BeginPayloadGenerationStore(t.Context(), req)
@@ -120,13 +118,11 @@ func TestPayloadBeginNewestAbandonedSiblingKeepsRecoveryRefusal(t *testing.T) {
 	opened, err := openCatalog(root, catalogOptions{})
 	checkContract(t, err)
 	defer func() { checkContract(t, opened.Close()) }()
-	before, highWater := fileNames(t, root), opened.generationHighWater
 	id, handle, adopted, err := opened.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)
-	wantKind(t, err, staleOwner)
-	if !strings.Contains(err.Error(), "prior incarnation owns this attempt; explicit recovery/adoption is required") || errors.Is(err, storage.ErrCatalogStaleGuard) {
-		t.Fatal("abandoned writer looked like a catalog race", err)
+	checkContract(t, err)
+	if id <= second || handle == nil || adopted || opened.primary.AtGenerationStore(second) != nil {
+		t.Fatal("abandoned newest writer transferred")
 	}
-	if id != 0 || handle != nil || adopted || opened.generationHighWater != highWater || !reflect.DeepEqual(before, fileNames(t, root)) {
-		t.Fatal("older failure hid abandoned newest writer")
-	}
+	checkContract(t, opened.primary.PublishPayloadGeneration(t.Context(), id, 2))
+
 }
