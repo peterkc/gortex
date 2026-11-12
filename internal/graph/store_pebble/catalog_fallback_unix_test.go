@@ -49,7 +49,7 @@ func verifyFallbackProcess(t *testing.T, c *catalog, suspect string) {
 }
 
 func TestCorruptActivePublicationFallsBackAsOneWholeVector(t *testing.T) {
-	for _, kind := range []string{"missing-graph", "torn-manifest", "wrong-format"} {
+	for _, kind := range []string{"missing-graph", "missing-manifest", "digest-mismatch", "torn-manifest", "wrong-format"} {
 		t.Run(kind, func(t *testing.T) {
 			c := newCatalog(t)
 			recoveryVector(t, c, "0")
@@ -85,6 +85,12 @@ func TestCorruptActivePublicationFallsBackAsOneWholeVector(t *testing.T) {
 			switch kind {
 			case "missing-graph":
 				checkContract(t, os.RemoveAll(filepath.Join(root, "objects", rr.reference.Seal, "graph")))
+			case "missing-manifest":
+				checkContract(t, os.Remove(filepath.Join(root, "catalog", suspect+".json")))
+			case "digest-mismatch":
+				raw, err := os.ReadFile(filepath.Join(root, "catalog", suspect+".json"))
+				checkContract(t, err)
+				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", suspect+".json"), append(raw, ' '), 0600))
 			case "torn-manifest":
 				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", suspect+".json"), []byte(`{"format":`), 0600))
 			case "wrong-format":
@@ -101,6 +107,21 @@ func TestCorruptActivePublicationFallsBackAsOneWholeVector(t *testing.T) {
 				checkContract(t, os.Remove(filepath.Join(root, "current")))
 				checkContract(t, writeSyncedJSON(filepath.Join(root, "current"), pointer))
 				suspect = key
+			}
+			if kind == "wrong-format" {
+				before, err := os.ReadFile(filepath.Join(root, "current"))
+				checkContract(t, err)
+				opened, err := openCatalog(root, catalogOptions{})
+				if opened != nil {
+					checkContract(t, opened.Close())
+				}
+				wantKind(t, err, unsupported)
+				after, err := os.ReadFile(filepath.Join(root, "current"))
+				checkContract(t, err)
+				if string(before) != string(after) {
+					t.Fatal("unknown valid-digest format triggered fallback")
+				}
+				return
 			}
 			recoveryProcess(t, root, "fallback", suspect)
 		})
@@ -212,6 +233,63 @@ func TestNativeSelectionRootsRequireCompleteLocators(t *testing.T) {
 			wantKind(t, c.validateRecoverySelection(m), corruptPayload)
 			m.SealedGenerations[sealed.reference.Generation] = sealed.reference
 			checkContract(t, c.validateRecoverySelection(m))
+		})
+	}
+}
+
+func TestValidDigestMalformedManifestAndSealNeverFallback(t *testing.T) {
+	for _, kind := range []string{"malformed-manifest", "unknown-seal-format"} {
+		t.Run(kind, func(t *testing.T) {
+			c := newCatalog(t)
+			b := startBuild(t, c, requestFor(c, "initial", "V0"), "Before")
+			publishBuild(t, c, b, changesFor(b.Version))
+			b = startBuild(t, c, requestFor(c, "next", "V1"), "Next")
+			candidate := publishBuild(t, c, b, changesFor(b.Version))
+			root := c.root
+			pointer := c.pointer
+			m := cloneManifest(c.manifest)
+			checkContract(t, c.Close())
+			raw := []byte(`{"format":`)
+			expected := corruptPayload
+			if kind == "unknown-seal-format" {
+				dir := filepath.Join(root, "objects", candidate.reference.Seal)
+				var seal baseSeal
+				_, err := readJSON(filepath.Join(dir, "seal.json"), &seal)
+				checkContract(t, err)
+				seal.Format--
+				raw, err := json.Marshal(seal)
+				checkContract(t, err)
+				changed := candidate.reference
+				changed.Seal = digest(raw)
+				checkContract(t, os.WriteFile(filepath.Join(dir, "seal.json"), raw, 0600))
+				checkContract(t, os.Rename(dir, filepath.Join(root, "objects", changed.Seal)))
+				m.Versions[changed.Version.key()] = changed
+				m.SealedGenerations[changed.Generation] = changed
+				raw, err = marshalCatalogManifest(m)
+				checkContract(t, err)
+				// Record the intentionally malformed manifest under its genuine digest.
+				pointer.Active = digest(raw)
+				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", pointer.Active+".json"), raw, 0600))
+				expected = unsupported
+			} else {
+				pointer.Active = digest(raw)
+				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", pointer.Active+".json"), raw, 0600))
+			}
+			pointer.Checksum = pointerChecksum(pointer)
+			checkContract(t, os.Remove(filepath.Join(root, "current")))
+			checkContract(t, writeSyncedJSON(filepath.Join(root, "current"), pointer))
+			before, err := os.ReadFile(filepath.Join(root, "current"))
+			checkContract(t, err)
+			opened, err := openCatalog(root, catalogOptions{})
+			if opened != nil {
+				checkContract(t, opened.Close())
+			}
+			wantKind(t, err, expected)
+			after, err := os.ReadFile(filepath.Join(root, "current"))
+			checkContract(t, err)
+			if string(before) != string(after) {
+				t.Fatal("malformed valid-digest record fell back")
+			}
 		})
 	}
 }

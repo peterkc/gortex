@@ -200,10 +200,10 @@ func readJSON(path string, out any) (raw []byte, err error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(out); err != nil {
-		return nil, err
+		return raw, err
 	}
 	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, errors.New("catalog object has trailing data")
+		return raw, errors.New("catalog object has trailing data")
 	}
 	return raw, nil
 }

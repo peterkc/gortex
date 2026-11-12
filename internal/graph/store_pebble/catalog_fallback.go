@@ -11,6 +11,12 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
+// Only byte damage or unreadable/missing objects permits fallback. A valid
+// content digest over malformed records or an unknown format is a named refusal.
+type damagedObject struct{ error }
+
+func (e *damagedObject) Unwrap() error { return e.error }
+
 // A fallback is a new whole-publication commit, never a replacement of one
 // repository or a blind rollback of an uncertain pointer. The checked pointer
 // supplies the sole eligible predecessor; its predecessor is never followed.

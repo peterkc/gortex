@@ -529,16 +529,23 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 	}
 	sealPath, err := c.ownedPath(filepath.Join("objects", reference.Seal, "seal.json"))
 	if err != nil {
-		return fail(corruptPayload, "seal map", reference.Version, err)
+		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{err})
 	}
 	dir := filepath.Dir(sealPath)
 	var seal baseSeal
 	raw, err := readJSON(sealPath, &seal)
 	if err != nil {
+		var failure *lifecycleError
+		if errors.As(err, &failure) && failure.Kind == resourceCap {
+			return err
+		}
+		if raw == nil || digest(raw) != reference.Seal {
+			err = &damagedObject{err}
+		}
 		return fail(corruptPayload, "seal map", reference.Version, err)
 	}
 	if digest(raw) != reference.Seal {
-		return fail(corruptPayload, "seal map", reference.Version, errors.New("seal digest mismatch"))
+		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{errors.New("seal digest mismatch")})
 	}
 	if seal.Format != catalogFormat || seal.BaseRevision != baseRevision {
 		return fail(unsupported, "seal map", reference.Version, errors.New("unsupported seal/base format"))
@@ -557,14 +564,14 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 	}
 	files, err := payloadInventory(dir)
 	if err != nil {
-		return fail(corruptPayload, "seal map", reference.Version, err)
+		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{err})
 	}
 	if !slices.Equal(files, seal.Files) {
-		return fail(corruptPayload, "seal map", reference.Version, errors.New("payload digest/inventory mismatch"))
+		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{errors.New("payload digest/inventory mismatch")})
 	}
 	payload, err := openSealedBase(filepath.Join(dir, "graph"))
 	if err != nil {
-		return fail(corruptPayload, "seal map", reference.Version, err)
+		return fail(corruptPayload, "seal map", reference.Version, &damagedObject{err})
 	}
 	rows := baseRows{payload.db}
 	nodes, edges, baseErr := validateBaseRows(context.Background(), rows)

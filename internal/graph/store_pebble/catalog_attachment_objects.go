@@ -72,11 +72,11 @@ func (c *catalog) readCatalogManifest(path string, manifest *catalogManifest) ([
 	}
 	raw, err := readJSON(path, manifest)
 	if err != nil {
-		return nil, err
+		return raw, err
 	}
 	for _, reference := range manifest.Attachments {
 		if err := validateAttachmentHeader(reference); err != nil {
-			return nil, err
+			return raw, err
 		}
 	}
 	return raw, nil

@@ -223,24 +223,35 @@ func (c *catalog) recoverPointer(ctx context.Context) error {
 	var manifest catalogManifest
 	raw, err := c.readCatalogManifest(path, &manifest)
 	if err != nil {
+		var failure *lifecycleError
+		if errors.As(err, &failure) && failure.Kind == resourceCap {
+			return err
+		}
+		if raw != nil && digest(raw) == pointer.Active {
+			return fail(corruptPayload, "recover", versionRef{}, err)
+		}
 		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, err))
 	}
 	if digest(raw) != pointer.Active {
 		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, errors.New("manifest digest mismatch")))
 	}
 	if err = validateManifest(manifest); err != nil {
-		return c.recoverPrevious(ctx, pointer, err)
+		return err
 	}
 	witness, ok := manifest.Operations[pointer.Witness.Operation]
 	witnessRaw, _ := json.Marshal(witness)
 	pointerRaw, _ := json.Marshal(pointer.Witness)
 	if !ok || !bytes.Equal(witnessRaw, pointerRaw) || manifest.Predecessor != pointer.Previous || witness.Epoch != manifest.Epoch {
-		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, errors.New("pointer witness does not select the manifest")))
+		return fail(corruptPayload, "recover", versionRef{}, errors.New("pointer witness does not select the manifest"))
 	}
 	// Attachment-only payloads and proofs stay lazy. Selected logical and
 	// native route roots must form one complete publication before admission.
 	if err = c.validateRecoverySelection(manifest); err != nil {
-		return c.recoverPrevious(ctx, pointer, err)
+		var damaged *damagedObject
+		if errors.As(err, &damaged) {
+			return c.recoverPrevious(ctx, pointer, err)
+		}
+		return err
 	}
 	// Reconciliation confirms the observed complete pointer; it never rolls it back.
 	if err = syncDirectory(c.root); err != nil {
