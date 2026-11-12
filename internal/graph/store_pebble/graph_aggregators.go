@@ -101,33 +101,52 @@ func (s *store) InEdgeCountsByKind(kinds []graph.EdgeKind) map[string]int {
 func (s *store) EdgeKindCounts() map[graph.EdgeKind]int {
 	out := map[graph.EdgeKind]int{}
 	s.read(func(r baseRows) error {
-		return r.scan([]byte{'k'}, func(key, _ []byte) (bool, error) {
+		counts := map[uint64]int{}
+		if err := r.scan([]byte{'k'}, func(key, _ []byte) (bool, error) {
 			id, err := keyWord(key, 0)
 			if err != nil {
 				return false, err
 			}
+			counts[id]++
+			return true, nil
+		}); err != nil {
+			return err
+		}
+		for id, count := range counts {
 			kind, err := r.text(id)
 			if err != nil {
-				return false, err
+				return err
 			}
-			out[graph.EdgeKind(kind)]++
-			return true, nil
-		})
+			out[graph.EdgeKind(kind)] = count
+		}
+		return nil
 	})
 	return out
 }
-func (r baseRows) adjacentCounts(prefix []byte, kinds []graph.EdgeKind) (total, selected int, err error) {
+func (r baseRows) selectedEdgeKindIDs(kinds []graph.EdgeKind) (map[uint64]bool, error) {
+	selected := map[uint64]bool{}
+	for _, kind := range kinds {
+		if kind == "" {
+			continue
+		}
+		id, err := r.dictID(string(kind))
+		if err != nil {
+			return nil, err
+		}
+		if id != 0 {
+			selected[id] = true
+		}
+	}
+	return selected, nil
+}
+func (r baseRows) adjacentCounts(prefix []byte, kinds map[uint64]bool) (total, selected int, err error) {
 	err = r.scan(prefix, func(key, _ []byte) (bool, error) {
 		kindID, err := keyWord(key, 1)
 		if err != nil {
 			return false, err
 		}
-		kind, err := r.text(kindID)
-		if err != nil {
-			return false, err
-		}
 		total++
-		if graph.EdgeKind(kind) != "" && slices.Contains(kinds, graph.EdgeKind(kind)) {
+		if kinds[kindID] {
 			selected++
 		}
 		return true, nil
@@ -137,6 +156,10 @@ func (r baseRows) adjacentCounts(prefix []byte, kinds []graph.EdgeKind) (total, 
 func (s *store) NodeDegreeCounts(ids []string, kinds []graph.EdgeKind) []graph.NodeDegreeRow {
 	var out []graph.NodeDegreeRow
 	s.read(func(r baseRows) error {
+		selected, err := r.selectedEdgeKindIDs(kinds)
+		if err != nil {
+			return err
+		}
 		for _, id := range uniqueStrings(ids) {
 			if id == "" {
 				continue
@@ -148,7 +171,7 @@ func (s *store) NodeDegreeCounts(ids []string, kinds []graph.EdgeKind) []graph.N
 			if local == 0 || local&terminalBit != 0 {
 				continue
 			}
-			incoming, usage, err := r.adjacentCounts(numberKey('I', local), kinds)
+			incoming, usage, err := r.adjacentCounts(numberKey('I', local), selected)
 			if err != nil {
 				return err
 			}
@@ -165,6 +188,14 @@ func (s *store) NodeDegreeCounts(ids []string, kinds []graph.EdgeKind) []graph.N
 func (s *store) NodeFanCounts(ids []string, inKinds, outKinds []graph.EdgeKind) []graph.NodeFanRow {
 	var out []graph.NodeFanRow
 	s.read(func(r baseRows) error {
+		incomingKinds, err := r.selectedEdgeKindIDs(inKinds)
+		if err != nil {
+			return err
+		}
+		outgoingKinds, err := r.selectedEdgeKindIDs(outKinds)
+		if err != nil {
+			return err
+		}
 		for _, id := range uniqueStrings(ids) {
 			if id == "" {
 				continue
@@ -176,11 +207,11 @@ func (s *store) NodeFanCounts(ids []string, inKinds, outKinds []graph.EdgeKind) 
 			if local == 0 || local&terminalBit != 0 {
 				continue
 			}
-			_, incoming, err := r.adjacentCounts(numberKey('I', local), inKinds)
+			_, incoming, err := r.adjacentCounts(numberKey('I', local), incomingKinds)
 			if err != nil {
 				return err
 			}
-			_, outgoing, err := r.adjacentCounts(numberKey('O', local), outKinds)
+			_, outgoing, err := r.adjacentCounts(numberKey('O', local), outgoingKinds)
 			if err != nil {
 				return err
 			}
