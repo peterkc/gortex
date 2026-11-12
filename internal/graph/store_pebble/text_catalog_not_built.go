@@ -29,7 +29,6 @@ func (s *store) SymbolFTSViewGenerationRows(context.Context, []int64, string, in
 	return nil, nil, notBuiltFeature("text search", "SymbolFTSViewGenerationRows")
 }
 func (s *store) TakeFreshSymbolFTSRows(int64) ([]storage.SymbolFTSRow, bool) {
-	s.must(notBuiltFeature("text search", "TakeFreshSymbolFTSRows"))
 	return nil, false
 }
 func (s *store) TokenizeSymbolFTS(context.Context, []string) ([][]string, error) {

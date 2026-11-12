@@ -104,23 +104,6 @@ func TestTextCatalogSeamsRefuseUnbuiltSearch(t *testing.T) {
 			_, err := s.TokenizeSymbolFTS(ctx, texts)
 			return err
 		}},
-		{"TakeFreshSymbolFTSRows", func(_ context.Context, empty bool) (err error) {
-			defer func() {
-				if p := recover(); p != nil {
-					var ok bool
-					err, ok = p.(error)
-					if !ok {
-						t.Fatalf("non-error panic: %v", p)
-					}
-				}
-			}()
-			id := s.ViewGeneration()
-			if empty {
-				id = 0
-			}
-			_, _ = s.TakeFreshSymbolFTSRows(id)
-			return nil
-		}},
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -141,14 +124,18 @@ func TestTextCatalogSeamsRefuseUnbuiltSearch(t *testing.T) {
 	if catalogState(t, c) != before || !reflect.DeepEqual(files, fileNames(t, c.root)) || !reflect.DeepEqual(nodes, s.AllNodes()) {
 		t.Fatal("text-search refusal changed catalog, files or graph rows")
 	}
-	if !errors.Is(s.Err(), errNotBuilt) {
-		t.Fatal("no-error-result seam did not retain its failure")
+	for _, id := range []int64{s.ViewGeneration(), 0, s.ViewGeneration()} {
+		if rows, complete := s.TakeFreshSymbolFTSRows(id); rows != nil || complete {
+			t.Fatalf("fresh rows should be unavailable: %v, %v", rows, complete)
+		}
+		if err := s.Err(); err != nil {
+			t.Fatalf("fresh-row cache miss retained a failure: %v", err)
+		}
+		if _, _, err := s.SymbolFTSGenerationRows(t.Context(), id, "name", 0, 10); !errors.Is(err, errNotBuilt) {
+			t.Fatalf("follow-up read did not refuse text search: %v", err)
+		}
 	}
-	if _, err := c.Seal(t.Context(), b); !errors.Is(err, errNotBuilt) || !errors.Is(err, storage.ErrPayloadGenerationIncomplete) {
-		t.Fatalf("seal hid the retained failure: %v", err)
-	}
-	// The expected retained failure is already checked above.
-	if err := s.Close(); err != nil && !errors.Is(err, errNotBuilt) {
-		t.Fatal(err)
+	if _, err := c.Seal(t.Context(), b); err != nil {
+		t.Fatalf("cache probe poisoned the graph build: %v", err)
 	}
 }
