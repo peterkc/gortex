@@ -19,7 +19,7 @@ import (
 
 func authoredTestRecord(t *testing.T, kind AuthoredKind, repoKey, id string, revision uint64, data any) AuthoredRecord {
 	t.Helper()
-	encoded, err := json.Marshal(data)
+	encoded, err := json.Marshal(authoredTestWire(kind, data))
 	require.NoError(t, err)
 	return AuthoredRecord{Kind: kind, RepoKey: repoKey, ID: id, Revision: revision, Data: encoded}
 }
@@ -104,9 +104,9 @@ func TestAuthoredStoreRecordsRoundTrip(t *testing.T) {
 	for _, fixture := range fixtures {
 		record, found := byKey[authoredKey{fixture.kind, fixture.repo, fixture.id}]
 		require.True(t, found, fixture.id)
-		got := reflect.New(reflect.TypeOf(fixture.data))
+		got := reflect.New(reflect.TypeOf(authoredTestWire(fixture.kind, fixture.data)))
 		require.NoError(t, json.Unmarshal(record.Data, got.Interface()))
-		require.Equal(t, fixture.data, got.Elem().Interface(), fixture.id)
+		require.Equal(t, authoredTestWire(fixture.kind, fixture.data), got.Elem().Interface(), fixture.id)
 	}
 	// Snapshot bytes also belong to their caller, not the store.
 	records[0].Data[0] = '!'
@@ -584,4 +584,34 @@ func TestAuthoredStoreIdenticalRecordRewriteIsNoOp(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), revision)
 	require.Equal(t, []AuthoredRecord{tombstone}, records)
+}
+
+func authoredTestWire(kind AuthoredKind, data any) any {
+	switch value := data.(type) {
+	case NoteEntry:
+		return authoredNoteEntry(value)
+	case MemoryEntry:
+		return authoredMemoryEntry(value)
+	case ScopeRow:
+		return authoredScopeRow(value)
+	case NotebookRow:
+		return authoredNotebookRow(value)
+	case SuppressionEntry:
+		return authoredSuppressionEntry(value)
+	case PromotedToolEntry:
+		return authoredPromotedToolEntry(value)
+	case SavingsEvent:
+		return authoredSavingsEvent(value)
+	case SavingsTotalsRow:
+		return authoredSavingsTotalsRow(value)
+	case CLIEvent:
+		return authoredCLIEvent(value)
+	case AuthoredInteger:
+		if kind == AuthoredSequences {
+			return authoredSequence(value)
+		}
+		return authoredSavingsMeta(value)
+	default:
+		return data
+	}
 }

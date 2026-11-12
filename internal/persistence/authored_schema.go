@@ -32,8 +32,7 @@ const (
 // AuthoredRecord retains the original composite identity. ID is the old row
 // key (decimal SQLite ID for events, bucket for totals, kind for migration
 // marks, and empty for tool_surface_meta). RepoKey is empty for global rows.
-// Revision starts at one and increases even across tombstones. Data uses the
-// existing persistence row type, or one of the metadata types below.
+// Revision starts at one and increases even across tombstones. Data uses dedicated schema-1 wire records with explicit JSON field names.
 type AuthoredRecord struct {
 	Kind      AuthoredKind    `json:"kind"`
 	RepoKey   string          `json:"repo_key"`
@@ -83,29 +82,29 @@ func decodeAuthoredJSON(data []byte, out any) error {
 }
 
 // normalizeAuthoredRecord parses the closed schema before anything is written.
-// The row types keep every supported field; no map-based filtering drops fields.
+// Dedicated wire types keep every supported field; unknown fields refuse.
 func normalizeAuthoredRecord(r AuthoredRecord) (AuthoredRecord, error) {
 	var data any
 	var rowID *string
 	global := false
 	switch r.Kind {
 	case AuthoredNotes:
-		row := &NoteEntry{}
+		row := &authoredNoteEntry{}
 		data, rowID = row, &row.ID
 	case AuthoredMemories:
-		row := &MemoryEntry{}
+		row := &authoredMemoryEntry{}
 		data, rowID = row, &row.ID
 	case AuthoredScopes:
-		row := &ScopeRow{}
+		row := &authoredScopeRow{}
 		data, rowID, global = row, &row.Name, true
 	case AuthoredNotebooks:
-		row := &NotebookRow{}
+		row := &authoredNotebookRow{}
 		data, rowID = row, &row.ID
 	case AuthoredSuppressions:
-		row := &SuppressionEntry{}
+		row := &authoredSuppressionEntry{}
 		data, rowID = row, &row.IdentityKey
 	case AuthoredPromotedTools:
-		row := &PromotedToolEntry{}
+		row := &authoredPromotedToolEntry{}
 		data, rowID = row, &row.Tool
 	case AuthoredToolSurfaceMeta:
 		if r.ID != "" {
@@ -119,21 +118,21 @@ func normalizeAuthoredRecord(r AuthoredRecord) (AuthoredRecord, error) {
 		}
 		global = true
 		if r.Kind == AuthoredSavingsEvents {
-			data = &SavingsEvent{}
+			data = &authoredSavingsEvent{}
 		} else {
-			data = &CLIEvent{}
+			data = &authoredCLIEvent{}
 		}
 	case AuthoredSavingsTotals:
-		data, global = &SavingsTotalsRow{}, true
+		data, global = &authoredSavingsTotalsRow{}, true
 	case AuthoredSavingsMeta:
-		data, global = &AuthoredInteger{}, true
+		data, global = &authoredSavingsMeta{}, true
 	case AuthoredMigrationMarks:
 		data = &AuthoredMigrationMark{}
 	case AuthoredSequences:
 		if r.ID != "savings_events" && r.ID != "cli_events" {
 			return r, fmt.Errorf("unknown authored sequence %q: %w", r.ID, ErrAuthoredInvalid)
 		}
-		data, global = &AuthoredInteger{}, true
+		data, global = &authoredSequence{}, true
 	default:
 		return r, fmt.Errorf("unknown authored record kind %q: %w", r.Kind, ErrAuthoredInvalid)
 	}
