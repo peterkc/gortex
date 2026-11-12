@@ -251,25 +251,28 @@ func EventsPathFor(storePath string) string {
 // store. The sidecar handle is process-shared: opening the same path the
 // notes/memories managers use reuses their connection.
 func Open(dbPath string) (*Store, error) {
-	s := &Store{}
-	s.mem = emptyFile()
 	if dbPath == "" {
-		return s, nil
+		return &Store{mem: emptyFile()}, nil
 	}
 	sc, err := persistence.OpenSidecar(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open savings ledger: %w", err)
 	}
-	if sc != nil {
-		s.sc = sc
+	if sc == nil {
+		return newStoreFromRecords(nil), nil
 	}
+	return newStoreFromRecords(sc), nil
+}
+
+func newStoreFromRecords(records ledgerRecords) *Store {
+	s := &Store{mem: emptyFile(), sc: records}
 	s.flushEvery, s.flushEveryFromEnv = flushInterval()
 	s.flushMax = DefaultFlushMax
 	// Every sidecar-backed Store joins the registry for its shared handle,
 	// so a read (or a Close) through ANY handle on this database flushes
 	// the buffers of ALL of them. See the package doc's Exactness note.
-	registerStore(sc, s)
-	return s, nil
+	registerStore(records, s)
+	return s
 }
 
 // ---------------------------------------------------------------------------
@@ -288,7 +291,7 @@ var (
 	openStores   = map[ledgerRecords]map[*Store]struct{}{}
 )
 
-func registerStore(sc *persistence.SidecarStore, s *Store) {
+func registerStore(sc ledgerRecords, s *Store) {
 	if sc == nil || s == nil {
 		return
 	}
@@ -606,18 +609,30 @@ func (s *Store) ToolTotals(since time.Time) ([]ToolTotal, error) {
 // one-shot CLI paths should Close when done.
 //
 // The flush covers every Store sharing this handle, not just this one:
-// closing it takes the database away from all of them, so a peer's buffered
-// window would otherwise be dropped ("database is closed") rather than
-// merely delayed. Observations booked by a peer AFTER this returns still hit
-// a dead handle and are counted in DroppedObservations — closing a shared
-// ledger out from under a live writer remains the caller's problem.
+// closing a SQLite handle takes the database away from all of them, so a
+// peer's buffered window would otherwise be dropped ("database is closed").
+// A native record-store holder instead releases only its own successful Open;
+// surviving holders stay registered and usable. Each native Store needs one
+// Open and exactly one Close, and must not be used after that Close.
+// Observations booked by a SQLite peer after Close hit a dead handle and are
+// counted in DroppedObservations; its existing shared-close policy is unchanged.
 func (s *Store) Close() error {
 	if s == nil || s.sc == nil {
 		return nil
 	}
 	ferr := s.flushShared()
 	sc := s.sc
-	forgetSidecar(sc)
+	if _, native := sc.(*persistence.AuthoredStore); native {
+		// A native Close releases this holder, not the surviving peers.
+		openStoresMu.Lock()
+		delete(openStores[sc], s)
+		if len(openStores[sc]) == 0 {
+			delete(openStores, sc)
+		}
+		openStoresMu.Unlock()
+	} else {
+		forgetSidecar(sc)
+	}
 	if err := sc.Close(); err != nil {
 		return err
 	}
