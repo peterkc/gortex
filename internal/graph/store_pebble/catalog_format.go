@@ -18,6 +18,7 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
+// Format 8 moves retained catalog histories to bounded digest-addressed pages.
 // Format 7 keeps proof headers in memory, with exact index/epoch summaries.
 // Format 6 stores attachment proof bodies in content-addressed catalog objects.
 // Format 5 adds the complete native payload request to immutable attempt/seal
@@ -27,7 +28,7 @@ import (
 // predecessor was format 1, not 2. Format 3 changed build digests by preserving
 // contract_inputs nil versus explicit empty.
 // Earlier formats cannot certify this publication authority.
-const catalogFormat = 7
+const catalogFormat = 8
 const maxCatalogBytes = 64 << 20
 
 type errorKind string
@@ -120,6 +121,8 @@ type sealedReference struct {
 	InputDigest string     `json:"input_digest"`
 }
 type catalogManifest struct {
+	HistoryRoot string `json:"history_root,omitempty"`
+
 	Format        int                         `json:"format"`
 	Epoch         uint64                      `json:"epoch"`
 	Predecessor   string                      `json:"predecessor"`

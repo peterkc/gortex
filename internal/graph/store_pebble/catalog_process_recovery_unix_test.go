@@ -131,6 +131,10 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 		verifyUnsealedSelectionProcess(t, c)
 		return
 	}
+	if strings.HasPrefix(mode, "history-") {
+		historyRecoveryProcess(t, c, mode, point)
+		return
+	}
 	if mode != "verify" {
 		t.Fatal("unknown recovery mode", mode)
 	}

@@ -80,9 +80,7 @@ func TestCorruptActivePublicationFallsBackAsOneWholeVector(t *testing.T) {
 			w := operationWitness{Operation: "cohort", InputDigest: rr.reference.InputDigest, PublicationDigest: rr.reference.InputDigest, Epoch: m.Epoch, Predecessor: m.Predecessor, Versions: map[string]versionRef{r.Version.key(): r.Version, s.Version.key(): s.Version}}
 			retainOperationWitness(&m, w)
 			checkContract(t, validateManifest(m))
-			raw, err := marshalCatalogManifest(m)
-			checkContract(t, err)
-			checkContract(t, c.commitManifest(t.Context(), m, w, raw, versionRef{}))
+			checkContract(t, c.commitManifest(t.Context(), m, w, versionRef{}))
 			suspect, root := c.pointer.Active, c.root
 			checkContract(t, c.Close())
 			switch kind {

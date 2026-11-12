@@ -70,9 +70,22 @@ func (c *catalog) readCatalogManifest(path string, manifest *catalogManifest) ([
 	if err != nil {
 		return nil, err
 	}
-	raw, err := readJSON(path, manifest)
+	var wire catalogManifest
+	raw, err := readJSON(path, &wire)
 	if err != nil {
 		return raw, err
+	}
+	*manifest = wire
+	if wire.HistoryRoot != "" {
+		if manifest.Format != catalogFormat {
+			return raw, fail(unsupported, "history manifest", versionRef{}, errors.New("unsupported catalog format"))
+		}
+		if err := c.loadCatalogHistory(manifest, wire.HistoryRoot); err != nil {
+			return raw, err
+		}
+		// Live catalog users keep the complete logical map shape; only disk
+		// roots carry this locator.
+		manifest.HistoryRoot = ""
 	}
 	for _, reference := range manifest.Attachments {
 		if err := validateAttachmentHeader(reference); err != nil {

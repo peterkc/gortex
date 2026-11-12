@@ -258,26 +258,27 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	if err := validateManifest(manifest); err != nil {
 		return err
 	}
-	raw, err := marshalCatalogManifest(manifest)
-	if err != nil {
-		return fail(invalidInput, "publish", p.candidate.reference.Version, err)
-	}
-	if err = contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
+	if err := contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
 		return err
 	}
-	return c.commitManifest(ctx, manifest, witness, raw, p.candidate.reference.Version)
+	return c.commitManifest(ctx, manifest, witness, p.candidate.reference.Version)
 }
 
 // commitManifest requires c.mu and a fully validated guarded manifest.
-func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, witness operationWitness, raw []byte, version versionRef) error {
-	// Step 3. Immutable manifest, with its complete guarded set and witness.
+func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, witness operationWitness, version versionRef) error {
+	// Step 3. Only the durable boundary packs the immutable root and pages;
+	// callers and validation retain the complete logical catalog shape.
+	raw, pages, err := marshalCatalogHistory(manifest)
+	if err != nil {
+		return err
+	}
 	token, err := randomToken()
 	if err != nil {
 		return fail(ioFailure, "publish", version, err)
 	}
 	name := ".manifest-" + token
 	catalogDir := filepath.Join(c.root, "catalog")
-	if err = c.writeObject(catalogDir, name, raw, "manifest_write", "manifest_sync"); err != nil {
+	if err = c.writeCatalogManifestObjects(name, raw, pages); err != nil {
 		return err
 	}
 	var parsed catalogManifest

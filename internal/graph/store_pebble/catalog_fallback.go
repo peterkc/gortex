@@ -98,11 +98,7 @@ func (c *catalog) recoverPrevious(ctx context.Context, pointer currentPointer, c
 	if err := validateManifest(previous); err != nil {
 		return err
 	}
-	raw, err = marshalCatalogManifest(previous)
-	if err != nil {
-		return fail(invalidInput, "recover previous", versionRef{}, err)
-	}
-	if err := c.commitManifest(ctx, previous, witness, raw, versionRef{}); err != nil {
+	if err := c.commitManifest(ctx, previous, witness, versionRef{}); err != nil {
 		return err
 	}
 	slog.Warn("store_pebble recovered previous publication; derived data may be stale", "suspect_manifest", pointer.Active, "recovered_manifest", pointer.Previous, "cause", cause)

@@ -149,14 +149,10 @@ func (c *catalog) changeRecords(ctx context.Context, operation string, change fu
 	if err := validateManifest(next); err != nil {
 		return err
 	}
-	raw, err := marshalCatalogManifest(next)
-	if err != nil {
-		return fail(invalidInput, operation, versionRef{}, err)
-	}
 	if err := contextError(ctx, operation, versionRef{}); err != nil {
 		return err
 	}
-	return c.commitManifest(ctx, next, witness, raw, versionRef{})
+	return c.commitManifest(ctx, next, witness, versionRef{})
 }
 
 func nativeCatalogList[T any](ctx context.Context, c *catalog, kind string) ([]T, error) {

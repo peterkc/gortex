@@ -490,11 +490,7 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 	if err := validateManifest(manifest); err != nil {
 		return nil, err
 	}
-	raw, err := marshalCatalogManifest(manifest)
-	if err != nil {
-		return nil, err
-	}
-	if err = c.commitManifest(ctx, manifest, witness, raw, versionRef{}); err != nil {
+	if err := c.commitManifest(ctx, manifest, witness, versionRef{}); err != nil {
 		return nil, err
 	}
 	return results, nil

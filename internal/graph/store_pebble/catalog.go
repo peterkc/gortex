@@ -228,7 +228,8 @@ func (c *catalog) recoverPointer(ctx context.Context) error {
 		if errors.As(err, &failure) && failure.Kind == resourceCap {
 			return err
 		}
-		if !damagedJSON(raw, pointer.Active, err) {
+		var damaged *damagedObject
+		if !errors.As(err, &damaged) && !damagedJSON(raw, pointer.Active, err) {
 			return fail(corruptPayload, "recover", versionRef{}, err)
 		}
 		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, err))
