@@ -86,7 +86,7 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 		c.history.ready = true
 		c.identity.writeMu.Lock()
 		c.mu.Lock()
-		err = c.collectCatalogHistory()
+		c.bestEffortCollectCatalogHistory()
 		c.mu.Unlock()
 		c.identity.writeMu.Unlock()
 	}
@@ -300,9 +300,6 @@ func (c *catalog) Recover(ctx context.Context) error {
 	if err := c.recoverPointer(ctx); err != nil {
 		return err
 	}
-	if err := c.collectCatalogHistory(); err != nil {
-		c.uncertain = true
-		return fail(indeterminate, "collect recovered catalog history", versionRef{}, err)
-	}
+	c.bestEffortCollectCatalogHistory()
 	return nil
 }

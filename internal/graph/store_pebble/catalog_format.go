@@ -167,6 +167,8 @@ type catalogOptions struct {
 	faultHook func(string) error
 	// Native tests observe completed page I/O, not additional fault boundaries.
 	historyIO func(string)
+	// Private collection I/O seam; nil uses os.Remove.
+	historyRemove func(string) error
 }
 
 func emptyManifest() catalogManifest {

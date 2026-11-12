@@ -359,10 +359,7 @@ func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, 
 	c.installHistorySnapshot(manifestDigest, &catalogHistorySnapshot{pages: pageSet, encoding: encoding}, false)
 	c.installContractHistory()
 	c.installGenerationRecords()
-	if err := c.collectCatalogHistory(); err != nil {
-		c.uncertain = true
-		return fail(indeterminate, "collect committed catalog history", version, err)
-	}
+	c.bestEffortCollectCatalogHistory()
 	return nil
 }
 func (c *catalog) Operation(ctx context.Context, operation string) (*operationWitness, error) {

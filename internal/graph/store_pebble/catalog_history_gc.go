@@ -2,6 +2,7 @@ package store_pebble
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -22,6 +23,8 @@ type catalogHistoryState struct {
 	failed   map[int64]bool
 	scanned  bool
 	ready    bool // all durable request identities have been loaded before collection
+
+	collectionWarned bool
 }
 
 func (c *catalog) rememberHistoryFile(name string) {
@@ -155,8 +158,7 @@ func (c *catalog) collectCatalogHistory() error {
 			if err != nil {
 				// An unavailable unselected root must not make a healthy current root
 				// unavailable. No object is collected until every protected root is known.
-				slog.Warn("store_pebble deferred history collection; protected root is unavailable", "manifest", root, "cause", err)
-				return nil
+				return fmt.Errorf("protected history root %s is unavailable: %w", root, err)
 			}
 			set = snapshot.pages
 			if c.history.roots == nil {
@@ -197,8 +199,12 @@ func (c *catalog) collectCatalogHistory() error {
 		}
 		inventory = append(inventory, path)
 	}
+	remove := os.Remove
+	if c.opts.historyRemove != nil {
+		remove = c.opts.historyRemove
+	}
 	for _, path := range inventory {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		name := filepath.Base(path)
@@ -214,4 +220,17 @@ func (c *catalog) collectCatalogHistory() error {
 		return syncDirectory(dir)
 	}
 	return nil
+}
+
+// Reachability cleanup follows the durable effect. Its failure cannot turn a
+// committed C result into an indeterminate one or block a healthy owner open.
+func (c *catalog) bestEffortCollectCatalogHistory() {
+	if err := c.collectCatalogHistory(); err != nil {
+		if !c.history.collectionWarned {
+			slog.Warn("store_pebble catalog history collection deferred", "cause", err)
+			c.history.collectionWarned = true
+		}
+		return
+	}
+	c.history.collectionWarned = false
 }
