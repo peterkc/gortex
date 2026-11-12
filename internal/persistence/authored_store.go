@@ -21,6 +21,7 @@ import (
 
 var (
 	ErrAuthoredUnsupportedPlatform = errors.New("authored record store requires darwin or linux")
+	ErrAuthoredMissingCurrent      = errors.New("authored record objects exist but CURRENT is missing")
 	ErrAuthoredInvalid             = errors.New("invalid authored record store")
 	ErrAuthoredConflict            = errors.New("authored revision conflict")
 	ErrAuthoredBusy                = errors.New("authored record store is already open")
@@ -95,7 +96,25 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	s := &AuthoredStore{dir: dir, lock: lock, records: make(map[authoredKey]AuthoredRecord), objects: make(map[authoredKey]string), syncDirectory: syncAuthoredDirectory, syncFile: (*os.File).Sync}
 	pointer, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
 	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
+		directory, openErr := os.Open(dir)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer directory.Close()
+		for {
+			entries, readErr := directory.ReadDir(64)
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), "manifest-") || strings.HasPrefix(entry.Name(), "record-") {
+					return nil, fmt.Errorf("open authored store: %w", ErrAuthoredMissingCurrent)
+				}
+			}
+			if readErr == io.EOF {
+				return s, nil
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read authored pointer: %w", err)

@@ -331,10 +331,11 @@ func TestAuthoredStoreRejectsCorruptSnapshots(t *testing.T) {
 			unchanged, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
 			require.NoError(t, err)
 			require.Equal(t, pointerData, unchanged)
-			// A failed open must release the owner. Repairing only this fixture's
-			// pointer to an empty store makes that ownership observable.
+			// A failed open releases ownership but cannot recreate missing state.
 			require.NoError(t, os.Remove(filepath.Join(dir, "CURRENT")))
-			openAuthoredTestStore(t, dir)
+			_, err = OpenAuthoredStore(dir)
+			require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
+			openAuthoredTestStore(t, filepath.Join(t.TempDir(), "fresh"))
 		})
 	}
 }
@@ -523,6 +524,33 @@ func TestAuthoredStoreAtomicFileFailures(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, uint64(1), revision)
 			require.Equal(t, []AuthoredRecord{note}, records)
+		})
+	}
+}
+
+func TestAuthoredStoreMissingCurrentRefusesExistingObjects(t *testing.T) {
+	for _, kind := range []string{"record", "manifest", "snapshot"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "authored")
+			store := openAuthoredTestStore(t, dir)
+			if kind == "snapshot" {
+				note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "retained"})
+				require.NoError(t, store.Write(0, []AuthoredRecord{note}))
+				require.NoError(t, os.Remove(filepath.Join(dir, "CURRENT")))
+			} else {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, kind+"-orphan.json"), []byte("{}"), 0o600))
+			}
+			require.NoError(t, store.Close())
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			reopened, err := OpenAuthoredStore(dir)
+			require.Nil(t, reopened)
+			require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
+			after, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			require.Equal(t, entries, after)
+			_, err = OpenAuthoredStore(dir)
+			require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
 		})
 	}
 }
