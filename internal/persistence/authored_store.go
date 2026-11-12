@@ -486,7 +486,15 @@ func authoredSortedKeys[V any](records map[authoredKey]V) []authoredKey {
 // a stale record guard refuses the whole batch. Identical stored revisions are
 // idempotent no-ops. Snapshot's store revision is informational, not a guard.
 // A post-rename sync failure is indeterminate and requires close and reopen.
-func (s *AuthoredStore) Write(updates []AuthoredRecord) (err error) {
+func (s *AuthoredStore) Write(updates []AuthoredRecord) error {
+	return s.write(updates, authoredWriteOptions{allowIdentical: true})
+}
+
+type authoredWriteOptions struct {
+	allowIdentical bool
+}
+
+func (s *AuthoredStore) write(updates []AuthoredRecord, options authoredWriteOptions) (err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
@@ -543,7 +551,7 @@ func (s *AuthoredStore) Write(updates []AuthoredRecord) (err error) {
 		if !exists {
 			previous = s.records[key]
 		}
-		if record.Revision == previous.Revision && record.Tombstone == previous.Tombstone && bytes.Equal(record.Data, previous.Data) {
+		if options.allowIdentical && record.Revision == previous.Revision && record.Tombstone == previous.Tombstone && bytes.Equal(record.Data, previous.Data) {
 			continue
 		}
 		if changed[key] || record.Revision != previous.Revision+1 {
