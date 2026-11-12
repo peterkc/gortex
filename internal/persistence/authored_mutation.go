@@ -4,16 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strconv"
 )
 
 // Build once under the same cross-process lock that reloads and publishes.
 // Peer writers queue behind the SQLite-equivalent busy bound, not a finite
 // number of optimistic retries. Public Write keeps replay idempotency.
-func (s *AuthoredStore) mutateAuthored(build func([]AuthoredRecord) ([]AuthoredRecord, error)) error {
+func (s *AuthoredStore) mutateAuthored(reads []authoredRead, build func([]AuthoredRecord) ([]AuthoredRecord, error)) error {
 	return s.write(nil, authoredWriteOptions{build: func() ([]AuthoredRecord, error) {
 		s.mu.Lock()
-		records := authoredSortedRecords(s.records)
+		records := s.selectedRecords(reads)
 		s.mu.Unlock()
 		return build(records)
 	}})
@@ -42,14 +41,14 @@ func authoredUpdate(records []AuthoredRecord, kind AuthoredKind, repo, id string
 }
 
 func (s *AuthoredStore) putAuthored(kind AuthoredKind, repo, id string, value any) error {
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	return s.mutateAuthored([]authoredRead{{kind, repo, []string{id}}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		row, err := authoredUpdate(records, kind, repo, id, value)
 		return []AuthoredRecord{row}, err
 	})
 }
 
 func (s *AuthoredStore) deleteAuthored(kind AuthoredKind, repo, id string) error {
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	return s.mutateAuthored([]authoredRead{{kind, repo, []string{id}}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		prior := authoredPrior(records, kind, repo, id)
 		if prior.Revision == 0 || prior.Tombstone {
 			return nil, nil
@@ -60,7 +59,7 @@ func (s *AuthoredStore) deleteAuthored(kind AuthoredKind, repo, id string) error
 }
 
 func (s *AuthoredStore) loadAuthored(kind AuthoredKind, repo string) ([]AuthoredRecord, error) {
-	_, records, err := s.Snapshot()
+	_, records, err := s.snapshotAuthored([]authoredRead{{kind: kind, repo: repo}})
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +74,7 @@ func (s *AuthoredStore) loadAuthored(kind AuthoredKind, repo string) ([]Authored
 
 // Event allocation retains the old AUTOINCREMENT clock, including tombstones.
 // Inspect imported identities too, so an incomplete clock cannot replace data.
-func authoredNextEvent(records []AuthoredRecord, kind AuthoredKind) (int64, AuthoredRecord, error) {
+func (s *AuthoredStore) nextAuthoredEvent(records []AuthoredRecord, kind AuthoredKind) (int64, AuthoredRecord, error) {
 	prior := authoredPrior(records, AuthoredSequences, "", string(kind))
 	var sequence authoredSequence
 	if prior.Revision > 0 && !prior.Tombstone {
@@ -83,15 +82,7 @@ func authoredNextEvent(records []AuthoredRecord, kind AuthoredKind) (int64, Auth
 			return 0, AuthoredRecord{}, err
 		}
 	}
-	for _, record := range records {
-		if record.Kind == kind {
-			id, err := strconv.ParseInt(record.ID, 10, 64)
-			if err != nil {
-				return 0, AuthoredRecord{}, err
-			}
-			sequence.Value = max(sequence.Value, id)
-		}
-	}
+	sequence.Value = max(sequence.Value, s.eventMax[kind])
 	if sequence.Value == math.MaxInt64 {
 		return 0, AuthoredRecord{}, fmt.Errorf("authored %s sequence exhausted: %w", kind, ErrAuthoredInvalid)
 	}

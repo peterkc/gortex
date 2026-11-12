@@ -36,7 +36,7 @@ func (s *AuthoredStore) DeleteNote(repoKey, id string) error {
 }
 
 func (s *AuthoredStore) TrimNotes(repoKey string, cap int) error {
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	return s.mutateAuthored([]authoredRead{{kind: AuthoredNotes, repo: repoKey}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		type candidate struct {
 			record  AuthoredRecord
 			created int64

@@ -10,7 +10,11 @@ func (s *AuthoredStore) PrefixSymbolIDs(repoKey string, rewrite SymbolIDRewriter
 		return 0, nil
 	}
 	total := 0
-	err := s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	err := s.mutateAuthored([]authoredRead{
+		{kind: AuthoredNotes, repo: repoKey}, {kind: AuthoredSuppressions, repo: repoKey},
+		{kind: AuthoredMemories, repo: repoKey}, {kind: AuthoredNotebooks, repo: repoKey},
+		{AuthoredMigrationMarks, repoKey, []string{prefixSymbolIDsMark}},
+	}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		total = 0
 		mark := authoredPrior(records, AuthoredMigrationMarks, repoKey, prefixSymbolIDsMark)
 		if mark.Revision > 0 && !mark.Tombstone {

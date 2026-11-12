@@ -37,7 +37,7 @@ func (s *AuthoredStore) DeleteMemory(repoKey, id string) error {
 }
 
 func (s *AuthoredStore) TrimMemories(repoKey string, cap int) error {
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	return s.mutateAuthored([]authoredRead{{kind: AuthoredMemories, repo: repoKey}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		type candidate struct {
 			record  AuthoredRecord
 			created int64

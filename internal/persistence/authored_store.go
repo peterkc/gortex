@@ -68,6 +68,9 @@ type AuthoredStore struct {
 	lock          *flock.Flock
 	current       authoredPointer
 	records       map[authoredKey]AuthoredRecord
+	families      map[authoredFamily]map[authoredKey]struct{}
+	eventMax      map[AuthoredKind]int64
+	recordVisited func() // optional work-count observer, like readFile
 	objects       map[authoredKey]string
 	locations     map[authoredKey]int
 	cache         authoredObjectCache
@@ -199,6 +202,7 @@ func (s *AuthoredStore) reconcile() (err error) {
 	}
 	s.mu.Lock()
 	s.current, s.records, s.objects = loaded.current, loaded.records, loaded.objects
+	s.families, s.eventMax = loaded.families, loaded.eventMax
 	s.segments, s.segmentKeys = loaded.segments, loaded.segmentKeys
 	s.cache, s.locations = loaded.cache, loaded.locations
 	s.indeterminate = false
@@ -255,128 +259,25 @@ func loadAuthoredSnapshot(dir string) (*AuthoredStore, error) {
 // An unpinned reader may lose an old object to cleanup after selecting CURRENT.
 // Reload the whole pointer, never return the surviving subset or an empty view.
 func loadAuthoredSnapshotFrom(dir string, pointer authoredPointer) (*AuthoredStore, error) {
-	return loadAuthoredSnapshotCached(dir, pointer, authoredObjectCache{}, readAuthoredFile)
-}
-
-func loadAuthoredSnapshotCached(dir string, pointer authoredPointer, cache authoredObjectCache, readFile func(string) ([]byte, error)) (*AuthoredStore, error) {
-	for attempt := 0; ; attempt++ {
-		s, err := readAuthoredSnapshotCached(dir, pointer, cache, readFile)
-		if err == nil {
-			return s, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		if attempt == authoredReadAttempts-1 {
-			return nil, fmt.Errorf("%w: %w", ErrAuthoredMissingObject, err)
-		}
-		pointer, err = readAuthoredPointer(dir)
-		if err != nil {
-			return nil, err
-		}
+	loaded, err := loadAuthoredRefresh(dir, pointer, authoredObjectCache{}, nil, nil, readAuthoredFile, nil)
+	if err != nil {
+		return nil, err
 	}
+	return authoredStoreFromRefresh(dir, loaded)
 }
 
 func readAuthoredSnapshotAt(dir string, pointer authoredPointer) (*AuthoredStore, error) {
-	return readAuthoredSnapshotCached(dir, pointer, authoredObjectCache{}, readAuthoredFile)
+	loaded, err := readAuthoredRefresh(dir, pointer, authoredObjectCache{}, nil, nil, readAuthoredFile, nil)
+	if err != nil {
+		return nil, err
+	}
+	return authoredStoreFromRefresh(dir, loaded)
 }
 
-func readAuthoredSnapshotCached(dir string, pointer authoredPointer, cache authoredObjectCache, readFile func(string) ([]byte, error)) (*AuthoredStore, error) {
-	s := &AuthoredStore{dir: dir, current: pointer, records: make(map[authoredKey]AuthoredRecord), objects: make(map[authoredKey]string), locations: make(map[authoredKey]int), cache: authoredObjectCache{}.clone(), readFile: readFile}
-	if pointer.Revision == 0 && pointer.Active == "" && pointer.Schema == 0 {
-		return s, nil
-	}
-	if s.current.Schema != authoredSchema {
-		return nil, fmt.Errorf("authored pointer schema %d, supported %d: %w", s.current.Schema, authoredSchema, ErrAuthoredInvalid)
-	}
-	if s.current.Revision == 0 ||
-		(s.current.Previous != "" && !authoredDigestValid(s.current.Previous)) {
-		return nil, fmt.Errorf("authored pointer revision or previous digest: %w", ErrAuthoredInvalid)
-	}
-	manifest, found := cache.manifests[s.current.Active]
-	if !found {
-		manifestData, err := s.readObject("manifest", s.current.Active)
-		if err != nil {
-			return nil, err
-		}
-		if err := decodeAuthoredJSON(manifestData, &manifest); err != nil {
-			return nil, fmt.Errorf("decode authored manifest: %w: %w", ErrAuthoredInvalid, err)
-		}
-	}
-	if manifest.Schema != authoredSchema {
-		return nil, fmt.Errorf("authored manifest schema %d, supported %d: %w", manifest.Schema, authoredSchema, ErrAuthoredInvalid)
-	}
-	if manifest.Revision != s.current.Revision {
-		return nil, fmt.Errorf("authored manifest revision: %w", ErrAuthoredInvalid)
-	}
-	s.cache.manifests[s.current.Active] = manifest
-	for _, digest := range manifest.Records {
-		record, found := cache.records[digest]
-		if !found {
-			data, err := s.readObject("record", digest)
-			if err != nil {
-				return nil, err
-			}
-			if err := decodeAuthoredJSON(data, &record); err != nil {
-				return nil, fmt.Errorf("decode authored record: %w: %w", ErrAuthoredInvalid, err)
-			}
-			record, err = normalizeAuthoredRecord(record)
-			if err != nil {
-				return nil, err
-			}
-		}
-		s.cache.records[digest] = record
-		if authoredEvent(record.Kind) {
-			return nil, fmt.Errorf("event outside authored segment: %w", ErrAuthoredInvalid)
-		}
-		if _, duplicate := s.records[record.key()]; duplicate {
-			return nil, fmt.Errorf("duplicate authored record %s/%s: %w", record.Kind, record.ID, ErrAuthoredInvalid)
-		}
-		s.records[record.key()] = record
-		s.objects[record.key()] = digest
-	}
-	s.segments = manifest.Segments
-	for index, segment := range manifest.Segments {
-		if segment.Count <= 0 || segment.Count > maxAuthoredSegmentRecords {
-			return nil, fmt.Errorf("authored segment count %d: %w", segment.Count, ErrAuthoredInvalid)
-		}
-		records, found := cache.segments[segment.Digest]
-		if !found {
-			data, err := s.readObject("segment", segment.Digest)
-			if err != nil {
-				return nil, err
-			}
-			if err := decodeAuthoredJSON(data, &records); err != nil {
-				return nil, fmt.Errorf("decode authored segment: %w: %w", ErrAuthoredInvalid, err)
-			}
-			for i, record := range records {
-				record, err = normalizeAuthoredRecord(record)
-				if err != nil {
-					return nil, err
-				}
-				records[i] = record
-			}
-		}
-		s.cache.segments[segment.Digest] = records
-		if len(records) != segment.Count {
-			return nil, fmt.Errorf("authored segment count mismatch: %w", ErrAuthoredInvalid)
-		}
-		var keys []authoredKey
-		for _, record := range records {
-			if !authoredEvent(record.Kind) {
-				return nil, fmt.Errorf("non-event in authored segment: %w", ErrAuthoredInvalid)
-			}
-			if _, exists := s.records[record.key()]; exists {
-				return nil, fmt.Errorf("duplicate authored event: %w", ErrAuthoredInvalid)
-			}
-			s.records[record.key()] = record
-			keys = append(keys, record.key())
-			s.locations[record.key()] = index
-		}
-		s.segmentKeys = append(s.segmentKeys, keys)
-	}
-	if previous, found := cache.manifests[pointer.Previous]; found {
-		s.cache.manifests[pointer.Previous] = previous
+func authoredStoreFromRefresh(dir string, loaded *authoredRefresh) (*AuthoredStore, error) {
+	s := &AuthoredStore{dir: dir, records: make(map[authoredKey]AuthoredRecord), families: make(map[authoredFamily]map[authoredKey]struct{}), eventMax: make(map[AuthoredKind]int64), locations: make(map[authoredKey]int)}
+	if err := s.applyRefresh(loaded); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -421,6 +322,10 @@ func (s *AuthoredStore) ready() error {
 
 // Snapshot returns owned copies, including tombstones, in composite-key order.
 func (s *AuthoredStore) Snapshot() (uint64, []AuthoredRecord, error) {
+	return s.snapshotAuthored(nil)
+}
+
+func (s *AuthoredStore) snapshotAuthored(reads []authoredRead) (uint64, []AuthoredRecord, error) {
 	s.mu.Lock()
 	if err := s.ready(); err != nil {
 		s.mu.Unlock()
@@ -428,18 +333,19 @@ func (s *AuthoredStore) Snapshot() (uint64, []AuthoredRecord, error) {
 	}
 	before := s.current
 	cache, readFile := s.cache, s.readFile
+	segments, segmentKeys := s.segments, s.segmentKeys
 	if s.publishing {
 		defer s.mu.Unlock()
-		return before.Revision, authoredSortedRecords(s.records), nil
+		return before.Revision, s.selectedRecords(reads), nil
 	}
 	s.mu.Unlock()
 	pointer, err := readAuthoredPointer(s.dir)
 	if err != nil && (before.Revision != 0 || !errors.Is(err, ErrAuthoredMissingCurrent)) {
 		return 0, nil, err
 	}
-	var loaded *AuthoredStore
+	var loaded *authoredRefresh
 	if pointer != before {
-		loaded, err = loadAuthoredSnapshotCached(s.dir, pointer, cache, readFile)
+		loaded, err = loadAuthoredRefresh(s.dir, pointer, cache, segments, segmentKeys, readFile, s.recordVisited)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -450,11 +356,11 @@ func (s *AuthoredStore) Snapshot() (uint64, []AuthoredRecord, error) {
 		return 0, nil, err
 	}
 	if loaded != nil && !s.publishing && s.current == before {
-		s.current, s.records, s.objects = loaded.current, loaded.records, loaded.objects
-		s.segments, s.segmentKeys = loaded.segments, loaded.segmentKeys
-		s.cache, s.locations = loaded.cache, loaded.locations
+		if err := s.applyRefresh(loaded); err != nil {
+			return 0, nil, err
+		}
 	}
-	return s.current.Revision, authoredSortedRecords(s.records), nil
+	return s.current.Revision, s.selectedRecords(reads), nil
 }
 
 func authoredSortedRecords(records map[authoredKey]AuthoredRecord) []AuthoredRecord {
@@ -519,15 +425,16 @@ func (s *AuthoredStore) write(updates []AuthoredRecord, options authoredWriteOpt
 		return err
 	}
 	if pointer != s.current {
-		loaded, err := loadAuthoredSnapshotCached(s.dir, pointer, s.cache, s.readFile)
+		loaded, err := loadAuthoredRefresh(s.dir, pointer, s.cache, s.segments, s.segmentKeys, s.readFile, s.recordVisited)
 		if err != nil {
 			return err
 		}
 		s.mu.Lock()
-		s.current, s.records, s.objects = loaded.current, loaded.records, loaded.objects
-		s.segments, s.segmentKeys = loaded.segments, loaded.segmentKeys
-		s.cache, s.locations = loaded.cache, loaded.locations
+		err = s.applyRefresh(loaded)
 		s.mu.Unlock()
+		if err != nil {
+			return err
+		}
 	}
 	if err := s.cleanup(); err != nil {
 		return err
@@ -628,8 +535,8 @@ func (s *AuthoredStore) write(updates []AuthoredRecord, options authoredWriteOpt
 	}
 	// Directory sync is acknowledged before exposing the new snapshot in memory.
 	s.mu.Lock()
-	for key, record := range next {
-		s.records[key] = record
+	for _, record := range next {
+		s.indexRecord(record)
 	}
 	for index, segment := range segments {
 		if index >= len(s.segments) || segment.Digest != s.segments[index].Digest {

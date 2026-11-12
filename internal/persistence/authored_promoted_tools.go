@@ -27,7 +27,7 @@ func (s *AuthoredStore) DeletePromotedTool(repoKey, tool string) error {
 
 func (s *AuthoredStore) BumpSessionEpoch(repoKey string) (int64, error) {
 	var value int64
-	err := s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	err := s.mutateAuthored([]authoredRead{{AuthoredToolSurfaceMeta, repoKey, []string{""}}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		prior := authoredPrior(records, AuthoredToolSurfaceMeta, repoKey, "")
 		var epoch AuthoredSessionEpoch
 		if prior.Revision > 0 && !prior.Tombstone {

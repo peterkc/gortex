@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -45,17 +46,29 @@ func (s *AuthoredStore) AddSavingsObservations(events []SavingsEvent) error {
 			buckets[key] = row
 		}
 	}
-	err := s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
-		return authoredSavingsUpdates(records, rows, buckets, map[string]int64{"first_seen": first, "last_updated": last})
+	err := s.mutateAuthored(authoredSavingsReads(buckets), func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+		return s.authoredSavingsUpdates(records, rows, buckets, map[string]int64{"first_seen": first, "last_updated": last})
 	})
 
 	return err
 }
 
-func authoredSavingsUpdates(records []AuthoredRecord, events []SavingsEvent, buckets map[string]SavingsTotalsRow, meta map[string]int64) ([]AuthoredRecord, error) {
+func authoredSavingsReads(buckets map[string]SavingsTotalsRow) []authoredRead {
+	ids := make([]string, 0, len(buckets))
+	for bucket := range buckets {
+		ids = append(ids, bucket)
+	}
+	return []authoredRead{
+		{AuthoredSavingsTotals, "", ids},
+		{AuthoredSavingsMeta, "", []string{"first_seen", "last_updated"}},
+		{AuthoredSequences, "", []string{string(AuthoredSavingsEvents)}},
+	}
+}
+
+func (s *AuthoredStore) authoredSavingsUpdates(records []AuthoredRecord, events []SavingsEvent, buckets map[string]SavingsTotalsRow, meta map[string]int64) ([]AuthoredRecord, error) {
 	var updates []AuthoredRecord
 	if len(events) > 0 {
-		id, _, err := authoredNextEvent(records, AuthoredSavingsEvents)
+		id, _, err := s.nextAuthoredEvent(records, AuthoredSavingsEvents)
 		if err != nil {
 			return nil, err
 		}
@@ -63,11 +76,11 @@ func authoredSavingsUpdates(records []AuthoredRecord, events []SavingsEvent, buc
 			return nil, fmt.Errorf("authored savings_events sequence exhausted: %w", ErrAuthoredInvalid)
 		}
 		for i, event := range events {
-			row, err := authoredUpdate(records, AuthoredSavingsEvents, "", strconv.FormatInt(id+int64(i), 10), authoredSavingsEvent(event))
+			data, err := json.Marshal(authoredSavingsEvent(event))
 			if err != nil {
 				return nil, err
 			}
-			updates = append(updates, row)
+			updates = append(updates, AuthoredRecord{Kind: AuthoredSavingsEvents, ID: strconv.FormatInt(id+int64(i), 10), Revision: 1, Data: data})
 		}
 		sequence, err := authoredUpdate(records, AuthoredSequences, "", "savings_events", authoredSequence{Value: id + int64(len(events)-1)})
 		if err != nil {
@@ -119,7 +132,7 @@ func (s *AuthoredStore) SavingsTotals() (map[string]SavingsTotalsRow, time.Time,
 	if s == nil {
 		return out, time.Time{}, time.Time{}, nil
 	}
-	_, records, err := s.Snapshot()
+	_, records, err := s.snapshotAuthored([]authoredRead{{kind: AuthoredSavingsTotals}, {kind: AuthoredSavingsMeta}})
 	if err != nil {
 		return nil, time.Time{}, time.Time{}, err
 	}
@@ -196,12 +209,12 @@ func (s *AuthoredStore) SavingsLegacyImportDone() bool {
 	if s == nil {
 		return true
 	}
-	records, err := s.loadAuthored(AuthoredMigrationMarks, "")
+	_, records, err := s.snapshotAuthored([]authoredRead{{AuthoredMigrationMarks, "", []string{savingsLegacyMigrationKind}}})
 	if err != nil {
 		return false
 	}
 	for _, record := range records {
-		if record.ID == savingsLegacyMigrationKind {
+		if record.ID == savingsLegacyMigrationKind && !record.Tombstone {
 			return true
 		}
 	}
@@ -225,12 +238,13 @@ func (s *AuthoredStore) ImportLegacySavings(buckets map[string]SavingsTotalsRow,
 	if !last.IsZero() {
 		meta["last_updated"] = unixOrZero(last)
 	}
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	reads := append(authoredSavingsReads(buckets), authoredRead{AuthoredMigrationMarks, "", []string{savingsLegacyMigrationKind}})
+	return s.mutateAuthored(reads, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		mark := authoredPrior(records, AuthoredMigrationMarks, "", savingsLegacyMigrationKind)
 		if mark.Revision > 0 && !mark.Tombstone {
 			return nil, nil
 		}
-		updates, err := authoredSavingsUpdates(records, rows, buckets, meta)
+		updates, err := s.authoredSavingsUpdates(records, rows, buckets, meta)
 		if err != nil {
 			return nil, err
 		}
@@ -307,7 +321,7 @@ func (s *AuthoredStore) ResetSavings() error {
 	if s == nil {
 		return nil
 	}
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	return s.mutateAuthored([]authoredRead{{kind: AuthoredSavingsEvents}, {kind: AuthoredSavingsTotals}, {kind: AuthoredSavingsMeta}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		var updates []AuthoredRecord
 		for _, record := range records {
 			if record.Tombstone {

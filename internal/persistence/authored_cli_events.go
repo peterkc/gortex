@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"encoding/json"
 	"sort"
 	"strconv"
 	"time"
@@ -14,12 +15,13 @@ func (s *AuthoredStore) AddCLIEvent(ts time.Time, sessionID, verb string) error 
 		ts = time.Now()
 	}
 	row := authoredCLIEvent{TS: time.Unix(0, ts.UTC().UnixNano()).UTC(), SessionID: sessionID, Verb: verb}
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
-		id, sequence, err := authoredNextEvent(records, AuthoredCLIEvents)
+	return s.mutateAuthored([]authoredRead{{AuthoredSequences, "", []string{string(AuthoredCLIEvents)}}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+		id, sequence, err := s.nextAuthoredEvent(records, AuthoredCLIEvents)
 		if err != nil {
 			return nil, err
 		}
-		event, err := authoredUpdate(records, AuthoredCLIEvents, "", strconv.FormatInt(id, 10), row)
+		data, err := json.Marshal(row)
+		event := AuthoredRecord{Kind: AuthoredCLIEvents, ID: strconv.FormatInt(id, 10), Revision: 1, Data: data}
 		return []AuthoredRecord{sequence, event}, err
 	})
 }

@@ -6,12 +6,12 @@ import (
 )
 
 func (s *AuthoredStore) LoadSuppression(repoKey, id string) (SuppressionEntry, bool) {
-	records, err := s.loadAuthored(AuthoredSuppressions, repoKey)
+	_, records, err := s.snapshotAuthored([]authoredRead{{AuthoredSuppressions, repoKey, []string{id}}})
 	if err != nil {
 		return SuppressionEntry{}, false
 	}
 	for _, record := range records {
-		if record.ID == id {
+		if record.ID == id && !record.Tombstone {
 			var row authoredSuppressionEntry
 			if err := decodeAuthoredJSON(record.Data, &row); err != nil {
 				return SuppressionEntry{}, false
@@ -59,7 +59,7 @@ func (s *AuthoredStore) DeleteSuppression(repoKey, id string) error {
 }
 
 func (s *AuthoredStore) BumpSuppressionHit(repoKey, id string, at time.Time) error {
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	return s.mutateAuthored([]authoredRead{{AuthoredSuppressions, repoKey, []string{id}}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		prior := authoredPrior(records, AuthoredSuppressions, repoKey, id)
 		if prior.Revision == 0 || prior.Tombstone {
 			return nil, nil

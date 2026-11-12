@@ -29,12 +29,12 @@ func (s *AuthoredStore) LoadNotebookRows(repoKey string) ([]NotebookRow, error) 
 }
 
 func (s *AuthoredStore) GetNotebookRow(repoKey, id string) (NotebookRow, bool) {
-	records, err := s.loadAuthored(AuthoredNotebooks, repoKey)
+	_, records, err := s.snapshotAuthored([]authoredRead{{AuthoredNotebooks, repoKey, []string{id}}})
 	if err != nil {
 		return NotebookRow{}, false
 	}
 	for _, record := range records {
-		if record.ID == id {
+		if record.ID == id && !record.Tombstone {
 			var row authoredNotebookRow
 			if err := decodeAuthoredJSON(record.Data, &row); err != nil {
 				return NotebookRow{}, false
@@ -60,7 +60,7 @@ func (s *AuthoredStore) NotebookPrune(repoKey string, cutoff time.Time) error {
 	if c == 0 {
 		return nil
 	}
-	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	return s.mutateAuthored([]authoredRead{{kind: AuthoredNotebooks, repo: repoKey}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		var updates []AuthoredRecord
 		for _, record := range records {
 			if record.Kind != AuthoredNotebooks || record.RepoKey != repoKey || record.Tombstone {

@@ -35,7 +35,7 @@ func TestAuthoredMutationBuildRunsOnceUnderWriterLock(t *testing.T) {
 	defer external.Close()
 	calls := 0
 	failure := errors.New("build refused")
-	err := store.mutateAuthored(func([]AuthoredRecord) ([]AuthoredRecord, error) {
+	err := store.mutateAuthored([]authoredRead{{AuthoredNotes, "repo", []string{"n"}}}, func([]AuthoredRecord) ([]AuthoredRecord, error) {
 		calls++
 		locked, err := external.TryLock()
 		require.NoError(t, err)
@@ -52,7 +52,7 @@ func TestAuthoredMutationBuildRunsOnceUnderWriterLock(t *testing.T) {
 	closed, err := OpenAuthoredStore(filepath.Join(t.TempDir(), "authored"))
 	require.NoError(t, err)
 	require.NoError(t, closed.Close())
-	require.ErrorIs(t, closed.mutateAuthored(func([]AuthoredRecord) ([]AuthoredRecord, error) {
+	require.ErrorIs(t, closed.mutateAuthored([]authoredRead{{AuthoredNotes, "repo", []string{"n"}}}, func([]AuthoredRecord) ([]AuthoredRecord, error) {
 		t.Fatal("closed store reached callback")
 		return nil, nil
 	}), ErrAuthoredClosed)
@@ -81,7 +81,7 @@ func TestAuthoredMutationCounterProcess(t *testing.T) {
 		require.NoError(t, enc.Encode("ready"))
 		var goAhead string
 		require.NoError(t, dec.Decode(&goAhead))
-		require.NoError(t, s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+		require.NoError(t, s.mutateAuthored([]authoredRead{{AuthoredToolSurfaceMeta, "repo", []string{""}}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 			prior := authoredPrior(records, AuthoredToolSurfaceMeta, "repo", "")
 			var epoch AuthoredSessionEpoch
 			if prior.Revision > 0 && !prior.Tombstone {
@@ -189,7 +189,7 @@ func TestAuthoredMutationNoChangeWaitsForWriterOrReturnsBusy(t *testing.T) {
 			done := make(chan error, 1)
 			started := time.Now()
 			go func() {
-				done <- s.mutateAuthored(func([]AuthoredRecord) ([]AuthoredRecord, error) { calls++; return nil, nil })
+				done <- s.mutateAuthored([]authoredRead{{AuthoredNotes, "repo", []string{"n"}}}, func([]AuthoredRecord) ([]AuthoredRecord, error) { calls++; return nil, nil })
 			}()
 			if release {
 				select {
