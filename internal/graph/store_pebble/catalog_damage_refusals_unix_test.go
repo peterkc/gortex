@@ -36,6 +36,12 @@ func TestRecoveryNonDamageRefusesWithoutChangingPublication(t *testing.T) {
 			if strings.HasPrefix(mode, "permission") {
 				checkContract(t, os.Chmod(path, 0000))
 				t.Cleanup(func() { checkContract(t, os.Chmod(path, 0600)) })
+				if f, err := os.Open(path); err == nil {
+					checkContract(t, f.Close())
+					t.Skip("filesystem permits reading chmod 0000 files")
+				} else if !errors.Is(err, os.ErrPermission) {
+					t.Fatal(err)
+				}
 			} else {
 				checkContract(t, os.Rename(path, path+".original"))
 				checkContract(t, os.Symlink(filepath.Base(path)+".original", path))

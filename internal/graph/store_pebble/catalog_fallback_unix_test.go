@@ -235,7 +235,7 @@ func TestInterruptedFallbackRecoversInNewOwnerProcess(t *testing.T) {
 	}
 }
 
-func TestNativeSelectionRootsRequireCompleteLocators(t *testing.T) {
+func TestNativeSelectionRootsRefuseOutsideRecordedAllocation(t *testing.T) {
 	c := newCatalog(t)
 	b := startBuild(t, c, requestFor(c, "selected", "V1"), "Selected")
 	sealed := sealBuild(t, c, b)
@@ -251,7 +251,11 @@ func TestNativeSelectionRootsRequireCompleteLocators(t *testing.T) {
 			case "route":
 				checkContract(t, nativeCatalogPut(&m, key, storage.CheckoutRoute{CommitGenerationID: sealed.reference.Generation, State: storage.RouteActive}))
 			}
-			wantKind(t, c.validateRecoverySelection(m), corruptPayload)
+			err := c.validateRecoverySelection(m)
+			wantKind(t, err, corruptPayload)
+			if err.Error() != "store_pebble: recover selection //: corrupt/missing payload: selected generation is outside the recorded allocation" {
+				t.Fatal("wrong allocation refusal", err)
+			}
 			m.SealedGenerations[sealed.reference.Generation] = sealed.reference
 			checkContract(t, c.validateRecoverySelection(m))
 		})
