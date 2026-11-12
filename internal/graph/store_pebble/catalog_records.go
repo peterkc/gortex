@@ -268,7 +268,41 @@ func validateNativeCatalog(m catalogManifest) error {
 			}
 			expectedKey = nativeCatalogKey(kind, value.Desire.Authority.GraphID)
 			err = validateNativeDedicatedPublication(m, value)
-		case "common", "admin", "owner", "prefix", "primary":
+		case "ref":
+			value, _, readErr := nativeCatalogRead[storage.RefView](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateNativeRefView(value)
+			expectedKey = nativeCatalogKey(kind, value.RefViewID)
+			index := nativeRefSelector(value)
+			if prior := indexes[index]; prior != "" && prior != value.RefViewID {
+				return nativeCatalogInvalid("duplicate ref selector")
+			}
+			indexes[index] = value.RefViewID
+		case "ref-build":
+			value, _, readErr := nativeCatalogRead[storage.RefViewBuild](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateNativeRefBuild(value)
+			expectedKey = nativeCatalogKey(kind, value.BuildID)
+			if _, found := m.Records[nativeCatalogKey("ref", value.RefViewID)]; !found {
+				return nativeCatalogInvalid("ref build view missing")
+			}
+			index := nativeCatalogKey("ref-token", value.BuildToken)
+			if prior := indexes[index]; prior != "" && prior != value.BuildID {
+				return nativeCatalogInvalid("duplicate ref token")
+			}
+			indexes[index] = value.BuildID
+			if value.State == storage.ViewGenerationBuilding {
+				index = nativeRefSlot(value)
+				if prior := indexes[index]; prior != "" && prior != value.BuildID {
+					return nativeCatalogInvalid("duplicate ref build slot")
+				}
+				indexes[index] = value.BuildID
+			}
+		case "common", "admin", "owner", "prefix", "primary", "ref-selector", "ref-token", "ref-slot":
 			continue
 		default:
 			return nativeCatalogInvalid("unknown native catalog row kind")
@@ -295,7 +329,7 @@ func validateNativeCatalog(m catalogManifest) error {
 		}
 		kind := strings.Split(strings.TrimPrefix(key, nativeCatalogPrefix), "/")[0]
 		switch kind {
-		case "common", "admin", "owner", "prefix", "primary":
+		case "common", "admin", "owner", "prefix", "primary", "ref-selector", "ref-token", "ref-slot":
 			if _, found := indexes[key]; !found {
 				return fail(corruptPayload, "native catalog", versionRef{}, errors.New("dangling native catalog index"))
 			}
