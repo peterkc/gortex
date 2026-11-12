@@ -18,7 +18,6 @@ import (
 // streams two runs; neither the index nor the corpus is loaded into memory.
 // Each fixed-width index slot points to a key, prefix and opaque class payload.
 const factRunMagic = "GXFACT01"
-const factRunKeyBytes = 1 << 20
 
 type factSpool struct {
 	path     string
@@ -174,7 +173,7 @@ func (r *factRun) at(index int64) error {
 		if err := binary.Read(reader, binary.BigEndian, &size); err != nil {
 			return "", err
 		}
-		if size > factRunKeyBytes || int64(size) > reader.Size()-readerOffset(reader) {
+		if int64(size) > reader.Size()-readerOffset(reader) {
 			return "", fmt.Errorf("invalid fact run key length")
 		}
 		b := make([]byte, int(size))
@@ -315,9 +314,6 @@ func (s *factSpool) appendRun(records []factRunRecord, sequence uint64) error {
 		for i, record := range records {
 			if i+1 < len(records) && records[i+1].key == record.key {
 				continue
-			}
-			if len(record.key) > factRunKeyBytes || len(record.repo) > factRunKeyBytes {
-				return fmt.Errorf("fact run key too large")
 			}
 			var header [4]byte
 			binary.BigEndian.PutUint32(header[:], uint32(len(record.key)))

@@ -7,11 +7,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 func nativeFactRecord(t *testing.T, file, prefix, method string) stagedFileFacts {
@@ -167,11 +167,11 @@ func TestNativeFactSpoolRejectsMalformedRunAndState(t *testing.T) {
 				binary.BigEndian.PutUint64(b[16:24], math.MaxUint64)
 			case "key":
 				offset := binary.BigEndian.Uint64(b[16:24])
-				binary.BigEndian.PutUint32(b[offset:offset+4], factRunKeyBytes+1)
+				binary.BigEndian.PutUint32(b[offset:offset+4], math.MaxUint32)
 			case "repo":
 				offset := binary.BigEndian.Uint64(b[16:24])
 				n := binary.BigEndian.Uint32(b[offset : offset+4])
-				binary.BigEndian.PutUint32(b[offset+4+uint64(n):], factRunKeyBytes+1)
+				binary.BigEndian.PutUint32(b[offset+4+uint64(n):], math.MaxUint32)
 			case "truncated":
 				b = b[:8]
 			case "state":
@@ -199,15 +199,54 @@ func TestNativeFactSpoolRejectsMalformedRunAndState(t *testing.T) {
 		})
 	}
 }
-func TestNativeFactSpoolRejectsOverflowAndOversizeKeys(t *testing.T) {
+func TestNativeFactSpoolAliasSequenceOverflow(t *testing.T) {
 	spool, err := newFactSpool()
 	require.NoError(t, err)
 	defer spool.close()
 	before := spool.levels
-	oversized := nativeFactRecord(t, strings.Repeat("x", factRunKeyBytes), "repo", "new")
-	require.Error(t, spool.appendFiles([]stagedFileFacts{oversized}))
-	require.True(t, reflect.DeepEqual(before, spool.levels))
 	spool.sequence = math.MaxUint64
 	require.Error(t, spool.appendAliases([]stagedResolvedAlias{{"type", "alias", "trait", "method"}}))
 	require.Equal(t, before, spool.levels)
+}
+func TestNativeFactSpoolLongAliasIdentityIsLossless(t *testing.T) {
+	spool, err := newFactSpool()
+	require.NoError(t, err)
+	defer spool.close()
+	id := strings.Repeat("Type", (1<<20)/4+1)
+	records := []stagedResolvedAlias{{id, "alias", "trait", "method"}, {id + "Other", "decoy", "other", "other"}}
+	require.NoError(t, spool.appendAliases(records))
+	reopened, err := openFactSpool(spool.path)
+	require.NoError(t, err)
+	aliases, err := reopened.aliasesForTypeIDs(t.Context(), []string{id})
+	require.NoError(t, err)
+	require.Equal(t, records[:1], aliases)
+}
+
+func TestNativeFactSpoolProviderFailureAndWriterReopen(t *testing.T) {
+	g, root := buildFixture(t, map[string]string{"src/app.ts": `export class A { target():void {} caller():void { this.target(); } }`})
+	provider := NewProvider(TypeScriptSpec(), zap.NewNop())
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing", "tmp"))
+	result, err := provider.EnrichRepoContext(t.Context(), g, "", root, nil)
+	require.Error(t, err)
+	require.Nil(t, result)
+	t.Setenv("TMPDIR", t.TempDir())
+	spool, err := newFactSpool()
+	require.NoError(t, err)
+	defer spool.close()
+	refs := languageFiles(g, provider.spec, "", root)
+	require.NotEmpty(t, refs)
+	require.NoError(t, provider.stageRepoFacts(t.Context(), refs, spool))
+	reopened, err := openFactSpool(spool.path)
+	require.NoError(t, err)
+	page, _, _, err := reopened.pageClass(t.Context(), classCalls, "")
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Len(t, page[0].calls, 1)
+	require.Equal(t, "target", page[0].calls[0].method)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, provider.stageRepoFacts(ctx, refs, spool), context.Canceled)
+	spool.close()
+	_, err = os.Stat(spool.path)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
