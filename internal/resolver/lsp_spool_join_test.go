@@ -132,3 +132,44 @@ func (r lspFailingReader) ReadAt(b []byte, offset int64) (int, error) {
 	}
 	return r.ReaderAt.ReadAt(b, offset)
 }
+
+func TestNativeLSPRunCompactionDropsOnlyObsoleteTombstones(t *testing.T) {
+	spool, err := openDeferredLSPSpool(t.TempDir())
+	require.NoError(t, err)
+	appendRows := func(rows ...lspRunRecord) {
+		require.NoError(t, spool.appendRun(t.Context(), rows, 0))
+	}
+	readRows := func() map[string]string {
+		runs, err := spool.readers(t.Context())
+		require.NoError(t, err)
+		defer runs.close()
+		rows := map[string]string{}
+		require.NoError(t, runs.walk(t.Context(), "", "z", func(row *lspRun) (bool, error) {
+			payload, err := row.bytes()
+			rows[row.key] = string(payload)
+			return false, err
+		}))
+		return rows
+	}
+	appendRows(lspRunRecord{"qgone", []byte("old")}, lspRunRecord{"qkeep", []byte("kept")})
+	for _, key := range []string{"qa", "qb", "qc"} {
+		appendRows(lspRunRecord{key, []byte(key)})
+	}
+	appendRows(lspRunRecord{"qgone", nil})
+	appendRows(lspRunRecord{"qd", []byte("qd")})
+	// The older level still contains qgone; dropping this marker resurrects it.
+	require.Equal(t, map[string]string{"qa": "qa", "qb": "qb", "qc": "qc", "qd": "qd", "qkeep": "kept", "qgone": ""}, readRows())
+	appendRows(lspRunRecord{"qe", []byte("qe")})
+	appendRows(lspRunRecord{"qf", []byte("qf")})
+	require.Equal(t, map[string]string{"qa": "qa", "qb": "qb", "qc": "qc", "qd": "qd", "qe": "qe", "qf": "qf", "qkeep": "kept"}, readRows())
+	// A physical oldest-level merge must remove the marker, not just hide it.
+	runs, err := spool.readers(t.Context())
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	require.Equal(t, int64(7), runs[0].count)
+	runs.close()
+	appendRows(lspRunRecord{"qgone", []byte("new")})
+	spool, err = openDeferredLSPSpool(spool.path)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"qa": "qa", "qb": "qb", "qc": "qc", "qd": "qd", "qe": "qe", "qf": "qf", "qkeep": "kept", "qgone": "new"}, readRows())
+}

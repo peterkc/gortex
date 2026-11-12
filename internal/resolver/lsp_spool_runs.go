@@ -285,7 +285,15 @@ func writeLSPRun(dir string, capacity int64, emit func(func(io.Reader, int64, in
 	ok = true
 	return filepath.Base(f.Name()), nil
 }
-func mergeLSPRuns(ctx context.Context, dir, older, newer string) (string, error) {
+func (s *deferredLSPSpool) mergeRuns(ctx context.Context, older, newer string) (string, error) {
+	// Only the oldest level has no earlier value that a tombstone must hide.
+	oldest := ""
+	for _, name := range s.levels {
+		if name != "" {
+			oldest = name
+		}
+	}
+	dir := s.path
 	a, err := openLSPRun(filepath.Join(dir, older))
 	if err != nil {
 		return "", err
@@ -312,8 +320,10 @@ func mergeLSPRuns(ctx context.Context, dir, older, newer string) (string, error)
 				selected = b
 			}
 			duplicate := a.index < a.count && b.index < b.count && a.key == b.key
-			if err := put(io.NewSectionReader(selected.file, selected.start, selected.end-selected.start), selected.end-selected.start, selected.payload-selected.start); err != nil {
-				return err
+			if older != oldest || selected.end != selected.payload {
+				if err := put(io.NewSectionReader(selected.file, selected.start, selected.end-selected.start), selected.end-selected.start, selected.payload-selected.start); err != nil {
+					return err
+				}
 			}
 			if duplicate {
 				if err := a.at(a.index + 1); err != nil {
@@ -383,7 +393,7 @@ func (s *deferredLSPSpool) publishRun(ctx context.Context, name string, total in
 			levels[level] = name
 			break
 		}
-		name, err = mergeLSPRuns(ctx, s.path, levels[level], name)
+		name, err = s.mergeRuns(ctx, levels[level], name)
 		if err != nil {
 			return err
 		}

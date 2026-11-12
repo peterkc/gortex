@@ -132,3 +132,44 @@ func (r symbolFailingReader) ReadAt(b []byte, offset int64) (int, error) {
 	}
 	return r.ReaderAt.ReadAt(b, offset)
 }
+
+func TestNativeSymbolRunCompactionDropsOnlyObsoleteTombstones(t *testing.T) {
+	spool, err := openSymbolPageDisk(t.TempDir())
+	require.NoError(t, err)
+	appendRows := func(rows ...symbolRunRecord) {
+		require.NoError(t, spool.appendRun(t.Context(), rows, 0, 0, 0))
+	}
+	readRows := func() map[string]string {
+		runs, err := spool.readers(t.Context())
+		require.NoError(t, err)
+		defer runs.close()
+		rows := map[string]string{}
+		require.NoError(t, runs.walk(t.Context(), "", "z", func(row *symbolRun) (bool, error) {
+			payload, err := row.bytes()
+			rows[row.key] = string(payload)
+			return false, err
+		}))
+		return rows
+	}
+	appendRows(symbolRunRecord{"qgone", []byte("old")}, symbolRunRecord{"qkeep", []byte("kept")})
+	for _, key := range []string{"qa", "qb", "qc"} {
+		appendRows(symbolRunRecord{key, []byte(key)})
+	}
+	appendRows(symbolRunRecord{"qgone", nil})
+	appendRows(symbolRunRecord{"qd", []byte("qd")})
+	// The older level still contains qgone; dropping this marker resurrects it.
+	require.Equal(t, map[string]string{"qa": "qa", "qb": "qb", "qc": "qc", "qd": "qd", "qkeep": "kept", "qgone": ""}, readRows())
+	appendRows(symbolRunRecord{"qe", []byte("qe")})
+	appendRows(symbolRunRecord{"qf", []byte("qf")})
+	require.Equal(t, map[string]string{"qa": "qa", "qb": "qb", "qc": "qc", "qd": "qd", "qe": "qe", "qf": "qf", "qkeep": "kept"}, readRows())
+	// A physical oldest-level merge must remove the marker, not just hide it.
+	runs, err := spool.readers(t.Context())
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	require.Equal(t, int64(7), runs[0].count)
+	runs.close()
+	appendRows(symbolRunRecord{"qgone", []byte("new")})
+	spool, err = openSymbolPageDisk(spool.path)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"qa": "qa", "qb": "qb", "qc": "qc", "qd": "qd", "qe": "qe", "qf": "qf", "qkeep": "kept", "qgone": "new"}, readRows())
+}

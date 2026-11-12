@@ -134,3 +134,23 @@ func (r factFailingReader) ReadAt(b []byte, offset int64) (int, error) {
 	}
 	return r.ReaderAt.ReadAt(b, offset)
 }
+
+func TestNativeFactRunCompactionKeepsEmptyFileMarkers(t *testing.T) {
+	spool, err := newFactSpool()
+	require.NoError(t, err)
+	t.Cleanup(spool.close)
+	require.NoError(t, spool.appendRun([]factRunRecord{{"ffile", "repo", nil}}, 1))
+	require.NoError(t, spool.appendRun([]factRunRecord{{"cfile", "repo", []byte("class")}}, 2))
+	spool, err = openFactSpool(spool.path)
+	require.NoError(t, err)
+	var keys []string
+	require.NoError(t, spool.walk(t.Context(), "", "z", func(row *factRun) (bool, error) {
+		keys = append(keys, row.key)
+		if row.key == "ffile" {
+			require.Equal(t, row.end, row.payload)
+			require.Equal(t, "repo", row.repo)
+		}
+		return false, nil
+	}))
+	require.Equal(t, []string{"cfile", "ffile"}, keys)
+}
