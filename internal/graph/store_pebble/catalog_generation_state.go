@@ -27,16 +27,15 @@ func nativeGenerationState(state storage.ViewGenerationState) error {
 func (c *catalog) generationRows() ([]storage.ViewGeneration, error) {
 	rows := map[int64]storage.ViewGeneration{}
 	for id, entry := range c.generations {
-		if r := entry.record.Request.Inputs.PayloadRequest; r != nil {
-			g := generationFromRequest(id, *r)
-			if _, ready := c.manifest.SealedGenerations[id]; ready {
-				g.State = storage.ViewGenerationReady
-			} else if entry.attempt != nil && entry.attempt.state.Load() == failed {
-				g.State = storage.ViewGenerationFailed
-			}
+		g, found, err := nativeGenerationRow(c.manifest, id, entry)
+		if err != nil {
+			return nil, err
+		}
+		if found {
 			rows[id] = g
 		}
 	}
+
 	for key := range c.manifest.Records {
 		if !strings.HasPrefix(key, nativeCatalogPrefix+"generation/") {
 			continue
@@ -45,8 +44,9 @@ func (c *catalog) generationRows() ([]storage.ViewGeneration, error) {
 		if err != nil {
 			return nil, err
 		}
-		if entry := c.generations[g.GenerationID]; g.State == storage.ViewGenerationBuilding && entry != nil && entry.attempt != nil && entry.attempt.state.Load() == failed {
-			g.State = storage.ViewGenerationFailed
+		g, _, err = nativeGenerationRow(c.manifest, g.GenerationID, c.generations[g.GenerationID])
+		if err != nil {
+			return nil, err
 		}
 		rows[g.GenerationID] = g
 	}
@@ -122,28 +122,18 @@ func (c *catalog) SetViewGenerationState(ctx context.Context, id int64, next sto
 		return notBuiltFeature("retire", "SetViewGenerationState")
 	}
 	return c.changeRecords(ctx, "set view generation state", func(m *catalogManifest) error {
-		g, found, err := nativeCatalogRead[storage.ViewGeneration](*m, nativeGenerationKey(id))
+		g, found, err := nativeGenerationRow(*m, id, c.generations[id])
 		if err != nil {
 			return err
 		}
-		entry := c.generations[id]
 		if !found {
-			if entry == nil || entry.record.Request.Inputs.PayloadRequest == nil {
-				return nativeCatalogStale("generation missing")
-			}
-			g = generationFromRequest(id, *entry.record.Request.Inputs.PayloadRequest)
-			if _, ready := m.SealedGenerations[id]; ready {
-				g.State = storage.ViewGenerationReady
-			}
+			return nativeCatalogStale("generation missing")
 		}
-		if g.State == storage.ViewGenerationBuilding && entry != nil && entry.attempt != nil && entry.attempt.state.Load() == failed {
-			g.State = storage.ViewGenerationFailed
-		}
+
 		if len(expected) > 0 && !slices.Contains(expected, g.State) {
 			return nativeCatalogStale("generation state changed")
 		}
 		g.State = next
-		m.GenerationHighWater = c.generationHighWater
 		return nativeCatalogPut(m, nativeGenerationKey(id), g)
 	})
 }

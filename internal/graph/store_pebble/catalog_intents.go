@@ -386,9 +386,6 @@ func (c *catalog) AuthorizeUntrack(ctx context.Context, req storage.AuthorizeUnt
 	if err := nativeCatalogIDs(req.CheckoutID, req.Incarnation, req.FamilyID, req.PrimaryGraphID, req.RequiredPrimaryState); err != nil {
 		return storage.AuthorizeUntrackResult{}, err
 	}
-	if err := nativeCatalogText(req.OwnedGraphID); err != nil {
-		return storage.AuthorizeUntrackResult{}, err
-	}
 	if err := validateNativeRevocation(req.CheckoutID, req.RevocableKinds); err != nil {
 		return storage.AuthorizeUntrackResult{}, err
 	}

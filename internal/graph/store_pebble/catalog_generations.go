@@ -62,6 +62,26 @@ func recordNativeGenerationPublication(m *catalogManifest, b *buildAttempt, publ
 	return nativeCatalogPut(m, nativeGenerationKey(g.GenerationID), g)
 }
 
+func nativeGenerationRow(m catalogManifest, id int64, entry *generationEntry) (storage.ViewGeneration, bool, error) {
+	g, found, err := nativeCatalogRead[storage.ViewGeneration](m, nativeGenerationKey(id))
+	if err != nil {
+		return storage.ViewGeneration{}, false, err
+	}
+	if !found {
+		if entry == nil || entry.record.Request.Inputs.PayloadRequest == nil {
+			return storage.ViewGeneration{}, false, nil
+		}
+		g = generationFromRequest(id, *entry.record.Request.Inputs.PayloadRequest)
+		if _, ready := m.SealedGenerations[id]; ready {
+			g.State = storage.ViewGenerationReady
+		}
+	}
+	if g.State == storage.ViewGenerationBuilding && entry != nil && entry.attempt != nil && entry.attempt.state.Load() == failed {
+		g.State = storage.ViewGenerationFailed
+	}
+	return g, true, nil
+}
+
 func (c *catalog) GetViewGeneration(ctx context.Context, id int64) (storage.ViewGeneration, bool, error) {
 	if err := contextError(ctx, "view generation", versionRef{}); err != nil {
 		return storage.ViewGeneration{}, false, err
@@ -71,29 +91,7 @@ func (c *catalog) GetViewGeneration(ctx context.Context, id int64) (storage.View
 	if err := c.check("view generation"); err != nil {
 		return storage.ViewGeneration{}, false, err
 	}
-	g, found, err := nativeCatalogRead[storage.ViewGeneration](c.manifest, nativeGenerationKey(id))
-	if err != nil {
-		return storage.ViewGeneration{}, false, err
-	}
-	entry := c.generations[id]
-	if found {
-		if g.State == storage.ViewGenerationBuilding && entry != nil && entry.attempt != nil && entry.attempt.state.Load() == failed {
-			g.State = storage.ViewGenerationFailed
-		}
-		return g, true, nil
-	}
-	if entry == nil || entry.record.Request.Inputs.PayloadRequest == nil {
-		return storage.ViewGeneration{}, false, nil
-	}
-	g = generationFromRequest(id, *entry.record.Request.Inputs.PayloadRequest)
-	if _, ready := c.manifest.SealedGenerations[id]; ready {
-		g.State = storage.ViewGenerationReady
-		return g, true, nil
-	}
-	if entry.attempt != nil && entry.attempt.state.Load() == failed {
-		g.State = storage.ViewGenerationFailed
-	}
-	return g, true, nil
+	return nativeGenerationRow(c.manifest, id, c.generations[id])
 }
 func (s *store) ViewGenerationRecord(ctx context.Context, id int64) (storage.ViewGeneration, bool, error) {
 	if s.IsNilGenerationHandle() || s.catalog == nil {
