@@ -206,7 +206,7 @@ func (l *nativeCheckoutObservations) admit(m catalogManifest, row storage.Checko
 	fence.stored = row.LastSeen
 	headStated := req.HeadRef != row.HeadRef || req.HeadCommit != row.HeadCommit || req.HeadTree != row.HeadTree
 	headAdmitted := !headStated || fence.headEpoch == 0 || req.LastSeen == 0 || req.LastSeen >= fence.headEpoch
-	if req.LastSeen != 0 && req.LastSeen < fence.floor && !(fence.behind >= 2 && req.LastSeen >= fence.refused) {
+	if req.LastSeen != 0 && req.LastSeen < fence.floor && (fence.behind < 2 || req.LastSeen < fence.refused) {
 		fence.behind++
 		if fence.refused == 0 || req.LastSeen < fence.refused {
 			fence.refused = req.LastSeen
