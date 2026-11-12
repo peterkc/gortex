@@ -200,6 +200,11 @@ func (s *store) GenerationsWithStaleDerivation(ctx context.Context, pass string,
 		return nil, err
 	}
 	rows, err := c.generationRows()
+	abandoned := make(map[int64]bool)
+	for _, g := range rows {
+		entry := c.generations[g.GenerationID]
+		abandoned[g.GenerationID] = g.State == storage.ViewGenerationBuilding && (entry == nil || entry.attempt == nil && entry.reference.Generation == 0)
+	}
 	c.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -207,6 +212,16 @@ func (s *store) GenerationsWithStaleDerivation(ctx context.Context, pass string,
 	var out []storage.StaleDerivationGeneration
 	for i := len(rows) - 1; i >= 0; i-- {
 		g := rows[i]
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// An abandoned private payload is not borrowed or adopted to inspect a
+		// stamp. Consumers skip Building by state or use only its ID. Zero is a
+		// conservative unknown stamp, not exact parity with private SQLite bytes.
+		if abandoned[g.GenerationID] {
+			out = append(out, storage.StaleDerivationGeneration{GenerationID: g.GenerationID, State: g.State, Version: 0})
+			continue
+		}
 		if g.State != storage.ViewGenerationBuilding && g.State != storage.ViewGenerationReady && g.State != storage.ViewGenerationSuperseded {
 			continue
 		}
