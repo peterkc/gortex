@@ -17,7 +17,7 @@ import (
 // A pass has at most one immutable sorted run per binary level. Compaction
 // streams two runs; neither the index nor the corpus is loaded into memory.
 // Each fixed-width index slot points to a key, prefix and opaque class payload.
-const factRunMagic = "GXFACT01"
+const factRunMagic = "GXFACT02"
 
 type factSpool struct {
 	path     string
@@ -35,6 +35,7 @@ type factRunRecord struct {
 }
 type factRun struct {
 	file                *os.File
+	reader              io.ReaderAt
 	count, size         int64
 	index               int64
 	key, repo           string
@@ -128,7 +129,7 @@ func openFactRun(path string) (*factRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &factRun{file: f, index: -1}
+	r := &factRun{file: f, reader: f, index: -1}
 	fail := func(err error) (*factRun, error) { _ = f.Close(); return nil, err }
 	st, err := f.Stat()
 	if err != nil {
@@ -140,7 +141,7 @@ func openFactRun(path string) (*factRun, error) {
 		return fail(err)
 	}
 	count := binary.BigEndian.Uint64(header[8:])
-	if string(header[:8]) != factRunMagic || r.size < 16 || count > uint64((r.size-16)/8) {
+	if string(header[:8]) != factRunMagic || r.size < 16 || count > uint64((r.size-16)/16) {
 		return fail(fmt.Errorf("invalid fact run header"))
 	}
 	r.count = int64(count)
@@ -152,45 +153,48 @@ func (r *factRun) at(index int64) error {
 	if index >= r.count {
 		return nil
 	}
-	var slot [8]byte
-	if _, err := r.file.ReadAt(slot[:], 16+8*index); err != nil {
+	// One index read supplies this record's metadata size and the next offset.
+	var slots [32]byte
+	size := 16
+	if index+1 < r.count {
+		size = 32
+	}
+	if _, err := r.reader.ReadAt(slots[:size], 16+16*index); err != nil {
 		return err
 	}
-	r.start = int64(binary.BigEndian.Uint64(slot[:]))
+	r.start = int64(binary.BigEndian.Uint64(slots[:8]))
+	metadataSize := int64(binary.BigEndian.Uint64(slots[8:16]))
 	r.end = r.size
-	if index+1 < r.count {
-		if _, err := r.file.ReadAt(slot[:], 16+8*(index+1)); err != nil {
-			return err
-		}
-		r.end = int64(binary.BigEndian.Uint64(slot[:]))
+	if size == 32 {
+		r.end = int64(binary.BigEndian.Uint64(slots[16:24]))
 	}
-	if r.start < 16+8*r.count || r.end < r.start+8 || r.end > r.size {
+	if r.start < 16+16*r.count || r.end < r.start || r.end > r.size {
 		return fmt.Errorf("invalid fact run offset")
 	}
-	reader := io.NewSectionReader(r.file, r.start, r.end-r.start)
-	readText := func() (string, error) {
-		var size uint32
-		if err := binary.Read(reader, binary.BigEndian, &size); err != nil {
-			return "", err
-		}
-		if int64(size) > reader.Size()-readerOffset(reader) {
-			return "", fmt.Errorf("invalid fact run key length")
-		}
-		b := make([]byte, int(size))
-		_, err := io.ReadFull(reader, b)
-		return string(b), err
+	if metadataSize < 8 || metadataSize > r.end-r.start {
+		return fmt.Errorf("invalid fact run key length")
 	}
-	var err error
-	if r.key, err = readText(); err != nil {
+	// Payloads stay on disk. Read both length prefixes and keys in one pread.
+	metadata := make([]byte, int(metadataSize))
+	if _, err := r.reader.ReadAt(metadata, r.start); err != nil {
 		return err
 	}
-	if r.repo, err = readText(); err != nil {
-		return err
+	keySize := int64(binary.BigEndian.Uint32(metadata[:4]))
+	if keySize > int64(len(metadata))-4 {
+		return fmt.Errorf("invalid fact run key length")
 	}
-	r.payload = r.start + readerOffset(reader)
+	if int64(len(metadata))-4-keySize < 4 {
+		return fmt.Errorf("invalid fact run key length")
+	}
+	repoSize := int64(binary.BigEndian.Uint32(metadata[4+keySize:]))
+	if repoSize != int64(len(metadata))-8-keySize {
+		return fmt.Errorf("invalid fact run key length")
+	}
+	r.repo = string(metadata[8+keySize:])
+	r.key = string(metadata[4 : 4+keySize])
+	r.payload = r.start + metadataSize
 	return nil
 }
-func readerOffset(r *io.SectionReader) int64 { n, _ := r.Seek(0, io.SeekCurrent); return n }
 func (r *factRun) seek(key string) error {
 	lo, hi := int64(0), r.count
 	for lo < hi {
@@ -208,14 +212,14 @@ func (r *factRun) seek(key string) error {
 }
 func (r *factRun) bytes() ([]byte, error) {
 	b := make([]byte, int(r.end-r.payload))
-	_, err := r.file.ReadAt(b, r.payload)
+	_, err := r.reader.ReadAt(b, r.payload)
 	return b, err
 }
 
 // writeFactRun reserves only disk index space. The emitter writes one record
 // at a time, including during compaction, so working memory is independent of
 // the number of staged files.
-func writeFactRun(dir string, capacity int64, emit func(func(io.Reader, int64) error) error) (string, error) {
+func writeFactRun(dir string, capacity int64, emit func(func(io.Reader, int64, int64) error) error) (string, error) {
 	f, err := os.CreateTemp(dir, "run-")
 	if err != nil {
 		return "", err
@@ -227,18 +231,19 @@ func writeFactRun(dir string, capacity int64, emit func(func(io.Reader, int64) e
 			_ = os.Remove(f.Name())
 		}
 	}()
-	if _, err = f.Seek(16+capacity*8, io.SeekStart); err != nil {
+	if _, err = f.Seek(16+capacity*16, io.SeekStart); err != nil {
 		return "", err
 	}
 	count := int64(0)
-	put := func(reader io.Reader, size int64) error {
+	put := func(reader io.Reader, size, metadataSize int64) error {
 		offset, seekErr := f.Seek(0, io.SeekCurrent)
 		if seekErr != nil {
 			return seekErr
 		}
-		var slot [8]byte
-		binary.BigEndian.PutUint64(slot[:], uint64(offset))
-		if _, writeErr := f.WriteAt(slot[:], 16+count*8); writeErr != nil {
+		var slot [16]byte
+		binary.BigEndian.PutUint64(slot[:8], uint64(offset))
+		binary.BigEndian.PutUint64(slot[8:], uint64(metadataSize))
+		if _, writeErr := f.WriteAt(slot[:], 16+count*16); writeErr != nil {
 			return writeErr
 		}
 		if _, copyErr := io.CopyN(f, reader, size); copyErr != nil {
@@ -279,14 +284,14 @@ func mergeFactRuns(dir, older, newer string) (string, error) {
 	if err = b.at(0); err != nil {
 		return "", err
 	}
-	return writeFactRun(dir, a.count+b.count, func(put func(io.Reader, int64) error) error {
+	return writeFactRun(dir, a.count+b.count, func(put func(io.Reader, int64, int64) error) error {
 		for a.index < a.count || b.index < b.count {
 			selected := a
 			if a.index >= a.count || (b.index < b.count && b.key <= a.key) {
 				selected = b
 			}
 			duplicate := a.index < a.count && b.index < b.count && a.key == b.key
-			if err := put(io.NewSectionReader(selected.file, selected.start, selected.end-selected.start), selected.end-selected.start); err != nil {
+			if err := put(io.NewSectionReader(selected.file, selected.start, selected.end-selected.start), selected.end-selected.start, selected.payload-selected.start); err != nil {
 				return err
 			}
 			if duplicate {
@@ -310,7 +315,7 @@ func (s *factSpool) appendRun(records []factRunRecord, sequence uint64) error {
 	}
 	// The caller's page owns these buffers. Only this local slice is sorted.
 	sort.SliceStable(records, func(i, j int) bool { return records[i].key < records[j].key })
-	name, err := writeFactRun(s.path, int64(len(records)), func(put func(io.Reader, int64) error) error {
+	name, err := writeFactRun(s.path, int64(len(records)), func(put func(io.Reader, int64, int64) error) error {
 		for i, record := range records {
 			if i+1 < len(records) && records[i+1].key == record.key {
 				continue
@@ -321,7 +326,7 @@ func (s *factSpool) appendRun(records []factRunRecord, sequence uint64) error {
 			var repoHeader [4]byte
 			binary.BigEndian.PutUint32(repoHeader[:], uint32(len(record.repo)))
 			reader := io.MultiReader(bytes.NewReader(header[:]), strings.NewReader(record.key), bytes.NewReader(repoHeader[:]), strings.NewReader(record.repo), bytes.NewReader(record.payload))
-			if err := put(reader, int64(8+len(record.key)+len(record.repo)+len(record.payload))); err != nil {
+			if err := put(reader, int64(8+len(record.key)+len(record.repo)+len(record.payload)), int64(8+len(record.key)+len(record.repo))); err != nil {
 				return err
 			}
 		}
@@ -429,6 +434,39 @@ func (runs factRunReaders) walk(ctx context.Context, lower, upper string, visit 
 			return err
 		}
 	}
+	return runs.walkFrom(ctx, upper, visit)
+}
+
+type factRunRange struct{ lower, upper string }
+
+// join merge-joins sorted, disjoint probe ranges with each run. Unlike walk,
+// later probes advance their cursors instead of repeating a binary search.
+func (runs factRunReaders) join(ctx context.Context, ranges []factRunRange, visit func(int, *factRun) (bool, error)) error {
+	for i, probe := range ranges {
+		for _, run := range runs {
+			if i == 0 {
+				if err := run.seek(probe.lower); err != nil {
+					return err
+				}
+			} else {
+				for run.index < run.count && run.key < probe.lower {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if err := run.at(run.index + 1); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if err := runs.walkFrom(ctx, probe.upper, func(row *factRun) (bool, error) { return visit(i, row) }); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (runs factRunReaders) walkFrom(ctx context.Context, upper string, visit func(*factRun) (bool, error)) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

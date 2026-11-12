@@ -282,20 +282,22 @@ func (s *factSpool) pageClass(ctx context.Context, class factClass, after string
 		return nil, last, stats, err
 	}
 	if class != classImports {
-		for _, facts := range page {
+		ranges := make([]factRunRange, len(page))
+		for i, facts := range page {
 			key := string(byte(classImports)) + facts.file
-			if err = runs.walk(ctx, key, key+"\x00", func(row *factRun) (bool, error) {
-				payload, readErr := row.bytes()
-				if readErr != nil {
-					return false, readErr
-				}
-				if err := unmarshalClassPayload(facts, classImports, payload); err != nil {
-					return false, fmt.Errorf("decode imports for %s: %w", facts.file, err)
-				}
-				return true, nil
-			}); err != nil {
-				return nil, last, stats, err
+			ranges[i] = factRunRange{key, key + "\x00"}
+		}
+		if err = runs.join(ctx, ranges, func(i int, row *factRun) (bool, error) {
+			payload, readErr := row.bytes()
+			if readErr != nil {
+				return false, readErr
 			}
+			if err := unmarshalClassPayload(page[i], classImports, payload); err != nil {
+				return false, fmt.Errorf("decode imports for %s: %w", page[i].file, err)
+			}
+			return false, nil
+		}); err != nil {
+			return nil, last, stats, err
 		}
 	}
 	for _, facts := range page {
@@ -351,23 +353,25 @@ func (s *factSpool) aliasesForTypeIDs(ctx context.Context, ids []string) ([]stag
 		return nil, err
 	}
 	defer runs.close()
-	var out []stagedResolvedAlias
-	for _, id := range ids {
+	ranges := make([]factRunRange, len(ids))
+	for i, id := range ids {
 		prefix := factAliasPrefix(id)
-		if err := runs.walk(ctx, prefix, prefix[:len(prefix)-1]+"\x01", func(row *factRun) (bool, error) {
-			payload, err := row.bytes()
-			if err != nil {
-				return false, err
-			}
-			var fields [3]string
-			if err = json.Unmarshal(payload, &fields); err != nil {
-				return false, err
-			}
-			out = append(out, stagedResolvedAlias{id, fields[0], fields[1], fields[2]})
-			return false, nil
-		}); err != nil {
-			return nil, err
+		ranges[i] = factRunRange{prefix, prefix[:len(prefix)-1] + "\x01"}
+	}
+	var out []stagedResolvedAlias
+	if err := runs.join(ctx, ranges, func(i int, row *factRun) (bool, error) {
+		payload, err := row.bytes()
+		if err != nil {
+			return false, err
 		}
+		var fields [3]string
+		if err = json.Unmarshal(payload, &fields); err != nil {
+			return false, err
+		}
+		out = append(out, stagedResolvedAlias{ids[i], fields[0], fields[1], fields[2]})
+		return false, nil
+	}); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

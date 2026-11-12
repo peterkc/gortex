@@ -194,15 +194,19 @@ func (storage *symbolPageStorage) begin(ctx context.Context, candidates []symbol
 	}()
 	stage.total, stage.pending = disk.total, disk.pending
 	stage.ordinals = map[string]int{}
+	keys := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		keys = append(keys, "d"+candidate.id)
+	}
+	discovered, err := symbolPoints(ctx, stage.readers, keys)
+	if err != nil {
+		return nil, err
+	}
 	for _, candidate := range candidates {
 		if _, added := stage.ordinals[candidate.id]; added {
 			continue
 		}
-		_, found, readErr := symbolPoint(ctx, stage.readers, "d"+candidate.id)
-		if readErr != nil {
-			return nil, readErr
-		}
-		if found {
+		if _, found := discovered["d"+candidate.id]; found {
 			continue
 		}
 		stage.ordinals[candidate.id] = stage.total
@@ -303,14 +307,21 @@ func (stage *symbolPageTransaction) commit(ctx context.Context, position int, re
 		}
 		rows = append(rows, symbolRunRecord{"d" + candidate.id, symbolOrdinalBytes(ordinal)}, symbolRunRecord{"q" + string(symbolOrdinalBytes(ordinal)), payload})
 	}
+	keys := make([]string, 0, len(returned))
+	for _, candidate := range returned {
+		if _, added := stage.ordinals[candidate.id]; !added {
+			keys = append(keys, "d"+candidate.id)
+		}
+	}
+	discovered, err := symbolPoints(ctx, stage.readers, keys)
+	if err != nil {
+		return err
+	}
 	emitted := map[int]bool{}
 	for _, candidate := range returned {
 		ordinal, found := stage.ordinals[candidate.id]
 		if !found {
-			payload, ok, readErr := symbolPoint(ctx, stage.readers, "d"+candidate.id)
-			if readErr != nil {
-				return readErr
-			}
+			payload, ok := discovered["d"+candidate.id]
 			if !ok {
 				continue
 			}
@@ -394,4 +405,30 @@ func symbolPoint(ctx context.Context, readers symbolRunReaders, key string) ([]b
 		return true, err
 	})
 	return payload, found, err
+}
+
+// symbolPoints keeps lookup order separate from discovery order. The latter
+// determines queue ordinals and must remain the caller's first-seen order.
+func symbolPoints(ctx context.Context, readers symbolRunReaders, keys []string) (map[string][]byte, error) {
+	keys = append([]string(nil), keys...)
+	sort.Strings(keys)
+	ranges := make([]symbolRunRange, 0, len(keys))
+	for i, key := range keys {
+		if i == 0 || key != keys[i-1] {
+			ranges = append(ranges, symbolRunRange{key, key + "\x00"})
+		}
+	}
+	out := make(map[string][]byte, len(ranges))
+	err := readers.join(ctx, ranges, func(_ int, row *symbolRun) (bool, error) {
+		payload, err := row.bytes()
+		if err != nil {
+			return false, err
+		}
+		out[row.key] = payload
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }

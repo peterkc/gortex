@@ -18,7 +18,7 @@ import (
 // streams two runs; neither the index nor the corpus is loaded into memory.
 // Fixed-width disk index slots allow keyset and point reads without loading
 // candidate or replay history. Empty queue values are emitted tombstones.
-const symbolRunMagic = "GXSYMB01"
+const symbolRunMagic = "GXSYMB02"
 
 type symbolPageDisk struct {
 	path                 string
@@ -37,6 +37,7 @@ type symbolRunRecord struct {
 }
 type symbolRun struct {
 	file                *os.File
+	reader              io.ReaderAt
 	count, size         int64
 	index               int64
 	key                 string
@@ -115,7 +116,7 @@ func openSymbolRun(path string) (*symbolRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &symbolRun{file: f, index: -1}
+	r := &symbolRun{file: f, reader: f, index: -1}
 	fail := func(err error) (*symbolRun, error) { _ = f.Close(); return nil, err }
 	st, err := f.Stat()
 	if err != nil {
@@ -127,7 +128,7 @@ func openSymbolRun(path string) (*symbolRun, error) {
 		return fail(err)
 	}
 	count := binary.BigEndian.Uint64(header[8:])
-	if string(header[:8]) != symbolRunMagic || r.size < 16 || count > uint64((r.size-16)/8) {
+	if string(header[:8]) != symbolRunMagic || r.size < 16 || count > uint64((r.size-16)/16) {
 		return fail(fmt.Errorf("invalid symbol-page run header"))
 	}
 	r.count = int64(count)
@@ -139,42 +140,43 @@ func (r *symbolRun) at(index int64) error {
 	if index >= r.count {
 		return nil
 	}
-	var slot [8]byte
-	if _, err := r.file.ReadAt(slot[:], 16+8*index); err != nil {
+	// One index read supplies this record's metadata size and the next offset.
+	var slots [32]byte
+	size := 16
+	if index+1 < r.count {
+		size = 32
+	}
+	if _, err := r.reader.ReadAt(slots[:size], 16+16*index); err != nil {
 		return err
 	}
-	r.start = int64(binary.BigEndian.Uint64(slot[:]))
+	r.start = int64(binary.BigEndian.Uint64(slots[:8]))
+	metadataSize := int64(binary.BigEndian.Uint64(slots[8:16]))
 	r.end = r.size
-	if index+1 < r.count {
-		if _, err := r.file.ReadAt(slot[:], 16+8*(index+1)); err != nil {
-			return err
-		}
-		r.end = int64(binary.BigEndian.Uint64(slot[:]))
+	if size == 32 {
+		r.end = int64(binary.BigEndian.Uint64(slots[16:24]))
 	}
-	if r.start < 16+8*r.count || r.end < r.start+4 || r.end > r.size {
+	if r.start < 16+16*r.count || r.end < r.start || r.end > r.size {
 		return fmt.Errorf("invalid symbol-page run offset")
 	}
-	reader := io.NewSectionReader(r.file, r.start, r.end-r.start)
-	readText := func() (string, error) {
-		var size uint32
-		if err := binary.Read(reader, binary.BigEndian, &size); err != nil {
-			return "", err
-		}
-		if int64(size) > reader.Size()-symbolReaderOffset(reader) {
-			return "", fmt.Errorf("invalid symbol-page run key length")
-		}
-		b := make([]byte, int(size))
-		_, err := io.ReadFull(reader, b)
-		return string(b), err
+	if metadataSize < 4 || metadataSize > r.end-r.start {
+		return fmt.Errorf("invalid symbol-page run key length")
 	}
-	var err error
-	if r.key, err = readText(); err != nil {
+	// Payloads stay on disk. Read both length prefixes and keys in one pread.
+	metadata := make([]byte, int(metadataSize))
+	if _, err := r.reader.ReadAt(metadata, r.start); err != nil {
 		return err
 	}
-	r.payload = r.start + symbolReaderOffset(reader)
+	keySize := int64(binary.BigEndian.Uint32(metadata[:4]))
+	if keySize > int64(len(metadata))-4 {
+		return fmt.Errorf("invalid symbol-page run key length")
+	}
+	if keySize != int64(len(metadata))-4 {
+		return fmt.Errorf("invalid symbol-page run key length")
+	}
+	r.key = string(metadata[4 : 4+keySize])
+	r.payload = r.start + metadataSize
 	return nil
 }
-func symbolReaderOffset(r *io.SectionReader) int64 { n, _ := r.Seek(0, io.SeekCurrent); return n }
 func (r *symbolRun) seek(key string) error {
 	lo, hi := int64(0), r.count
 	for lo < hi {
@@ -192,14 +194,14 @@ func (r *symbolRun) seek(key string) error {
 }
 func (r *symbolRun) bytes() ([]byte, error) {
 	b := make([]byte, int(r.end-r.payload))
-	_, err := r.file.ReadAt(b, r.payload)
+	_, err := r.reader.ReadAt(b, r.payload)
 	return b, err
 }
 
 // writeSymbolRun reserves only disk index space. The emitter writes one record
 // at a time, including during compaction, so working memory is independent of
 // the number of staged files.
-func writeSymbolRun(dir string, capacity int64, emit func(func(io.Reader, int64) error) error) (string, error) {
+func writeSymbolRun(dir string, capacity int64, emit func(func(io.Reader, int64, int64) error) error) (string, error) {
 	f, err := os.CreateTemp(dir, "run-")
 	if err != nil {
 		return "", err
@@ -211,18 +213,19 @@ func writeSymbolRun(dir string, capacity int64, emit func(func(io.Reader, int64)
 			_ = os.Remove(f.Name())
 		}
 	}()
-	if _, err = f.Seek(16+capacity*8, io.SeekStart); err != nil {
+	if _, err = f.Seek(16+capacity*16, io.SeekStart); err != nil {
 		return "", err
 	}
 	count := int64(0)
-	put := func(reader io.Reader, size int64) error {
+	put := func(reader io.Reader, size, metadataSize int64) error {
 		offset, seekErr := f.Seek(0, io.SeekCurrent)
 		if seekErr != nil {
 			return seekErr
 		}
-		var slot [8]byte
-		binary.BigEndian.PutUint64(slot[:], uint64(offset))
-		if _, writeErr := f.WriteAt(slot[:], 16+count*8); writeErr != nil {
+		var slot [16]byte
+		binary.BigEndian.PutUint64(slot[:8], uint64(offset))
+		binary.BigEndian.PutUint64(slot[8:], uint64(metadataSize))
+		if _, writeErr := f.WriteAt(slot[:], 16+count*16); writeErr != nil {
 			return writeErr
 		}
 		if _, copyErr := io.CopyN(f, reader, size); copyErr != nil {
@@ -263,7 +266,7 @@ func mergeSymbolRuns(ctx context.Context, dir, older, newer string) (string, err
 	if err = b.at(0); err != nil {
 		return "", err
 	}
-	return writeSymbolRun(dir, a.count+b.count, func(put func(io.Reader, int64) error) error {
+	return writeSymbolRun(dir, a.count+b.count, func(put func(io.Reader, int64, int64) error) error {
 		for a.index < a.count || b.index < b.count {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -273,7 +276,7 @@ func mergeSymbolRuns(ctx context.Context, dir, older, newer string) (string, err
 				selected = b
 			}
 			duplicate := a.index < a.count && b.index < b.count && a.key == b.key
-			if err := put(io.NewSectionReader(selected.file, selected.start, selected.end-selected.start), selected.end-selected.start); err != nil {
+			if err := put(io.NewSectionReader(selected.file, selected.start, selected.end-selected.start), selected.end-selected.start, selected.payload-selected.start); err != nil {
 				return err
 			}
 			if duplicate {
@@ -297,7 +300,7 @@ func (s *symbolPageDisk) appendRun(ctx context.Context, records []symbolRunRecor
 	}
 	// Only this call's new records are sorted, never the sequence history.
 	sort.SliceStable(records, func(i, j int) bool { return records[i].key < records[j].key })
-	name, err := writeSymbolRun(s.path, int64(len(records)), func(put func(io.Reader, int64) error) error {
+	name, err := writeSymbolRun(s.path, int64(len(records)), func(put func(io.Reader, int64, int64) error) error {
 		for i, record := range records {
 			if i+1 < len(records) && records[i+1].key == record.key {
 				continue
@@ -309,7 +312,7 @@ func (s *symbolPageDisk) appendRun(ctx context.Context, records []symbolRunRecor
 			binary.BigEndian.PutUint32(header[:], uint32(len(record.key)))
 			// Stream each payload without copying the caller's page.
 			reader := io.MultiReader(bytes.NewReader(header[:]), strings.NewReader(record.key), bytes.NewReader(record.payload))
-			if err := put(reader, int64(4+len(record.key)+len(record.payload))); err != nil {
+			if err := put(reader, int64(4+len(record.key)+len(record.payload)), int64(4+len(record.key))); err != nil {
 				return err
 			}
 		}
@@ -409,6 +412,39 @@ func (runs symbolRunReaders) walk(ctx context.Context, lower, upper string, visi
 			return err
 		}
 	}
+	return runs.walkFrom(ctx, upper, visit)
+}
+
+type symbolRunRange struct{ lower, upper string }
+
+// join merge-joins sorted, disjoint probe ranges with each run. Unlike walk,
+// later probes advance their cursors instead of repeating a binary search.
+func (runs symbolRunReaders) join(ctx context.Context, ranges []symbolRunRange, visit func(int, *symbolRun) (bool, error)) error {
+	for i, probe := range ranges {
+		for _, run := range runs {
+			if i == 0 {
+				if err := run.seek(probe.lower); err != nil {
+					return err
+				}
+			} else {
+				for run.index < run.count && run.key < probe.lower {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if err := run.at(run.index + 1); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if err := runs.walkFrom(ctx, probe.upper, func(row *symbolRun) (bool, error) { return visit(i, row) }); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (runs symbolRunReaders) walkFrom(ctx context.Context, upper string, visit func(*symbolRun) (bool, error)) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
