@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -134,10 +135,20 @@ func TestAuthoredSelectedRefreshRetriesCleanupAndRefusesMissingObjects(t *testin
 		}
 		return readAuthoredFile(path)
 	}
-	rows, err = s.LoadNotesRows("repo")
-	require.Nil(t, rows, "never return stale, partial or empty success")
-	require.ErrorIs(t, err, ErrAuthoredMissingObject)
-	require.ErrorIs(t, err, os.ErrNotExist)
+	type readResult struct {
+		rows []NoteEntry
+		err  error
+	}
+	done := make(chan readResult, 1)
+	go func() { rows, err := s.LoadNotesRows("repo"); done <- readResult{rows, err} }()
+	select {
+	case result := <-done:
+		require.Nil(t, result.rows, "never return stale, partial or empty success")
+		require.ErrorIs(t, result.err, ErrAuthoredMissingObject)
+		require.ErrorIs(t, result.err, os.ErrNotExist)
+	case <-time.After(time.Second):
+		t.Fatal("missing-object refresh exceeded its bounded attempts")
+	}
 	require.Equal(t, 3, misses)
 	require.Equal(t, before, s.current, "a failed refresh leaves the last complete index intact")
 	require.Equal(t, uint64(4), s.records[authoredKey{AuthoredNotes, "repo", "n"}].Revision)
@@ -203,4 +214,28 @@ func TestAuthoredSelectedRefreshKeepsRelocatedSegmentIndices(t *testing.T) {
 	require.Equal(t, tombstone, loaded.records[tombstone.key()])
 	require.Len(t, loaded.records, maxAuthoredSegmentRecords+1)
 	require.Equal(t, updates[len(updates)-1], loaded.records[updates[len(updates)-1].key()])
+}
+
+func TestAuthoredSelectedRefreshRejectsChangedCachedSegmentCount(t *testing.T) {
+	s := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+	event := authoredTestRecord(t, AuthoredCLIEvents, "", "1", 1, CLIEvent{Verb: "query"})
+	require.NoError(t, s.Write([]AuthoredRecord{event}))
+	before := s.current
+	manifest, _ := authoredManifestForTest(t, s)
+	manifest.Segments[0].Count++
+	manifest.Revision++
+	data, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	pointer := s.current
+	pointer.Active = authoredWriteFixture(t, s.dir, "manifest", data)
+	pointer.Revision++
+	data, err = json.Marshal(pointer)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "CURRENT"), data, 0o600))
+	rows, err := s.LoadNotesRows("repo")
+	require.Nil(t, rows)
+	require.ErrorIs(t, err, ErrAuthoredInvalid)
+	require.ErrorContains(t, err, "authored segment count mismatch")
+	require.Equal(t, before, s.current)
+	require.Equal(t, event, s.records[event.key()])
 }
