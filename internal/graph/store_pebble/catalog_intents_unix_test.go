@@ -756,3 +756,58 @@ func TestDemotionFamilyGuardAndCommitPointerAreIndependent(t *testing.T) {
 	}
 	nativeUnchanged(t, c, before, files)
 }
+
+func TestDemotionOwnedGraphAndReadyModeAdmission(t *testing.T) {
+	for _, backend := range []string{"sqlite", "pebble"} {
+		t.Run(backend, func(t *testing.T) {
+			c := intentCatalogFor(t, backend)
+			row := intentFixture(t, c)
+			owned := storage.DedicatedGraph{GraphID: "owned", OwnerCheckoutID: row.CheckoutID, RepoPrefix: "target", FamilyID: row.FamilyID, State: storage.DedicatedGraphReady}
+			checkContract(t, c.UpsertDedicatedGraph(t.Context(), owned))
+			for _, moved := range []storage.UpdateCheckoutStateRequest{
+				{State: storage.CheckoutStateUnavailable, DesiredMode: storage.CheckoutModeDedicated, EffectiveMode: storage.CheckoutModeDedicated},
+				{State: storage.CheckoutStateReady, DesiredMode: storage.CheckoutModeAutomatic, EffectiveMode: storage.CheckoutModeDedicated},
+				{State: storage.CheckoutStateReady, DesiredMode: storage.CheckoutModeDedicated, EffectiveMode: storage.CheckoutModeAutomatic},
+			} {
+				moved.CheckoutID, moved.Incarnation = row.CheckoutID, row.Incarnation
+				checkContract(t, c.UpdateCheckoutState(t.Context(), moved))
+				before := intentCheckout(t, c, row.CheckoutID)
+				req := demotionRequest(before)
+				req.OwnedGraphID = owned.GraphID
+				if _, err := c.AuthorizeUntrack(t.Context(), req); !errors.Is(err, storage.ErrCatalogStaleGuard) {
+					t.Fatal(err)
+				}
+				if got := intentCheckout(t, c, row.CheckoutID); got != before {
+					t.Fatal("refusal changed modes", got, before)
+				}
+			}
+			checkContract(t, c.UpdateCheckoutState(t.Context(), storage.UpdateCheckoutStateRequest{CheckoutID: row.CheckoutID, Incarnation: row.Incarnation, State: row.State, DesiredMode: row.DesiredMode, EffectiveMode: row.EffectiveMode, LastSeen: row.LastSeen, LastError: row.LastError}))
+			req := demotionRequest(row)
+			req.OwnedGraphID = "wrong"
+			if _, err := c.AuthorizeUntrack(t.Context(), req); !errors.Is(err, storage.ErrCatalogStaleGuard) {
+				t.Fatal("accepted wrong owned graph", err)
+			}
+			req.OwnedGraphID = owned.GraphID
+			out, err := c.AuthorizeUntrack(t.Context(), req)
+			checkContract(t, err)
+			if out.Transition == nil || *out.Transition != *req.Transition {
+				t.Fatal(out)
+			}
+			commit := demotionCommit(row)
+			commit.OwnedGraphID = "wrong"
+			if err := c.CommitAuthorizedDemotion(t.Context(), commit); !errors.Is(err, storage.ErrCatalogStaleGuard) {
+				t.Fatal(err)
+			}
+			commit.OwnedGraphID = owned.GraphID
+			// Direct no-cleanup metadata commits follow SQLite. The actual reconciler
+			// supplies Cleanup for an owned graph and therefore gets the typed refusal.
+			checkContract(t, c.CommitAuthorizedDemotion(t.Context(), commit))
+			owner := intentCheckout(t, c, "owner")
+			primaryReq := demotionRequest(owner)
+			primaryReq.OwnedGraphID = "primary"
+			if _, err := c.AuthorizeUntrack(t.Context(), primaryReq); !errors.Is(err, storage.ErrCatalogStaleGuard) {
+				t.Fatal("demoted own primary", err)
+			}
+		})
+	}
+}
