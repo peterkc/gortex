@@ -108,7 +108,9 @@ func (c *catalog) changeRecords(ctx context.Context, operation string, change fu
 	if err := contextError(ctx, operation, versionRef{}); err != nil {
 		return err
 	}
+	c.identity.waitingWrites.Add(1)
 	c.identity.writeMu.Lock()
+	c.identity.waitingWrites.Add(-1)
 	defer c.identity.writeMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -311,6 +313,21 @@ func validateNativeCatalog(m catalogManifest) error {
 				}
 				indexes[index] = value.GraphID
 			}
+		case "withdrawn-producer":
+			value, _, readErr := nativeCatalogRead[producerWithdrawal](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			if value.Generation <= 0 || !validDigest(value.PayloadFingerprint) {
+				return nativeCatalogInvalid("invalid producer withdrawal")
+			}
+			if err := nativeCatalogIDs(value.Producer); err != nil {
+				return err
+			}
+			if err := nativeCatalogText(value.Reason); err != nil {
+				return err
+			}
+			expectedKey = producerWithdrawalKey(value.Generation, value.Producer)
 		case "generation":
 			value, _, readErr := nativeCatalogRead[storage.ViewGeneration](m, key)
 			if readErr != nil {

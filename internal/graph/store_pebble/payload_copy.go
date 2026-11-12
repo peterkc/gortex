@@ -45,7 +45,9 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 	if destination == nil {
 		return counts, storage.ErrPayloadGenerationSealed
 	}
+	s.identity.waitingWrites.Add(1)
 	s.identity.writeMu.Lock()
+	s.identity.waitingWrites.Add(-1)
 	defer s.identity.writeMu.Unlock()
 	check := func() error {
 		if err := ctx.Err(); err != nil {
@@ -56,8 +58,11 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 		}
 		return nil
 	}
-	err = source.readContext(ctx, func(r baseRows) error {
+	// Once Commit succeeds, later cancellation cannot turn the result into a
+	// reported rollback. Checks below still use the original context until Commit.
+	err = source.readContext(context.WithoutCancel(ctx), func(r baseRows) error {
 		return destination.writeLocked(func(w *baseWrite) error {
+			w.beforeCommit = check
 			if err := check(); err != nil {
 				return err
 			}
@@ -167,6 +172,16 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 			err = r.scan([]byte{sidecarPrefix}, func(key, raw []byte) (bool, error) {
 				if err := check(); err != nil {
 					return false, err
+				}
+				if key[1] == producerNS {
+					parts, err := sidecarParts(key)
+					if err != nil {
+						return false, err
+					}
+					raw, err = effectiveProducerRaw(source.producerRecords(), from, parts[0], raw)
+					if err != nil {
+						return false, err
+					}
 				}
 				include, count, err := copySidecarScope(key, raw, repo)
 				if err != nil {

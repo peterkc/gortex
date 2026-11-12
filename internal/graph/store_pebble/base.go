@@ -193,6 +193,11 @@ func (s *store) writeLocked(visit func(*baseWrite) error) (err error) {
 			return err
 		}
 	}
+	if w.beforeCommit != nil {
+		if err = w.beforeCommit(); err != nil {
+			return err
+		}
+	}
 	if err = b.Commit(s.writeOptions); err != nil {
 		return err
 	}
@@ -332,7 +337,8 @@ type baseWrite struct {
 
 	receipt *receiptDelta
 
-	finishWrite func(bool)
+	finishWrite  func(bool)
+	beforeCommit func() error
 
 	publishedInputs *map[string]bool
 

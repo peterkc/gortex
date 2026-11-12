@@ -4,8 +4,10 @@ package store_pebble
 
 import (
 	"encoding/json"
+	"errors"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
+	"github.com/zzet/gortex/internal/storage"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -97,5 +99,60 @@ func TestBatchedFileEvictionMatchesSQLiteFrozenOwnershipFrontier(t *testing.T) {
 				t.Fatal(n, e)
 			}
 		})
+	}
+}
+
+func TestBatchedFileEvictionKeepsGenerationMetadataAndExactReceipts(t *testing.T) {
+	c := newCatalog(t)
+	_, s := copyDestination(t, c, "evict")
+	_, other := copyDestination(t, c, "other")
+	for _, h := range []*store{s, other} {
+		h.AddBatch([]*graph.Node{{ID: "R:a", Kind: graph.KindFunction, Name: "a", RepoPrefix: "R", FilePath: "R/a"}, {ID: "R:b", Kind: graph.KindFunction, Name: "b", RepoPrefix: "R", FilePath: "R/b"}}, []*graph.Edge{{From: "R:a", To: "R:b", Kind: graph.EdgeCalls}})
+	}
+	checkContract(t, s.ReplaceSemanticBindingTypes("R", []graph.SemanticBindingType{{Site: graph.SemanticBindingSite{FilePath: "R/a", Name: "a", Line: 1}, TypeName: "T"}}))
+	checkContract(t, s.ReplaceFileIndexFailures("R", []graph.FileIndexFailure{{Path: "R/a", Error: "failed"}}))
+	token := s.BeginMutationReceipt()
+	n, e := s.EvictFiles([]string{"R/a", "R/b", "R/a"})
+	if n != 2 || e != 1 || other.NodeCount() != 2 || other.EdgeCount() != 1 {
+		t.Fatal(n, e)
+	}
+	receipt := s.EndMutationReceipt(token)
+	if !receipt.Complete || !slices.Equal(receipt.ChangedFiles, []string{"R/a", "R/b"}) || !slices.Equal(receipt.TargetIDs, []string{"R:a", "R:b"}) {
+		t.Fatal(receipt)
+	}
+	rows, err := s.SemanticBindingTypes([]graph.SemanticBindingSite{{RepoPrefix: "R", FilePath: "R/a", Name: "a", Line: 1}})
+	checkContract(t, err)
+	if len(rows) != 0 {
+		t.Fatal(rows)
+	}
+	failures, err := s.FileIndexFailuresForRepo("R")
+	checkContract(t, err)
+	if len(failures) != 1 {
+		t.Fatal("failure ledger lost")
+	}
+}
+func TestBatchedFileEvictionRefusesSealedPayloadBeforeEffects(t *testing.T) {
+	c := newCatalog(t)
+	id, s := copyDestination(t, c, "sealed-evict")
+	s.AddNode(&graph.Node{ID: "R:a", RepoPrefix: "R", FilePath: "R/a"})
+	checkContract(t, c.primary.PublishPayloadGeneration(t.Context(), id, 20))
+	mapped, err := c.primary.generationStore(id)
+	checkContract(t, err)
+	before, files := c.pointer, fileNames(t, c.root)
+	var refused error
+	func() {
+		defer func() {
+			if value := recover(); value != nil {
+				refused, _ = value.(error)
+			}
+		}()
+		mapped.EvictFiles([]string{"R/a"})
+	}()
+	if !errors.Is(refused, storage.ErrPayloadGenerationSealed) || mapped.GetNode("R:a") == nil {
+		t.Fatal(refused)
+	}
+	nativeUnchanged(t, c, before, files)
+	if err := c.Close(); !errors.Is(err, storage.ErrPayloadGenerationSealed) {
+		t.Fatal(err)
 	}
 }

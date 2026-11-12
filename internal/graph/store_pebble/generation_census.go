@@ -221,6 +221,7 @@ func (s *store) ContractProjectionFootprintContext(ctx context.Context, budgetBy
 	if err != nil {
 		return out, err
 	}
+	producerRecords := s.producerRecords()
 	err = s.checkedRead(ctx, func(r baseRows) error {
 		charged := int64(unsafe.Sizeof(out))
 		total := 0
@@ -310,9 +311,9 @@ func (s *store) ContractProjectionFootprintContext(ctx context.Context, budgetBy
 			}); err != nil {
 				return err
 			}
-			if err := scanSidecars[storage.ProducerCompleteness](r, sidecarKey(producerNS), func(_ []string, row storage.ProducerCompleteness) (bool, error) {
+			if err := effectiveProducerRows(r, producerRecords, s.ViewGeneration(), func(row storage.ProducerCompleteness) error {
 				if err := ctx.Err(); err != nil {
-					return false, err
+					return err
 				}
 				var err error
 				if pass == 0 {
@@ -320,7 +321,7 @@ func (s *store) ContractProjectionFootprintContext(ctx context.Context, budgetBy
 				} else {
 					out.Producers = append(out.Producers, row)
 				}
-				return err == nil, err
+				return err
 			}); err != nil {
 				return err
 			}

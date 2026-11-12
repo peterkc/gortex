@@ -143,7 +143,11 @@ func (s *store) SetProducerStates(rows []storage.ProducerCompleteness) error {
 	}
 	return s.write(func(w *baseWrite) error {
 		for _, row := range rows {
-			if err := putSidecar(w, sidecarKey(producerNS, row.Producer), row); err != nil {
+			token, err := randomToken()
+			if err != nil {
+				return err
+			}
+			if err := putSidecar(w, sidecarKey(producerNS, row.Producer), producerPayload{ProducerCompleteness: row, WriteID: token}); err != nil {
 				return err
 			}
 		}
@@ -153,10 +157,7 @@ func (s *store) SetProducerStates(rows []storage.ProducerCompleteness) error {
 func (s *store) ProducerStates() ([]storage.ProducerCompleteness, error) {
 	out := []storage.ProducerCompleteness{}
 	err := s.readContext(context.Background(), func(r baseRows) error {
-		return scanSidecars(r, sidecarKey(producerNS), func(_ []string, row storage.ProducerCompleteness) (bool, error) {
-			out = append(out, row)
-			return true, nil
-		})
+		return effectiveProducerRows(r, s.producerRecords(), s.ViewGeneration(), func(row storage.ProducerCompleteness) error { out = append(out, row); return nil })
 	})
 	return out, err
 }

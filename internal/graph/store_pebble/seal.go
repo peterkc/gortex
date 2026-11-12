@@ -110,6 +110,12 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 		b.state.Store(failed)
 		return nil, err
 	}
+	if err = b.payload.readContext(ctx, func(r baseRows) error {
+		return b.payload.validateEffectiveProducers(r, b.record.Request.Inputs.RequiredProducers)
+	}); err != nil {
+		b.state.Store(failed)
+		return nil, err
+	}
 	if err = writeSyncedJSON(filepath.Join(c.root, "builds", digest([]byte(b.record.Request.Operation)), "sealed.json"), candidate.reference); err != nil {
 		err = errors.Join(err, c.recordBuildFailure(b))
 		b.state.Store(failed)
@@ -128,10 +134,7 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 
 func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source baseRows) (_ *sealedBase, err error) {
 	version := b.record.Request.Inputs.Version
-	if err := validateSettledProducers(source); err != nil {
-		return nil, fail(corruptPayload, "seal", version, err)
-	}
-	if err := validateRequiredProducers(source, b.record.Request.Inputs.RequiredProducers); err != nil {
+	if err := b.payload.validateEffectiveProducers(source, b.record.Request.Inputs.RequiredProducers); err != nil {
 		return nil, fail(corruptPayload, "seal", version, err)
 	}
 	if err := validateSealedContractInputs(source, b.record.Request.Inputs.ContractInputs); err != nil {
@@ -155,6 +158,9 @@ func (c *catalog) sealSnapshot(ctx context.Context, b *buildAttempt, source base
 	// inventory is synced below before its seal can become eligible for P.
 	destination.writeOptions = pebble.NoSync
 	copyErr := rebuildDense(ctx, source, destination)
+	if copyErr == nil {
+		copyErr = b.payload.copyProducerWithdrawals(ctx, source, destination)
+	}
 	err = errors.Join(copyErr, destination.Close())
 	if err != nil {
 		return nil, fail(corruptPayload, "seal", version, err)

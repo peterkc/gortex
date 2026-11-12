@@ -172,7 +172,9 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 			}
 		}
 	}
+	c.identity.waitingWrites.Add(1)
 	c.identity.writeMu.Lock()
+	c.identity.waitingWrites.Add(-1)
 	defer c.identity.writeMu.Unlock()
 	// A completed operation wins before mutable input validation. The owner
 	// gate serializes all publications; Recover must finish before this check.
@@ -190,6 +192,11 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	}
 	c.mu.Unlock()
 	if err := b.payload.validatePayloadWitness(ctx, p.inputWitness); err != nil {
+		return err
+	}
+	if err := b.payload.readContext(ctx, func(r baseRows) error {
+		return b.payload.validateEffectiveProducers(r, b.record.Request.Inputs.RequiredProducers)
+	}); err != nil {
 		return err
 	}
 	if err := b.payload.validateContractWitnesses(ctx, b.record.Request.Inputs.ContractWitnesses); err != nil {

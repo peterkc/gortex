@@ -97,7 +97,7 @@ func (p *preparedGenerationPublication) publish(ctx context.Context, publishedAt
 	if candidate == nil {
 		// A still-running producer is not failed storage. Refuse before S so the
 		// producer can finish, while S still validates every required completion.
-		err := b.payload.checkedRead(ctx, validateSettledProducers)
+		err := b.payload.checkedRead(ctx, func(r baseRows) error { return b.payload.validateEffectiveProducers(r, nil) })
 		if err != nil {
 			return err
 		}

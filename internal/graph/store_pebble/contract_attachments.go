@@ -396,7 +396,7 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 		if err := b.payload.validateContractWitnesses(ctx, b.record.Request.Inputs.ContractWitnesses); err != nil {
 			return nil, err
 		}
-		if err := b.payload.readContext(ctx, func(r baseRows) error { return validateRequiredProducers(r, []string{"graph.contracts"}) }); err != nil {
+		if err := b.payload.readContext(ctx, func(r baseRows) error { return b.payload.validateEffectiveProducers(r, []string{"graph.contracts"}) }); err != nil {
 			return nil, err
 		}
 		builds[i] = &baseBuild{Version: b.record.Request.Inputs.Version, Operation: b.record.Request.Operation, Store: b.payload, attempt: b}
@@ -464,6 +464,11 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 	for _, b := range builds {
 		if b != nil {
 			if err := c.checkClaim(b.attempt); err != nil {
+				return nil, err
+			}
+			if err := b.attempt.payload.readContext(ctx, func(r baseRows) error {
+				return b.attempt.payload.validateEffectiveProducers(r, []string{"graph.contracts"})
+			}); err != nil {
 				return nil, err
 			}
 			if err := c.checkInputs(b.attempt.record.Request.Inputs); err != nil {

@@ -191,3 +191,111 @@ func TestCooperativeCopyYieldsToRealQueuedWriterBeforeCommit(t *testing.T) {
 	}
 	dest.admit = original
 }
+
+func TestGenerationCopyRejectsNodeOnlyPopulatedDestination(t *testing.T) {
+	c := newCatalog(t)
+	from, source := copyDestination(t, c, "source")
+	source.AddNode(&graph.Node{ID: "R:a", RepoPrefix: "R"})
+	to, dest := copyDestination(t, c, "destination")
+	dest.AddNode(&graph.Node{ID: "R:b", RepoPrefix: "R"})
+	if _, err := c.primary.CopyGenerationPayloadWhole(t.Context(), from, to); !errors.Is(err, storage.ErrGenerationBulkLoadPopulated) {
+		t.Fatal(err)
+	}
+	if dest.GetNode("R:a") != nil || dest.NodeCount() != 1 {
+		t.Fatal("populated copy changed payload")
+	}
+}
+
+type nativeGenerationPayloadConsumer interface {
+	EvictFiles(filePaths []string) (nodesRemoved, edgesRemoved int)
+	DeleteFileMetasByFiles(repoPrefix string, files []string) error
+	EndGenerationBulkLoad() error
+	BeginGenerationBulkLoad(generationID int64) (bool, error)
+	SharesSymbolSearchCore(other any) bool
+	EdgeSourceMasksContext(ctx context.Context) ([]storage.EdgeSourceMask, error)
+	OpenContractCoreWindows(repo string) []storage.ContractCoreWindow
+	ViewGenerationRecord(context.Context, int64) (storage.ViewGeneration, bool, error)
+	CaptureContractPublicationSourceStore(ctx context.Context, expected graph.ContractInputState, witnesses []graph.ContractInputWitness) (graph.Store, error)
+	ContractReceiptEvents() (uint64, <-chan struct{})
+	ContractCoreWindowLastClose(repo, checkout, path string, before time.Time) (storage.ContractCoreWindowClose, bool)
+	ContractCoreWindowClosedAt(repo, checkout, path string, seq uint64) (time.Time, bool)
+	AcceptContractInputMutationWithBaselineContext(ctx context.Context, expected graph.ContractInputState, baseline graph.ContractBoundaryReceiptBaseline) error
+	GetContractAttachmentContext(ctx context.Context, key graph.ContractAttachmentKey) (*graph.ContractAttachment, error)
+	PublishContractAttachmentsWithInputsContext(ctx context.Context, targets []storage.ContractAttachmentPublishTarget, publishedAt int64) ([]storage.ContractAttachmentPublication, error)
+	SetSymbolFTSNormalization(repoPrefix, mode string) error
+	SetProducerState(row storage.ProducerCompleteness) error
+	DerivationStamps(ctx context.Context) (map[string]int, error)
+	AllEdgesLight(kinds ...graph.EdgeKind) []*graph.Edge
+	AllNodesLight() []*graph.Node
+	BatchUpsertSymbolFTS(items []graph.SymbolFTSItem) error
+	BulkSetCloneCorpus(repoPrefix string, rows []graph.CloneCorpusRow) error
+	CloneCorpusPage(repoPrefix, afterNodeID string, limit int) ([]graph.CloneCorpusRow, error)
+	FileMetasForRepo(repoPrefix string) ([]graph.FileMetaRow, error)
+	GetRepoNodesLight(repoPrefix string) []*graph.Node
+	LoadRefFactsByFiles(repoPrefix string, files []string) ([]graph.RefFact, error)
+	LoadRefFactsByTargets(repoPrefix string, targetIDs []string) (map[string][]graph.RefFact, error)
+	ScanRepoMemoryEstimates(ctx context.Context) (map[string]graph.RepoMemoryEstimate, error)
+	graph.Store
+	nativeContractCoreConsumer
+	AddBatchChecked(nodes []*graph.Node, edges []*graph.Edge) error
+	CaptureContractProjectionClock(ctx context.Context) (storage.ContractProjectionCursor, error)
+	ContractBoundaryReceiptBaselineContext(ctx context.Context, repo, actor string) (*graph.ContractBoundaryReceiptBaseline, error)
+	ContractBoundaryReceiptContext(ctx context.Context, repo, actor, file string) (*graph.ContractBoundaryReceipt, bool, error)
+	ContractBoundaryReceiptStampsContext(ctx context.Context, repo, actor string, paths []string) (map[string]storage.ContractBoundaryReceiptStamp, error)
+	ContractInputStatesForRepoContext(ctx context.Context, repo string) ([]graph.ContractInputState, error)
+	ContractProjectionFootprintContext(ctx context.Context, budgetBytes int64) (storage.ContractProjectionFootprint, error)
+	ContractReceiptWriteSample(repo string) (begun, done uint64)
+	ContractReceiptWriteStates(repo, checkout string, paths []string) map[string]storage.ContractReceiptWriteState
+	ContractSeedEdgesContext(ctx context.Context, repo string) ([]*graph.Edge, error)
+	ContractSeedNodesContext(ctx context.Context, repo string) ([]*graph.Node, error)
+	FileMasksContext(ctx context.Context) ([]storage.FileMask, error)
+	FileMasksForContext(ctx context.Context, repo string, paths []string) ([]storage.FileMask, error)
+	FileMetasForRepoContext(ctx context.Context, repoPrefix string) ([]graph.FileMetaRow, error)
+	GetRepoIndexState(repoPrefix string) (graph.RepoIndexState, bool, error)
+	InputManifest(ctx context.Context) (storage.InputManifestMeta, []storage.InputManifestEntry, bool, error)
+	IsNilGenerationHandle() bool
+	NodeIdentityMasksContext(ctx context.Context) ([]storage.NodeIdentityMask, error)
+	PayloadInputRevision() storage.PayloadInputRevision
+	PayloadInputRevisionContext(ctx context.Context) (storage.PayloadInputRevision, error)
+	ProducerStates() ([]storage.ProducerCompleteness, error)
+	PublishedRepoLanguageCountsContext(ctx context.Context, repoPrefix string) (map[string]int, error)
+	RemoveEdgesExact(edges []*graph.Edge) int
+	RepoLanguageCountsContext(ctx context.Context, repoPrefixes []string) (map[string]map[string]int, error)
+	SetEdgeSourceMasks(masks []storage.EdgeSourceMask) error
+	SetFileMasks(masks []storage.FileMask) error
+	SetNodeIdentityReplacements(nodeIDs []string) error
+	SetNodeTombstones(nodeIDs []string) error
+	SetProducerStates(rows []storage.ProducerCompleteness) error
+	SetRepoIndexState(st graph.RepoIndexState) error
+	SymbolSearchCoreKey() any
+	VisitContractBoundaryReceiptsContext(ctx context.Context, repo, actor string, files []string, visit func(graph.ContractBoundaryReceipt) error) error
+	WALWriteMark() storage.WALWriteMark
+	WriteDerivationStamps(ctx context.Context, stamps map[string]int) error
+	WriteInputManifest(ctx context.Context, meta storage.InputManifestMeta, entries []storage.InputManifestEntry) error
+	WriteMark() storage.VFSIOMark
+}
+type nativeContractCoreConsumer interface {
+	PendingContractWorkForScopeContext(ctx context.Context, repo, checkout string) ([]graph.ContractWork, error)
+	AcceptContractBoundaryReceiptsContext(ctx context.Context, expected []graph.ContractBoundaryReceipt) error
+	AcceptContractInputMutationWithReceiptsContext(ctx context.Context, expected graph.ContractInputState, receipts []graph.ContractBoundaryReceipt) error
+	BeginContractInputMutationContext(ctx context.Context, expected *graph.ContractInputState, next graph.ContractInputState, work []graph.ContractWork) error
+	BeginContractInputMutationWithReceiptsContext(ctx context.Context, expected *graph.ContractInputState, next graph.ContractInputState, work []graph.ContractWork, receipts []graph.ContractBoundaryReceipt) error
+	ContractBoundaryReceiptForVersionContext(ctx context.Context, repo, actor, file, version string) (*graph.ContractBoundaryReceipt, bool, error)
+	ContractBoundaryReceiptsForLookupKeysContext(ctx context.Context, keys []string, limit int) ([]graph.ContractBoundaryReceipt, error)
+	ContractBoundaryReceiptsForPathsContext(ctx context.Context, repo, actor string, paths []string) (map[string]*graph.ContractBoundaryReceipt, error)
+	ContractCoreWindowGaps(repo string, paths []string, since time.Time) []storage.ContractCoreWindowGap
+	ContractInputStateContext(ctx context.Context, repo, checkout string) (graph.ContractInputState, bool, error)
+	ContractReceiptWriteSeqs(repo, checkout string, paths []string) map[string]uint64
+	EndContractCoreWrites(repo, checkout string, seqs map[string]uint64)
+	OrphanContractCoreWrites(repo, checkout string, seqs map[string]uint64)
+	RestartContractFullRootCensusContext(ctx context.Context, expected, next graph.ContractInputState, work []graph.ContractWork) error
+	SetContractBoundaryReceiptBaselineContext(ctx context.Context, row graph.ContractBoundaryReceiptBaseline) error
+	SetContractBoundaryReceiptsContext(ctx context.Context, rows []graph.ContractBoundaryReceipt) error
+	SetContractBoundaryReceiptsWithSourcesContext(ctx context.Context, rows []graph.ContractBoundaryReceipt, sources []graph.ContractBoundaryReceiptSource) error
+	SetContractInputStateWithWorkContext(ctx context.Context, expected *graph.ContractInputState, next graph.ContractInputState, work []graph.ContractWork) error
+	SetContractInputStateWithWorkReceiptsAndSourcesContext(ctx context.Context, expected *graph.ContractInputState, next graph.ContractInputState, work []graph.ContractWork, receipts []graph.ContractBoundaryReceipt, sources []graph.ContractBoundaryReceiptSource) error
+	SettleContractReceiptWrites(repo, checkout string, seqs map[string]uint64)
+	ViewGeneration() int64
+}
+
+var _ nativeGenerationPayloadConsumer = (*store)(nil)
