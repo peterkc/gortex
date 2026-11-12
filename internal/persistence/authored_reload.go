@@ -46,6 +46,14 @@ func readAuthoredRefresh(dir string, pointer authoredPointer, cache authoredObje
 		removed: make(map[authoredKey]struct{}), added: make(map[authoredKey]AuthoredRecord), locations: make(map[authoredKey]int),
 	}
 	if pointer.Revision == 0 && pointer.Active == "" && pointer.Schema == 0 {
+		for _, record := range cache.records {
+			out.removed[record.key()] = struct{}{}
+		}
+		for _, segmentKeys := range keys {
+			for _, key := range segmentKeys {
+				out.removed[key] = struct{}{}
+			}
+		}
 		return out, nil
 	}
 	if pointer.Schema != authoredSchema {
@@ -200,7 +208,12 @@ func (s *AuthoredStore) applyRefresh(loaded *authoredRefresh) error {
 	}
 	for key := range loaded.removed {
 		delete(s.records, key)
-		delete(s.families[authoredFamily{key.kind, key.repo}], key)
+		family := authoredFamily{key.kind, key.repo}
+		delete(s.families[family], key)
+		if len(s.families[family]) == 0 {
+			delete(s.families, family)
+			delete(s.eventMax, key.kind)
+		}
 		delete(s.locations, key)
 	}
 	for _, record := range loaded.added {
