@@ -403,14 +403,6 @@ func (s *symbolPageDisk) readers(ctx context.Context) (symbolRunReaders, error) 
 	}
 	return runs, nil
 }
-func (s *symbolPageDisk) walk(ctx context.Context, lower, upper string, visit func(*symbolRun) (bool, error)) error {
-	runs, err := s.readers(ctx)
-	if err != nil {
-		return err
-	}
-	defer runs.close()
-	return runs.walk(ctx, lower, upper, visit)
-}
 func (runs symbolRunReaders) walk(ctx context.Context, lower, upper string, visit func(*symbolRun) (bool, error)) error {
 	for _, run := range runs {
 		if err := run.seek(lower); err != nil {

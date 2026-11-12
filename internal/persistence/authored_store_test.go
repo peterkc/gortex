@@ -686,7 +686,12 @@ func TestAuthoredStoreSnapshotDoesNotWaitForPointerIO(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(time.Second):
 		once.Do(func() { close(release) })
-		<-done
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("write did not stop after pointer release")
+		}
 		t.Fatal("Snapshot blocked on pointer I/O")
 	}
 	once.Do(func() { close(release) })

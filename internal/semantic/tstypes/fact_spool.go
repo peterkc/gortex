@@ -337,6 +337,7 @@ func (s *factSpool) appendAliases(records []stagedResolvedAlias) error {
 	}
 	return s.appendRun(rows, sequence)
 }
+
 func (s *factSpool) aliasesForTypeIDs(ctx context.Context, ids []string) ([]stagedResolvedAlias, error) {
 	ids = uniqueSortedIDs(ids)
 	if len(ids) == 0 {

@@ -64,8 +64,8 @@ type AuthoredStore struct {
 
 // OpenAuthoredStore opens a separate directory without importing or selecting
 // any SQLite data. The parent directory must already exist. Only CURRENT
-// names active data; abandoned temporary files and unreferenced immutable
-// objects never block recovery or become active.
+// names active data. With CURRENT present, abandoned temporary files and
+// unreferenced immutable objects are ignored, never selected.
 func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("open authored store on %s: %w", runtime.GOOS, ErrAuthoredUnsupportedPlatform)
@@ -328,9 +328,9 @@ func (s *AuthoredStore) Write(expectedRevision uint64, updates []AuthoredRecord)
 }
 
 // writeAtomic validates the exact bytes read back from the synced temporary
-// file. The input was marshaled only after schema validation. A rename without
-// successful directory sync returns replaced=true, never a success reply.
-// The caller syncs the immutable-object directory once before writing CURRENT.
+// file. The input was marshaled only after schema validation. The caller syncs
+// the immutable-object directory once before writing CURRENT. A failed CURRENT
+// directory sync returns replaced=true so the caller can refuse further use.
 func (s *AuthoredStore) writeAtomic(name string, data []byte) (replaced bool, err error) {
 	if len(data) > maxAuthoredFileBytes {
 		return false, fmt.Errorf("authored file exceeds %d bytes: %w", maxAuthoredFileBytes, ErrAuthoredInvalid)
