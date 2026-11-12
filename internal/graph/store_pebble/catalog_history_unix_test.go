@@ -82,7 +82,7 @@ func verifyCatalogHistory(t *testing.T, c *catalog) {
 	t.Logf("manifest bytes=%d, attachments=%d, terminal ref builds=%d", len(raw), len(c.manifest.Attachments), historyFixtureBuilds)
 	var wire catalogManifest
 	checkContract(t, json.Unmarshal(raw, &wire))
-	if !validDigest(wire.HistoryRoot) || len(wire.Operations) != 0 || len(wire.Attachments) != 0 || len(wire.PublishedInputs) != 0 || len(wire.PublishedSources) != 0 {
+	if !validDigest(wire.HistoryRoot) || len(wire.Operations) != 0 || len(wire.Attachments) != 0 || len(wire.PublishedInputs) != 0 || len(wire.PublishedSources) != 0 || len(wire.SealedGenerations) != 0 || len(wire.CleanupFences) != 0 {
 		t.Fatal("retained history or an exact index stayed inline")
 	}
 	for key := range wire.Records {

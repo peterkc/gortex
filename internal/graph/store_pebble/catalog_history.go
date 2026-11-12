@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -69,7 +70,19 @@ func prepareHistoryEntry(entry *catalogHistoryEntry) error {
 	return nil
 }
 func historyRecordKey(key string) bool {
-	return strings.HasPrefix(key, nativeCatalogPrefix+"ref-build/") || strings.HasPrefix(key, nativeCatalogPrefix+"ref-token/")
+	if !strings.HasPrefix(key, nativeCatalogPrefix) {
+		return false
+	}
+	kind, _, found := strings.Cut(strings.TrimPrefix(key, nativeCatalogPrefix), "/")
+	if !found {
+		return false
+	}
+	switch kind {
+	case "ref-build", "ref-token", "generation", "recovered-generation", "withdrawn-producer":
+		return true
+	default:
+		return false
+	}
 }
 func marshalCatalogHistory(m catalogManifest) ([]byte, map[string][]byte, error) {
 	raw, pages, _, err := marshalCatalogHistoryCached(m, nil)
@@ -129,6 +142,18 @@ func marshalCatalogHistoryCached(m catalogManifest, previous *catalogHistoryEnco
 			return nil, nil, nil, err
 		}
 	}
+	for id, value := range m.SealedGenerations {
+		if err := add("g:"+strconv.FormatInt(id, 10), value); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	for key, value := range m.CleanupFences {
+		if err := add("f:"+key, value); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	clear(wire.SealedGenerations)
+	clear(wire.CleanupFences)
 	clear(wire.Operations)
 	clear(wire.Attachments)
 	clear(wire.PublishedInputs)
@@ -253,6 +278,25 @@ func applyHistoryEntry(m *catalogManifest, entry catalogHistoryEntry) error {
 		return installHistoryValue(m.PublishedInputs, key, entry.Value)
 	case 's':
 		return installHistoryValue(m.PublishedSources, key, entry.Value)
+	case 'f':
+		return installHistoryValue(m.CleanupFences, key, entry.Value)
+	case 'g':
+		id, err := strconv.ParseInt(key, 10, 64)
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != key {
+			return errors.New("invalid history generation key")
+		}
+		if _, found := m.SealedGenerations[id]; found {
+			return errors.New("duplicate history generation key")
+		}
+		reference, err := decodeHistoryValue[sealedReference](entry.Value)
+		if err != nil {
+			return err
+		}
+		if reference.Generation != id {
+			return errors.New("history generation locator mismatch")
+		}
+		m.SealedGenerations[id] = reference
+		return nil
 	default:
 		return errors.New("unknown history namespace")
 	}
@@ -271,6 +315,12 @@ func historyLogicalValue(m catalogManifest, key string) any {
 		return m.PublishedInputs[id]
 	case 's':
 		return m.PublishedSources[id]
+	case 'f':
+		return m.CleanupFences[id]
+	case 'g':
+		if number, err := strconv.ParseInt(id, 10, 64); err == nil {
+			return m.SealedGenerations[number]
+		}
 	}
 	return nil // applyHistoryEntry already rejected every other namespace.
 }
@@ -297,7 +347,7 @@ func (c *catalog) readHistoryPage(key string) (catalogHistoryPage, []byte, error
 	return page, raw, nil
 }
 func (c *catalog) loadCatalogHistory(m *catalogManifest, root string) (*catalogHistorySnapshot, error) {
-	if m.Records == nil || m.Operations == nil || m.Attachments == nil || m.PublishedInputs == nil || m.PublishedSources == nil {
+	if m.Records == nil || m.Operations == nil || m.Attachments == nil || m.PublishedInputs == nil || m.PublishedSources == nil || m.SealedGenerations == nil || m.CleanupFences == nil {
 		return nil, fail(corruptPayload, "history root", versionRef{}, errors.New("incomplete history maps"))
 	}
 	snapshot := &catalogHistorySnapshot{pages: map[string]bool{}, encoding: newHistoryEncoding()}
