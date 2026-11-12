@@ -20,7 +20,7 @@ func TestHistoryTempSyncPrecedesFinalName(t *testing.T) {
 	var events []string
 	c.opts.historyIO = func(operation string) { events = append(events, operation) }
 	checkContract(t, c.writeCatalogManifestObjects(".manifest-sync-order", []byte(`{}`), pages))
-	if !reflect.DeepEqual(events, []string{"write", "sync", "rename"}) {
+	if !reflect.DeepEqual(events, []string{"write", "sync", "rename", "verify"}) {
 		t.Fatal("page installed before temp sync", events)
 	}
 }
@@ -56,7 +56,7 @@ func TestHistoryCommitRepairsDamagedExistingPage(t *testing.T) {
 			if string(got) != string(pages[root]) {
 				t.Fatal("known page bytes not repaired")
 			}
-			_, err = c.readHistoryPage(root)
+			_, _, err = c.readHistoryPage(root)
 			checkContract(t, err)
 			storeRoot := c.root
 			checkContract(t, c.Close())

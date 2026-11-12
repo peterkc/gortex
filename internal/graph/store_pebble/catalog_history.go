@@ -7,150 +7,204 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 )
 
-// The logical catalog remains the existing typed map set. Its disk root moves
-// lifetime histories into digest-addressed leaves and a bounded 64-way index.
-// A large individual entry retains the ordinary per-object catalog size cap.
+// Logical maps remain materialized. Stable key-hash prefixes split leaves, so
+// an insertion cannot shift later page boundaries. Each branch has <=16 children.
 const historyPageBytes = 16 << 10
 const historyPageFanout = 64
 
 type catalogHistoryEntry struct {
 	Key   string          `json:"key"`
 	Value json.RawMessage `json:"value"`
+	hash  string
+	size  int
 }
-
 type catalogHistoryChild struct {
 	First  string `json:"first"`
 	Digest string `json:"digest"`
 }
-
 type catalogHistoryPage struct {
 	Format   int                   `json:"format"`
 	Entries  []catalogHistoryEntry `json:"entries,omitempty"`
 	Children []catalogHistoryChild `json:"children,omitempty"`
 }
-
-func historyRecordKey(key string) bool {
-	return strings.HasPrefix(key, nativeCatalogPrefix+"ref-build/") || strings.HasPrefix(key, nativeCatalogPrefix+"ref-token/")
+type catalogHistoryValue struct {
+	value any
+	entry catalogHistoryEntry
+}
+type catalogHistoryChunk struct {
+	page catalogHistoryPage
+	raw  []byte
+	key  string
+}
+type catalogHistoryEncoding struct {
+	values        map[string]catalogHistoryValue
+	chunks        map[string]catalogHistoryChunk
+	encodedValues int
+	encodedPages  int
+}
+type catalogHistorySnapshot struct {
+	pages    map[string]bool
+	encoding *catalogHistoryEncoding
 }
 
-func marshalCatalogHistory(m catalogManifest) ([]byte, map[string][]byte, error) {
-	wire := cloneManifest(m)
-	entries := make([]catalogHistoryEntry, 0)
-	add := func(key string, value any) error {
-		raw, err := json.Marshal(value)
+func newHistoryEncoding() *catalogHistoryEncoding {
+	return &catalogHistoryEncoding{values: map[string]catalogHistoryValue{}, chunks: map[string]catalogHistoryChunk{}}
+}
+func prepareHistoryEntry(entry *catalogHistoryEntry) error {
+	if entry.hash == "" {
+		entry.hash = digest([]byte(entry.Key))
+	}
+	if entry.size == 0 {
+		raw, err := json.Marshal(entry)
 		if err != nil {
 			return err
 		}
-		entries = append(entries, catalogHistoryEntry{Key: key, Value: raw})
+		entry.size = len(raw)
+	}
+	return nil
+}
+func historyRecordKey(key string) bool {
+	return strings.HasPrefix(key, nativeCatalogPrefix+"ref-build/") || strings.HasPrefix(key, nativeCatalogPrefix+"ref-token/")
+}
+func marshalCatalogHistory(m catalogManifest) ([]byte, map[string][]byte, error) {
+	raw, pages, _, err := marshalCatalogHistoryCached(m, nil)
+	return raw, pages, err
+}
+func marshalCatalogHistoryCached(m catalogManifest, previous *catalogHistoryEncoding) ([]byte, map[string][]byte, *catalogHistoryEncoding, error) {
+	wire := cloneManifest(m)
+	next := newHistoryEncoding()
+	var entries []catalogHistoryEntry
+	add := func(key string, value any) error {
+		var entry catalogHistoryEntry
+		if previous != nil {
+			if prior, found := previous.values[key]; found && reflect.DeepEqual(prior.value, value) {
+				entry = prior.entry
+			}
+		}
+		if entry.Key == "" {
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			next.encodedValues++
+			entry = catalogHistoryEntry{Key: key, Value: raw}
+			if err := prepareHistoryEntry(&entry); err != nil {
+				return err
+			}
+		}
+		entries = append(entries, entry)
+		next.values[key] = catalogHistoryValue{value: value, entry: entry}
 		return nil
 	}
 	for key, row := range m.Records {
 		if historyRecordKey(key) {
 			if err := add("r:"+key, row); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			delete(wire.Records, key)
 		}
 	}
 	for key, value := range m.Operations {
 		if err := add("o:"+key, value); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	for key, value := range m.Attachments {
 		if err := add("a:"+key, attachmentReference(value)); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	for key, value := range m.PublishedInputs {
 		if err := add("i:"+key, value); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	for key, value := range m.PublishedSources {
 		if err := add("s:"+key, value); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	clear(wire.Operations)
 	clear(wire.Attachments)
 	clear(wire.PublishedInputs)
 	clear(wire.PublishedSources)
-	root, objects, err := packCatalogHistory(entries)
+	root, objects, err := packCatalogHistoryCached(entries, previous, next)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	wire.HistoryRoot = root
 	raw, err := json.Marshal(wire)
-	return raw, objects, err
+	return raw, objects, next, err
 }
-
 func packCatalogHistory(entries []catalogHistoryEntry) (string, map[string][]byte, error) {
-	hashes := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		hashes[entry.Key] = digest([]byte(entry.Key))
+	return packCatalogHistoryCached(entries, nil, newHistoryEncoding())
+}
+func packCatalogHistoryCached(entries []catalogHistoryEntry, previous, next *catalogHistoryEncoding) (string, map[string][]byte, error) {
+	for i := range entries {
+		if err := prepareHistoryEntry(&entries[i]); err != nil {
+			return "", nil, err
+		}
 	}
 	slices.SortFunc(entries, func(a, b catalogHistoryEntry) int {
-		if n := cmp.Compare(hashes[a.Key], hashes[b.Key]); n != 0 {
+		if n := cmp.Compare(a.hash, b.hash); n != 0 {
 			return n
 		}
 		return cmp.Compare(a.Key, b.Key)
 	})
-	objects := make(map[string][]byte)
-	put := func(page catalogHistoryPage, first string) (catalogHistoryChild, error) {
-		raw, err := json.Marshal(page)
-		if err != nil {
-			return catalogHistoryChild{}, err
+	objects := map[string][]byte{}
+	put := func(page catalogHistoryPage, first, prefix string) (catalogHistoryChild, error) {
+		var chunk catalogHistoryChunk
+		found := false
+		if previous != nil {
+			chunk, found = previous.chunks[prefix]
 		}
-		key := digest(raw)
-		objects[key] = raw
-		return catalogHistoryChild{First: first, Digest: key}, nil
-	}
-	var level []catalogHistoryChild
-	for start := 0; start < len(entries); {
-		end, size := start, 64
-		for end < len(entries) {
-			raw, err := json.Marshal(entries[end])
+		if !found || !reflect.DeepEqual(chunk.page, page) {
+			raw, err := json.Marshal(page)
 			if err != nil {
-				return "", nil, err
+				return catalogHistoryChild{}, err
 			}
-			if end > start && size+len(raw)+1 > historyPageBytes && hashes[entries[end-1].Key] != hashes[entries[end].Key] {
-				break
-			}
-			size += len(raw) + 1
-			end++
+			next.encodedPages++
+			chunk = catalogHistoryChunk{page: page, raw: raw, key: digest(raw)}
 		}
-		child, err := put(catalogHistoryPage{Format: catalogFormat, Entries: entries[start:end]}, hashes[entries[start].Key])
-		if err != nil {
-			return "", nil, err
-		}
-		level = append(level, child)
-		start = end
+		next.chunks[prefix] = chunk
+		objects[chunk.key] = chunk.raw
+		return catalogHistoryChild{First: first, Digest: chunk.key}, nil
 	}
-	for len(level) > 1 {
-		var next []catalogHistoryChild
-		for start := 0; start < len(level); start += historyPageFanout {
-			end := min(start+historyPageFanout, len(level))
-			if end-start == 1 {
-				next = append(next, level[start])
-				continue
+	var pack func([]catalogHistoryEntry, int) (catalogHistoryChild, error)
+	pack = func(group []catalogHistoryEntry, depth int) (catalogHistoryChild, error) {
+		size := 64
+		for _, entry := range group {
+			size += entry.size + 1
+		}
+		prefix := group[0].hash[:depth]
+		if size <= historyPageBytes || len(group) == 1 || depth == 64 {
+			return put(catalogHistoryPage{Format: catalogFormat, Entries: group}, group[0].hash, prefix)
+		}
+		var children []catalogHistoryChild
+		for start := 0; start < len(group); {
+			end := start + 1
+			for end < len(group) && group[end].hash[depth] == group[start].hash[depth] {
+				end++
 			}
-			child, err := put(catalogHistoryPage{Format: catalogFormat, Children: level[start:end]}, level[start].First)
+			child, err := pack(group[start:end], depth+1)
 			if err != nil {
-				return "", nil, err
+				return catalogHistoryChild{}, err
 			}
-			next = append(next, child)
+			children = append(children, child)
+			start = end
 		}
-		level = next
+		return put(catalogHistoryPage{Format: catalogFormat, Children: children}, group[0].hash, prefix)
 	}
-	if len(level) == 0 {
+	if len(entries) == 0 {
 		return "", objects, nil
 	}
-	return level[0].Digest, objects, nil
+	root, err := pack(entries, 0)
+	return root.Digest, objects, err
 }
 
 func decodeHistoryValue[T any](raw []byte) (T, error) {
@@ -204,7 +258,23 @@ func applyHistoryEntry(m *catalogManifest, entry catalogHistoryEntry) error {
 	}
 }
 
-func (c *catalog) readHistoryPage(key string) (catalogHistoryPage, error) {
+func historyLogicalValue(m catalogManifest, key string) any {
+	id := key[2:]
+	switch key[0] {
+	case 'r':
+		return m.Records[id]
+	case 'o':
+		return m.Operations[id]
+	case 'a':
+		return m.Attachments[id]
+	case 'i':
+		return m.PublishedInputs[id]
+	case 's':
+		return m.PublishedSources[id]
+	}
+	return nil // applyHistoryEntry already rejected every other namespace.
+}
+func (c *catalog) readHistoryPage(key string) (catalogHistoryPage, []byte, error) {
 	var page catalogHistoryPage
 	path, err := c.ownedPath(filepath.Join("catalog", key+".history"))
 	var raw []byte
@@ -215,29 +285,29 @@ func (c *catalog) readHistoryPage(key string) (catalogHistoryPage, error) {
 		if damagedJSON(raw, key, err) {
 			err = &damagedObject{err}
 		}
-		return page, fail(corruptPayload, "history page "+key, versionRef{}, err)
+		return page, raw, fail(corruptPayload, "history page "+key, versionRef{}, err)
 	}
 	if digest(raw) != key {
-		return page, fail(corruptPayload, "history page "+key, versionRef{}, &damagedObject{errors.New("history page digest mismatch")})
+		return page, raw, fail(corruptPayload, "history page "+key, versionRef{}, &damagedObject{errors.New("history page digest mismatch")})
 	}
 	if page.Format != catalogFormat {
-		return page, fail(unsupported, "history page "+key, versionRef{}, errors.New("unsupported history format"))
+		return page, raw, fail(unsupported, "history page "+key, versionRef{}, errors.New("unsupported history format"))
 	}
-	return page, nil
+	c.observeHistoryIO("verify")
+	return page, raw, nil
 }
-
-func (c *catalog) loadCatalogHistory(m *catalogManifest, root string) error {
+func (c *catalog) loadCatalogHistory(m *catalogManifest, root string) (*catalogHistorySnapshot, error) {
 	if m.Records == nil || m.Operations == nil || m.Attachments == nil || m.PublishedInputs == nil || m.PublishedSources == nil {
-		return fail(corruptPayload, "history root", versionRef{}, errors.New("incomplete history maps"))
+		return nil, fail(corruptPayload, "history root", versionRef{}, errors.New("incomplete history maps"))
 	}
-	seen := map[string]bool{}
+	snapshot := &catalogHistorySnapshot{pages: map[string]bool{}, encoding: newHistoryEncoding()}
 	var walk func(string, string, string, int) error
 	walk = func(key, lower, upper string, depth int) error {
-		if !validDigest(key) || seen[key] || depth > 64 {
+		if !validDigest(key) || snapshot.pages[key] || depth > 64 {
 			return errors.New("invalid, repeated or too deep history page")
 		}
-		seen[key] = true
-		page, err := c.readHistoryPage(key)
+		snapshot.pages[key] = true
+		page, raw, err := c.readHistoryPage(key)
 		if err != nil {
 			return err
 		}
@@ -245,16 +315,23 @@ func (c *catalog) loadCatalogHistory(m *catalogManifest, root string) error {
 			return errors.New("invalid history page shape")
 		}
 		previous := ""
-		for _, entry := range page.Entries {
-			hash := digest([]byte(entry.Key))
+		for i := range page.Entries {
+			entry := &page.Entries[i]
+			if err := prepareHistoryEntry(entry); err != nil {
+				return err
+			}
+			hash := entry.hash
 			if hash < lower || upper != "" && hash >= upper || previous != "" && hash < previous {
 				return errors.New("history entry outside its indexed range")
 			}
 			previous = hash
-			if err := applyHistoryEntry(m, entry); err != nil {
+			if err := applyHistoryEntry(m, *entry); err != nil {
 				return err
 			}
+			snapshot.encoding.values[entry.Key] = catalogHistoryValue{value: historyLogicalValue(*m, entry.Key), entry: *entry}
 		}
+		prefix := lower[:depth]
+		snapshot.encoding.chunks[prefix] = catalogHistoryChunk{page: page, raw: raw, key: key}
 		for i, child := range page.Children {
 			if !validDigest(child.First) || child.First < lower || upper != "" && child.First >= upper || i > 0 && page.Children[i-1].First >= child.First {
 				return errors.New("invalid history child range")
@@ -270,7 +347,7 @@ func (c *catalog) loadCatalogHistory(m *catalogManifest, root string) error {
 		return nil
 	}
 	if err := walk(root, "", "", 0); err != nil {
-		return fail(corruptPayload, "history root", versionRef{}, err)
+		return nil, fail(corruptPayload, "history root", versionRef{}, err)
 	}
-	return nil
+	return snapshot, nil
 }

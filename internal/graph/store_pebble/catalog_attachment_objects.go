@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 )
 
 // The manifest keeps only identity and a content key. The immutable object owns
@@ -62,37 +63,45 @@ func validateAttachmentHeader(reference contractAttachmentRecord) error {
 	return nil
 }
 func (c *catalog) readCatalogManifest(path string, manifest *catalogManifest) ([]byte, error) {
+	raw, _, err := c.readCatalogManifestSnapshot(path, manifest)
+	return raw, err
+}
+func (c *catalog) readCatalogManifestSnapshot(path string, manifest *catalogManifest) ([]byte, *catalogHistorySnapshot, error) {
 	relative, err := filepath.Rel(c.root, path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	path, err = c.ownedPath(relative)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var wire catalogManifest
 	raw, err := readJSON(path, &wire)
+	expected := strings.TrimSuffix(filepath.Base(path), ".json")
+	if validDigest(expected) && raw != nil && digest(raw) != expected {
+		return raw, nil, fail(corruptPayload, "history manifest", versionRef{}, &damagedObject{errors.New("manifest digest mismatch")})
+	}
 	if err != nil {
-		return raw, err
+		return raw, nil, err
 	}
 	*manifest = wire
+	snapshot := &catalogHistorySnapshot{pages: map[string]bool{}, encoding: newHistoryEncoding()}
 	if wire.HistoryRoot != "" {
 		if manifest.Format != catalogFormat {
-			return raw, fail(unsupported, "history manifest", versionRef{}, errors.New("unsupported catalog format"))
+			return raw, nil, fail(unsupported, "history manifest", versionRef{}, errors.New("unsupported catalog format"))
 		}
-		if err := c.loadCatalogHistory(manifest, wire.HistoryRoot); err != nil {
-			return raw, err
+		snapshot, err = c.loadCatalogHistory(manifest, wire.HistoryRoot)
+		if err != nil {
+			return raw, nil, err
 		}
-		// Live catalog users keep the complete logical map shape; only disk
-		// roots carry this locator.
 		manifest.HistoryRoot = ""
 	}
 	for _, reference := range manifest.Attachments {
 		if err := validateAttachmentHeader(reference); err != nil {
-			return raw, err
+			return raw, nil, err
 		}
 	}
-	return raw, nil
+	return raw, snapshot, nil
 }
 func (c *catalog) rememberAttachmentProof(record contractAttachmentRecord) {
 	c.proofMu.Lock()

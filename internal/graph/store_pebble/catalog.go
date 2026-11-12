@@ -45,6 +45,7 @@ type catalog struct {
 	uncertain   bool
 	pointer     currentPointer
 	manifest    catalogManifest
+	history     catalogHistoryState
 	builds      map[string]*buildAttempt
 	flights     map[int64]*payloadBuildFlightState // process-local writer leases, guarded by mu
 	mapped      map[string]*store
@@ -80,6 +81,14 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 	}
 	if err == nil {
 		err = c.loadGenerationIdentities()
+	}
+	if err == nil {
+		c.history.ready = true
+		c.identity.writeMu.Lock()
+		c.mu.Lock()
+		err = c.collectCatalogHistory()
+		c.mu.Unlock()
+		c.identity.writeMu.Unlock()
 	}
 	if err == nil {
 		c.primary, err = openBase(filepath.Join(root, "primary"))
@@ -130,6 +139,12 @@ func (c *catalog) Close() error {
 		return fail(retained, "close", versionRef{}, storage.ErrPayloadGenerationInUse)
 	}
 	for _, count := range c.pins {
+		if count != 0 {
+			c.identity.writeMu.Unlock()
+			return fail(retained, "close", versionRef{}, storage.ErrPayloadGenerationInUse)
+		}
+	}
+	for _, count := range c.history.pins {
 		if count != 0 {
 			c.identity.writeMu.Unlock()
 			return fail(retained, "close", versionRef{}, storage.ErrPayloadGenerationInUse)
@@ -196,6 +211,7 @@ func (c *catalog) recoverPointer(ctx context.Context) error {
 			return fail(indeterminate, "initialize", versionRef{}, err)
 		}
 		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
+		c.installHistorySnapshot("", &catalogHistorySnapshot{pages: map[string]bool{}, encoding: newHistoryEncoding()}, true)
 		c.installContractHistory()
 		c.installGenerationRecords()
 		return nil
@@ -213,6 +229,7 @@ func (c *catalog) recoverPointer(ctx context.Context) error {
 			return fail(indeterminate, "recover", versionRef{}, err)
 		}
 		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
+		c.installHistorySnapshot("", &catalogHistorySnapshot{pages: map[string]bool{}, encoding: newHistoryEncoding()}, true)
 		c.installContractHistory()
 		c.installGenerationRecords()
 		return nil
@@ -222,7 +239,7 @@ func (c *catalog) recoverPointer(ctx context.Context) error {
 	}
 	path := filepath.Join(c.root, "catalog", pointer.Active+".json")
 	var manifest catalogManifest
-	raw, err := c.readCatalogManifest(path, &manifest)
+	raw, historySnapshot, err := c.readCatalogManifestSnapshot(path, &manifest)
 	if err != nil {
 		var failure *lifecycleError
 		if errors.As(err, &failure) && failure.Kind == resourceCap {
@@ -263,6 +280,7 @@ func (c *catalog) recoverPointer(ctx context.Context) error {
 		slog.Warn("store_pebble selected recovered publication; derived data may be stale", "suspect_manifest", pointer.Witness.RecoveredFrom, "recovered_manifest", pointer.Witness.PublicationDigest)
 	}
 	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
+	c.installHistorySnapshot(pointer.Active, historySnapshot, true)
 	c.installContractHistory()
 	c.installGenerationRecords()
 	return nil
@@ -271,11 +289,20 @@ func (c *catalog) Recover(ctx context.Context) error {
 	if err := contextError(ctx, "recover", versionRef{}); err != nil {
 		return err
 	}
+	c.identity.writeMu.Lock()
+	defer c.identity.writeMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.alive.Load() {
 		return fail(staleOwner, "recover", versionRef{}, errors.New("store incarnation is closed"))
 	}
 	c.uncertain = true
-	return c.recoverPointer(ctx)
+	if err := c.recoverPointer(ctx); err != nil {
+		return err
+	}
+	if err := c.collectCatalogHistory(); err != nil {
+		c.uncertain = true
+		return fail(indeterminate, "collect recovered catalog history", versionRef{}, err)
+	}
+	return nil
 }

@@ -324,7 +324,8 @@ func TestHistoryIndexAndPageSizesStayBounded(t *testing.T) {
 		}
 	}
 	checkContract(t, c.writeCatalogManifestObjects(".manifest-index-test", raw, pages))
-	checkContract(t, c.loadCatalogHistory(&wire, wire.HistoryRoot))
+	_, err = c.loadCatalogHistory(&wire, wire.HistoryRoot)
+	checkContract(t, err)
 	if !reflect.DeepEqual(wire.Operations, m.Operations) {
 		t.Fatal("multi-level history index lost an exact operation")
 	}

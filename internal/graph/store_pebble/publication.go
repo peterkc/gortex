@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -146,6 +147,20 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	}
 	snapshot := cloneManifest(c.manifest)
 	sameManifest := c.pointer.Active == expected.Manifest
+	var releaseBaseline func()
+	if p.target == selectedPublication && !sameManifest && expected.Manifest != "" {
+		c.pinHistoryRoot(expected.Manifest)
+		held := true
+		releaseBaseline = func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if held {
+				c.releaseHistoryRoot(expected.Manifest)
+				held = false
+			}
+		}
+		defer releaseBaseline()
+	}
 	c.mu.Unlock()
 	// An already-attached candidate is a stale publication, not authority to
 	// load a forged proof header that aliases its generation.
@@ -171,6 +186,10 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 				}
 			}
 		}
+	}
+	// The complete baseline is now local; no later step rereads its pages.
+	if releaseBaseline != nil {
+		releaseBaseline()
 	}
 	c.identity.writeMu.Lock()
 	defer c.identity.writeMu.Unlock()
@@ -268,7 +287,7 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, witness operationWitness, version versionRef) error {
 	// Step 3. Only the durable boundary packs the immutable root and pages;
 	// callers and validation retain the complete logical catalog shape.
-	raw, pages, err := marshalCatalogHistory(manifest)
+	raw, pages, encoding, err := marshalCatalogHistoryCached(manifest, c.history.encoding)
 	if err != nil {
 		return err
 	}
@@ -281,17 +300,19 @@ func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, 
 	if err = c.writeCatalogManifestObjects(name, raw, pages); err != nil {
 		return err
 	}
-	var parsed catalogManifest
-	if _, err = c.readCatalogManifest(filepath.Join(catalogDir, name), &parsed); err != nil {
+	var wire catalogManifest
+	written, err := readJSON(filepath.Join(catalogDir, name), &wire)
+	if err != nil {
 		return fail(corruptPayload, "publish", version, err)
 	}
-	if err = validateManifest(parsed); err != nil {
-		return err
+	if !bytes.Equal(written, raw) {
+		return fail(corruptPayload, "publish", version, errors.New("written manifest differs from validated root"))
 	}
 	manifestDigest := digest(raw)
 	if err = os.Rename(filepath.Join(catalogDir, name), filepath.Join(catalogDir, manifestDigest+".json")); err != nil {
 		return fail(ioFailure, "publish", version, err)
 	}
+	c.rememberHistoryFile(manifestDigest + ".json")
 	if err = c.point("manifest_rename"); err != nil {
 		return err
 	}
@@ -331,8 +352,17 @@ func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, 
 	}
 	// Step 5. The deferred exclusion release admits E1. E0 mappings stay pinned.
 	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
+	pageSet := make(map[string]bool, len(pages))
+	for key := range pages {
+		pageSet[key] = true
+	}
+	c.installHistorySnapshot(manifestDigest, &catalogHistorySnapshot{pages: pageSet, encoding: encoding}, false)
 	c.installContractHistory()
 	c.installGenerationRecords()
+	if err := c.collectCatalogHistory(); err != nil {
+		c.uncertain = true
+		return fail(indeterminate, "collect committed catalog history", version, err)
+	}
 	return nil
 }
 func (c *catalog) Operation(ctx context.Context, operation string) (*operationWitness, error) {
@@ -380,6 +410,7 @@ func (c *catalog) Open(ctx context.Context, route string) (*pinnedBase, error) {
 	reference := c.manifest.Versions[version.key()]
 	pin := &pinnedBase{Capabilities: []string{"graph"}, Witness: *cloneWitness(c.pointer.Witness), Version: version, Epoch: c.manifest.Epoch, Manifest: c.pointer.Active, owner: c, seal: reference.Seal}
 	c.pins[reference.Seal]++
+	c.pinHistoryRoot(pin.Manifest)
 	c.mu.Unlock()
 	// The resource pin closes select-before-pin. Bulk validation/mapping does
 	// not hold the publication exclusion, and Close must now refuse this pin.
@@ -398,5 +429,6 @@ func (p *pinnedBase) Release() error {
 	}
 	p.released = true
 	p.owner.pins[p.seal]--
+	p.owner.releaseHistoryRoot(p.Manifest)
 	return nil
 }
