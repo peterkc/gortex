@@ -185,7 +185,7 @@ func nativeAdoptedHeadEpoch(m catalogManifest, row storage.Checkout) (int64, err
 	return generation.CreatedAt, nil
 }
 
-func (l *nativeCheckoutObservations) admit(m catalogManifest, row storage.Checkout, req storage.UpdateCheckoutObservationRequest) (bool, error) {
+func (l *nativeCheckoutObservations) admit(m catalogManifest, row storage.Checkout, req storage.UpdateCheckoutObservationRequest) (bool, int64, error) {
 	if l.fences == nil {
 		l.fences = map[nativeObservationKey]*nativeObservationFence{}
 	}
@@ -194,7 +194,7 @@ func (l *nativeCheckoutObservations) admit(m catalogManifest, row storage.Checko
 	if !known || row.LastSeen > fence.stored {
 		epoch, err := nativeAdoptedHeadEpoch(m, row)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
 		if !known {
 			fence = &nativeObservationFence{}
@@ -211,7 +211,7 @@ func (l *nativeCheckoutObservations) admit(m catalogManifest, row storage.Checko
 		if fence.refused == 0 || req.LastSeen < fence.refused {
 			fence.refused = req.LastSeen
 		}
-		return false, fmt.Errorf("%w: checkout %s sample at clock %d is behind clock %d", storage.ErrCatalogObservationFenced, row.CheckoutID, req.LastSeen, fence.floor)
+		return false, fence.headEpoch, fmt.Errorf("%w: checkout %s sample at clock %d is behind clock %d", storage.ErrCatalogObservationFenced, row.CheckoutID, req.LastSeen, fence.floor)
 	}
 	if req.LastSeen != 0 {
 		fence.floor, fence.behind, fence.refused = req.LastSeen, 0, 0
@@ -221,7 +221,7 @@ func (l *nativeCheckoutObservations) admit(m catalogManifest, row storage.Checko
 	}
 	l.next++
 	fence.position = l.next
-	if len(l.fences) > 4096 {
+	if len(l.fences) > 4096 && l.next > 2048 {
 		cut := l.next - 2048
 		for old, entry := range l.fences {
 			if entry.position < cut {
@@ -229,7 +229,7 @@ func (l *nativeCheckoutObservations) admit(m catalogManifest, row storage.Checko
 			}
 		}
 	}
-	return headAdmitted, nil
+	return headAdmitted, fence.headEpoch, nil
 }
 
 func (c *catalog) UpdateCheckoutObservation(ctx context.Context, req storage.UpdateCheckoutObservationRequest) error {
@@ -250,14 +250,13 @@ func (c *catalog) UpdateCheckoutObservation(ctx context.Context, req storage.Upd
 		if err := validateNativeCheckout(next); err != nil {
 			return err
 		}
-		admitted, err := c.observations.admit(*m, row, req)
+		admitted, headEpoch, err := c.observations.admit(*m, row, req)
 		if err != nil {
 			return err
 		}
 		if !admitted {
 			next.HeadRef, next.HeadCommit, next.HeadTree = row.HeadRef, row.HeadCommit, row.HeadTree
-			fence := c.observations.fences[nativeObservationKey{row.CheckoutID, row.Incarnation}]
-			trace := fmt.Sprintf("head-write-refused: sample at clock %d kept the head published at clock %d (tree %q)", req.LastSeen, fence.headEpoch, row.HeadTree)
+			trace := fmt.Sprintf("head-write-refused: sample at clock %d kept the head published at clock %d (tree %q)", req.LastSeen, headEpoch, row.HeadTree)
 			if next.LastError == "" {
 				next.LastError = trace
 			} else {
