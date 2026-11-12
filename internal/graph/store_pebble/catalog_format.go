@@ -163,7 +163,11 @@ type currentPointer struct {
 
 // faultHook belongs to one component owner. Production open paths leave it nil.
 // A hook error leaves files in place; it never starts a later step or deletes work.
-type catalogOptions struct{ faultHook func(string) error }
+type catalogOptions struct {
+	faultHook func(string) error
+	// Native tests observe completed page I/O, not additional fault boundaries.
+	historyIO func(string)
+}
 
 func emptyManifest() catalogManifest {
 	return catalogManifest{Format: catalogFormat, Attachments: map[string]contractAttachmentRecord{}, PublishedInputs: map[string]bool{}, PublishedSources: map[string]bool{}, SealedGenerations: map[int64]sealedReference{}, Versions: map[string]sealedReference{}, Routes: map[string]versionRef{}, Records: map[string]catalogRecord{}, Operations: map[string]operationWitness{}, CleanupFences: map[string]string{}}

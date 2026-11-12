@@ -8,19 +8,34 @@ import (
 	"slices"
 )
 
-func writeCatalogTemp(path string, raw []byte) error {
+func (c *catalog) observeHistoryIO(operation string) {
+	if c.opts.historyIO != nil {
+		c.opts.historyIO(operation)
+	}
+}
+func (c *catalog) syncHistoryFile(f *os.File) error {
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	c.observeHistoryIO("sync")
+	return nil
+}
+func (c *catalog) writeCatalogTemp(path string, raw []byte) (err error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(raw)
-	return errors.Join(err, f.Close())
+	defer func() { err = errors.Join(err, f.Close()) }()
+	if _, err = f.Write(raw); err != nil {
+		return err
+	}
+	c.observeHistoryIO("write")
+	return c.syncHistoryFile(f)
 }
 
-// History pages and the root share the existing manifest durable boundaries.
-// Pages are readable at manifest_write, synced before manifest_sync, and their
-// renames are covered by catalog_dir_sync before any pointer can name the root.
-// A stopped write leaves only unreferenced objects; it never cleans them up.
+// A page's private bytes are synced before its final digest name is installed.
+// Root publication retains the existing manifest durable boundaries; the later
+// catalog_dir_sync covers every page rename before pointer replacement.
 func (c *catalog) writeCatalogManifestObjects(name string, raw []byte, pages map[string][]byte) error {
 	if len(raw) > maxCatalogBytes {
 		return fail(resourceCap, "history manifest", versionRef{}, errors.New("catalog object exceeds 64 MiB"))
@@ -34,42 +49,42 @@ func (c *catalog) writeCatalogManifestObjects(name string, raw []byte, pages map
 		}
 	}
 	dir := filepath.Join(c.root, "catalog")
-	var syncPaths []string
 	for _, key := range slices.Sorted(maps.Keys(pages)) {
 		final, err := c.ownedPath(filepath.Join("catalog", key+".history"))
-		if errors.Is(err, os.ErrNotExist) {
+		replace := errors.Is(err, os.ErrNotExist)
+		if replace {
 			final = filepath.Join(dir, key+".history")
+		} else if err != nil {
+			return fail(corruptPayload, "history page", versionRef{}, err)
+		} else {
+			_, err = c.readHistoryPage(key)
+			if err != nil {
+				var damaged *damagedObject
+				if !errors.As(err, &damaged) {
+					return err
+				}
+				replace = true
+			}
+		}
+		if replace {
 			temp := filepath.Join(dir, ".history-"+name+"-"+key)
-			if err := writeCatalogTemp(temp, pages[key]); err != nil {
+			if err := c.writeCatalogTemp(temp, pages[key]); err != nil {
 				return fail(ioFailure, "write history page", versionRef{}, err)
 			}
 			if err := os.Rename(temp, final); err != nil {
 				return fail(ioFailure, "install history page", versionRef{}, err)
 			}
-		} else if err != nil {
-			return fail(corruptPayload, "history page", versionRef{}, err)
-		} else if _, err := c.readHistoryPage(key); err != nil {
-			return err
-		}
-		// Even an existing page may be an unacknowledged orphan from a prior
-		// process. Confirm its durability before this root can retain it.
-		syncPaths = append(syncPaths, final)
-	}
-	path := filepath.Join(dir, name)
-	if err := writeCatalogTemp(path, raw); err != nil {
-		return fail(ioFailure, "write history manifest", versionRef{}, err)
-	}
-	if err := c.point("manifest_write"); err != nil {
-		return err
-	}
-	for _, path := range append(syncPaths, path) {
-		f, err := os.Open(path)
-		if err != nil {
-			return fail(ioFailure, "sync history object", versionRef{}, err)
-		}
-		if err := errors.Join(f.Sync(), f.Close()); err != nil {
-			return fail(ioFailure, "sync history object", versionRef{}, err)
+			c.observeHistoryIO("rename")
+		} else {
+			// An existing valid page may still be an unacknowledged prior orphan.
+			f, err := os.Open(final)
+			if err != nil {
+				return fail(ioFailure, "sync history page", versionRef{}, err)
+			}
+			if err := errors.Join(c.syncHistoryFile(f), f.Close()); err != nil {
+				return fail(ioFailure, "sync history page", versionRef{}, err)
+			}
 		}
 	}
-	return c.point("manifest_sync")
+	return c.writeObject(dir, name, raw, "manifest_write", "manifest_sync")
 }
