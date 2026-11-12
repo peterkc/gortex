@@ -24,6 +24,9 @@ func (s *AuthoredStore) mutateAuthored(build func([]AuthoredRecord) ([]AuthoredR
 		if err != nil {
 			return err
 		}
+		if len(updates) == 0 {
+			return nil
+		}
 		err = s.write(updates, authoredWriteOptions{})
 		if !errors.Is(err, ErrAuthoredConflict) {
 			return err

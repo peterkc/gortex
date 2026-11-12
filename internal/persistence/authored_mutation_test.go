@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -159,4 +160,22 @@ func TestAuthoredMutationProcessesPreserveBothCounterIncrements(t *testing.T) {
 			require.Equal(t, map[int64]bool{1: true, 2: true}, values)
 		})
 	}
+}
+
+func TestAuthoredMutationNoChangeDoesNotAcquireWriter(t *testing.T) {
+	s := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+	row := authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})
+	require.NoError(t, s.Write([]AuthoredRecord{row}))
+	external := flock.New(filepath.Join(s.dir, "LOCK"))
+	ok, err := external.TryLock()
+	require.NoError(t, err)
+	require.True(t, ok)
+	t.Cleanup(func() { require.NoError(t, external.Close()) })
+	calls := 0
+	require.NoError(t, s.mutateAuthored(func([]AuthoredRecord) ([]AuthoredRecord, error) { calls++; return nil, nil }))
+	require.Equal(t, 1, calls)
+	revision, records, err := s.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), revision)
+	require.Equal(t, []AuthoredRecord{row}, records)
 }

@@ -1,0 +1,162 @@
+//go:build darwin || linux
+
+package persistence
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestAuthoredCounterAdapterProcess(t *testing.T) {
+	dir := os.Getenv("GORTEX_AUTHORED_ADAPTER_COUNTER")
+	if dir == "" {
+		return
+	}
+	var counter interface {
+		BumpSessionEpoch(string) (int64, error)
+		BumpSuppressionHit(string, string, time.Time) error
+		AddSavingsObservation(SavingsEvent) error
+		Close() error
+	}
+	if os.Getenv("GORTEX_AUTHORED_ADAPTER_SQLITE") != "" {
+		s, err := OpenSidecar(filepath.Join(dir, "sidecar.sqlite"))
+		require.NoError(t, err)
+		counter = s
+	} else {
+		s, err := OpenAuthoredStore(filepath.Join(dir, "authored"))
+		require.NoError(t, err)
+		counter = s
+	}
+	defer counter.Close()
+	enc, dec := json.NewEncoder(os.Stdout), json.NewDecoder(os.Stdin)
+	require.NoError(t, enc.Encode("ready"))
+	var start string
+	require.NoError(t, dec.Decode(&start))
+	switch os.Getenv("GORTEX_AUTHORED_ADAPTER_FAMILY") {
+	case "epoch":
+		_, err := counter.BumpSessionEpoch("repo")
+		require.NoError(t, err)
+	case "hit":
+		require.NoError(t, counter.BumpSuppressionHit("repo", "key", time.Unix(5, 0)))
+	case "savings":
+		require.NoError(t, counter.AddSavingsObservation(SavingsEvent{TS: time.Unix(5, 0), Tool: "tool", Saved: 1, Returned: 2}))
+	default:
+		t.Fatal("unknown family")
+	}
+	require.NoError(t, enc.Encode("done"))
+}
+
+func TestAuthoredCounterAdaptersProcessesMatchSQLite(t *testing.T) {
+	for _, family := range []string{"epoch", "hit", "savings"} {
+		for _, sqlite := range []bool{true, false} {
+			name := "native"
+			if sqlite {
+				name = "sqlite"
+			}
+			t.Run(family+"/"+name, func(t *testing.T) {
+				dir := t.TempDir()
+				if family == "hit" {
+					if sqlite {
+						s, err := OpenSidecar(filepath.Join(dir, "sidecar.sqlite"))
+						require.NoError(t, err)
+						require.NoError(t, s.UpsertSuppression("repo", SuppressionEntry{IdentityKey: "key"}))
+						require.NoError(t, s.Close())
+					} else {
+						s, err := OpenAuthoredStore(filepath.Join(dir, "authored"))
+						require.NoError(t, err)
+						require.NoError(t, s.UpsertSuppression("repo", SuppressionEntry{IdentityKey: "key"}))
+						require.NoError(t, s.Close())
+					}
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				t.Cleanup(cancel)
+				exe, err := os.Executable()
+				require.NoError(t, err)
+				var inputs []io.WriteCloser
+				var decoders []*json.Decoder
+				for range 2 {
+					cmd := exec.CommandContext(ctx, exe, "-test.run=^TestAuthoredCounterAdapterProcess$")
+					cmd.Env = append(os.Environ(), "GORTEX_AUTHORED_ADAPTER_COUNTER="+dir, "GORTEX_AUTHORED_ADAPTER_FAMILY="+family)
+					if sqlite {
+						cmd.Env = append(cmd.Env, "GORTEX_AUTHORED_ADAPTER_SQLITE=1")
+					}
+					input, err := cmd.StdinPipe()
+					require.NoError(t, err)
+					output, err := cmd.StdoutPipe()
+					require.NoError(t, err)
+					cmd.Stderr = os.Stderr
+					require.NoError(t, cmd.Start())
+					t.Cleanup(func() { _ = input.Close(); require.NoError(t, cmd.Wait()) })
+					inputs = append(inputs, input)
+					decoders = append(decoders, json.NewDecoder(output))
+				}
+				for _, dec := range decoders {
+					var ready string
+					require.NoError(t, dec.Decode(&ready))
+					require.Equal(t, "ready", ready)
+				}
+				for _, input := range inputs {
+					require.NoError(t, json.NewEncoder(input).Encode("go"))
+				}
+				for _, dec := range decoders {
+					var done string
+					require.NoError(t, dec.Decode(&done))
+					require.Equal(t, "done", done)
+				}
+				if sqlite {
+					s, err := OpenSidecar(filepath.Join(dir, "sidecar.sqlite"))
+					require.NoError(t, err)
+					defer s.Close()
+					switch family {
+					case "epoch":
+						var epoch int64
+						require.NoError(t, s.db.QueryRow(`SELECT session_epoch FROM tool_surface_meta WHERE repo_key='repo'`).Scan(&epoch))
+						require.Equal(t, int64(2), epoch)
+					case "hit":
+						row, ok := s.LoadSuppression("repo", "key")
+						require.True(t, ok)
+						require.Equal(t, int64(2), row.HitCount)
+					case "savings":
+						rows, _, _, err := s.SavingsTotals()
+						require.NoError(t, err)
+						require.Equal(t, SavingsTotalsRow{Saved: 2, Returned: 4, Calls: 2}, rows[""])
+						events, err := s.SavingsEventsSince(time.Time{})
+						require.NoError(t, err)
+						require.Len(t, events, 2)
+					}
+				} else {
+					s, err := OpenAuthoredStore(filepath.Join(dir, "authored"))
+					require.NoError(t, err)
+					defer s.Close()
+					switch family {
+					case "epoch":
+						_, records, err := s.Snapshot()
+						require.NoError(t, err)
+						var epoch AuthoredSessionEpoch
+						require.NoError(t, decodeAuthoredJSON(authoredPrior(records, AuthoredToolSurfaceMeta, "repo", "").Data, &epoch))
+						require.Equal(t, int64(2), epoch.SessionEpoch)
+					case "hit":
+						row, ok := s.LoadSuppression("repo", "key")
+						require.True(t, ok)
+						require.Equal(t, int64(2), row.HitCount)
+					case "savings":
+						rows, _, _, err := s.SavingsTotals()
+						require.NoError(t, err)
+						require.Equal(t, SavingsTotalsRow{Saved: 2, Returned: 4, Calls: 2}, rows[""])
+						events, err := s.SavingsEventsSince(time.Time{})
+						require.NoError(t, err)
+						require.Len(t, events, 2)
+					}
+				}
+			})
+		}
+	}
+}
