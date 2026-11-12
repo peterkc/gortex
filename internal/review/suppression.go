@@ -26,11 +26,16 @@ type SuppressionStore struct {
 // NewSuppressionStore binds a suppression store to an already-open sidecar. A
 // nil sidecar yields a store that tolerates every call as a no-op / false.
 func NewSuppressionStore(sidecar *persistence.SidecarStore) *SuppressionStore {
-	s := &SuppressionStore{}
-	if sidecar != nil {
-		s.sidecar = sidecar
+	if sidecar == nil {
+		return NewSuppressionStoreFromRecords(nil)
 	}
-	return s
+	return NewSuppressionStoreFromRecords(sidecar)
+}
+
+// NewSuppressionStoreFromRecords binds the existing consumer seam without
+// selecting a backend or importing any legacy data.
+func NewSuppressionStoreFromRecords(records suppressionRecords) *SuppressionStore {
+	return &SuppressionStore{sidecar: records}
 }
 
 // SuppressionRow is the read-side projection of a stored suppression — the
