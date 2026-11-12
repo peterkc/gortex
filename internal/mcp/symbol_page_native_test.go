@@ -27,12 +27,12 @@ func TestNativeSymbolPagesConstructorFailureCleanupAndReopen(t *testing.T) {
 	storage := newSymbolPageStorage()
 	defer storage.close()
 	bad := filepath.Join(t.TempDir(), "missing", "tmp")
-	t.Setenv("TMPDIR", bad)
+	redirectNativeSymbolTempRoot(t, bad)
 	require.Error(t, storage.spill(t.Context()))
 	require.Empty(t, storage.path)
 	require.NotNil(t, storage.memory)
 	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
+	redirectNativeSymbolTempRoot(t, tmp)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, storage.spill(ctx), context.Canceled)
@@ -271,4 +271,14 @@ func assertNativeSymbolReplay(t *testing.T, want, got symbolPageReplay) {
 	require.NoError(t, err)
 	require.Equal(t, string(expected), string(actual))
 	require.Equal(t, want.nodes, got.nodes)
+}
+
+func redirectNativeSymbolTempRoot(t *testing.T, path string) {
+	t.Helper()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, path)
+	}
+	if os.TempDir() != path {
+		t.Skipf("temp root not redirectable on this platform: %q", os.TempDir())
+	}
 }

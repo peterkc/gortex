@@ -22,10 +22,10 @@ func nativeFactRecord(t *testing.T, file, prefix, method string) stagedFileFacts
 }
 func TestNativeFactSpoolOwnerFailureCleanupAndReopen(t *testing.T) {
 	bad := filepath.Join(t.TempDir(), "missing", "tmp")
-	t.Setenv("TMPDIR", bad)
+	redirectNativeFactTempRoot(t, bad)
 	_, err := newFactSpool()
 	require.Error(t, err)
-	t.Setenv("TMPDIR", t.TempDir())
+	redirectNativeFactTempRoot(t, t.TempDir())
 	spool, err := newFactSpool()
 	require.NoError(t, err)
 	path := spool.path
@@ -225,11 +225,11 @@ func TestNativeFactSpoolLongAliasIdentityIsLossless(t *testing.T) {
 func TestNativeFactSpoolProviderFailureAndWriterReopen(t *testing.T) {
 	g, root := buildFixture(t, map[string]string{"src/app.ts": `export class A { target():void {} caller():void { this.target(); } }`})
 	provider := NewProvider(TypeScriptSpec(), zap.NewNop())
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing", "tmp"))
+	redirectNativeFactTempRoot(t, filepath.Join(t.TempDir(), "missing", "tmp"))
 	result, err := provider.EnrichRepoContext(t.Context(), g, "", root, nil)
 	require.Error(t, err)
 	require.Nil(t, result)
-	t.Setenv("TMPDIR", t.TempDir())
+	redirectNativeFactTempRoot(t, t.TempDir())
 	spool, err := newFactSpool()
 	require.NoError(t, err)
 	defer spool.close()
@@ -249,4 +249,14 @@ func TestNativeFactSpoolProviderFailureAndWriterReopen(t *testing.T) {
 	spool.close()
 	_, err = os.Stat(spool.path)
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func redirectNativeFactTempRoot(t *testing.T, path string) {
+	t.Helper()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, path)
+	}
+	if os.TempDir() != path {
+		t.Skipf("temp root not redirectable on this platform: %q", os.TempDir())
+	}
 }
