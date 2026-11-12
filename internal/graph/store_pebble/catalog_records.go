@@ -211,6 +211,13 @@ func validateNativeCatalog(m catalogManifest) error {
 		var expectedKey string
 		var err error
 		switch kind {
+		case "recovered-generation":
+			value, _, readErr := nativeCatalogRead[recoveredGenerationClaim](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateRecoveredGenerationClaim(m, value)
+			expectedKey = nativeCatalogKey(kind, fmt.Sprint(value.Reference.Generation))
 		case "family":
 			value, _, readErr := nativeCatalogRead[storage.RepositoryFamily](m, key)
 			if readErr != nil {

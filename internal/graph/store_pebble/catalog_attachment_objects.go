@@ -62,6 +62,14 @@ func validateAttachmentHeader(reference contractAttachmentRecord) error {
 	return nil
 }
 func (c *catalog) readCatalogManifest(path string, manifest *catalogManifest) ([]byte, error) {
+	relative, err := filepath.Rel(c.root, path)
+	if err != nil {
+		return nil, err
+	}
+	path, err = c.ownedPath(relative)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := readJSON(path, manifest)
 	if err != nil {
 		return nil, err
@@ -121,7 +129,13 @@ func (c *catalog) loadAttachmentProof(reference contractAttachmentRecord) (contr
 	c.proofMu.Unlock()
 	// Only this digest's readers wait. No cache mutex spans file I/O, and seal
 	// validation and publication selection remain independent.
-	record, err := readAttachmentProof(filepath.Join(c.root, "catalog", key+".proof"), key, verified.ProofDigest == key)
+	path, err := c.ownedPath(filepath.Join("catalog", key+".proof"))
+	var record contractAttachmentRecord
+	if err == nil {
+		record, err = readAttachmentProof(path, key, verified.ProofDigest == key)
+	} else {
+		err = fail(corruptPayload, "attachment proof", versionRef{}, err)
+	}
 	if err == nil && !reflect.DeepEqual(reference, attachmentReference(record)) {
 		record = contractAttachmentRecord{}
 		err = fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof header mismatch"))

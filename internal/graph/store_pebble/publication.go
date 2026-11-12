@@ -303,7 +303,7 @@ func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, 
 		return err
 	}
 	// Step 4. Replace is visibility commit; parent sync precedes admission/ack.
-	pointer := currentPointer{Format: catalogFormat, Active: manifestDigest, Previous: c.pointer.Active, Witness: witness}
+	pointer := currentPointer{Format: catalogFormat, Active: manifestDigest, Previous: manifest.Predecessor, Witness: witness}
 	pointer.Checksum = pointerChecksum(pointer)
 	pointerRaw, err := json.Marshal(pointer)
 	if err != nil {

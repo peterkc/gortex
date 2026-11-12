@@ -4,12 +4,14 @@ package store_pebble
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,8 +40,10 @@ func TestCatalogFaultsRecoverInNewOwnerProcess(t *testing.T) {
 	for _, point := range points {
 		t.Run(point, func(t *testing.T) {
 			c := newCatalog(t)
-			b := startBuild(t, c, requestFor(c, "recovery-E0", "V0"), "Before")
-			publishBuild(t, c, b, changesFor(b.Version))
+			req := requestFor(c, "recovery-E0", "V0")
+			req.Expected.Records = map[string]recordGuard{"tracking": {}, "index": {}}
+			b := startBuild(t, c, req, "Before")
+			publishBuild(t, c, b, recoveryRecordChanges(b.Version, 1, "Before"))
 			root := c.root
 			checkContract(t, c.Close())
 			recoveryProcess(t, root, "interrupt", point)
@@ -65,11 +69,13 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 			}
 			return nil
 		}
-		b := startBuild(t, c, requestFor(c, "recovery-E1", "V1"), "After")
+		req := requestFor(c, "recovery-E1", "V1")
+		req.Expected.Records = map[string]recordGuard{"tracking": {Revision: 1, Fingerprint: "Before"}, "index": {Revision: 1, Fingerprint: "Before"}}
+		b := startBuild(t, c, req, "After")
 		candidate, err := c.Seal(t.Context(), b)
 		if err == nil {
 			var p storage.PreparedPayloadPublication
-			p, err = c.Prepare(t.Context(), candidate, changesFor(b.Version))
+			p, err = c.Prepare(t.Context(), candidate, recoveryRecordChanges(b.Version, 2, "After"))
 			if err == nil {
 				err = p.Publish(t.Context(), 2)
 			}
@@ -89,6 +95,14 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 		os.Exit(0)
 	}
 	defer func() { checkContract(t, c.Close()) }()
+	if strings.HasPrefix(mode, "orphan-") {
+		runOrphanRecoveryProcess(t, c, mode)
+		return
+	}
+	if mode == "fallback" {
+		verifyFallbackProcess(t, c, point)
+		return
+	}
 	if mode != "verify" {
 		t.Fatal("unknown recovery mode", mode)
 	}
@@ -102,6 +116,13 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 		t.Fatal("new owner selected private or mixed publication")
 	}
 	checkContract(t, pin.Release())
+	wantRecords := recoveryRecordChanges(versionRef{Version: version}, 1, want).Records
+	if version == "V1" {
+		wantRecords = recoveryRecordChanges(versionRef{Version: version}, 2, want).Records
+	}
+	if !reflect.DeepEqual(c.manifest.Records, wantRecords) {
+		t.Fatal("catalog records mixed old and new transition")
+	}
 	before := catalogState(t, c)
 	req := requestFor(c, "recovery-E1", "V1")
 	// The exact original guard belongs to E0, not the recovered pointer.
@@ -131,4 +152,15 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 	if !reflect.DeepEqual(c.manifest.Routes, map[string]versionRef{"checkout-A": next.Version}) {
 		t.Fatal("route set changed unexpectedly")
 	}
+}
+
+func recoveryRecordChanges(version versionRef, revision uint64, name string) publicationChanges {
+	payload, _ := json.Marshal(struct {
+		State  string
+		Source string
+	}{name, version.Version})
+	return publicationChanges{Routes: map[string]versionRef{"checkout-A": version}, Records: map[string]catalogRecord{
+		"tracking": {Revision: revision, Fingerprint: name, Value: payload},
+		"index":    {Revision: revision, Fingerprint: name, Value: payload},
+	}}
 }

@@ -75,7 +75,7 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 		err = syncDirectory(root)
 	}
 	if err == nil {
-		err = c.recoverPointer()
+		err = c.recoverPointer(context.Background())
 	}
 	if err == nil {
 		err = c.loadGenerationIdentities()
@@ -152,9 +152,12 @@ func (c *catalog) Close() error {
 	c.mapMu.Unlock()
 	return errors.Join(err, c.lock.Close())
 }
-func (c *catalog) recoverPointer() error {
+func (c *catalog) recoverPointer(ctx context.Context) error {
 	var pointer currentPointer
-	_, err := readJSON(filepath.Join(c.root, "current"), &pointer)
+	pointerPath, err := c.ownedPath("current")
+	if err == nil {
+		_, err = readJSON(pointerPath, &pointer)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		// Absence may mean an empty store, never a silently lost publication.
 		entries, listErr := os.ReadDir(filepath.Join(c.root, "catalog"))
@@ -220,30 +223,24 @@ func (c *catalog) recoverPointer() error {
 	var manifest catalogManifest
 	raw, err := c.readCatalogManifest(path, &manifest)
 	if err != nil {
-		return fail(corruptPayload, "recover", versionRef{}, err)
+		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, err))
 	}
 	if digest(raw) != pointer.Active {
-		return fail(corruptPayload, "recover", versionRef{}, errors.New("manifest digest mismatch"))
+		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, errors.New("manifest digest mismatch")))
 	}
 	if err = validateManifest(manifest); err != nil {
-		return err
+		return c.recoverPrevious(ctx, pointer, err)
 	}
 	witness, ok := manifest.Operations[pointer.Witness.Operation]
 	witnessRaw, _ := json.Marshal(witness)
 	pointerRaw, _ := json.Marshal(pointer.Witness)
 	if !ok || !bytes.Equal(witnessRaw, pointerRaw) || manifest.Predecessor != pointer.Previous || witness.Epoch != manifest.Epoch {
-		return fail(corruptPayload, "recover", versionRef{}, errors.New("pointer witness does not select the manifest"))
+		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, errors.New("pointer witness does not select the manifest")))
 	}
-	references := make(map[int64]sealedReference, len(manifest.Versions))
-	for _, reference := range manifest.Versions {
-		references[reference.Generation] = reference
-	}
-	// Attachment payloads and their retained sources validate through the same
-	// once-per-incarnation seal check at first map, not on every catalog open.
-	for _, reference := range references {
-		if err = c.validateSeal(reference); err != nil {
-			return err
-		}
+	// Attachment-only payloads and proofs stay lazy. Selected logical and
+	// native route roots must form one complete publication before admission.
+	if err = c.validateRecoverySelection(manifest); err != nil {
+		return c.recoverPrevious(ctx, pointer, err)
 	}
 	// Reconciliation confirms the observed complete pointer; it never rolls it back.
 	if err = syncDirectory(c.root); err != nil {
@@ -264,5 +261,5 @@ func (c *catalog) Recover(ctx context.Context) error {
 		return fail(staleOwner, "recover", versionRef{}, errors.New("store incarnation is closed"))
 	}
 	c.uncertain = true
-	return c.recoverPointer()
+	return c.recoverPointer(ctx)
 }

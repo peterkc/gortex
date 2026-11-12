@@ -108,6 +108,7 @@ type operationWitness struct {
 	InputDigest       string                `json:"input_digest"`
 	PublicationDigest string                `json:"publication_digest"`
 	PublishedAt       int64                 `json:"published_at"`
+	RecoveredFrom     string                `json:"recovered_from,omitempty"`
 	Epoch             uint64                `json:"epoch"`
 	Versions          map[string]versionRef `json:"versions"`
 	Predecessor       string                `json:"predecessor"`

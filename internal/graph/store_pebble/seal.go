@@ -527,9 +527,13 @@ func (c *catalog) validateSealFiles(reference sealedReference) error {
 	if !validDigest(reference.Seal) {
 		return fail(corruptPayload, "seal map", reference.Version, errors.New("invalid seal locator"))
 	}
-	dir := filepath.Join(c.root, "objects", reference.Seal)
+	sealPath, err := c.ownedPath(filepath.Join("objects", reference.Seal, "seal.json"))
+	if err != nil {
+		return fail(corruptPayload, "seal map", reference.Version, err)
+	}
+	dir := filepath.Dir(sealPath)
 	var seal baseSeal
-	raw, err := readJSON(filepath.Join(dir, "seal.json"), &seal)
+	raw, err := readJSON(sealPath, &seal)
 	if err != nil {
 		return fail(corruptPayload, "seal map", reference.Version, err)
 	}
