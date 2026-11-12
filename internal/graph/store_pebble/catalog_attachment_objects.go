@@ -98,6 +98,7 @@ func (c *catalog) loadAttachmentProof(reference contractAttachmentRecord) (contr
 		if !reflect.DeepEqual(reference, attachmentReference(record)) {
 			return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof header mismatch"))
 		}
+		c.rememberAttachmentProof(record)
 		return record, nil
 	}
 	if flight := c.proofFlights[key]; flight != nil {
@@ -105,6 +106,9 @@ func (c *catalog) loadAttachmentProof(reference contractAttachmentRecord) (contr
 		<-flight.done
 		if flight.err == nil && !reflect.DeepEqual(reference, attachmentReference(flight.record)) {
 			return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof header mismatch"))
+		}
+		if flight.err == nil {
+			c.rememberAttachmentProof(flight.record)
 		}
 		return flight.record, flight.err
 	}
