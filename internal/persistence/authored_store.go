@@ -229,7 +229,8 @@ func authoredSortedKeys(records map[authoredKey]AuthoredRecord) []authoredKey {
 
 // Write publishes a complete snapshot after all updates pass validation. The
 // snapshot must still have expectedRevision; each changed record must carry
-// its previous revision plus one (or one for a new identity). Deletion is an
+// its previous revision plus one (or one for a new identity). An identical
+// record at its stored revision is an idempotent no-op. Deletion is an
 // explicit data-free tombstone. Validation failures leave CURRENT unchanged.
 // A post-rename sync failure is indeterminate and requires close and reopen.
 func (s *AuthoredStore) Write(expectedRevision uint64, updates []AuthoredRecord) error {
@@ -252,13 +253,17 @@ func (s *AuthoredStore) Write(expectedRevision uint64, updates []AuthoredRecord)
 			return err
 		}
 		key := record.key()
-		if changed[key] || record.Revision != next[key].Revision+1 {
+		previous := next[key]
+		if record.Revision == previous.Revision && record.Tombstone == previous.Tombstone && bytes.Equal(record.Data, previous.Data) {
+			continue
+		}
+		if changed[key] || record.Revision != previous.Revision+1 {
 			return fmt.Errorf("authored %s/%s revision %d: %w", record.Kind, record.ID, record.Revision, ErrAuthoredConflict)
 		}
 		changed[key] = true
 		next[key] = record
 	}
-	if len(updates) == 0 {
+	if len(changed) == 0 {
 		return nil
 	}
 	if s.current.Revision == ^uint64(0) {

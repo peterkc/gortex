@@ -122,8 +122,9 @@ func TestAuthoredStoreRevisionsAndTombstones(t *testing.T) {
 	require.NoError(t, store.Write(0, []AuthoredRecord{note}))
 	firstPointer, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
 	require.NoError(t, err)
-	// Current snapshot, but a stale record revision, must still refuse.
-	require.ErrorIs(t, store.Write(1, []AuthoredRecord{note}), ErrAuthoredConflict)
+	// Same revision with different content must still refuse.
+	conflicting := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "conflicting"})
+	require.ErrorIs(t, store.Write(1, []AuthoredRecord{conflicting}), ErrAuthoredConflict)
 	note.Revision = 2
 	require.ErrorIs(t, store.Write(0, []AuthoredRecord{note}), ErrAuthoredConflict)
 	afterRefusal, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
@@ -553,4 +554,34 @@ func TestAuthoredStoreMissingCurrentRefusesExistingObjects(t *testing.T) {
 			require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
 		})
 	}
+}
+
+func TestAuthoredStoreIdenticalRecordRewriteIsNoOp(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "authored")
+	store := openAuthoredTestStore(t, dir)
+	note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "same"})
+	require.NoError(t, store.Write(0, []AuthoredRecord{note, note}))
+	pointer, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+	require.NoError(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.NoError(t, store.Write(1, []AuthoredRecord{note, note}))
+	after, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Equal(t, entries, after)
+	pointerAfter, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+	require.NoError(t, err)
+	require.Equal(t, pointer, pointerAfter)
+	conflicting := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "different"})
+	require.ErrorIs(t, store.Write(1, []AuthoredRecord{conflicting}), ErrAuthoredConflict)
+	require.NoError(t, store.Close())
+	store = openAuthoredTestStore(t, dir)
+	require.NoError(t, store.Write(1, []AuthoredRecord{note}))
+	tombstone := AuthoredRecord{Kind: AuthoredNotes, RepoKey: "repo", ID: "note", Revision: 2, Tombstone: true}
+	require.NoError(t, store.Write(1, []AuthoredRecord{tombstone}))
+	require.NoError(t, store.Write(2, []AuthoredRecord{tombstone}))
+	revision, records, err := store.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), revision)
+	require.Equal(t, []AuthoredRecord{tombstone}, records)
 }
