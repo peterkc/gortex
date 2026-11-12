@@ -1355,12 +1355,18 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 			if r.validateLiveness && (hi < len(pending) || !streamDone) {
 				r.bulkMode = false
 				yieldHook := r.chunkYieldHook
+				if r.lspDeferredSpool != nil {
+					r.lspDeferredSpool.ctx = nil
+				}
 				r.mu.Unlock()
 				if yieldHook != nil {
 					yieldHook()
 				}
 				runtime.Gosched()
 				r.mu.Lock()
+				if r.lspDeferredSpool != nil {
+					r.lspDeferredSpool.ctx = ctx
+				}
 				if err := ctx.Err(); err != nil {
 					return resolveError(err)
 				}

@@ -71,10 +71,14 @@ func TestAuthoredStoreSharedHoldersReconcileAfterOneCloses(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "authored")
 	a, err := OpenAuthoredStore(dir)
 	require.NoError(t, err)
-	defer a.Close()
+	closeA := a.Close
+	t.Cleanup(func() { _ = closeA() })
 	b, err := OpenAuthoredStore(dir)
 	require.NoError(t, err)
-	require.NoError(t, a.Close())
+	closeB := b.Close
+	t.Cleanup(func() { _ = closeB() })
+	require.NoError(t, closeA())
+	closeA = func() error { return nil }
 	note := authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})
 	require.NoError(t, b.Write([]AuthoredRecord{note}))
 	b.syncDirectory = func(dir string) error {
@@ -90,7 +94,8 @@ func TestAuthoredStoreSharedHoldersReconcileAfterOneCloses(t *testing.T) {
 	c, err := OpenAuthoredStore(dir)
 	require.NoError(t, err)
 	defer c.Close()
-	require.NoError(t, b.Close())
+	require.NoError(t, closeB())
+	closeB = func() error { return nil }
 	revision, records, err := c.Snapshot()
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), revision)

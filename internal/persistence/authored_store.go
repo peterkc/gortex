@@ -685,8 +685,10 @@ func syncAuthoredDirectory(dir string) error {
 	return errors.Join(file.Sync(), file.Close())
 }
 
-// Close releases one successful OpenAuthoredStore call. The last release
-// waits for the writer and closes the cached owner; records stay on disk.
+// Close releases one successful OpenAuthoredStore call. Each successful Open
+// must have exactly one Close: a repeated Close can release another holder.
+// The last release waits for the writer and closes the cached owner; records
+// stay on disk.
 func (s *AuthoredStore) Close() error {
 	authoredCacheMu.Lock()
 	if authoredCache[s.dir] != s {

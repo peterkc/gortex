@@ -339,3 +339,40 @@ func TestNativeLSPSpoolResolverCancellationRetainsRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, helper.callCount(), 0)
 }
+
+func TestNativeLSPSpoolInteractiveRefreshDuringCancelledBulkYield(t *testing.T) {
+	t.Setenv("GORTEX_RESOLVE_CHUNK", "1")
+	t.Setenv("GORTEX_RESOLVE_CHUNK_SIZE", "1")
+	g, _ := lspBudgetGraph("Alpha", "Beta")
+	r := New(g)
+	r.lspDeferredSpool = nativeLSPSpool(t)
+	work := nativeLSPWork("queued.ts", 7, "Target")
+	work.edge.To = "old-bound"
+	require.NoError(t, r.lspDeferredSpool.append([]deferredLSPEdge{work}))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	var interactiveContext context.Context
+	var refreshErr, readErr error
+	var rows []lspSpoolRecord
+	r.chunkYieldHook = func() {
+		calls++
+		cancel()
+		// Do not call FailNow while ResolveAllContext has yielded its mutex.
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		interactiveContext = r.lspDeferredSpool.ctx
+		work.edge.To = "unresolved::Target"
+		refreshErr = r.lspDeferredSpool.refreshRevertedEdges([]lspSpoolRevert{{edge: work.edge, oldBoundTo: "old-bound"}})
+		rows, _, readErr = r.lspDeferredSpool.iterator(nil).next(2)
+	}
+	_, err := r.ResolveAllContext(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, calls)
+	require.Nil(t, interactiveContext)
+	require.NoError(t, refreshErr)
+	require.NoError(t, readErr)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].payload.matches(work.edge))
+	require.Nil(t, r.lspDeferredSpool.ctx)
+}
