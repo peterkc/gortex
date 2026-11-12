@@ -99,3 +99,23 @@ func TestObservationReseedsAfterAdoptionWithoutRestart(t *testing.T) {
 		t.Fatalf("got %+v want %+v", got, expected)
 	}
 }
+
+func TestTrackingIntentIndexKeepsCompleteTupleOrder(t *testing.T) {
+	c := newCatalog(t)
+	row := intentFixture(t, c)
+	other := row
+	other.CheckoutID = "target/child"
+	other.Incarnation = "other"
+	other.AdminName = "other"
+	checkContract(t, c.AllocateCheckout(t.Context(), other))
+	rows := []storage.TrackingIntent{intentRow("z", row.CheckoutID, storage.IntentSourceManualConfig, "z"), intentRow("a", row.CheckoutID, storage.IntentSourceCLITrack, "/字"), intentRow("b", row.CheckoutID, storage.IntentSourceCLITrack, "/字/child")}
+	for _, r := range rows {
+		checkContract(t, c.UpsertTrackingIntent(t.Context(), r))
+	}
+	checkContract(t, c.UpsertTrackingIntent(t.Context(), intentRow("decoy", other.CheckoutID, storage.IntentSourceCLITrack, "/字")))
+	got, err := c.ListTrackingIntents(t.Context(), row.CheckoutID)
+	checkContract(t, err)
+	if !reflect.DeepEqual(got, []storage.TrackingIntent{rows[1], rows[2], rows[0]}) {
+		t.Fatal(got)
+	}
+}

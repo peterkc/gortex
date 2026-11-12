@@ -61,17 +61,20 @@ func (c *catalog) UpsertTrackingIntent(ctx context.Context, i storage.TrackingIn
 }
 func nativeTrackingIntents(m catalogManifest, checkout string) ([]storage.TrackingIntent, error) {
 	var out []storage.TrackingIntent
+	prefix := nativeCatalogKey("intent-source", checkout) + "/"
 	for key := range m.Records {
-		if !strings.HasPrefix(key, nativeCatalogPrefix+"intent/") {
+		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		row, _, err := nativeCatalogRead[storage.TrackingIntent](m, key)
+		id, _, err := nativeCatalogRead[string](m, key)
 		if err != nil {
 			return nil, err
 		}
-		if row.CheckoutID == checkout {
-			out = append(out, row)
+		row, _, err := nativeCatalogRead[storage.TrackingIntent](m, nativeCatalogKey("intent", id))
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, row)
 	}
 	slices.SortFunc(out, func(a, b storage.TrackingIntent) int {
 		return cmp.Or(cmp.Compare(a.SourceKind, b.SourceKind), cmp.Compare(a.SourceLocator, b.SourceLocator))
