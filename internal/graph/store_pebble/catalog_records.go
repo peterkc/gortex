@@ -268,6 +268,16 @@ func validateNativeCatalog(m catalogManifest) error {
 			}
 			expectedKey = nativeCatalogKey(kind, value.Desire.Authority.GraphID)
 			err = validateNativeDedicatedPublication(m, value)
+		case "route":
+			value, _, readErr := nativeCatalogRead[storage.CheckoutRoute](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateNativeRoute(value)
+			expectedKey = nativeCatalogKey(kind, value.CheckoutID)
+			if _, found := m.Records[nativeCatalogKey("checkout", value.CheckoutID)]; !found {
+				return nativeCatalogInvalid("route checkout missing")
+			}
 		case "ref":
 			value, _, readErr := nativeCatalogRead[storage.RefView](m, key)
 			if readErr != nil {
