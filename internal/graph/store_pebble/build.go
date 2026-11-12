@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -223,18 +224,25 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 		}
 		return nil, fail(corruptPayload, "build", req.Inputs.Version, err)
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
-	}
 	token, err := randomToken()
 	if err != nil {
+		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
+	}
+	if c.generationHighWater == math.MaxInt64 {
+		return nil, fail(resourceCap, "allocate generation", versionRef{}, errors.New("numeric generation space exhausted"))
+	}
+	record := attemptRecord{Generation: c.generationHighWater + 1, Format: catalogFormat, Request: req, InputDigest: fingerprint, Incarnation: c.incarnation, OwnerToken: token}
+	raw, _ := json.Marshal(record) // capture already encoded the request; the record adds only scalars
+	if len(raw) > maxCatalogBytes {
+		return nil, fail(resourceCap, "build", req.Inputs.Version, errors.New("catalog object exceeds 64 MiB"))
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
 	generation, err := c.allocateGeneration()
 	if err != nil {
 		return nil, err
 	}
-	record := attemptRecord{Generation: generation, Format: catalogFormat, Request: req, InputDigest: fingerprint, Incarnation: c.incarnation, OwnerToken: token}
 	if err = writeAttemptRecord(dir, record); err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
