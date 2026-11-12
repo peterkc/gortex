@@ -217,21 +217,34 @@ func historyGCRecoveryProcess(t *testing.T, c *catalog, mode string) {
 }
 
 func TestHistoryFallbackLoadsRequestRootsBeforeCollection(t *testing.T) {
-	c, _, baseline := historyThreeAttachmentOverlap(t)
-	root := c.root
-	var wire catalogManifest
-	_, err := readJSON(filepath.Join(root, "catalog", c.pointer.Active+".json"), &wire)
-	checkContract(t, err)
-	checkContract(t, c.Close())
-	checkContract(t, os.WriteFile(filepath.Join(root, "catalog", wire.HistoryRoot+".history"), []byte(`{"format":`), 0600))
-	reopened, err := openCatalog(root, catalogOptions{})
-	checkContract(t, err)
-	defer func() { checkContract(t, reopened.Close()) }()
-	if reopened.pointer.Witness.RecoveredFrom == "" {
-		t.Fatal("fixture did not perform fallback")
-	}
-	if _, err := os.Stat(filepath.Join(root, "catalog", baseline+".json")); err != nil {
-		t.Fatal("fallback collected an undiscovered request root", err)
+	for _, kind := range []string{"terminal", "malformed"} {
+		t.Run(kind, func(t *testing.T) {
+			c, prepared, baseline := historyThreeAttachmentOverlap(t)
+			root := c.root
+			if kind == "malformed" {
+				operation := prepared.(*preparedBasePublication).candidate.attempt.record.Request.Operation
+				checkContract(t, os.WriteFile(filepath.Join(root, "builds", digest([]byte(operation)), "failure.json"), []byte(`{"unknown":true}`), 0600))
+			}
+			var wire catalogManifest
+			_, err := readJSON(filepath.Join(root, "catalog", c.pointer.Active+".json"), &wire)
+			checkContract(t, err)
+			checkContract(t, c.Close())
+			checkContract(t, os.WriteFile(filepath.Join(root, "catalog", wire.HistoryRoot+".history"), []byte(`{"format":`), 0600))
+			reopened, err := openCatalog(root, catalogOptions{})
+			checkContract(t, err)
+			defer func() { checkContract(t, reopened.Close()) }()
+			if reopened.pointer.Witness.RecoveredFrom == "" {
+				t.Fatal("fixture did not perform fallback")
+			}
+			_, err = os.Stat(filepath.Join(root, "catalog", baseline+".json"))
+			if kind == "terminal" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("fallback retained ended prior request root", err)
+				}
+			} else if err != nil {
+				t.Fatal("fallback collected an undiscovered uncertain request root", err)
+			}
+		})
 	}
 }
 

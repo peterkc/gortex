@@ -20,7 +20,7 @@ type catalogHistoryState struct {
 	roots    map[string]map[string]bool
 	known    map[string]bool
 	pins     map[string]int
-	failed   map[int64]bool
+	terminal map[int64]bool
 	scanned  bool
 	ready    bool // all durable request identities have been loaded before collection
 
@@ -87,32 +87,28 @@ func (c *catalog) historyCollectionRoots() (map[string]bool, error) {
 		if _, published := c.manifest.Operations[req.Operation]; published {
 			continue
 		}
-		if g.attempt != nil && g.attempt.state.Load() == failed {
+		if c.history.terminal[id] {
 			continue
 		}
-		row, found, err := nativeGenerationRow(c.manifest, id, g)
+		row, found, err := nativeCatalogRead[storage.ViewGeneration](c.manifest, nativeGenerationKey(id))
 		if err != nil {
 			return nil, err
 		}
-		if found && (row.State == storage.ViewGenerationFailed || row.State == storage.ViewGenerationRetiring) {
-			continue
+		ended := found && (row.State == storage.ViewGenerationFailed || row.State == storage.ViewGenerationRetiring || row.State == storage.ViewGenerationSuperseded)
+		if !ended {
+			status, err := c.readPriorAttemptStatus(g.record)
+			if err == nil {
+				ended = status == priorAttemptEnded || g.attempt == nil || g.attempt.state.Load() == failed
+			}
+			// Malformed or unreadable optional evidence retains the root. Only
+			// proved terminal decisions are cached; a later marker can end work.
 		}
-		if g.attempt == nil {
-			if c.history.failed == nil {
-				c.history.failed = map[int64]bool{}
+		if ended {
+			if c.history.terminal == nil {
+				c.history.terminal = map[int64]bool{}
 			}
-			ended, checked := c.history.failed[id]
-			if !checked {
-				// Only an exact durable failure releases a prior owner's request root.
-				// Missing, malformed or inaccessible optional markers retain it instead.
-				var failure buildFailure
-				_, err := readJSON(filepath.Join(c.root, "builds", digest([]byte(req.Operation)), "failure.json"), &failure)
-				ended = err == nil && failure.Format == catalogFormat && failure.Operation == req.Operation && failure.InputDigest == g.record.InputDigest
-				c.history.failed[id] = ended
-			}
-			if ended {
-				continue
-			}
+			c.history.terminal[id] = true
+			continue
 		}
 		add(req.Expected.Manifest)
 	}
