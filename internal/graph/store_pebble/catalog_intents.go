@@ -374,6 +374,9 @@ func (c *catalog) AuthorizeUntrack(ctx context.Context, req storage.AuthorizeUnt
 	case storage.UntrackAuthorizationForget, storage.UntrackAuthorizationPrimaryClosure:
 		return storage.AuthorizeUntrackResult{}, notBuiltFeature("cleanup", "AuthorizeUntrack")
 	case storage.UntrackAuthorizationDemote:
+		if req.OwnedGraphID != "" {
+			return storage.AuthorizeUntrackResult{}, notBuiltFeature("cleanup", "AuthorizeUntrack")
+		}
 	default:
 		return storage.AuthorizeUntrackResult{}, nativeCatalogInvalid("invalid untrack plan")
 	}

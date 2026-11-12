@@ -507,7 +507,7 @@ func TestIntentAndDemotionInvalidGuardsChangeNoCatalogFiles(t *testing.T) {
 			_, err := c.AuthorizeUntrack(t.Context(), r)
 			return err
 		}},
-		{"authorization-owned-graph", storage.ErrCatalogStaleGuard, func() error {
+		{"authorization-owned-graph", errNotBuilt, func() error {
 			r := req
 			r.OwnedGraphID = "missing"
 			_, err := c.AuthorizeUntrack(t.Context(), r)
@@ -548,7 +548,7 @@ func TestIntentAndDemotionInvalidGuardsChangeNoCatalogFiles(t *testing.T) {
 			_, err := c.AuthorizeUntrack(context.Background(), r)
 			return err
 		}},
-		{"authorization-invalid-text", storage.ErrCatalogInvalidValue, func() error {
+		{"authorization-invalid-text", errNotBuilt, func() error {
 			r := req
 			r.OwnedGraphID = string([]byte{255})
 			_, err := c.AuthorizeUntrack(t.Context(), r)
@@ -773,7 +773,9 @@ func TestDemotionOwnedGraphAndReadyModeAdmission(t *testing.T) {
 				checkContract(t, c.UpdateCheckoutState(t.Context(), moved))
 				before := intentCheckout(t, c, row.CheckoutID)
 				req := demotionRequest(before)
-				req.OwnedGraphID = owned.GraphID
+				if backend == "sqlite" {
+					req.OwnedGraphID = owned.GraphID
+				}
 				if _, err := c.AuthorizeUntrack(t.Context(), req); !errors.Is(err, storage.ErrCatalogStaleGuard) {
 					t.Fatal(err)
 				}
@@ -784,6 +786,14 @@ func TestDemotionOwnedGraphAndReadyModeAdmission(t *testing.T) {
 			checkContract(t, c.UpdateCheckoutState(t.Context(), storage.UpdateCheckoutStateRequest{CheckoutID: row.CheckoutID, Incarnation: row.Incarnation, State: row.State, DesiredMode: row.DesiredMode, EffectiveMode: row.EffectiveMode, LastSeen: row.LastSeen, LastError: row.LastError}))
 			req := demotionRequest(row)
 			req.OwnedGraphID = "wrong"
+			if backend == "pebble" {
+				before, files := c.(*catalog).pointer, fileNames(t, c.(*catalog).root)
+				if _, err := c.AuthorizeUntrack(t.Context(), req); !errors.Is(err, errNotBuilt) {
+					t.Fatal(err)
+				}
+				nativeUnchanged(t, c.(*catalog), before, files)
+				return
+			}
 			if _, err := c.AuthorizeUntrack(t.Context(), req); !errors.Is(err, storage.ErrCatalogStaleGuard) {
 				t.Fatal("accepted wrong owned graph", err)
 			}
