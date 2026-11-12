@@ -64,11 +64,17 @@ func newScopeStore(legacyPath string) *scopeStore {
 // sidecar, importing legacyPath/scopes.json once. Used by the daemon
 // path where the sidecar is opened once and shared.
 func newScopeStoreFromSidecar(sidecar *persistence.SidecarStore, legacyPath string) *scopeStore {
-	st := &scopeStore{byName: map[string]SavedScope{}}
-	if sidecar != nil {
-		st.sidecar = sidecar
-		_ = sidecar.MigrateLegacyScopes(legacyPath)
-		if rows, err := sidecar.LoadScopes(); err == nil {
+	if sidecar == nil {
+		return newScopeStoreFromRecords(nil)
+	}
+	_ = sidecar.MigrateLegacyScopes(legacyPath)
+	return newScopeStoreFromRecords(sidecar)
+}
+
+func newScopeStoreFromRecords(records scopeRecords) *scopeStore {
+	st := &scopeStore{sidecar: records, byName: map[string]SavedScope{}}
+	if records != nil {
+		if rows, err := records.LoadScopes(); err == nil {
 			for _, r := range rows {
 				if r.Name != "" {
 					st.byName[r.Name] = SavedScope{Name: r.Name, Description: r.Description, Repos: r.Repos, Paths: r.Paths}

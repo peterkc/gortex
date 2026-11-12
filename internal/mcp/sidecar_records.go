@@ -33,6 +33,7 @@ type promotionRecords interface {
 	UpsertPromotedTool(string, persistence.PromotedToolEntry) error
 }
 type scopeRecords interface {
+	LoadScopes() ([]persistence.ScopeRow, error)
 	UpsertScope(persistence.ScopeRow) error
 	DeleteScope(string) error
 }

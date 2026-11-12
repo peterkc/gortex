@@ -57,11 +57,17 @@ func newNotesManager(cacheDir, repoPath string) *notesManager {
 // once. Used by the daemon path where the sidecar is opened once and
 // shared across managers.
 func newNotesManagerFromSidecar(sidecar *persistence.SidecarStore, repoKey, legacyDir string) *notesManager {
-	nm := &notesManager{repoKey: repoKey}
-	if sidecar != nil {
-		nm.sidecar = sidecar
-		_ = sidecar.MigrateLegacyNotes(repoKey, legacyDir)
-		if rows, err := sidecar.LoadNotesRows(repoKey); err == nil {
+	if sidecar == nil {
+		return newNotesManagerFromRecords(nil, repoKey)
+	}
+	_ = sidecar.MigrateLegacyNotes(repoKey, legacyDir)
+	return newNotesManagerFromRecords(sidecar, repoKey)
+}
+
+func newNotesManagerFromRecords(records noteRecords, repoKey string) *notesManager {
+	nm := &notesManager{repoKey: repoKey, sidecar: records}
+	if records != nil {
+		if rows, err := records.LoadNotesRows(repoKey); err == nil {
 			nm.store.Entries = rows
 		}
 	}

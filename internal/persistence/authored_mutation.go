@@ -51,3 +51,35 @@ func authoredUpdate(records []AuthoredRecord, kind AuthoredKind, repo, id string
 	}
 	return record, nil
 }
+
+func (s *AuthoredStore) putAuthored(kind AuthoredKind, repo, id string, value any) error {
+	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+		row, err := authoredUpdate(records, kind, repo, id, value)
+		return []AuthoredRecord{row}, err
+	})
+}
+
+func (s *AuthoredStore) deleteAuthored(kind AuthoredKind, repo, id string) error {
+	return s.mutateAuthored(func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+		prior := authoredPrior(records, kind, repo, id)
+		if prior.Revision == 0 || prior.Tombstone {
+			return nil, nil
+		}
+		row, err := authoredUpdate(records, kind, repo, id, nil)
+		return []AuthoredRecord{row}, err
+	})
+}
+
+func (s *AuthoredStore) loadAuthored(kind AuthoredKind, repo string) ([]AuthoredRecord, error) {
+	_, records, err := s.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	var rows []AuthoredRecord
+	for _, record := range records {
+		if record.Kind == kind && record.RepoKey == repo && !record.Tombstone {
+			rows = append(rows, record)
+		}
+	}
+	return rows, nil
+}
