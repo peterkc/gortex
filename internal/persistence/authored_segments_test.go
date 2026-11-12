@@ -371,3 +371,49 @@ func TestAuthoredStoreCleanupFailureNamesCommittedState(t *testing.T) {
 	store.syncDirectory = syncAuthoredDirectory
 	require.NoError(t, store.Write(nil))
 }
+
+func TestAuthoredStoreCleanupRejectsUntrustedPreviousManifest(t *testing.T) {
+	for _, name := range []string{"malformed JSON", "unknown field", "schema", "record digest", "segment digest"} {
+		t.Run(name, func(t *testing.T) {
+			store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+			note := authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})
+			require.NoError(t, store.Write([]AuthoredRecord{note}))
+			note.Revision = 2
+			require.NoError(t, store.Write([]AuthoredRecord{note}))
+			pointer := store.current
+			require.NoError(t, store.Close())
+			previous := authoredManifest{Schema: 1, Revision: 1}
+			switch name {
+			case "schema":
+				previous.Schema = 2
+			case "record digest":
+				previous.Records = []string{"../escape"}
+			case "segment digest":
+				previous.Segments = []authoredSegment{{Digest: "../escape", Count: 1}}
+			}
+			raw, err := json.Marshal(previous)
+			require.NoError(t, err)
+			if name == "malformed JSON" {
+				raw = []byte(`{`)
+			}
+			if name == "unknown field" {
+				raw = []byte(`{"schema":1,"revision":1,"records":[],"future":true}`)
+			}
+			pointer.Previous = authoredWriteFixture(t, store.dir, "manifest", raw)
+			raw, err = json.Marshal(pointer)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(store.dir, "CURRENT"), raw, 0o600))
+			before, err := os.ReadDir(store.dir)
+			require.NoError(t, err)
+			opened, err := OpenAuthoredStore(store.dir)
+			require.Nil(t, opened)
+			require.ErrorIs(t, err, ErrAuthoredInvalid)
+			after, err := os.ReadDir(store.dir)
+			require.NoError(t, err)
+			require.Equal(t, before, after, "untrusted retention roots must refuse before cleanup removes any object")
+			pointerAfter, err := os.ReadFile(filepath.Join(store.dir, "CURRENT"))
+			require.NoError(t, err)
+			require.Equal(t, raw, pointerAfter)
+		})
+	}
+}
