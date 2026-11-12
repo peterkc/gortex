@@ -101,7 +101,7 @@ func captureBuildRequest(req baseBuildRequest) (baseBuildRequest, string, error)
 		return req, "", fail(invalidInput, "build", i.Version, storage.ErrCatalogInvalidValue)
 	}
 	if i.LowerViewFingerprint != "none" || i.MasksFingerprint != "none" {
-		return req, "", fail(unsupported, "build", i.Version, errors.New("sparse parents and masks are not built"))
+		return req, "", fail(unsupported, "build", i.Version, &notBuiltError{Capability: "delta"})
 	}
 	for _, values := range []map[string]string{i.Fingerprints, i.ExtractorRecipes} {
 		for key, value := range values {
