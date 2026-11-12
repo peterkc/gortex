@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zzet/gortex/internal/storage"
@@ -209,7 +210,10 @@ func TestInterruptedFallbackRecoversInNewOwnerProcess(t *testing.T) {
 			checkContract(t, c.Close())
 			checkContract(t, os.RemoveAll(filepath.Join(root, "objects", sealed.reference.Seal, "graph")))
 			recoveryProcess(t, root, "fallback-interrupt", point)
-			recoveryProcess(t, root, "fallback", suspect)
+			output := recoveryProcess(t, root, "fallback", suspect)
+			if !strings.Contains(output, "derived data may be stale") {
+				t.Fatal("recovered owner omitted freshness warning")
+			}
 		})
 	}
 }

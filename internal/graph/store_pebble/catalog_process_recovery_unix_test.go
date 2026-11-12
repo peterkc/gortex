@@ -18,7 +18,7 @@ import (
 	"github.com/zzet/gortex/internal/storage"
 )
 
-func recoveryProcess(t *testing.T, root, mode, point string) {
+func recoveryProcess(t *testing.T, root, mode, point string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -28,6 +28,7 @@ func recoveryProcess(t *testing.T, root, mode, point string) {
 	if err != nil {
 		t.Fatalf("%s/%s process: %v\n%s", mode, point, err, output)
 	}
+	return string(output)
 }
 
 func TestCatalogFaultsRecoverInNewOwnerProcess(t *testing.T) {

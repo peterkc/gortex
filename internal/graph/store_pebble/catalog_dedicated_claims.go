@@ -376,8 +376,8 @@ func (c *catalog) AdoptDedicatedBaseGeneration(ctx context.Context, req storage.
 }
 
 // Exclusive ownership proves that a prior incarnation has no live writer.
-// Sealed unpublished work cannot yet be adopted by this catalog, so a new
-// claim retains its orphan locator and allocates a fresh physical attempt.
+// Ordinary claims retain unpublished sealed work and allocate a fresh attempt.
+// Explicit Adopt must first admit an orphan locator before catalog adoption.
 func (c *catalog) dedicatedAttemptEnded(entry *generationEntry) (bool, error) {
 	if entry == nil {
 		return false, nil

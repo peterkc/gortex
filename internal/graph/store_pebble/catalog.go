@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -256,6 +257,9 @@ func (c *catalog) recoverPointer(ctx context.Context) error {
 	// Reconciliation confirms the observed complete pointer; it never rolls it back.
 	if err = syncDirectory(c.root); err != nil {
 		return fail(indeterminate, "recover", versionRef{}, err)
+	}
+	if pointer.Witness.RecoveredFrom != "" && c.pointer.Active != pointer.Active {
+		slog.Warn("store_pebble selected recovered publication; derived data may be stale", "suspect_manifest", pointer.Witness.RecoveredFrom, "recovered_manifest", pointer.Witness.PublicationDigest)
 	}
 	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
 	c.installContractHistory()

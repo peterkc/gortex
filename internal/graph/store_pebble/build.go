@@ -221,7 +221,7 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 		} else if !errors.Is(failureErr, os.ErrNotExist) {
 			return nil, fail(corruptPayload, "build", req.Inputs.Version, failureErr)
 		}
-		// Recovery/adoption of abandoned sealed attempts is a later lifecycle slice.
+		// Abandoned sealed attempts require explicit Adopt, never writer transfer.
 		return nil, fail(staleOwner, "build", req.Inputs.Version, errors.New("prior incarnation owns this attempt; explicit recovery/adoption is required"))
 	}
 	if !errors.Is(err, os.ErrNotExist) {
