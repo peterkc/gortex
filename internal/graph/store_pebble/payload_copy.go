@@ -59,17 +59,26 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 	// Once Commit succeeds, later cancellation cannot turn the result into a
 	// reported rollback. Checks below still use the original context until Commit.
 	err = source.readContext(context.WithoutCancel(ctx), func(r baseRows) error {
-		return destination.writeLocked(func(w *baseWrite) error {
+		return destination.writeLocked(func(w *baseWrite) (err error) {
+			destinationFailure := false
+			defer func() {
+				var rejected *rejectedWrite
+				if err != nil && !destinationFailure && !errors.As(err, &rejected) {
+					err = &rejectedWrite{err}
+				}
+			}()
 			w.beforeCommit = check
 			if err := check(); err != nil {
 				return err
 			}
 			nodes, err := w.local([]byte{'g', 'n'})
 			if err != nil {
+				destinationFailure = true
 				return err
 			}
 			edges, err := w.local([]byte{'g', 'e'})
 			if err != nil {
+				destinationFailure = true
 				return err
 			}
 			if nodes != 0 || edges != 0 {
@@ -94,6 +103,7 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 						return false
 					}
 					copyErr = w.putNode(n)
+					destinationFailure = copyErr != nil
 					if copyErr == nil {
 						counts.Nodes++
 						counts.Rows++
@@ -137,10 +147,12 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 					}
 				}
 				if err := w.addEdge(e); err != nil {
+					destinationFailure = true
 					return false, err
 				}
 				target, err := w.lookupEdge(e)
 				if err != nil {
+					destinationFailure = true
 					return false, err
 				}
 				owners, err := r.owners(eid)
@@ -154,9 +166,11 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 					}
 					local, err := w.intern(name)
 					if err != nil {
+						destinationFailure = true
 						return false, err
 					}
 					if err := w.b.Set(numberKey('W', target, local), localBytes(local), nil); err != nil {
+						destinationFailure = true
 						return false, err
 					}
 				}
@@ -171,10 +185,16 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 				if err := check(); err != nil {
 					return false, err
 				}
+				if len(key) < 2 {
+					return false, invalid("invalid generation-copy key")
+				}
 				if key[1] == producerNS {
 					parts, err := sidecarParts(key)
 					if err != nil {
 						return false, err
+					}
+					if len(parts) != 1 {
+						return false, invalid("invalid producer key")
 					}
 					raw, err = effectiveProducerRaw(source.producerRecords(), from, parts[0], raw)
 					if err != nil {
@@ -190,6 +210,7 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 				}
 				existing, err := w.get(key)
 				if err != nil {
+					destinationFailure = true
 					return false, err
 				}
 				// putNode may have reconstructed an identical clone sidecar. Any other
@@ -198,6 +219,7 @@ func (s *store) copyGenerationPayload(ctx context.Context, from, to int64, repo 
 					return false, &rejectedWrite{storage.ErrGenerationBulkLoadPopulated}
 				}
 				if err := w.b.Set(key, raw, nil); err != nil {
+					destinationFailure = true
 					return false, err
 				}
 				if count {

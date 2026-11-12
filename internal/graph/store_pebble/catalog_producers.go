@@ -103,6 +103,9 @@ func effectiveProducerRows(r baseRows, m catalogManifest, id int64, visit func(s
 		if err != nil {
 			return false, err
 		}
+		if len(parts) != 1 {
+			return false, invalid("invalid producer key")
+		}
 		raw, err = effectiveProducerRaw(m, id, parts[0], raw)
 		if err != nil {
 			return false, err
@@ -149,6 +152,9 @@ func (s *store) copyProducerWithdrawals(ctx context.Context, r baseRows, destina
 		parts, err := sidecarParts(key)
 		if err != nil {
 			return false, err
+		}
+		if len(parts) != 1 {
+			return false, invalid("invalid producer key")
 		}
 		effective, err := effectiveProducerRaw(records, s.ViewGeneration(), parts[0], raw)
 		if err != nil {
