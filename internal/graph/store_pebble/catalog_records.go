@@ -205,6 +205,13 @@ func validateNativeCatalog(m catalogManifest) error {
 		var expectedKey string
 		var err error
 		switch kind {
+		case "cleanup":
+			value, _, readErr := nativeCatalogRead[storage.CleanupEntry](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateNativeCleanupEntry(value)
+			expectedKey = nativeCatalogKey(kind, value.CleanupID)
 		case "recovered-generation":
 			value, _, readErr := nativeCatalogRead[recoveredGenerationClaim](m, key)
 			if readErr != nil {

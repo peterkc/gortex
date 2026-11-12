@@ -54,36 +54,6 @@ func (c *catalog) ReleaseRefViewGeneration(context.Context, string, int64) (bool
 func (c *catalog) MarkUnreferencedRefViewGenerationSuperseded(context.Context, int64) (bool, error) {
 	return false, notBuiltFeature("retire", "MarkUnreferencedRefViewGenerationSuperseded")
 }
-func (c *catalog) CreateCleanupAttempt(context.Context, storage.CleanupEntry, string) error {
-	return notBuiltFeature("cleanup", "CreateCleanupAttempt")
-}
-func (c *catalog) AdvanceCleanupAttempt(context.Context, storage.CleanupEntry, string) error {
-	return notBuiltFeature("cleanup", "AdvanceCleanupAttempt")
-}
-func (c *catalog) UpgradeCleanupAttempt(context.Context, storage.CleanupEntry, string) (storage.CleanupEntry, error) {
-	return storage.CleanupEntry{}, notBuiltFeature("cleanup", "UpgradeCleanupAttempt")
-}
-func (c *catalog) GetCleanupAttempt(context.Context, string, string) (storage.CleanupEntry, error) {
-	return storage.CleanupEntry{}, notBuiltFeature("cleanup", "GetCleanupAttempt")
-}
-func (c *catalog) DeleteCleanupAttempt(context.Context, string, string) error {
-	return notBuiltFeature("cleanup", "DeleteCleanupAttempt")
-}
-func (c *catalog) DeleteCompletedCleanupForRecovery(context.Context, string, string, string) error {
-	return notBuiltFeature("cleanup", "DeleteCompletedCleanupForRecovery")
-}
-func (c *catalog) UpsertCleanupEntry(context.Context, storage.CleanupEntry) error {
-	return notBuiltFeature("cleanup", "UpsertCleanupEntry")
-}
-func (c *catalog) GetCleanupEntry(context.Context, string) (storage.CleanupEntry, bool, error) {
-	return storage.CleanupEntry{}, false, notBuiltFeature("cleanup", "GetCleanupEntry")
-}
-func (c *catalog) ListCleanupEntries(context.Context) ([]storage.CleanupEntry, error) {
-	return nil, notBuiltFeature("cleanup", "ListCleanupEntries")
-}
-func (c *catalog) DeleteCleanupEntry(context.Context, string) error {
-	return notBuiltFeature("cleanup", "DeleteCleanupEntry")
-}
 
 func (s *store) SetFileMasks([]storage.FileMask) error {
 	return notBuiltFeature("delta", "SetFileMasks")
