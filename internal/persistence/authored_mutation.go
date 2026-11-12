@@ -2,37 +2,21 @@ package persistence
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
 )
 
-var ErrAuthoredRetryLimit = errors.New("authored mutation retry limit reached")
-
-const authoredMutationAttempts = 8
-
-// A consumer's read/modify/write must reject even identical stale updates.
-// Public Write retains identical-rewrite idempotency for migration/replay.
+// Build once under the same cross-process lock that reloads and publishes.
+// Peer writers queue behind the SQLite-equivalent busy bound, not a finite
+// number of optimistic retries. Public Write keeps replay idempotency.
 func (s *AuthoredStore) mutateAuthored(build func([]AuthoredRecord) ([]AuthoredRecord, error)) error {
-	for range authoredMutationAttempts {
-		_, records, err := s.Snapshot()
-		if err != nil {
-			return err
-		}
-		updates, err := build(records)
-		if err != nil {
-			return err
-		}
-		if len(updates) == 0 {
-			return nil
-		}
-		err = s.write(updates, authoredWriteOptions{})
-		if !errors.Is(err, ErrAuthoredConflict) {
-			return err
-		}
-	}
-	return fmt.Errorf("%w after %d conflicts: %w", ErrAuthoredRetryLimit, authoredMutationAttempts, ErrAuthoredConflict)
+	return s.write(nil, authoredWriteOptions{build: func() ([]AuthoredRecord, error) {
+		s.mu.Lock()
+		records := authoredSortedRecords(s.records)
+		s.mu.Unlock()
+		return build(records)
+	}})
 }
 
 func authoredPrior(records []AuthoredRecord, kind AuthoredKind, repo, id string) AuthoredRecord {

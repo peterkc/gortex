@@ -24,6 +24,7 @@ func TestAuthoredCounterAdapterProcess(t *testing.T) {
 		BumpSessionEpoch(string) (int64, error)
 		BumpSuppressionHit(string, string, time.Time) error
 		AddSavingsObservation(SavingsEvent) error
+		AddCLIEvent(time.Time, string, string) error
 		Close() error
 	}
 	if os.Getenv("GORTEX_AUTHORED_ADAPTER_SQLITE") != "" {
@@ -48,6 +49,21 @@ func TestAuthoredCounterAdapterProcess(t *testing.T) {
 		require.NoError(t, counter.BumpSuppressionHit("repo", "key", time.Unix(5, 0)))
 	case "savings":
 		require.NoError(t, counter.AddSavingsObservation(SavingsEvent{TS: time.Unix(5, 0), Tool: "tool", Saved: 1, Returned: 2}))
+	case "all":
+		_, err := counter.BumpSessionEpoch("repo")
+		if err == nil {
+			err = counter.BumpSuppressionHit("repo", "key", time.Unix(5, 0))
+		}
+		if err == nil {
+			err = counter.AddCLIEvent(time.Unix(5, 0), "shared", "query")
+		}
+		if err == nil {
+			err = counter.AddSavingsObservation(SavingsEvent{TS: time.Unix(5, 0), Tool: "tool", Saved: 1, Returned: 2})
+		}
+		if err != nil {
+			require.NoError(t, enc.Encode("write refused: "+err.Error()))
+			return
+		}
 	default:
 		t.Fatal("unknown family")
 	}
@@ -158,5 +174,108 @@ func TestAuthoredCounterAdaptersProcessesMatchSQLite(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Every process opens the same starting state before any writer is released.
+// Locked mutation builds then reload that state under LOCK, rather than all
+// building against the shared stale revision and exhausting eight retries.
+func TestAuthoredCounterAdaptersMoreThanEightWritersPreserveAllUpdates(t *testing.T) {
+	for _, sqlite := range []bool{true, false} {
+		name := "native"
+		if sqlite {
+			name = "sqlite"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			var native *AuthoredStore
+			var sidecar *SidecarStore
+			var err error
+			if sqlite {
+				sidecar, err = OpenSidecar(filepath.Join(dir, "sidecar.sqlite"))
+				require.NoError(t, err)
+				defer sidecar.Close()
+				require.NoError(t, sidecar.UpsertSuppression("repo", SuppressionEntry{IdentityKey: "key"}))
+			} else {
+				native = openAuthoredTestStore(t, filepath.Join(dir, "authored"))
+				require.NoError(t, native.UpsertSuppression("repo", SuppressionEntry{IdentityKey: "key"}))
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			t.Cleanup(cancel)
+			exe, err := os.Executable()
+			require.NoError(t, err)
+			var inputs []io.WriteCloser
+			var decoders []*json.Decoder
+			for range 9 {
+				cmd := exec.CommandContext(ctx, exe, "-test.run=^TestAuthoredCounterAdapterProcess$")
+				cmd.Env = append(os.Environ(), "GORTEX_AUTHORED_ADAPTER_COUNTER="+dir, "GORTEX_AUTHORED_ADAPTER_FAMILY=all")
+				if sqlite {
+					cmd.Env = append(cmd.Env, "GORTEX_AUTHORED_ADAPTER_SQLITE=1")
+				}
+				input, err := cmd.StdinPipe()
+				require.NoError(t, err)
+				output, err := cmd.StdoutPipe()
+				require.NoError(t, err)
+				cmd.Stderr = os.Stderr
+				require.NoError(t, cmd.Start())
+				t.Cleanup(func() { _ = input.Close(); require.NoError(t, cmd.Wait()) })
+				inputs = append(inputs, input)
+				decoders = append(decoders, json.NewDecoder(output))
+			}
+			for _, dec := range decoders {
+				var ready string
+				require.NoError(t, dec.Decode(&ready))
+				require.Equal(t, "ready", ready)
+			}
+			for _, input := range inputs {
+				require.NoError(t, json.NewEncoder(input).Encode("go"))
+			}
+			for _, dec := range decoders {
+				var done string
+				require.NoError(t, dec.Decode(&done))
+				require.Equal(t, "done", done)
+			}
+			const want = int64(9)
+			if sqlite {
+				var epoch int64
+				require.NoError(t, sidecar.db.QueryRow(`SELECT session_epoch FROM tool_surface_meta WHERE repo_key='repo'`).Scan(&epoch))
+				require.Equal(t, want, epoch)
+				hit, ok := sidecar.LoadSuppression("repo", "key")
+				require.True(t, ok)
+				require.Equal(t, want, hit.HitCount)
+				totals, _, _, err := sidecar.SavingsTotals()
+				require.NoError(t, err)
+				require.Equal(t, SavingsTotalsRow{Saved: want, Returned: 2 * want, Calls: want}, totals[""])
+				events, err := sidecar.SavingsEventsSince(time.Time{})
+				require.NoError(t, err)
+				require.Len(t, events, int(want))
+				cli, err := sidecar.CLIEventsBySession("shared")
+				require.NoError(t, err)
+				require.Len(t, cli, int(want))
+			} else {
+				_, records, err := native.Snapshot()
+				require.NoError(t, err)
+				var epoch AuthoredSessionEpoch
+				require.NoError(t, decodeAuthoredJSON(authoredPrior(records, AuthoredToolSurfaceMeta, "repo", "").Data, &epoch))
+				require.Equal(t, want, epoch.SessionEpoch)
+				hit, ok := native.LoadSuppression("repo", "key")
+				require.True(t, ok)
+				require.Equal(t, want, hit.HitCount)
+				totals, _, _, err := native.SavingsTotals()
+				require.NoError(t, err)
+				require.Equal(t, SavingsTotalsRow{Saved: want, Returned: 2 * want, Calls: want}, totals[""])
+				events, err := native.SavingsEventsSince(time.Time{})
+				require.NoError(t, err)
+				require.Len(t, events, int(want))
+				cli, err := native.CLIEventsBySession("shared")
+				require.NoError(t, err)
+				require.Len(t, cli, int(want))
+				for _, kind := range []AuthoredKind{AuthoredCLIEvents, AuthoredSavingsEvents} {
+					var sequence authoredSequence
+					require.NoError(t, decodeAuthoredJSON(authoredPrior(records, AuthoredSequences, "", string(kind)).Data, &sequence))
+					require.Equal(t, want, sequence.Value)
+				}
+			}
+		})
 	}
 }

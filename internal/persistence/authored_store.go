@@ -492,6 +492,7 @@ func (s *AuthoredStore) Write(updates []AuthoredRecord) error {
 
 type authoredWriteOptions struct {
 	allowIdentical bool
+	build          func() ([]AuthoredRecord, error)
 }
 
 func (s *AuthoredStore) write(updates []AuthoredRecord, options authoredWriteOptions) (err error) {
@@ -530,6 +531,12 @@ func (s *AuthoredStore) write(updates []AuthoredRecord, options authoredWriteOpt
 	}
 	if err := s.cleanup(); err != nil {
 		return err
+	}
+	if options.build != nil {
+		updates, err = options.build()
+		if err != nil {
+			return err
+		}
 	}
 	firstPublication, replaced := s.current.Revision == 0, false
 	defer func() {
