@@ -284,6 +284,12 @@ func TestFailedGenerationLabelFencesOwnedWriterSealAndPublish(t *testing.T) {
 	if next == id || adopted {
 		t.Fatal("coalesced failed label")
 	}
+	checkContract(t, c.primary.PublishPayloadGeneration(t.Context(), next, 20))
+	checkContract(t, c.SetViewGenerationState(t.Context(), next, storage.ViewGenerationBuilding))
+	sealed := c.primary.AtGenerationStore(next).(*store)
+	if err := sealed.AddBatchChecked(nil, nil); !errors.Is(err, storage.ErrPayloadGenerationSealed) {
+		t.Fatal("state label reopened a sealed payload", err)
+	}
 }
 func TestStaleDerivationsReadActualGenerationAndSurviveRestart(t *testing.T) {
 	c := newCatalog(t)
@@ -318,6 +324,18 @@ func TestStaleDerivationsReadActualGenerationAndSurviveRestart(t *testing.T) {
 	checkContract(t, err)
 	defer func() { checkContract(t, c.Close()) }()
 	verify(c.primary)
+	privateRequest := fullPayloadRequest()
+	privateRequest.LayerID = "private/字"
+	privateID, private, err := c.primary.BeginPayloadGenerationStore(t.Context(), privateRequest)
+	checkContract(t, err)
+	checkContract(t, private.(*store).WriteDerivationStamps(t.Context(), map[string]int{"pass": 2}))
+	want = append(want, storage.StaleDerivationGeneration{GenerationID: privateID, State: storage.ViewGenerationBuilding, Version: 2})
+	verify(c.primary)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.primary.GenerationsWithStaleDerivation(ctx, "pass", 4); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		pass    string
 		version int
