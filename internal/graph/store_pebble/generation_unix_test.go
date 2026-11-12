@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -147,10 +146,6 @@ func TestGenerationLookupRefusals(t *testing.T) {
 		t.Fatal("closed owner granted managed handle", h, err)
 	}
 	checkContract(t, borrowed.Close())
-	c.generationHighWater = math.MaxInt64
-	if _, err := c.allocateGeneration(); err == nil {
-		t.Fatal("generation counter wrapped")
-	}
 }
 
 func TestGenerationIdentityCorruptionRefuses(t *testing.T) {

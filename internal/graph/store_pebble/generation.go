@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -116,17 +115,6 @@ func (c *catalog) loadGenerationIdentities() error {
 		c.generationHighWater = max(c.generationHighWater, record.Generation)
 	}
 	return nil
-}
-
-// allocateGeneration runs under c.mu. Its attempt record is durable before B
-// returns. Unpublished/failed records retain the high-water mark across restart;
-// cleanup must preserve the manifest high-water mark before removing them.
-func (c *catalog) allocateGeneration() (int64, error) {
-	if c.generationHighWater == math.MaxInt64 {
-		return 0, fail(resourceCap, "allocate generation", versionRef{}, errors.New("numeric generation space exhausted"))
-	}
-	c.generationHighWater++
-	return c.generationHighWater, nil
 }
 
 func (c *catalog) bindGeneration(s *store, id int64) {

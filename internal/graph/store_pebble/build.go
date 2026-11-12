@@ -231,7 +231,8 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 	if c.generationHighWater == math.MaxInt64 {
 		return nil, fail(resourceCap, "allocate generation", versionRef{}, errors.New("numeric generation space exhausted"))
 	}
-	record := attemptRecord{Generation: c.generationHighWater + 1, Format: catalogFormat, Request: req, InputDigest: fingerprint, Incarnation: c.incarnation, OwnerToken: token}
+	next := c.generationHighWater + 1
+	record := attemptRecord{Generation: next, Format: catalogFormat, Request: req, InputDigest: fingerprint, Incarnation: c.incarnation, OwnerToken: token}
 	raw, _ := json.Marshal(record) // capture already encoded the request; the record adds only scalars
 	if len(raw) > maxCatalogBytes {
 		return nil, fail(resourceCap, "build", req.Inputs.Version, errors.New("catalog object exceeds 64 MiB"))
@@ -239,10 +240,9 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
-	generation, err := c.allocateGeneration()
-	if err != nil {
-		return nil, err
-	}
+	// The durable attempt retains this high-water mark across restart. Cleanup
+	// must preserve it in the manifest before deleting old attempt records.
+	c.generationHighWater = next
 	if err = writeAttemptRecord(dir, record); err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
@@ -264,9 +264,9 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 		}
 		return c.recordBuildFailure(attempt)
 	}
-	c.bindGeneration(payload, generation)
-	c.generations[generation].attempt = attempt
-	c.generations[generation].record = record
+	c.bindGeneration(payload, next)
+	c.generations[next].attempt = attempt
+	c.generations[next].record = record
 	c.builds[req.Operation] = attempt
 	return &baseBuild{Version: req.Inputs.Version, Operation: req.Operation, Store: payload, attempt: attempt}, nil
 }

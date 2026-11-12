@@ -143,12 +143,11 @@ func (c *catalog) loadPayloadRequest(g *generationEntry) error {
 	if c.payloadBuilds == nil {
 		c.payloadBuilds = make(map[string]*generationEntry)
 	}
-	// Only unpublished attempts can block coalescing after restart. Ready
-	// payloads remain immutable history, never a new private writer.
-	if _, ready := c.manifest.SealedGenerations[g.identity.id]; !ready {
-		if old := c.payloadBuilds[identity]; old == nil || old.identity.id > g.identity.id {
-			c.payloadBuilds[identity] = g
-		}
+	// Match the in-process index: only the newest attempt owns this identity's
+	// restart decision. Begin skips it when published; an older failed sibling
+	// cannot hide a newer abandoned writer or strand a later ready result.
+	if old := c.payloadBuilds[identity]; old == nil || old.identity.id < g.identity.id {
+		c.payloadBuilds[identity] = g
 	}
 	return nil
 }
