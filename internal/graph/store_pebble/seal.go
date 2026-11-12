@@ -110,7 +110,7 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 		b.state.Store(failed)
 		return nil, err
 	}
-	if err = b.payload.readContext(ctx, func(r baseRows) error {
+	if err = b.payload.readContext(context.WithoutCancel(ctx), func(r baseRows) error {
 		return b.payload.validateEffectiveProducers(r, b.record.Request.Inputs.RequiredProducers)
 	}); err != nil {
 		b.state.Store(failed)
