@@ -135,13 +135,24 @@ func openAuthoredStore(dir string, filesystem func(string) error) (_ *AuthoredSt
 	if err := owner.lockWriter(); err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, owner.lock.Unlock()) }()
+	held := true
+	defer func() {
+		if held {
+			err = errors.Join(err, owner.lock.Unlock())
+		}
+	}()
 	s, err := loadAuthoredSnapshot(dir)
 	if err != nil {
 		return nil, err
 	}
 	s.lock, s.syncDirectory, s.syncFile = owner.lock, owner.syncDirectory, owner.syncFile
 	if err := s.cleanup(); err != nil {
+		return nil, err
+	}
+	// The shared flock object must be unlocked before another local holder
+	// can find it in the cache and start a Write.
+	held = false
+	if err := owner.lock.Unlock(); err != nil {
 		return nil, err
 	}
 	authoredCacheMu.Lock()
@@ -154,10 +165,6 @@ func openAuthoredStore(dir string, filesystem func(string) error) (_ *AuthoredSt
 	}
 	authoredCacheMu.Unlock()
 	if store != nil {
-		if err := owner.lock.Unlock(); err != nil {
-			_ = store.Close()
-			return nil, err
-		}
 		_ = owner.lock.Close()
 		if err := store.reconcile(); err != nil {
 			_ = store.Close()

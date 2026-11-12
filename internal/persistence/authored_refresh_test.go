@@ -3,16 +3,19 @@
 package persistence
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestAuthoredStoreEmptyReaderDuringFirstPublication(t *testing.T) {
@@ -151,4 +154,102 @@ func TestAuthoredStoreWritesReadOnlyChangedObjects(t *testing.T) {
 			require.Equal(t, records, got)
 		})
 	}
+}
+
+func TestAuthoredStoreOpenReleasesWriterBeforeCachePublication(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "authored")
+	store, err := OpenAuthoredStore(dir)
+	require.NoError(t, err)
+	require.NoError(t, store.Write([]AuthoredRecord{authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})}))
+	require.NoError(t, store.Close())
+	path := filepath.Join(dir, "CURRENT")
+	pointer, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Skipf("FIFO fixture unavailable: %v", err)
+	}
+	type result struct {
+		store *AuthoredStore
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() { store, err := OpenAuthoredStore(dir); done <- result{store, err} }()
+	// The FIFO writer opens only after Open holds LOCK and starts reading CURRENT.
+	type writerResult struct {
+		file *os.File
+		err  error
+	}
+	writerReady := make(chan writerResult, 1)
+	go func() { file, err := os.OpenFile(path, os.O_WRONLY, 0); writerReady <- writerResult{file, err} }()
+	var writer *os.File
+	joined := false
+	t.Cleanup(func() {
+		if writer == nil {
+			// A failed opener must not leave the FIFO writer blocked in open.
+			dummy, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
+			if err == nil {
+				select {
+				case ready := <-writerReady:
+					writer = ready.file
+				case <-time.After(5 * time.Second):
+					t.Error("FIFO writer did not stop")
+				}
+				if writer != nil {
+					_ = writer.Close()
+				}
+				_ = dummy.Close()
+			}
+		} else {
+			_ = writer.Close()
+		}
+		if !joined {
+			select {
+			case result := <-done:
+				if result.store != nil {
+					_ = result.store.Close()
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("opener did not stop")
+			}
+		}
+	})
+	select {
+	case ready := <-writerReady:
+		writer = ready.file
+		require.NoError(t, ready.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Open did not reach CURRENT under the writer lock")
+	}
+	authoredCacheMu.Lock()
+	var release sync.Once
+	unlock := func() { release.Do(authoredCacheMu.Unlock) }
+	defer unlock()
+	_, err = writer.Write(pointer)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	external := flock.New(filepath.Join(dir, "LOCK"))
+	defer external.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	locked, lockErr := external.TryLockContext(ctx, time.Millisecond)
+	if locked {
+		require.NoError(t, external.Unlock())
+	}
+	unlock()
+	var opened result
+	select {
+	case opened = <-done:
+		joined = true
+	case <-time.After(5 * time.Second):
+		t.Fatal("open did not leave the publication boundary")
+	}
+	if opened.store != nil {
+		defer opened.store.Close()
+	}
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.WriteFile(path, pointer, 0o600))
+	require.NoError(t, opened.err)
+	require.NoError(t, lockErr, "Open must release its OS lock before waiting to publish the shared handle")
+	require.True(t, locked)
 }
