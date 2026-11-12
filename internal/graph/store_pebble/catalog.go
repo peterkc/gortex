@@ -21,6 +21,7 @@ type catalog struct {
 	generations         map[int64]*generationEntry // guarded by mu
 	generationHighWater int64
 	payloadBuilds       map[string]*generationEntry // exact named request identity, guarded by mu
+	generationRecords   atomic.Pointer[map[string]catalogRecord]
 
 	adoptions    dedicatedAdoptionObservers
 	observations nativeCheckoutObservations // guarded by mu
@@ -192,6 +193,7 @@ func (c *catalog) recoverPointer() error {
 		}
 		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
 		c.installContractHistory()
+		c.installGenerationRecords()
 		return nil
 	}
 	if err != nil {
@@ -208,6 +210,7 @@ func (c *catalog) recoverPointer() error {
 		}
 		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
 		c.installContractHistory()
+		c.installGenerationRecords()
 		return nil
 	}
 	if !validDigest(pointer.Active) || pointer.Previous != "" && !validDigest(pointer.Previous) || pointer.Checksum != pointerChecksum(pointer) {
@@ -248,6 +251,7 @@ func (c *catalog) recoverPointer() error {
 	}
 	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
 	c.installContractHistory()
+	c.installGenerationRecords()
 	return nil
 }
 func (c *catalog) Recover(ctx context.Context) error {

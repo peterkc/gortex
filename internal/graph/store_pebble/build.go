@@ -284,7 +284,7 @@ func (c *catalog) checkWriter(b *buildAttempt) error {
 	if b.state.Load() != building {
 		return fail(staleOwner, "write", v, storage.ErrPayloadGenerationSealed)
 	}
-	return nil
+	return c.checkGenerationLabel(b)
 }
 func (c *catalog) checkClaim(b *buildAttempt) error {
 	claim := b.claim.Load()

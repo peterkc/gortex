@@ -326,6 +326,7 @@ func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, 
 	// Step 5. The deferred exclusion release admits E1. E0 mappings stay pinned.
 	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
 	c.installContractHistory()
+	c.installGenerationRecords()
 	return nil
 }
 func (c *catalog) Operation(ctx context.Context, operation string) (*operationWitness, error) {
