@@ -57,6 +57,25 @@ func openFactSpool(path string) (*factSpool, error) {
 	s := &factSpool{path: path}
 	f, err := os.Open(filepath.Join(path, "CURRENT"))
 	if errors.Is(err, os.ErrNotExist) {
+		dir, openErr := os.Open(path)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer dir.Close()
+		for {
+			entries, readErr := dir.ReadDir(64)
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), "run-") {
+					return nil, fmt.Errorf("fact spool CURRENT missing with existing runs")
+				}
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+		}
 		// Verify the private directory, even when the first batch is empty.
 		probe, createErr := os.CreateTemp(path, ".open-")
 		if createErr != nil {

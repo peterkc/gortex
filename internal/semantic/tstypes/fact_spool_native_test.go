@@ -146,7 +146,7 @@ func TestNativeFactSpoolFailedPublicationKeepsPreviousRun(t *testing.T) {
 	require.Equal(t, "old.ts", page[0].file)
 }
 func TestNativeFactSpoolRejectsMalformedRunAndState(t *testing.T) {
-	for _, mode := range []string{"magic", "count", "offset", "key", "repo", "truncated", "state", "trailing", "path", "missing"} {
+	for _, mode := range []string{"magic", "count", "offset", "key", "repo", "truncated", "state", "trailing", "path", "missing", "missing-current"} {
 		t.Run(mode, func(t *testing.T) {
 			spool, err := newFactSpool()
 			require.NoError(t, err)
@@ -157,6 +157,8 @@ func TestNativeFactSpoolRejectsMalformedRunAndState(t *testing.T) {
 			require.NoError(t, err)
 			current := filepath.Join(spool.path, "CURRENT")
 			switch mode {
+			case "missing-current":
+				require.NoError(t, os.Remove(current))
 			case "magic":
 				b[0] = '!'
 			case "count":
