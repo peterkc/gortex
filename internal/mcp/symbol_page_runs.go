@@ -167,9 +167,6 @@ func (r *symbolRun) at(index int64) error {
 		return err
 	}
 	keySize := int64(binary.BigEndian.Uint32(metadata[:4]))
-	if keySize > int64(len(metadata))-4 {
-		return fmt.Errorf("invalid symbol-page run key length")
-	}
 	if keySize != int64(len(metadata))-4 {
 		return fmt.Errorf("invalid symbol-page run key length")
 	}
