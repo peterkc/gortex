@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gofrs/flock"
 )
@@ -24,7 +26,7 @@ var (
 	ErrAuthoredMissingCurrent      = errors.New("authored record objects exist but CURRENT is missing")
 	ErrAuthoredInvalid             = errors.New("invalid authored record store")
 	ErrAuthoredConflict            = errors.New("authored revision conflict")
-	ErrAuthoredBusy                = errors.New("authored record store is already open")
+	ErrAuthoredBusy                = errors.New("authored record writer is busy")
 	ErrAuthoredClosed              = errors.New("authored record store is closed")
 	ErrAuthoredIndeterminate       = errors.New("authored publication needs close and reopen to reconcile")
 )
@@ -46,8 +48,8 @@ type authoredPointer struct {
 }
 
 // AuthoredStore owns one versioned authored snapshot, not a graph transaction.
-// Open holds an exclusive OS lock until Close. A mutex serializes publication
-// and reads. Production still selects SidecarStore until validated migration.
+// A path-cached handle serializes local writers; the OS lock covers one Write.
+// Production still selects SidecarStore until validated migration.
 type AuthoredStore struct {
 	mu            sync.Mutex
 	writeMu       sync.Mutex
@@ -56,16 +58,21 @@ type AuthoredStore struct {
 	current       authoredPointer
 	records       map[authoredKey]AuthoredRecord
 	objects       map[authoredKey]string
+	publishing    bool
 	closed        bool
 	indeterminate bool
 	syncDirectory func(string) error
 	syncFile      func(*os.File) error
 }
 
+var (
+	authoredCacheMu sync.Mutex
+	authoredCache   = map[string]*AuthoredStore{}
+)
+
 // OpenAuthoredStore opens a separate directory without importing or selecting
-// any SQLite data. The parent directory must already exist. Only CURRENT
-// names active data. With CURRENT present, abandoned temporary files and
-// unreferenced immutable objects are ignored, never selected.
+// any SQLite data. The parent directory must already exist. Only CURRENT names
+// active data. Open handles are shared by absolute path until the owner closes.
 func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("open authored store on %s: %w", runtime.GOOS, ErrAuthoredUnsupportedPlatform)
@@ -73,24 +80,18 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	if dir == "" {
 		return nil, fmt.Errorf("open authored store: empty directory: %w", ErrAuthoredInvalid)
 	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	authoredCacheMu.Lock()
+	defer authoredCacheMu.Unlock()
+	if store := authoredCache[dir]; store != nil {
+		return store, nil
+	}
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, fmt.Errorf("open authored directory: %w", err)
 	}
-	lock := flock.New(filepath.Join(dir, "LOCK"))
-	locked, err := lock.TryLock()
-	if err != nil {
-		_ = lock.Close()
-		return nil, fmt.Errorf("open authored owner: %w", err)
-	}
-	if !locked {
-		_ = lock.Close()
-		return nil, fmt.Errorf("open authored owner: %w", ErrAuthoredBusy)
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, lock.Close())
-		}
-	}()
 	// Refuse storage that cannot support the directory-sync durability promise.
 	if err := syncAuthoredDirectory(dir); err != nil {
 		return nil, fmt.Errorf("open authored directory sync: %w", err)
@@ -98,7 +99,18 @@ func OpenAuthoredStore(dir string) (_ *AuthoredStore, err error) {
 	if err := syncAuthoredDirectory(filepath.Dir(dir)); err != nil {
 		return nil, fmt.Errorf("open authored parent sync: %w", err)
 	}
-	s := &AuthoredStore{dir: dir, lock: lock, records: make(map[authoredKey]AuthoredRecord), objects: make(map[authoredKey]string), syncDirectory: syncAuthoredDirectory, syncFile: (*os.File).Sync}
+	s, err := loadAuthoredSnapshot(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.lock = flock.New(filepath.Join(dir, "LOCK"))
+	s.syncDirectory, s.syncFile = syncAuthoredDirectory, (*os.File).Sync
+	authoredCache[dir] = s
+	return s, nil
+}
+
+func loadAuthoredSnapshot(dir string) (*AuthoredStore, error) {
+	s := &AuthoredStore{dir: dir, records: make(map[authoredKey]AuthoredRecord), objects: make(map[authoredKey]string)}
 	pointer, err := readAuthoredFile(filepath.Join(dir, "CURRENT"))
 	if errors.Is(err, os.ErrNotExist) {
 		directory, openErr := os.Open(dir)
@@ -207,9 +219,40 @@ func (s *AuthoredStore) ready() error {
 // Snapshot returns owned copies, including tombstones, in composite-key order.
 func (s *AuthoredStore) Snapshot() (uint64, []AuthoredRecord, error) {
 	s.mu.Lock()
+	if err := s.ready(); err != nil {
+		s.mu.Unlock()
+		return 0, nil, err
+	}
+	before := s.current
+	if s.publishing {
+		defer s.mu.Unlock()
+		return before.Revision, authoredSortedRecords(s.records), nil
+	}
+	s.mu.Unlock()
+	data, err := readAuthoredFile(filepath.Join(s.dir, "CURRENT"))
+	if err != nil && !(errors.Is(err, os.ErrNotExist) && before.Revision == 0) {
+		return 0, nil, fmt.Errorf("read authored pointer: %w", err)
+	}
+	var pointer authoredPointer
+	if err == nil {
+		if err := decodeAuthoredJSON(data, &pointer); err != nil {
+			return 0, nil, fmt.Errorf("decode authored pointer: %w: %w", ErrAuthoredInvalid, err)
+		}
+	}
+	var loaded *AuthoredStore
+	if pointer != before || errors.Is(err, os.ErrNotExist) {
+		loaded, err = loadAuthoredSnapshot(s.dir)
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ready(); err != nil {
 		return 0, nil, err
+	}
+	if loaded != nil && !s.publishing && s.current == before {
+		s.current, s.records, s.objects = loaded.current, loaded.records, loaded.objects
 	}
 	return s.current.Revision, authoredSortedRecords(s.records), nil
 }
@@ -238,21 +281,43 @@ func authoredSortedKeys(records map[authoredKey]AuthoredRecord) []authoredKey {
 	return keys
 }
 
-// Write publishes a complete snapshot after all updates pass validation. The
-// snapshot must still have expectedRevision; each changed record must carry
-// its previous revision plus one (or one for a new identity). An identical
-// record at its stored revision is an idempotent no-op. Deletion is an
-// explicit data-free tombstone. Validation failures leave CURRENT unchanged.
+// Write publishes all updates together. Each record's Revision is its expected
+// previous revision plus one (one for a new identity). Unrelated writes merge;
+// a stale record guard refuses the whole batch. Identical stored revisions are
+// idempotent no-ops. Snapshot's store revision is informational, not a guard.
 // A post-rename sync failure is indeterminate and requires close and reopen.
-func (s *AuthoredStore) Write(expectedRevision uint64, updates []AuthoredRecord) error {
+func (s *AuthoredStore) Write(updates []AuthoredRecord) (err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	s.mu.Lock()
 	if err := s.ready(); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	if expectedRevision != s.current.Revision {
-		return fmt.Errorf("authored snapshot expected %d, have %d: %w", expectedRevision, s.current.Revision, ErrAuthoredConflict)
+	s.publishing = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.publishing = false
+		s.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = s.lock.TryLockContext(ctx, 10*time.Millisecond)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("lock authored writer: %w: %w", ErrAuthoredBusy, err)
+		}
+		return fmt.Errorf("lock authored writer: %w", err)
 	}
+	defer func() { err = errors.Join(err, s.lock.Unlock()) }()
+	loaded, err := loadAuthoredSnapshot(s.dir)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.current, s.records, s.objects = loaded.current, loaded.records, loaded.objects
+	s.mu.Unlock()
 	next := make(map[authoredKey]AuthoredRecord, len(s.records)+len(updates))
 	for key, record := range s.records {
 		next[key] = record
@@ -379,13 +444,18 @@ func syncAuthoredDirectory(dir string) error {
 	return errors.Join(file.Sync(), file.Close())
 }
 
-// Close releases only the authored owner. Immutable snapshots and tombstones
-// remain on disk; graph cleanup, rebuild and rollback have no authority here.
+// Close removes this shared handle after its users have drained. Durable
+// records stay on disk, independently of graph cleanup, rebuild and rollback.
 func (s *AuthoredStore) Close() error {
+	authoredCacheMu.Lock()
+	defer authoredCacheMu.Unlock()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if authoredCache[s.dir] == s {
+		delete(authoredCache, s.dir)
+	}
 	s.closed = true
 	return s.lock.Close()
 }
