@@ -188,7 +188,7 @@ func nativeCatalogList[T any](ctx context.Context, c *catalog, kind string) ([]T
 
 func nativeCatalogIndexKind(kind string) bool {
 	switch kind {
-	case "common", "admin", "owner", "prefix", "primary", "ref-selector", "ref-token", "ref-slot", "root-exact", "root-folded":
+	case "common", "admin", "owner", "prefix", "primary", "ref-selector", "ref-token", "ref-slot", "root-exact", "root-folded", "intent-source", "transition-id":
 		return true
 	default:
 		return false
@@ -237,6 +237,36 @@ func validateNativeCatalog(m catalogManifest) error {
 			index := nativeCatalogKey("admin", value.FamilyID, value.AdminName)
 			if prior := indexes[index]; prior != "" && prior != value.CheckoutID {
 				return nativeCatalogInvalid("duplicate administrative name")
+			}
+			indexes[index] = value.CheckoutID
+		case "intent":
+			value, _, readErr := nativeCatalogRead[storage.TrackingIntent](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateNativeTrackingIntent(value)
+			expectedKey = nativeCatalogKey(kind, value.IntentID)
+			if _, found := m.Records[nativeCatalogKey("checkout", value.CheckoutID)]; !found {
+				return nativeCatalogInvalid("tracking intent checkout missing")
+			}
+			index := nativeIntentSource(value)
+			if prior := indexes[index]; prior != "" && prior != value.IntentID {
+				return nativeCatalogInvalid("duplicate tracking intent source")
+			}
+			indexes[index] = value.IntentID
+		case "transition":
+			value, _, readErr := nativeCatalogRead[storage.IntentTransition](m, key)
+			if readErr != nil {
+				return readErr
+			}
+			err = validateNativeIntentTransition(value)
+			expectedKey = nativeCatalogKey(kind, value.CheckoutID)
+			if _, found := m.Records[nativeCatalogKey("checkout", value.CheckoutID)]; !found {
+				return nativeCatalogInvalid("transition checkout missing")
+			}
+			index := nativeCatalogKey("transition-id", value.TransitionID)
+			if prior := indexes[index]; prior != "" && prior != value.CheckoutID {
+				return nativeCatalogInvalid("duplicate transition id")
 			}
 			indexes[index] = value.CheckoutID
 		case "path-evidence":
