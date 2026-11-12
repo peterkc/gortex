@@ -73,7 +73,7 @@ func (s *store) BeginPayloadGenerationStoreWithStatus(ctx context.Context, req s
 		if g := c.payloadBuilds[identity]; g != nil {
 			if _, ready := c.manifest.SealedGenerations[g.identity.id]; !ready {
 				if g.attempt == nil {
-					if _, err := c.priorAttemptTerminal(g); err != nil {
+					if err := c.priorAttemptTerminal(g, "begin payload generation"); err != nil {
 						return 0, nil, false, err
 					}
 				} else if g.attempt.state.Load() == building || c.flights[g.identity.id] != nil {

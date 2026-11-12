@@ -143,15 +143,15 @@ func readAttachmentProofFile(path, key string) (contractAttachmentRecord, error)
 	return readAttachmentProof(path, key, false)
 }
 
-// A verified immutable digest needs decoding on a cache miss, not another
-// integrity/semantic pass. The caller still compares its exact compact header.
+// Every disk read authenticates its bytes. A verified digest needs no repeated
+// semantic pass. The caller still compares its exact compact header.
 func readAttachmentProof(path, key string, verified bool) (contractAttachmentRecord, error) {
 	var object attachmentProofObject
 	raw, err := readJSON(path, &object)
 	if err != nil {
 		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, err)
 	}
-	if !verified && digest(raw) != key {
+	if digest(raw) != key {
 		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof digest mismatch"))
 	}
 	if object.Format != catalogFormat || object.Record.ProofDigest != "" {

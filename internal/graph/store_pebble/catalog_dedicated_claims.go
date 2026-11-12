@@ -388,5 +388,6 @@ func (c *catalog) dedicatedAttemptEnded(entry *generationEntry) (bool, error) {
 	if _, ready := c.manifest.SealedGenerations[entry.identity.id]; ready {
 		return false, nil
 	}
-	return c.priorAttemptTerminal(entry)
+	err := c.priorAttemptTerminal(entry, "claim dedicated build")
+	return err == nil, err
 }

@@ -112,12 +112,20 @@ func fileNames(t *testing.T, root string) []string {
 		if err != nil {
 			return err
 		}
+		relative, err := filepath.Rel(root, name)
+		if err != nil {
+			return err
+		}
+		relative = filepath.ToSlash(relative)
+		parts := strings.Split(relative, "/")
+		// Pebble owns these DB directories and removes obsolete files after open.
+		// Keep every catalog-owned path, including temporary and unexpected files.
+		if entry.IsDir() && (relative == "primary" || len(parts) == 3 &&
+			(parts[0] == "builds" && parts[2] == "private" || parts[0] == "objects" && parts[2] == "graph")) {
+			return filepath.SkipDir
+		}
 		if !entry.IsDir() {
-			relative, err := filepath.Rel(root, name)
-			if err != nil {
-				return err
-			}
-			names = append(names, filepath.ToSlash(relative))
+			names = append(names, relative)
 		}
 		return nil
 	})

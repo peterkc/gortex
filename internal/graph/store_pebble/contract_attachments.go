@@ -53,6 +53,15 @@ func contractProofIdentity(witnesses []graph.ContractInputWitness) map[string]bo
 func (c *catalog) installContractHistory() {
 	history := c.manifest.PublishedInputs
 	c.identity.publishedInputs.Store(&history)
+	c.proofMu.Lock()
+	defer c.proofMu.Unlock()
+	retained := make(map[string]contractAttachmentRecord, len(c.manifest.Attachments))
+	for _, reference := range c.manifest.Attachments {
+		if header, ok := c.verifiedProofs[reference.ProofDigest]; ok {
+			retained[reference.ProofDigest] = header
+		}
+	}
+	c.verifiedProofs = retained
 }
 
 func addContractIndexes(m *catalogManifest, record contractAttachmentRecord) {

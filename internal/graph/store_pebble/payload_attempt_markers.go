@@ -26,7 +26,7 @@ func (c *catalog) recordBuildStop(b *buildAttempt) error {
 // Unsealed private work is failed durably before allocating its replacement.
 // A terminal marker grants fresh work, never transfer of an old writer.
 // Sealed locators keep orphan bytes readable for later explicit adoption/reclaim.
-func (c *catalog) priorAttemptTerminal(g *generationEntry) (bool, error) {
+func (c *catalog) priorAttemptTerminal(g *generationEntry, operation string) error {
 	record := g.record
 	dir := filepath.Join(c.root, "builds", digest([]byte(record.Request.Operation)))
 	var failure buildFailure
@@ -35,10 +35,10 @@ func (c *catalog) priorAttemptTerminal(g *generationEntry) (bool, error) {
 		if failure.Format != catalogFormat || failure.Operation != record.Request.Operation || failure.InputDigest != record.InputDigest {
 			err = errors.New("invalid durable failure record")
 		}
-		return err == nil, wrapPriorAttemptError(record, err)
+		return wrapPriorAttemptError(record, operation, err)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return false, wrapPriorAttemptError(record, err)
+		return wrapPriorAttemptError(record, operation, err)
 	}
 	var stopped buildStop
 	_, err = readJSON(filepath.Join(dir, "stopped.json"), &stopped)
@@ -46,30 +46,32 @@ func (c *catalog) priorAttemptTerminal(g *generationEntry) (bool, error) {
 		if stopped != (buildStop{Format: catalogFormat, Operation: record.Request.Operation, InputDigest: record.InputDigest}) {
 			err = errors.New("invalid durable stopped record")
 		}
-		return err == nil, wrapPriorAttemptError(record, err)
+		return wrapPriorAttemptError(record, operation, err)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return false, wrapPriorAttemptError(record, err)
+		return wrapPriorAttemptError(record, operation, err)
 	}
 	var sealed sealedReference
 	_, err = readJSON(filepath.Join(dir, "sealed.json"), &sealed)
 	if errors.Is(err, os.ErrNotExist) {
 		failure := buildFailure{Format: catalogFormat, Operation: record.Request.Operation, InputDigest: record.InputDigest}
-		err := writeSyncedJSON(filepath.Join(dir, "failure.json"), failure)
-		return err == nil, wrapPriorAttemptError(record, err)
+		if err := writeSyncedJSON(filepath.Join(dir, "failure.json"), failure); err != nil {
+			return fail(ioFailure, operation, record.Request.Inputs.Version, err)
+		}
+		return nil
 	}
 	if err == nil && (sealed.Generation != record.Generation || sealed.Version != record.Request.Inputs.Version || sealed.InputDigest != record.InputDigest || !validDigest(sealed.Seal)) {
 		err = errors.New("invalid durable sealed record")
 	}
 	if err != nil {
-		return false, wrapPriorAttemptError(record, err)
+		return wrapPriorAttemptError(record, operation, err)
 	}
-	return true, nil
+	return nil
 }
 
-func wrapPriorAttemptError(record attemptRecord, err error) error {
+func wrapPriorAttemptError(record attemptRecord, operation string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return fail(corruptPayload, "begin payload generation", record.Request.Inputs.Version, err)
+	return fail(corruptPayload, operation, record.Request.Inputs.Version, err)
 }

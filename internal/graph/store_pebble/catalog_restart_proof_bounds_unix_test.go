@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 
@@ -217,20 +216,16 @@ func TestAttachmentHeaderAndSummaryRefusals(t *testing.T) {
 	// A valid-shaped compact summary cannot misdescribe the authenticated body.
 	record, err := c.loadAttachmentProof(header)
 	checkContract(t, err)
-	original := record
 	record.InputKeys = []string{"valid-but-wrong"}
 	if validateAttachmentProof(record) == nil {
 		t.Fatal("summary mismatch accepted")
 	}
-	// A verified immutable header survives eviction without another digest pass.
+	// A cache miss rechecks bytes even when semantic validation was completed.
 	path := filepath.Join(c.root, "catalog", header.ProofDigest+".proof")
 	raw, err := os.ReadFile(path)
 	checkContract(t, err)
 	checkContract(t, os.WriteFile(path, append(raw, ' '), 0600))
 	c.attachmentProofs = nil
-	got, err := c.loadAttachmentProof(header)
-	checkContract(t, err)
-	if !reflect.DeepEqual(got, original) {
-		t.Fatal("verified proof changed")
-	}
+	_, err = c.loadAttachmentProof(header)
+	wantKind(t, err, corruptPayload)
 }
