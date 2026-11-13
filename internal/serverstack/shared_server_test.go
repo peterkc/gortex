@@ -13,6 +13,7 @@ import (
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/persistence"
+	"github.com/zzet/gortex/internal/platform"
 )
 
 func TestSharedServerCloseReleasesNotebookSidecar(t *testing.T) {
@@ -34,7 +35,7 @@ func TestSharedServerCloseReleasesNotebookSidecar(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 
 			notebookPath := filepath.Join(base, "notebook")
-			sidecarPath := persistence.DefaultSidecarPath(filepath.Join(notebookPath, ".gortex"))
+			sidecarPath := persistence.DefaultSidecarPath(platform.DataDir())
 			// Also release the handle if an assertion fails before stack teardown.
 			t.Cleanup(func() { _ = persistence.CloseSidecar(sidecarPath) })
 			conf := config.Default()

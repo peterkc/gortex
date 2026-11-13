@@ -27,9 +27,10 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 			srv, repo := setupTestServer(t)
 			cache := platform.DataDir()
 			notebookRoot := t.TempDir()
+			dataDir := t.TempDir()
 			scopeSource := filepath.Join(t.TempDir(), "scopes.json")
 			t.Setenv("GORTEX_SCOPES_PATH", scopeSource)
-			paths := map[string]string{"workspace": persistence.DefaultSidecarPath(cache), "global": persistence.DefaultSidecarPath(platform.MemoriesDir()), "notebook": persistence.DefaultSidecarPath(filepath.Join(notebookRoot, ".gortex")), "scopes": persistence.DefaultSidecarPath(filepath.Dir(scopeSource))}
+			paths := map[string]string{"workspace": persistence.DefaultSidecarPath(cache), "global": persistence.DefaultSidecarPath(platform.MemoriesDir()), "notebook": persistence.DefaultSidecarPath(dataDir), "scopes": persistence.DefaultSidecarPath(filepath.Dir(scopeSource))}
 			key := persistence.RepoCacheKey(repo)
 			at := time.Unix(1700000000, 0).UTC()
 			for kind, path := range paths {
@@ -64,7 +65,7 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 				}
 			}
 			t.Cleanup(clearFault)
-			owner := persistence.NewAuthoredService(t.TempDir())
+			owner := persistence.NewAuthoredService(dataDir)
 			t.Cleanup(func() { require.NoError(t, owner.Close()) })
 			_ = srv.InitAuthored(owner, cache, repo, notebookRoot)
 			ledger := savings.NewWithRecords(owner.Sidecar(paths["workspace"]))
