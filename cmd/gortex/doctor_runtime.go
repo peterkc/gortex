@@ -18,6 +18,8 @@ import (
 	"github.com/zzet/gortex/internal/agents/opencode"
 	"github.com/zzet/gortex/internal/doctor"
 	"github.com/zzet/gortex/internal/hooks"
+	"github.com/zzet/gortex/internal/persistence"
+	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/savings"
 )
 
@@ -33,12 +35,14 @@ import (
 var errDoctorBlocker = errors.New("doctor found a blocking problem")
 
 type doctorRuntime struct {
-	Window   string                     `json:"window"`
-	Since    time.Time                  `json:"since"`
-	Redacted bool                       `json:"redacted"`
-	Hooks    hooks.EffectivenessSummary `json:"hooks"`
-	Agents   []doctorAgentRuntime       `json:"agents"`
-	Savings  doctorSavings              `json:"savings"`
+	Window              string                            `json:"window"`
+	Since               time.Time                         `json:"since"`
+	Redacted            bool                              `json:"redacted"`
+	Hooks               hooks.EffectivenessSummary        `json:"hooks"`
+	Agents              []doctorAgentRuntime              `json:"agents"`
+	Savings             doctorSavings                     `json:"savings"`
+	AccountingDrops     persistence.AccountingQueueStatus `json:"accounting_drops"`
+	AccountingDropError string                            `json:"accounting_drop_error,omitempty"`
 }
 
 // doctorAgentRuntime is one agent's runtime slice. Reporting a list rather
@@ -120,6 +124,10 @@ func collectRuntime(home string, days int) doctorRuntime {
 		Redacted: doctorRedact,
 		Hooks:    activity,
 		Savings:  collectSavings(since),
+	}
+	out.AccountingDrops, err = persistence.ReadAccountingQueueStatus(platform.DataDir())
+	if err != nil {
+		out.AccountingDropError = err.Error()
 	}
 	for _, probe := range doctorAgentProbes(home) {
 		out.Agents = append(out.Agents, probe.run(since, activity, now))
@@ -428,6 +436,13 @@ func printDoctorRuntime(w io.Writer, r doctorRuntime) {
 		printAgentRuntime(w, agent, r.Hooks)
 	}
 	printSavings(w, r.Savings)
+	fmt.Fprintf(w, "  accounting drops pending    %d\n", r.AccountingDrops.Pending)
+	if r.AccountingDrops.Diagnostic != "" {
+		fmt.Fprintf(w, "    %s\n", r.AccountingDrops.Diagnostic)
+	}
+	if r.AccountingDropError != "" {
+		fmt.Fprintf(w, "    unavailable: %s\n", r.AccountingDropError)
+	}
 
 	fmt.Fprintln(w, "  findings")
 	for _, agent := range r.Agents {

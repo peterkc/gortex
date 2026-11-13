@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/zzet/gortex/internal/persistence"
+	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/telemetry"
 )
 
@@ -86,11 +87,8 @@ func TestTelemetryCLIBareRootRecordsNothing(t *testing.T) {
 // path and returns it, so a write test never touches the real ~/.gortex.
 func redirectCLIEventSidecar(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "sidecar.sqlite")
-	orig := cliEventSidecarPath
-	cliEventSidecarPath = func() string { return path }
-	t.Cleanup(func() { cliEventSidecarPath = orig })
-	return path
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	return persistence.DefaultSidecarPath(platform.DataDir())
 }
 
 // envWithSession returns a getenv that reports a fixed GORTEX_SESSION_ID and
@@ -137,6 +135,13 @@ func TestRecordCLIEventWithSessionWritesRow(t *testing.T) {
 		t.Fatalf("OpenSidecar: %v", err)
 	}
 	defer sc.Close()
+	imported, err := persistence.NewAuthoredDropImporter(platform.DataDir(), sc).Import(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imported.Completed != 1 {
+		t.Fatalf("imported %+v, want one queued CLI write", imported)
+	}
 	got, err := sc.CLIEventsBySession("sess-w")
 	if err != nil {
 		t.Fatal(err)

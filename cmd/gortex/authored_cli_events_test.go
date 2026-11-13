@@ -15,7 +15,7 @@ func TestAuthoredCLIRecorderAndReceiptReaderReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "authored")
 	native, err := persistence.OpenAuthoredStore(path)
 	require.NoError(t, err)
-	var writer cliEventRecorder = native
+	writer := native
 	require.NoError(t, writer.AddCLIEvent(time.Unix(1, 0), "session", "edit"))
 	require.NoError(t, writer.Close())
 	native, err = persistence.OpenAuthoredStore(path)

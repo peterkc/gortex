@@ -3,12 +3,13 @@
 // server's tokenStats, so over time the numbers become a credible narrative:
 // "Gortex saved N tokens / $X at model rate this month".
 //
-// Storage: the machine-global SQLite sidecar (~/.gortex/sidecar.sqlite —
-// the same database that holds notes, memories, scopes, and notebooks).
+// Storage: the daemon borrows its machine-global authored record service.
+// Non-daemon entry points use NewDropWriter, which publishes unsynced drops
+// under DataDir/authored for grouped daemon import. Open retains the explicit
+// SQLite adapter used by existing record/report callers during this bridge.
 // Observations are buffered in memory and committed in batches (see
 // Store.AddObservation): one transaction per flush window, not one per tool
-// call. Multiple gortex processes write the same database safely through
-// SQLite's WAL + busy-timeout. The flat-file era (savings.json cumulative
+// call. Explicit SQLite adapters retain WAL + busy-timeout semantics. The flat-file era (savings.json cumulative
 // totals + savings.jsonl event log under the cache dir) is imported once on
 // open and the legacy files renamed to *.bak.
 //
@@ -818,6 +819,11 @@ func (s *Store) Pending() int {
 // `gortex savings --reset`. The legacy-import mark survives, so flat
 // files already imported (and renamed *.bak) are not re-imported.
 func (s *Store) Reset() error {
+	if s != nil {
+		if _, queued := s.sc.(*dropRecords); queued {
+			return errDropWriterReport
+		}
+	}
 	if s == nil {
 		return nil
 	}
@@ -854,6 +860,11 @@ func (s *Store) Reset() error {
 // events; totals are floored per bucket and per field at what the
 // events reconstruct, or "Last 7 days" could exceed "All time".
 func (s *Store) ImportLegacy(jsonPath string) error {
+	if s != nil {
+		if _, queued := s.sc.(*dropRecords); queued {
+			return errDropWriterReport
+		}
+	}
 	if s == nil || s.sc == nil || jsonPath == "" {
 		return nil
 	}

@@ -7,7 +7,45 @@ Gortex tracks how many tokens it saves compared to naive file reads — per-call
   - **Retrieval** — `explore`, `context_closure`, `prefetch_context`, `get_repo_outline`, `get_artifact`, the `search_*` family, the relations family (`find_usages`, `get_callers`, `get_dependencies`, `get_dependents`, `find_implementations`, …), the trace family (`get_call_chain`, `flow_between`, `taint_paths`, `walk_graph`, …), `nav`, `suggest_pattern`: tokens returned vs the *set* of whole files the page cites. These are the calls that replace a grep-then-read sweep, so their counterfactual is the files the caller would otherwise have opened.
 
 - **Session-level:** `graph_stats` returns a `token_savings` object with `calls_counted`, `tokens_returned`, `tokens_saved`, `efficiency_ratio`.
-- **Cumulative (cross-session):** `graph_stats` also returns `cumulative_savings` when persistence is wired — includes `first_seen`, `last_updated`, and `cost_avoided_usd` per model — Anthropic (Opus/Sonnet/Haiku), OpenAI (GPT-5, GPT-4.1, GPT-4o, o3/o4-mini), Google Gemini (3.x and 2.5), DeepSeek, and Zhipu GLM (5.x and 4.5/4.6/4.7 tiers). Backed by the machine-global sidecar database (`~/.gortex/sidecar.sqlite` — the same file that holds notes/memories): `savings_totals` carries top-line + per-repo + per-language aggregates and `savings_events` one session-tagged row per call, powering the windowed buckets and the per-tool breakdown. Each observation commits transactionally, so the ledger survives SIGKILLed MCP servers and concurrent writer processes. Flat-file ledgers from older releases (`~/.gortex/cache/savings.json` + `savings.jsonl`) are imported once on first open and renamed `*.bak`.
+- **Cumulative (cross-session):** `graph_stats` also returns `cumulative_savings` when persistence is wired — includes `first_seen`, `last_updated`, and `cost_avoided_usd` per model — Anthropic (Opus/Sonnet/Haiku), OpenAI (GPT-5, GPT-4.1, GPT-4o, o3/o4-mini), Google Gemini (3.x and 2.5), DeepSeek, and Zhipu GLM (5.x and 4.5/4.6/4.7 tiers). Backed by the machine-global sidecar database (`~/.gortex/sidecar.sqlite` — the same file that holds notes/memories): `savings_totals` carries top-line + per-repo + per-language aggregates and `savings_events` one session-tagged row per call, powering the windowed buckets and the per-tool breakdown. The daemon commits observations in batches. Non-daemon accounting uses the drop queue described below.
+
+## Accounting delivery
+
+The daemon writes through its shared authored record service. Every non-daemon
+CLI or savings producer publishes to `<DataDir>/authored/drops/`, even when the
+daemon is running. A cache-directory override does not redirect these writers.
+No accounting write opens a socket or starts a daemon.
+
+A producer gives each logical write one UUIDv7 ID and checksum. A publication
+retry keeps that ID. Equal content with distinct IDs remains distinct writes.
+The producer writes and closes a file in `tmp/`, then renames it into `new/` on
+the same filesystem. Publication uses **no file or directory sync**. A published
+file survives a killed producer, but a power loss can lose the newest queued
+events. Observations still buffered by the producer retain their flush-window
+loss limit. A queued file is not yet imported.
+
+At startup and while serving, the daemon imports many complete files in one
+synced transaction. It commits events, sequences, totals and ID/checksum markers
+before removing the files. Producer timestamps stay unchanged. Timestamp then
+UUIDv7 ID defines event order, not directory or import order. UUIDv7 is monotonic
+within one producer, not a causal clock across processes.
+
+Replay has no second effect, including after file deletion, delayed republish or
+savings reset. Markers remain for the database lifetime. This intentionally adds
+one retained marker per imported write. The `new/` queue is uncapped and can grow
+while no daemon runs. Reports see committed data, so they can lag queued work.
+Doctor shows the pending count without importing it.
+
+Invalid, conflicting or torn files move by rename into unique `bad/` evidence.
+The importer does not follow symlinks or nested input and never retries `bad/`.
+Doctor shows one aggregate quarantine diagnostic. Quarantined evidence has no
+automatic expiry. Only regular `tmp/` files older than 36 hours are removed.
+An uncertain database commit blocks import until owner reopen/reconciliation.
+Queue or import failures remain visible without failing the accounted tool.
+
+Each drop uses the existing 64 MiB authored-file limit. One import cycle selects
+at most 64 files and 64 MiB of encoded input. These work bounds do not cap or
+silently discard pending files.
 
 ### What the retrieval baseline deliberately does not claim
 

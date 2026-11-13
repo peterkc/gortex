@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -39,6 +39,9 @@ func TestForegroundDaemonRecordsBeforeTeardownAndNeverReopensPostRunSidecar(t *t
 	sc, err := persistence.OpenSidecar(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sc.Close() })
+	imported, err := persistence.NewAuthoredDropImporter(platform.DataDir(), sc).Import(context.Background(), time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 1, imported.Completed)
 	rows, err := sc.CLIEventsBySession("foreground-invocation")
 	require.NoError(t, err)
 	require.Len(t, rows, 1, "invocation was not durable before teardown")
@@ -47,8 +50,8 @@ func TestForegroundDaemonRecordsBeforeTeardownAndNeverReopensPostRunSidecar(t *t
 
 	// A different target makes even a post-close open (not merely duplicate
 	// insertion into the old DB) observable. This is the actual post-run path.
-	late := filepath.Join(t.TempDir(), "must-not-open.sqlite")
-	cliEventSidecarPath = func() string { return late }
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	late := persistence.DefaultSidecarPath(platform.DataDir())
 	recordCLIInvocationAfterRun(cmd)
 	_, err = os.Stat(late)
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -69,6 +72,9 @@ func TestDetachedDaemonParentAccountingAndChildExclusionStayUnchanged(t *testing
 	sc, err := persistence.OpenSidecar(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sc.Close() })
+	imported, err := persistence.NewAuthoredDropImporter(platform.DataDir(), sc).Import(context.Background(), time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 1, imported.Completed)
 	rows, err := sc.CLIEventsBySession("foreground-invocation")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)

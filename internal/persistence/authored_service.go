@@ -1,6 +1,7 @@
 package persistence
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -15,14 +16,18 @@ var ErrAuthoredServiceClosed = errors.New("persistence: authored service is clos
 // them into the selected authored DB. It does not import or change their paths.
 // Each record call borrows the owner until completion; Close joins those calls.
 type AuthoredService struct {
-	mu        sync.Mutex // admission and bindings only; never held across SQL
-	records   map[string]*AuthoredSidecar
-	unopened  int
-	users     sync.WaitGroup
-	closed    bool
-	closeOnce sync.Once
-	closeErr  error
-	open      func(string) (*SidecarStore, error)
+	mu           sync.Mutex // admission and bindings only; never held across SQL
+	records      map[string]*AuthoredSidecar
+	unopened     int
+	users        sync.WaitGroup
+	closed       bool
+	closeOnce    sync.Once
+	closeErr     error
+	dropImporter *AuthoredDropImporter
+	dropCancel   context.CancelFunc
+	dropDone     chan struct{}
+	dropReport   func(error)
+	open         func(string) (*SidecarStore, error)
 }
 
 func NewAuthoredService() *AuthoredService {
@@ -94,7 +99,12 @@ func (s *AuthoredService) Close() error {
 		for _, record := range s.records {
 			records = append(records, record)
 		}
+		cancel, done := s.dropCancel, s.dropDone
 		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
+			<-done
+		}
 		s.users.Wait()
 		sort.Slice(records, func(i, j int) bool { return records[i].path < records[j].path })
 		var errs []error
@@ -136,6 +146,7 @@ func (r *AuthoredSidecar) withSidecar(call func(*SidecarStore) error) error {
 		if r.openErr == nil {
 			r.owner.mu.Lock()
 			r.owner.unopened--
+			r.owner.startDropImporterLocked()
 			r.owner.mu.Unlock()
 		}
 	}

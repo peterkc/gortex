@@ -87,14 +87,7 @@ func recordCLIInvocation(cmd *cobra.Command) {
 	recordCLIEvent(cmd, os.Getenv)
 }
 
-// cliEventSidecarPath resolves the sidecar database the consent-free CLI-verb
-// ledger writes. A package var so tests can redirect it away from the real
-// ~/.gortex without touching the home layout.
-var cliEventSidecarPath = func() string {
-	return persistence.DefaultSidecarPath(platform.DataDir())
-}
-
-// recordCLIEvent records one cli_events row for the verb that just ran,
+// recordCLIEvent queues one CLI event for the verb that just ran,
 // CONSENT-FREE, scoped by the GORTEX_SESSION_ID correlation id. It is the
 // grounded source for a context-budget receipt's cli_verbs_used /
 // safety_steps_run: telemetry is opt-in-OFF and keeps only daily counts with
@@ -102,13 +95,12 @@ var cliEventSidecarPath = func() string {
 // run". This ledger can.
 //
 // Gating, in order, so the default interactive path pays zero cost:
-//   - No GORTEX_SESSION_ID → return early (no sidecar opened). Only an agent
-//     session that stamps the id pays the per-invocation sqlite write.
+//   - No GORTEX_SESSION_ID → return early (no queue created). Only an agent
+//     session that stamps the id publishes a drop.
 //   - Skip the same cases recordCLIUsage skips: a re-spawned daemon child, an
 //     empty verb, and the self-referential telemetry subcommand.
 //
-// Best-effort and fail-silent: any error opening or writing the sidecar is
-// swallowed so accounting never affects the command's exit.
+// Best-effort: queue failures are visible, but never change the command exit.
 func recordCLIEvent(cmd *cobra.Command, getenv func(string) string) {
 	sessionID := getenv("GORTEX_SESSION_ID")
 	if sessionID == "" {
@@ -122,13 +114,14 @@ func recordCLIEvent(cmd *cobra.Command, getenv func(string) string) {
 		return
 	}
 
-	native, err := persistence.OpenSidecar(cliEventSidecarPath())
-	if err != nil || native == nil {
-		return
+	drop, err := persistence.NewAccountingDrop(persistence.AccountingBatch{CLI: []persistence.CLIEvent{{TS: time.Now(), SessionID: sessionID, Verb: verb}}})
+	if err == nil {
+		err = drop.Publish(platform.DataDir())
 	}
-	var sc cliEventRecorder = native
-	defer func() { _ = sc.Close() }()
-	_ = sc.AddCLIEvent(time.Now(), sessionID, verb)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gortex: CLI accounting queue failed: %v\n", err)
+	}
+
 }
 
 // cliCommandDim renders a cobra command's path below the root as a dim-safe

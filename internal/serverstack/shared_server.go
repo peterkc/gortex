@@ -985,9 +985,13 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 		srv.InitAuthored(s.Authored, sideCfg.NotesDir, sideCfg.NotesRepo, sideCfg.NotebookPath)
 		srv.InitCombo(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
 		srv.InitFrecency(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
-		ledger := savings.NewWithRecords(s.Authored.Sidecar(savings.DefaultDBPath()))
+		records := s.Authored.Sidecar(savings.DefaultDBPath())
+		ledger := savings.NewWithRecords(records)
 		srv.InitSavings(ledger, cfg.SavingsRepo)
 		s.savingsOwner = ledger
+		if err := s.Authored.StartAccountingDrops(platform.DataDir(), records, func(err error) { logger.Warn("serverstack: accounting drop import failed", zap.Error(err)) }); err != nil {
+			logger.Warn("serverstack: accounting drop importer awaits authored recovery", zap.Error(err))
+		}
 	} else {
 		// Side-stores. The HTTP path previously wired NONE of these; routing it
 		// through the shared constructor adds notes/memories/savings to it.
@@ -1021,25 +1025,13 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 		srv.InitCombo(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
 		srv.InitFrecency(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
 
-		// The savings ledger is machine-global: every entry point defaults to
-		// the same sidecar database the `gortex savings` CLI reads. Deriving
-		// it from a per-mode side-store dir would split the ledger between
-		// writer and reader — the failure mode the flat files had.
-		savingsPath := savings.DefaultDBPath()
-		if savingsStore, err := savings.Open(savingsPath); err == nil {
-			legacyJSON := cfg.SavingsLegacyJSON
-			if legacyJSON == "" {
-				legacyJSON = savings.DefaultPath()
-			}
-			if ierr := savingsStore.ImportLegacy(legacyJSON); ierr != nil {
-				logger.Warn("serverstack: legacy savings import failed", zap.Error(ierr))
-			}
-			srv.InitSavings(savingsStore, cfg.SavingsRepo)
-			s.sidecarPaths = append(s.sidecarPaths, savingsPath)
-			s.addCleanup("savings_flush", srv.FlushSavings)
-		} else {
-			logger.Warn("serverstack: savings persistence disabled", zap.Error(err))
-		}
+		// Non-daemon accounting always queues to DataDir, regardless of side
+		// store/cache overrides or a running daemon. The existing borrower
+		// owner joins producers/timer and publishes the final buffer on Close.
+		ledger := savings.NewDropWriter()
+		srv.InitSavings(ledger, cfg.SavingsRepo)
+		s.savingsOwner = ledger
+
 	}
 
 	global := cfg.Global

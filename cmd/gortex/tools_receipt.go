@@ -49,7 +49,7 @@ func init() {
 
 // receiptSidecarPath resolves the sidecar database the CLI-verb ledger is read
 // from for Part B. A package var so tests can redirect it away from the real
-// ~/.gortex. Mirrors cliEventSidecarPath (the write side in root.go).
+// ~/.gortex. The daemon imports root.go's drops into this ledger.
 var receiptSidecarPath = func() string {
 	return persistence.DefaultSidecarPath(platform.DataDir())
 }
