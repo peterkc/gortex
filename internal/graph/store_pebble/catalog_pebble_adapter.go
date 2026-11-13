@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
@@ -25,15 +29,19 @@ import (
 type catalogPebbleState struct {
 	Epoch    uint64
 	Previous uint64
+	Result   string
+	Selected bool
 	Rows     map[string][]byte
 }
 
 type catalogPebbleOptions struct {
-	FS       vfs.FS
-	Compare  func(catalogPebbleState, catalogPebbleState) bool
-	Validate func(catalogPebbleState) error
-	Fault    func(string) error
-	Model    *catalogManifest
+	FS              vfs.FS
+	Compare         func(catalogPebbleState, catalogPebbleState) bool
+	Validate        func(catalogPebbleState) error
+	Fault           func(string) error
+	Model           *catalogManifest
+	Recover         func(catalogPebbleState, uint64, uint64) ([]catalogPebbleChange, []byte, error)
+	InitializeEmpty func() (*catalogPebbleState, error)
 }
 
 type catalogPebbleHeader struct {
@@ -68,6 +76,7 @@ type catalogPebbleRequest struct {
 	InputDigest string
 	Expected    catalogPebbleToken
 	Changes     []catalogPebbleChange
+	Auxiliary   []catalogPebbleChange
 	Result      []byte
 }
 
@@ -95,7 +104,7 @@ type catalogPebbleAdapter struct {
 	before    map[string]catalogPebbleOld
 	live      map[string]*catalogPebblePublication
 	pins      map[string]int
-	uncertain bool
+	uncertain atomic.Bool
 	counts    catalogPebbleCounts
 }
 
@@ -104,6 +113,7 @@ type catalogPebblePublication struct {
 	token    catalogPebbleToken
 	snapshot *pebble.Snapshot
 	ended    error
+	assigned bool
 }
 
 type catalogPebblePin struct {
@@ -141,7 +151,10 @@ func openCatalogPebbleAdapter(dir string, opts catalogPebbleOptions, seed *catal
 	}
 	lock, err := pebble.LockDirectory(dir, opts.FS)
 	if err != nil {
-		return nil, err
+		if err.Error() == "lock held by current process" || err == syscall.EAGAIN || err == syscall.EACCES {
+			return nil, fail(staleOwner, "open native catalog", versionRef{}, err)
+		}
+		return nil, fail(ioFailure, "open native catalog", versionRef{}, err)
 	}
 	c := &catalogPebbleAdapter{dir: dir, opts: opts, lock: lock, live: map[string]*catalogPebblePublication{}, pins: map[string]int{}}
 	defer func() {
@@ -171,6 +184,29 @@ func openCatalogPebbleAdapter(dir string, opts catalogPebbleOptions, seed *catal
 	if err != nil {
 		return nil, err
 	}
+	if seed == nil && opts.InitializeEmpty != nil {
+		iter, scanErr := c.db.NewIter(nil)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		empty := !iter.First()
+		scanErr = errors.Join(iter.Error(), iter.Close())
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if empty {
+			seed, err = opts.InitializeEmpty()
+			if err != nil {
+				return nil, err
+			}
+			if seed == nil {
+				return nil, storage.ErrCatalogInvalidValue
+			}
+			if err = opts.Validate(*seed); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if seed != nil {
 		batch := c.db.NewBatch()
 		defer batch.Close()
@@ -197,6 +233,16 @@ func openCatalogPebbleAdapter(dir string, opts catalogPebbleOptions, seed *catal
 		}
 		if err = persistence.CommitMetadata(batch); err != nil {
 			return nil, err
+		}
+		if opts.Model != nil {
+			for index, name := range []string{"pointer_write", "pointer_sync", "pointer_replace", "pointer_parent_sync"} {
+				if err = c.point(name); err != nil {
+					if index < 2 {
+						return nil, err
+					}
+					return nil, fail(indeterminate, "initialize native catalog; reopen catalog", versionRef{}, err)
+				}
+			}
 		}
 	}
 	if err = c.load(); err != nil {
@@ -232,7 +278,7 @@ func (c *catalogPebbleAdapter) row(key string) ([]byte, bool, error) {
 		if err = closer.Close(); err != nil {
 			return nil, false, err
 		}
-		if c.uncertain {
+		if c.uncertain.Load() {
 			var out catalogPebbleOutcome
 			if err = json.Unmarshal(value, &out); err != nil {
 				return nil, false, err
@@ -266,7 +312,7 @@ func (c *catalogPebbleAdapter) state() (catalogPebbleState, error) {
 		}
 		c.counts.Reads += len(rows)
 	}
-	return catalogPebbleState{Epoch: c.header.Epoch, Previous: c.header.Previous, Rows: rows}, nil
+	return catalogPebbleState{Epoch: c.header.Epoch, Previous: c.header.Previous, Result: c.header.Result, Selected: true, Rows: rows}, nil
 }
 
 func catalogPebbleReadState(reader interface {
@@ -281,10 +327,14 @@ func catalogPebbleReadState(reader interface {
 	haveHeader := false
 	rows, before := map[string][]byte{}, map[string]catalogPebbleOld{}
 	for iter.First(); iter.Valid(); iter.Next() {
-		key, value := string(iter.Key()), iter.Value()
+		key := string(iter.Key())
+		if catalogPebbleAuxiliaryKey(key) {
+			continue
+		}
+		value := iter.Value()
 		switch {
 		case key == "h":
-			if err = json.Unmarshal(value, &header); err != nil {
+			if err = decodeCatalogMetadata(value, &header); err != nil {
 				return header, nil, nil, err
 			}
 			haveHeader = true
@@ -306,8 +356,11 @@ func catalogPebbleReadState(reader interface {
 	if err = iter.Error(); err != nil {
 		return header, nil, nil, err
 	}
-	if !haveHeader || header.Format != 1 {
-		return header, nil, nil, fail(unsupported, "open native catalog", versionRef{}, errors.New("missing or unsupported catalog header"))
+	if !haveHeader {
+		return header, nil, nil, fail(corruptPayload, "open native catalog", versionRef{}, errors.New("native catalog header is missing; rebuild derived data"))
+	}
+	if header.Format != 1 {
+		return header, nil, nil, fail(unsupported, "open native catalog", versionRef{}, errors.New("unsupported catalog header"))
 	}
 	keys := make([]string, 0, len(before))
 	for key := range before {
@@ -345,7 +398,7 @@ func catalogPebbleReadOutcome(rows map[string][]byte, key string, epoch uint64) 
 	if !ok {
 		return outcome, errors.New("native publication result is missing")
 	}
-	if err := json.Unmarshal(raw, &outcome); err != nil {
+	if err := decodeCatalogMetadata(raw, &outcome); err != nil {
 		return outcome, err
 	}
 	if outcome.Operation == "" || key != catalogPebbleResultKey(outcome.Operation) || outcome.InputDigest == "" || outcome.Epoch != epoch {
@@ -354,16 +407,24 @@ func catalogPebbleReadOutcome(rows map[string][]byte, key string, epoch uint64) 
 	return outcome, nil
 }
 
+func catalogPebbleLoadError(err error) error {
+	var failure *lifecycleError
+	if errors.As(err, &failure) {
+		return err
+	}
+	return fail(corruptPayload, "open native catalog", versionRef{}, fmt.Errorf("native catalog metadata is invalid; rebuild derived data: %w", err))
+}
+
 func (c *catalogPebbleAdapter) load() error {
 	header, rows, before, err := catalogPebbleReadState(c.db)
 	if err != nil {
-		return err
+		return catalogPebbleLoadError(err)
 	}
 	var model catalogManifest
 	if c.opts.Model != nil {
-		model, err = catalogPebbleManifestFromRows(catalogPebbleState{Epoch: header.Epoch, Previous: header.Previous, Rows: rows})
+		model, err = catalogPebbleManifestFromRows(catalogPebbleState{Epoch: header.Epoch, Previous: header.Previous, Result: header.Result, Selected: true, Rows: rows})
 		if err != nil {
-			return err
+			return catalogPebbleLoadError(err)
 		}
 	}
 	owner, err := randomToken()
@@ -378,14 +439,15 @@ func (c *catalogPebbleAdapter) load() error {
 			}
 		}
 	}
-	c.header, c.rows, c.before, c.owner, c.uncertain = header, rows, before, owner, false
+	c.header, c.rows, c.before, c.owner = header, rows, before, owner
+	c.uncertain.Store(false)
 	return nil
 }
 
 func (c *catalogPebbleAdapter) begin() (*catalogPebblePublication, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.db == nil || c.uncertain {
+	if c.db == nil || c.uncertain.Load() {
 		return nil, fail(indeterminate, "begin native publication; reopen catalog", versionRef{}, storage.ErrCatalogStaleGuard)
 	}
 	nonce, err := randomToken()
@@ -467,7 +529,7 @@ func (c *catalogPebbleAdapter) publishLocked(ctx context.Context, request catalo
 		out.Value = bytes.Clone(out.Value)
 		return out, nil
 	}
-	if c.uncertain {
+	if c.uncertain.Load() {
 		return out, fail(indeterminate, "publish native catalog; reopen catalog", versionRef{}, storage.ErrCatalogStaleGuard)
 	}
 	// Exact-token lookup above carries ownership. Only begin inserts live
@@ -486,7 +548,7 @@ func (c *catalogPebbleAdapter) publishLocked(ctx context.Context, request catalo
 		if e != nil {
 			return out, e
 		}
-		if !c.opts.Compare(catalogPebbleState{Epoch: header.Epoch, Previous: header.Previous, Rows: rows}, current) {
+		if !c.opts.Compare(catalogPebbleState{Epoch: header.Epoch, Previous: header.Previous, Result: header.Result, Selected: true, Rows: rows}, current) {
 			return out, storage.ErrCatalogStaleGuard
 		}
 	}
@@ -508,6 +570,9 @@ func (c *catalogPebbleAdapter) publishLocked(ctx context.Context, request catalo
 		changes = append(changes, change)
 	}
 	if len(changes) == 0 {
+		if len(request.Auxiliary) != 0 {
+			return out, storage.ErrCatalogInvalidValue
+		}
 		return out, nil
 	}
 	if c.header.Epoch == math.MaxUint64 {
@@ -520,7 +585,7 @@ func (c *catalogPebbleAdapter) publishLocked(ctx context.Context, request catalo
 	}
 	c.counts.Encodes++
 	changes = append(changes, catalogPebbleChange{Key: catalogPebbleResultKey(request.Operation), Value: raw})
-	err = c.commit(changes, out, c.header.Epoch)
+	err = c.commit(changes, out, c.header.Epoch, request.Auxiliary)
 	return out, err
 }
 
@@ -531,7 +596,15 @@ func (c *catalogPebbleAdapter) point(name string) error {
 	return nil
 }
 
-func (c *catalogPebbleAdapter) commit(changes []catalogPebbleChange, out catalogPebbleOutcome, previous uint64) error {
+func (c *catalogPebbleAdapter) commit(changes []catalogPebbleChange, out catalogPebbleOutcome, previous uint64, auxiliary []catalogPebbleChange) error {
+	if err := catalogPebbleValidateAuxiliary(auxiliary); err != nil {
+		return err
+	}
+	for _, change := range auxiliary {
+		if !strings.HasPrefix(change.Key, "a/proof/") {
+			return storage.ErrCatalogInvalidValue
+		}
+	}
 	var applyModel func()
 	if c.opts.Model != nil {
 		logical := make([]catalogPebbleChange, 0, len(changes))
@@ -548,6 +621,18 @@ func (c *catalogPebbleAdapter) commit(changes []catalogPebbleChange, out catalog
 	}
 	batch := c.db.NewBatch()
 	defer batch.Close()
+	for _, change := range auxiliary {
+		var err error
+		if change.Delete {
+			err = batch.Delete([]byte(change.Key), nil)
+		} else {
+			err = batch.Set([]byte(change.Key), change.Value, nil)
+		}
+		if err != nil {
+			return err
+		}
+		c.counts.Writes++
+	}
 	before := map[string]catalogPebbleOld{}
 	for _, change := range changes {
 		old, present, err := c.row(change.Key)
@@ -613,12 +698,12 @@ func (c *catalogPebbleAdapter) commit(changes []catalogPebbleChange, out catalog
 	}
 	c.counts.Syncs++
 	if err = persistence.CommitMetadata(batch); err != nil {
-		c.uncertain = true
+		c.uncertain.Store(true)
 		return fail(indeterminate, "native catalog commit; reopen catalog", versionRef{}, err)
 	}
 	for _, name := range []string{"pointer_replace", "pointer_parent_sync"} {
 		if err = c.point(name); err != nil {
-			c.uncertain = true
+			c.uncertain.Store(true)
 			return fail(indeterminate, "native catalog commit; reopen catalog", versionRef{}, err)
 		}
 	}
@@ -653,6 +738,17 @@ func (c *catalogPebbleAdapter) recoverSelection() error {
 	}
 	cause := c.opts.Validate(current)
 	if cause == nil {
+		out, err := catalogPebbleReadOutcome(current.Rows, current.Result, current.Epoch)
+		if err != nil {
+			return err
+		}
+		if c.opts.Model != nil && out.RecoveredFrom != 0 {
+			var witness operationWitness
+			if err = decodeCatalogMetadata(out.Value, &witness); err != nil {
+				return err
+			}
+			slog.Warn("store_pebble selected recovered publication; derived data may be stale", "suspect_manifest", witness.RecoveredFrom, "recovered_manifest", witness.PublicationDigest)
+		}
 		return nil
 	}
 	var damage *damagedObject
@@ -679,7 +775,7 @@ func (c *catalogPebbleAdapter) recoverSelection() error {
 	if err != nil {
 		return previousRecoveryRefusal(corruptPayload, cause, err)
 	}
-	if err := c.opts.Validate(catalogPebbleState{Epoch: c.header.Previous, Rows: previous}); err != nil {
+	if err := c.opts.Validate(catalogPebbleState{Epoch: c.header.Previous, Result: c.header.PreviousResult, Rows: previous}); err != nil {
 		return previousRecoveryRefusal(corruptPayload, cause, err)
 	}
 	if c.header.Epoch == math.MaxUint64 {
@@ -691,12 +787,30 @@ func (c *catalogPebbleAdapter) recoverSelection() error {
 	}
 	suspect, predecessor := c.header.Epoch, c.header.Previous
 	out := catalogPebbleOutcome{Operation: "catalog:recovery:" + nonce, InputDigest: fmt.Sprint(predecessor), Epoch: suspect + 1, RecoveredFrom: suspect, Value: bytes.Clone(prior.Value)}
+	if c.opts.Recover != nil {
+		extra, value, err := c.opts.Recover(catalogPebbleState{Epoch: predecessor, Result: c.header.PreviousResult, Rows: previous}, out.Epoch, suspect)
+		if err != nil {
+			return err
+		}
+		merged := make(map[string]catalogPebbleChange, len(changes)+len(extra))
+		for _, change := range changes {
+			merged[change.Key] = change
+		}
+		for _, change := range extra {
+			merged[change.Key] = change
+		}
+		changes = changes[:0]
+		for _, key := range slices.Sorted(maps.Keys(merged)) {
+			changes = append(changes, merged[key])
+		}
+		out.Value = value
+	}
 	raw, err := json.Marshal(out)
 	if err != nil {
 		return err
 	}
 	changes = append(changes, catalogPebbleChange{Key: catalogPebbleResultKey(out.Operation), Value: raw})
-	if err = c.commit(changes, out, 0); err != nil {
+	if err = c.commit(changes, out, 0, nil); err != nil {
 		return err
 	}
 	slog.Warn("store_pebble recovered previous publication; derived data may be stale", "suspect_manifest", suspect, "recovered_manifest", predecessor, "cause", cause)
@@ -706,7 +820,7 @@ func (c *catalogPebbleAdapter) recoverSelection() error {
 func (c *catalogPebbleAdapter) pin(keys []string) (*catalogPebblePin, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.db == nil || c.uncertain {
+	if c.db == nil || c.uncertain.Load() {
 		return nil, fail(indeterminate, "pin native catalog; reopen catalog", versionRef{}, storage.ErrCatalogStaleGuard)
 	}
 	rows := map[string][]byte{}
@@ -767,21 +881,21 @@ func (c *catalogPebbleAdapter) reopen() error {
 	closing := c.db
 	c.db = nil
 	if err := closing.Close(); err != nil {
-		c.uncertain = true
+		c.uncertain.Store(true)
 		return err
 	}
 	db, err := pebble.Open(c.dir, &pebble.Options{FS: c.opts.FS, Lock: c.lock, DisableWAL: false, ErrorIfNotExists: true})
 	if err != nil {
-		c.uncertain = true
+		c.uncertain.Store(true)
 		return err
 	}
 	c.db = db
 	if err = c.load(); err != nil {
-		c.uncertain = true
+		c.uncertain.Store(true)
 		return err
 	}
 	if err = c.recoverSelection(); err != nil {
-		c.uncertain = true
+		c.uncertain.Store(true)
 		return err
 	}
 	return nil

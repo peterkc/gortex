@@ -5,8 +5,6 @@ package store_pebble
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -170,8 +168,7 @@ func TestLifecycleOperationsRefuseUnbuiltCapabilities(t *testing.T) {
 	s := b.Store.(*store)
 	before, highWater := catalogState(t, c), c.generationHighWater
 	files := fileNames(t, c.root)
-	pointer, err := os.ReadFile(filepath.Join(c.root, "current"))
-	checkContract(t, err)
+	pointer := nativeFixtureHeaderBytes(t, c)
 	for _, populated := range []bool{false, true} {
 		label := "empty"
 		if populated {
@@ -181,8 +178,7 @@ func TestLifecycleOperationsRefuseUnbuiltCapabilities(t *testing.T) {
 			t.Run(label+"/"+call.name, func(t *testing.T) { assertLifecycleRefusal(t, call.name, call.capability, call.call()) })
 		}
 	}
-	current, err := os.ReadFile(filepath.Join(c.root, "current"))
-	checkContract(t, err)
+	current := nativeFixtureHeaderBytes(t, c)
 	if before != catalogState(t, c) || highWater != c.generationHighWater || !reflect.DeepEqual(files, fileNames(t, c.root)) || string(current) != string(pointer) || s.Err() != nil || pin.Reader.GetNode("R:a").Name != "Kept" {
 		t.Fatal("unbuilt operation changed retained publication, inventory, writer status or pinned payload")
 	}

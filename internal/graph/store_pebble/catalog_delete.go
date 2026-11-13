@@ -19,20 +19,20 @@ func deleteNativeCheckout(m *catalogManifest, row storage.Checkout) error {
 		return err
 	}
 	for _, i := range intents {
-		delete(m.Records, nativeCatalogKey("intent", i.IntentID))
-		delete(m.Records, nativeIntentSource(i))
+		catalogDeleteRecord(m, nativeCatalogKey("intent", i.IntentID))
+		catalogDeleteRecord(m, nativeIntentSource(i))
 	}
 	tr, found, err := nativeCatalogRead[storage.IntentTransition](*m, nativeCatalogKey("transition", row.CheckoutID))
 	if err != nil {
 		return err
 	}
 	if found {
-		delete(m.Records, nativeCatalogKey("transition", row.CheckoutID))
-		delete(m.Records, nativeCatalogKey("transition-id", tr.TransitionID))
+		catalogDeleteRecord(m, nativeCatalogKey("transition", row.CheckoutID))
+		catalogDeleteRecord(m, nativeCatalogKey("transition-id", tr.TransitionID))
 	}
-	delete(m.Records, nativeCatalogKey("path-evidence", row.CheckoutID))
-	delete(m.Records, nativeCatalogKey("checkout", row.CheckoutID))
-	delete(m.Records, nativeCatalogKey("admin", row.FamilyID, row.AdminName))
+	catalogDeleteRecord(m, nativeCatalogKey("path-evidence", row.CheckoutID))
+	catalogDeleteRecord(m, nativeCatalogKey("checkout", row.CheckoutID))
+	catalogDeleteRecord(m, nativeCatalogKey("admin", row.FamilyID, row.AdminName))
 	return changeNativeCheckoutRoot(m, row.CheckoutID, row.RootPath, false)
 }
 
@@ -83,14 +83,14 @@ func (c *catalog) DeleteAutomaticCheckout(ctx context.Context, id, incarnation s
 }
 
 func deleteNativeDedicatedGraph(m *catalogManifest, g storage.DedicatedGraph) {
-	delete(m.Records, nativeCatalogKey("graph", g.GraphID))
-	delete(m.Records, nativeCatalogKey("publication", g.GraphID))
-	delete(m.Records, nativeCatalogKey("prefix", g.RepoPrefix))
+	catalogDeleteRecord(m, nativeCatalogKey("graph", g.GraphID))
+	catalogDeleteRecord(m, nativeCatalogKey("publication", g.GraphID))
+	catalogDeleteRecord(m, nativeCatalogKey("prefix", g.RepoPrefix))
 	if g.OwnerCheckoutID != "" {
-		delete(m.Records, nativeCatalogKey("owner", g.OwnerCheckoutID))
+		catalogDeleteRecord(m, nativeCatalogKey("owner", g.OwnerCheckoutID))
 	}
 	if g.IsPrimaryBase {
-		delete(m.Records, nativeCatalogKey("primary", g.FamilyID))
+		catalogDeleteRecord(m, nativeCatalogKey("primary", g.FamilyID))
 	}
 }
 func (c *catalog) DeleteDedicatedGraph(ctx context.Context, id string) error {
@@ -165,8 +165,8 @@ func (c *catalog) DeleteRepositoryFamily(ctx context.Context, id string) error {
 				}
 			}
 		}
-		delete(m.Records, nativeCatalogKey("family", id))
-		delete(m.Records, nativeCatalogKey("common", f.CommonDirIdentity))
+		catalogDeleteRecord(m, nativeCatalogKey("family", id))
+		catalogDeleteRecord(m, nativeCatalogKey("common", f.CommonDirIdentity))
 		return nil
 	})
 }

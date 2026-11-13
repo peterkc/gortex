@@ -29,7 +29,7 @@ func TestIncompletePrivateAttemptDoesNotDisableReadyCatalog(t *testing.T) {
 			checkContract(t, c.Close())
 			dir := filepath.Join(root, "builds", digest([]byte(req.Operation)))
 			checkContract(t, os.MkdirAll(dir, 0700))
-			checkContract(t, os.WriteFile(filepath.Join(dir, "attempt.json"), []byte(contents), 0600))
+			nativeFixtureRaw(t, root, catalogPebbleChange{Key: "a/attempt/" + digest([]byte(req.Operation)), Value: []byte(contents)})
 			reopened, err := openCatalog(root, catalogOptions{})
 			checkContract(t, err)
 			defer func() { checkContract(t, reopened.Close()) }()
@@ -50,42 +50,20 @@ func TestIncompletePrivateAttemptDoesNotDisableReadyCatalog(t *testing.T) {
 }
 func TestPrivateAttemptRecordUsesAtomicFinalName(t *testing.T) {
 	c := newCatalog(t)
-	ctx := context.Background()
 	req := requestFor(c, "atomic-record", "V1")
 	dir := filepath.Join(c.root, "builds", digest([]byte(req.Operation)))
-	checkContract(t, os.MkdirAll(dir, 0700))
-	// A destination directory makes rename fail after writing the temp file.
-	// An in-place final writer instead fails before producing any temp file.
-	checkContract(t, os.Mkdir(filepath.Join(dir, "attempt.json"), 0700))
-	record := attemptRecord{Format: catalogFormat, Generation: 1, Request: req}
-	if err := writeAttemptRecord(dir, record); err == nil {
-		t.Fatal("renamed over a directory")
-	}
-	entries, err := os.ReadDir(dir)
-	checkContract(t, err)
-	temporary := false
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".attempt-") {
-			temporary = true
-			raw, e := os.ReadFile(filepath.Join(dir, entry.Name()))
-			checkContract(t, e)
-			if !json.Valid(raw) {
-				t.Fatal("temporary record incomplete before rename")
-			}
-		}
-	}
-	if !temporary {
-		t.Fatal("attempt final name was written in place")
-	}
-	checkContract(t, os.Remove(filepath.Join(dir, "attempt.json")))
+	checkContract(t, os.MkdirAll(filepath.Join(dir, "attempt.json"), 0700))
 	checkContract(t, os.WriteFile(filepath.Join(dir, ".attempt-torn"), []byte(`{"generation":`), 0600))
-	b, err := c.Begin(ctx, req)
+	b, err := c.Begin(t.Context(), req)
 	checkContract(t, err)
 	var stored attemptRecord
-	_, err = readJSON(filepath.Join(dir, "attempt.json"), &stored)
+	_, err = c.readMetadata("attempt", digest([]byte(req.Operation)), &stored)
 	checkContract(t, err)
-	if stored.Generation != b.Store.(*store).ViewGeneration() || stored.Request.Operation != req.Operation {
-		t.Fatal("atomic attempt identity missing")
+	var reservation int64
+	_, err = c.readMetadata("reservation", "", &reservation)
+	checkContract(t, err)
+	if stored.Generation != b.Store.(*store).ViewGeneration() || stored.Request.Operation != req.Operation || reservation != stored.Generation {
+		t.Fatal("atomic native attempt/reservation identity missing")
 	}
 }
 func TestBorrowLookupRefusalDoesNotPoisonPrimary(t *testing.T) {
@@ -133,6 +111,7 @@ func TestGenerationManifestHighWaterSurvivesWithoutAttemptRows(t *testing.T) {
 	c := newCatalog(t)
 	b := startBuild(t, c, requestFor(c, "highwater", "V1"), "One")
 	c.generationHighWater = 99
+	checkContract(t, c.writeMetadata(t.Context(), []catalogPebbleChange{{Key: "a/reservation", Value: []byte("99")}}))
 	publishBuild(t, c, b, changesFor(b.Version))
 	root := c.root
 	checkContract(t, c.Close())
@@ -154,11 +133,11 @@ func TestGenerationDirectoryAndFormatOneRefuse(t *testing.T) {
 			if kind == "non-directory" {
 				checkContract(t, os.WriteFile(filepath.Join(root, "builds", "intruder"), []byte("data"), 0600))
 			} else {
-				pointer := currentPointer{Format: 1}
-				pointer.Checksum = pointerChecksum(pointer)
-				raw, err := json.Marshal(pointer)
+				header := c.native.header
+				header.Format = 0
+				raw, err := json.Marshal(header)
 				checkContract(t, err)
-				checkContract(t, os.WriteFile(filepath.Join(root, "current"), raw, 0600))
+				nativeFixtureRaw(t, root, catalogPebbleChange{Key: "h", Value: raw})
 			}
 			reopened, err := openCatalog(root, catalogOptions{})
 			if err == nil {

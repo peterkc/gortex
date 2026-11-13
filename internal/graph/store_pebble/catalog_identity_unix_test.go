@@ -925,7 +925,7 @@ func TestNativeCatalogRetainedGenerationFenceNeedsNoAttemptRecord(t *testing.T) 
 	checkContract(t, c.primary.PublishPayloadGeneration(ctx, id, 1))
 	root := c.root
 	checkContract(t, c.Close())
-	checkContract(t, os.Remove(filepath.Join(root, "builds", digest([]byte(build.Operation)), "attempt.json")))
+	nativeFixtureAuxiliary(t, root, catalogPebbleChange{Key: "a/attempt/" + digest([]byte(build.Operation)), Delete: true})
 	reopened, err := openCatalog(root, catalogOptions{})
 	checkContract(t, err)
 	defer func() { checkContract(t, reopened.Close()) }()

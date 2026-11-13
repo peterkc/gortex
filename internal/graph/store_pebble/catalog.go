@@ -45,6 +45,7 @@ type catalog struct {
 	uncertain   bool
 	pointer     currentPointer
 	manifest    catalogManifest
+	native      *catalogPebbleAdapter
 	history     catalogHistoryState
 	builds      map[string]*buildAttempt
 	flights     map[int64]*payloadBuildFlightState // process-local writer leases, guarded by mu
@@ -56,15 +57,11 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, fail(ioFailure, "open", versionRef{}, err)
 	}
-
 	if err := supportedFilesystem(root); err != nil {
 		return nil, fail(unsupported, "open", versionRef{}, err)
 	}
-	lock, err := lockStore(filepath.Join(root, "OWNER"))
-	if err != nil {
-		return nil, fail(staleOwner, "open", versionRef{}, err)
-	}
-	c := &catalog{identity: newStoreIdentity(), generations: map[int64]*generationEntry{}, root: root, lock: lock, opts: opts, builds: map[string]*buildAttempt{}, mapped: map[string]*store{}, pins: map[string]int{}}
+	c := &catalog{identity: newStoreIdentity(), generations: map[int64]*generationEntry{}, root: root, opts: opts, manifest: emptyManifest(), builds: map[string]*buildAttempt{}, mapped: map[string]*store{}, pins: map[string]int{}}
+	var err error
 	c.incarnation, err = randomToken()
 	if err == nil {
 		for _, dir := range []string{"builds", "objects", "catalog"} {
@@ -74,21 +71,20 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 		}
 	}
 	if err == nil {
-		err = syncDirectory(root)
+		if err = syncDirectory(root); err != nil {
+			err = fail(ioFailure, "open", versionRef{}, err)
+		}
 	}
 	if err == nil {
-		err = c.recoverPointer(context.Background())
+		if err = syncDirectory(filepath.Dir(root)); err != nil {
+			err = fail(ioFailure, "open", versionRef{}, err)
+		}
+	}
+	if err == nil {
+		err = c.openNativeCatalog()
 	}
 	if err == nil {
 		err = c.loadGenerationIdentities()
-	}
-	if err == nil {
-		c.history.ready = true
-		c.identity.writeMu.Lock()
-		c.mu.Lock()
-		c.bestEffortCollectCatalogHistory()
-		c.mu.Unlock()
-		c.identity.writeMu.Unlock()
 	}
 	if err == nil {
 		c.primary, err = openBase(filepath.Join(root, "primary"))
@@ -103,7 +99,10 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 		}
 	}
 	if err != nil {
-		return nil, errors.Join(err, lock.Close())
+		if c.native != nil {
+			err = errors.Join(err, c.native.close())
+		}
+		return nil, err
 	}
 	c.alive.Store(true)
 	return c, nil
@@ -112,7 +111,7 @@ func (c *catalog) check(operation string) error {
 	if !c.alive.Load() {
 		return fail(staleOwner, operation, versionRef{}, errors.New("store incarnation is closed"))
 	}
-	if c.uncertain {
+	if c.uncertain || c.native != nil && c.native.uncertain.Load() {
 		return fail(indeterminate, operation, versionRef{}, errors.New("recover the current pointer before admitting work"))
 	}
 	return nil
@@ -144,12 +143,6 @@ func (c *catalog) Close() error {
 			return fail(retained, "close", versionRef{}, storage.ErrPayloadGenerationInUse)
 		}
 	}
-	for _, count := range c.history.pins {
-		if count != 0 {
-			c.identity.writeMu.Unlock()
-			return fail(retained, "close", versionRef{}, storage.ErrPayloadGenerationInUse)
-		}
-	}
 	if !c.alive.Swap(false) {
 		c.identity.writeMu.Unlock()
 		return nil
@@ -166,7 +159,7 @@ func (c *catalog) Close() error {
 		err = errors.Join(err, s.Close())
 	}
 	c.mapMu.Unlock()
-	return errors.Join(err, c.lock.Close())
+	return errors.Join(err, c.native.close())
 }
 func (c *catalog) recoverPointer(ctx context.Context) error {
 	var pointer currentPointer
@@ -297,9 +290,8 @@ func (c *catalog) Recover(ctx context.Context) error {
 		return fail(staleOwner, "recover", versionRef{}, errors.New("store incarnation is closed"))
 	}
 	c.uncertain = true
-	if err := c.recoverPointer(ctx); err != nil {
+	if err := c.native.reopen(); err != nil {
 		return err
 	}
-	c.bestEffortCollectCatalogHistory()
-	return nil
+	return c.installNativeSelection()
 }

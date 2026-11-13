@@ -67,11 +67,12 @@ type buildFailure struct {
 
 type buildClaim struct{ incarnation, token string }
 type buildAttempt struct {
-	claim   atomic.Pointer[buildClaim]
-	record  attemptRecord
-	payload *store
-	state   atomic.Uint32
-	result  *sealedBase
+	baseline atomic.Pointer[catalogPebblePublication]
+	claim    atomic.Pointer[buildClaim]
+	record   attemptRecord
+	payload  *store
+	state    atomic.Uint32
+	result   *sealedBase
 }
 
 // Store is the neutral graph write handle. Its actual write boundary checks the
@@ -164,10 +165,12 @@ func captureBuildRequest(req baseBuildRequest) (baseBuildRequest, string, error)
 }
 func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBuild, error) {
 	if err := contextError(ctx, "build", request.Inputs.Version); err != nil {
+		releaseUnusedGuard(request.Expected)
 		return nil, err
 	}
 	req, fingerprint, err := captureBuildRequest(request)
 	if err != nil {
+		releaseUnusedGuard(request.Expected)
 		return nil, err
 	}
 	c.mu.Lock()
@@ -177,6 +180,7 @@ func (c *catalog) Begin(ctx context.Context, request baseBuildRequest) (*baseBui
 
 // Caller holds c.mu across coalescing and allocation.
 func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*baseBuild, error) {
+	defer releaseUnusedGuard(req.Expected)
 	var err error
 	if err = c.check("build"); err != nil {
 		return nil, err
@@ -201,7 +205,7 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 	}
 	dir := filepath.Join(c.root, "builds", digest([]byte(req.Operation)))
 	var previous attemptRecord
-	_, err = readJSON(filepath.Join(dir, "attempt.json"), &previous)
+	_, err = c.readMetadata("attempt", digest([]byte(req.Operation)), &previous)
 	if err == nil {
 		if c.manifest.SealedGenerations[previous.Generation].Generation != 0 {
 			return nil, storage.ErrCatalogNotFound
@@ -213,7 +217,7 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 			return nil, fail(invalidInput, "build", req.Inputs.Version, errors.New("operation ID has different inputs"))
 		}
 		var failure buildFailure
-		if _, failureErr := readJSON(filepath.Join(dir, "failure.json"), &failure); failureErr == nil {
+		if _, failureErr := c.readMetadata("failure", digest([]byte(req.Operation)), &failure); failureErr == nil {
 			if failure.Format != catalogFormat || failure.Operation != req.Operation || failure.InputDigest != fingerprint {
 				return nil, fail(corruptPayload, "build", req.Inputs.Version, errors.New("invalid durable failure record"))
 			}
@@ -230,6 +234,16 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 		}
 		return nil, fail(corruptPayload, "build", req.Inputs.Version, err)
 	}
+	baseline, err := c.publicationAuthority(req.Expected)
+	if err != nil {
+		return nil, err
+	}
+	assigned := false
+	defer func() {
+		if !assigned && baseline != req.Expected.live {
+			baseline.release()
+		}
+	}()
 	token, err := randomToken()
 	if err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
@@ -243,17 +257,12 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 	if len(raw) > maxCatalogBytes {
 		return nil, fail(resourceCap, "build", req.Inputs.Version, errors.New("catalog object exceeds 64 MiB"))
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	reservation, _ := json.Marshal(next)
+	if err = c.writeMetadata(context.Background(), []catalogPebbleChange{{Key: "a/attempt/" + digest([]byte(req.Operation)), Value: raw}, {Key: "a/reservation", Value: reservation}}); err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
-	// The durable attempt retains this high-water mark across restart. Cleanup
-	// must preserve it in the manifest before deleting old attempt records.
 	c.generationHighWater = next
-	if err = writeAttemptRecord(dir, record); err != nil {
-		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
-	}
-	err = syncDirectory(filepath.Join(c.root, "builds"))
-	if err != nil {
+	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
 	payload, err := openBase(filepath.Join(dir, "private"))
@@ -262,6 +271,11 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 	}
 	payload.fullBase = true
 	attempt := &buildAttempt{record: record, payload: payload}
+	baseline.owner.mu.Lock()
+	baseline.assigned = true
+	baseline.owner.mu.Unlock()
+	attempt.baseline.Store(baseline)
+	assigned = true
 	attempt.claim.Store(&buildClaim{incarnation: c.incarnation, token: token})
 	payload.admit = func() error { return c.checkWriter(attempt) }
 	payload.failWrite = func(error) error {
@@ -298,7 +312,7 @@ func cloneWitness(w operationWitness) *operationWitness {
 	return &w
 }
 func (c *catalog) checkGuard(expected catalogGuard) error {
-	if expected.Manifest != c.pointer.Active {
+	if expected.Owner != c.native.owner || expected.Manifest != c.pointer.Active {
 		return fail(staleGuard, "publish", versionRef{}, storage.ErrCatalogStaleGuard)
 	}
 	for key, guard := range expected.Records {
@@ -324,21 +338,27 @@ func (c *catalog) recordBuildFailure(b *buildAttempt) error {
 		return err
 	}
 	req := b.record.Request
-	dir := filepath.Join(c.root, "builds", digest([]byte(req.Operation)))
 	failure := buildFailure{Format: catalogFormat, Operation: req.Operation, InputDigest: b.record.InputDigest}
-	err := writeSyncedJSON(filepath.Join(dir, "failure.json"), failure)
-	if errors.Is(err, os.ErrExist) {
-		var previous buildFailure
-		if _, err = readJSON(filepath.Join(dir, "failure.json"), &previous); err != nil {
-			return err
-		}
+	id := digest([]byte(req.Operation))
+	var previous buildFailure
+	if _, err := c.readMetadata("failure", id, &previous); err == nil {
 		if previous != failure {
 			return fail(corruptPayload, "build failure", req.Inputs.Version, errors.New("invalid durable failure record"))
 		}
-	} else if err != nil {
+		b.releaseBaseline()
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return syncDirectory(dir)
+	raw, err := json.Marshal(failure)
+	if err != nil {
+		return err
+	}
+	if err = c.writeMetadata(context.Background(), []catalogPebbleChange{{Key: "a/failure/" + id, Value: raw}}); err != nil {
+		return err
+	}
+	b.releaseBaseline()
+	return nil
 }
 
 func validBuildRequestText(req baseBuildRequest) bool {
@@ -348,7 +368,7 @@ func validBuildRequestText(req baseBuildRequest) bool {
 			return false
 		}
 	}
-	texts := []string{req.Operation, i.Version.Repository, i.Version.View, i.Version.Version, i.SourceManifest, i.LowerViewFingerprint, i.ConfigRecipe, i.ResolverRecipe, i.SourceProvenance, i.MasksFingerprint, req.Expected.Manifest}
+	texts := []string{req.Operation, i.Version.Repository, i.Version.View, i.Version.Version, i.SourceManifest, i.LowerViewFingerprint, i.ConfigRecipe, i.ResolverRecipe, i.SourceProvenance, i.MasksFingerprint, req.Expected.Manifest, req.Expected.Owner}
 	texts = append(texts, i.RequiredCapabilities...)
 	texts = append(texts, i.RequiredProducers...)
 	for _, values := range []map[string]string{i.Fingerprints, i.ExtractorRecipes} {

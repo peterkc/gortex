@@ -65,7 +65,9 @@ func TestPreparedPhysicalPublicationNeedsNoBeginManifestFile(t *testing.T) {
 	checkContract(t, err)
 	checkContract(t, c.primary.PublishPayloadGeneration(t.Context(), a.attempt.record.Generation, 1))
 	// Old manifest bytes are not a physical build's publication authority.
-	checkContract(t, os.Remove(filepath.Join(c.root, "catalog", b.attempt.record.Request.Expected.Manifest+".json")))
+	if _, err := os.Lstat(filepath.Join(c.root, "catalog", b.attempt.record.Request.Expected.Manifest+".json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("physical publication retained obsolete begin-manifest file", err)
+	}
 	checkContract(t, p.Publish(t.Context(), 2))
 	if c.manifest.SealedGenerations[b.attempt.record.Generation] != candidate.reference {
 		t.Fatal("prepared physical publication did not complete")

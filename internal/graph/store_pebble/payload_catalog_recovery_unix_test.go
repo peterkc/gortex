@@ -34,12 +34,13 @@ func TestNewestStoppedSealRestartsWithoutStorageFailure(t *testing.T) {
 			if !errors.Is(err, stop) || raw.(*store).Err() != nil || len(c.primary.StorageFailures()) != 0 {
 				t.Fatal("context stop became storage failure", err)
 			}
-			dir := filepath.Join(c.root, "builds", digest([]byte(c.generations[id].record.Request.Operation)))
-			if _, err := os.Stat(filepath.Join(dir, "failure.json")); !errors.Is(err, os.ErrNotExist) {
+			operationDigest := digest([]byte(c.generations[id].record.Request.Operation))
+			var failure buildFailure
+			if _, err := c.readMetadata("failure", operationDigest, &failure); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("context stop wrote failure marker", err)
 			}
 			var marker buildStop
-			_, err = readJSON(filepath.Join(dir, "stopped.json"), &marker)
+			_, err = c.readMetadata("stopped", operationDigest, &marker)
 			checkContract(t, err)
 			if marker.Operation != c.generations[id].record.Request.Operation || marker.InputDigest != c.generations[id].record.InputDigest || marker.Format != catalogFormat {
 				t.Fatal("stop identity lost")
@@ -131,7 +132,7 @@ func TestAttemptMarkersRejectMismatchedIdentity(t *testing.T) {
 			id, _, err := c.primary.BeginPayloadGenerationStore(t.Context(), req)
 			checkContract(t, err)
 			record := c.generations[id].record
-			dir := filepath.Join(c.root, "builds", digest([]byte(record.Request.Operation)))
+			operationDigest := digest([]byte(record.Request.Operation))
 			marker := buildStop{Format: catalogFormat, Operation: record.Request.Operation, InputDigest: record.InputDigest}
 			switch kind {
 			case "stopped format":
@@ -143,17 +144,17 @@ func TestAttemptMarkersRejectMismatchedIdentity(t *testing.T) {
 			}
 			raw, err := json.Marshal(marker)
 			checkContract(t, err)
-			name := "stopped.json"
+			name := "stopped"
 			if kind == "stopped schema" {
 				raw = []byte(`{"unknown":true}`)
 			}
 			if kind == "sealed identity" {
-				name = "sealed.json"
+				name = "sealed"
 				raw = []byte(`{"generation":999}`)
 			}
-			checkContract(t, os.WriteFile(filepath.Join(dir, name), raw, 0600))
 			root := c.root
 			checkContract(t, c.Close())
+			nativeFixtureAuxiliary(t, root, catalogPebbleChange{Key: "a/" + name + "/" + operationDigest, Value: raw})
 			reopened, err := openCatalog(root, catalogOptions{})
 			checkContract(t, err)
 			defer func() { checkContract(t, reopened.Close()) }()
@@ -179,7 +180,7 @@ func TestAtomicFailureMarkersIgnoreTornTemporaryFiles(t *testing.T) {
 	}
 	dir := filepath.Join(c.root, "builds", digest([]byte(b.record.Request.Operation)))
 	var failure buildFailure
-	_, err = readJSON(filepath.Join(dir, "failure.json"), &failure)
+	_, err = c.readMetadata("failure", digest([]byte(b.record.Request.Operation)), &failure)
 	checkContract(t, err)
 	if failure.Operation != b.record.Request.Operation {
 		t.Fatal("failure identity lost")

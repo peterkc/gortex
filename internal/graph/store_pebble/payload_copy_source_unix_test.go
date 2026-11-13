@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -46,8 +45,8 @@ func TestSourceCopyDamageRollsBackWithoutFailingDestination(t *testing.T) {
 				if destination.Err() != nil || destination.NodeCount() != 0 || len(sidecarSnapshot(t, destination)) != 0 {
 					t.Fatal("source error poisoned or partially wrote destination", destination.Err())
 				}
-				failure := filepath.Join(c.root, "builds", digest([]byte(c.generations[to].record.Request.Operation)), "failure.json")
-				if _, err := os.Stat(failure); !errors.Is(err, os.ErrNotExist) {
+				var failure buildFailure
+				if _, err := c.readMetadata("failure", digest([]byte(c.generations[to].record.Request.Operation)), &failure); !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("source error wrote destination failure marker", err)
 				}
 				checkContract(t, destination.AddBatchChecked([]*graph.Node{{ID: "R:next", RepoPrefix: "R"}}, nil))

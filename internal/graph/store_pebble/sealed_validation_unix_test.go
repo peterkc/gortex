@@ -5,7 +5,6 @@ package store_pebble
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -267,35 +266,32 @@ func TestRecoveryRefusesManifestDigestAndWitnessMismatch(t *testing.T) {
 			c := newCatalog(t)
 			b := startBuild(t, c, requestFor(c, "recover", "V1"), "One")
 			publishBuild(t, c, b, changesFor(b.Version))
-			if err := c.Close(); err != nil {
-				t.Fatal(err)
-			}
+			header := c.native.header
+			checkContract(t, c.Close())
+			change := catalogPebbleChange{Key: "h"}
 			if witness {
-				pointer := c.pointer
-				pointer.Witness.Operation = "unknown"
-				pointer.Checksum = pointerChecksum(pointer)
-				raw, err := json.Marshal(pointer)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err = os.WriteFile(filepath.Join(c.root, "current"), raw, 0600); err != nil {
-					t.Fatal(err)
-				}
+				rows := nativeFixtureState(t, c.root)
+				var outcome catalogPebbleOutcome
+				checkContract(t, json.Unmarshal(rows["d/"+header.Result], &outcome))
+				var selected operationWitness
+				checkContract(t, json.Unmarshal(outcome.Value, &selected))
+				selected.Operation = "unknown"
+				raw, err := json.Marshal(selected)
+				checkContract(t, err)
+				outcome.Value = raw
+				change.Key = "d/" + header.Result
+				change.Value, err = json.Marshal(outcome)
+				checkContract(t, err)
 			} else {
-				path := filepath.Join(c.root, "catalog", c.pointer.Active+".json")
-				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, writeErr := f.WriteString(" ")
-				if err = errors.Join(writeErr, f.Close()); err != nil {
-					t.Fatal(err)
-				}
+				header.BeforeDigest = "wrong"
+				var err error
+				change.Value, err = json.Marshal(header)
+				checkContract(t, err)
 			}
+			nativeFixtureRaw(t, c.root, change)
 			fresh, err := openCatalog(c.root, catalogOptions{})
-			if err == nil {
-				_ = fresh.Close()
-				t.Fatal("mismatched catalog recovered")
+			if fresh != nil {
+				checkContract(t, fresh.Close())
 			}
 			wantKind(t, err, corruptPayload)
 		})

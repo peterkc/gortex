@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/storage"
 )
@@ -49,11 +50,11 @@ func TestAttachmentProofTotalsExceedManifestBound(t *testing.T) {
 	}
 	var proofBytes int64
 	for _, record := range c.manifest.Attachments {
-		info, err := os.Stat(filepath.Join(c.root, "catalog", record.ProofDigest+".proof"))
+		raw, err := c.native.auxiliary("a/proof/" + record.ProofDigest)
 		checkContract(t, err)
-		proofBytes += info.Size()
+		proofBytes += int64(len(raw))
 	}
-	manifestRaw, err := os.ReadFile(filepath.Join(c.root, "catalog", c.pointer.Active+".json"))
+	manifestRaw, err := json.Marshal(c.manifest)
 	checkContract(t, err)
 	if proofBytes <= maxCatalogBytes || len(manifestRaw) >= 1<<20 || bytes.Contains(manifestRaw, []byte("proof-body-")) {
 		t.Fatalf("proof bytes=%d manifest bytes=%d; proof bodies must not enter manifest", proofBytes, len(manifestRaw))
@@ -101,26 +102,20 @@ func TestAttachmentProofObjectsPrecedeManifestAndAreReused(t *testing.T) {
 	s, physical, work := contractCore(t, c, "R", "actor", "one")
 	target := contractTarget(t, c, s, physical, []graph.ContractWork{work}, "payload")
 	var points []string
-	manifestObserved := false
+	old := c.pointer
+	beforeSyncs := c.native.counts.Syncs
 	c.opts.faultHook = func(point string) error {
 		if point == "manifest_write" || point == "manifest_sync" || point == "manifest_rename" || point == "catalog_dir_sync" {
 			points = append(points, point)
 		}
 		if point == "manifest_write" {
-			entries, err := os.ReadDir(filepath.Join(c.root, "catalog"))
+			iter, err := c.native.db.NewIter(&pebble.IterOptions{LowerBound: []byte("a/proof/"), UpperBound: []byte("a/proof0")})
 			checkContract(t, err)
-			for _, entry := range entries {
-				if !strings.HasPrefix(entry.Name(), ".manifest-") {
-					continue
-				}
-				var manifest catalogManifest
-				_, err := c.readCatalogManifest(filepath.Join(c.root, "catalog", entry.Name()), &manifest)
-				checkContract(t, err)
-				for _, record := range manifest.Attachments {
-					_, err := readAttachmentProofFile(filepath.Join(c.root, "catalog", record.ProofDigest+".proof"), record.ProofDigest)
-					checkContract(t, err)
-					manifestObserved = true
-				}
+			visible := iter.First()
+			checkContract(t, iter.Error())
+			checkContract(t, iter.Close())
+			if visible || !reflect.DeepEqual(c.pointer, old) || len(c.manifest.Attachments) != 0 {
+				t.Fatal("proof or selecting model became visible before native Sync")
 			}
 		}
 		return nil
@@ -128,19 +123,23 @@ func TestAttachmentProofObjectsPrecedeManifestAndAreReused(t *testing.T) {
 	_, err := c.primary.PublishContractAttachmentsWithInputsContext(ctx, []storage.ContractAttachmentPublishTarget{target}, 1)
 	checkContract(t, err)
 	c.opts.faultHook = nil
-	want := []string{"manifest_write", "manifest_sync", "manifest_rename", "catalog_dir_sync", "manifest_write", "manifest_sync", "manifest_rename", "catalog_dir_sync"}
-	if !manifestObserved || !slices.Equal(points, want) {
-		t.Fatalf("durable proof/manifest order=%v observed=%v", points, manifestObserved)
+	// One nonselecting sealed-locator Sync, then one proof/header selecting Sync.
+	want := []string{"manifest_write", "manifest_sync", "manifest_rename", "catalog_dir_sync"}
+	if !slices.Equal(points, want) || c.native.counts.Syncs-beforeSyncs != 2 {
+		t.Fatal("proof/header did not share one selecting Sync", points)
 	}
 	record := c.manifest.Attachments[contractAttachmentKey(contractStateKey(target.Expected))]
-	proofPath := filepath.Join(c.root, "catalog", record.ProofDigest+".proof")
-	before, err := os.Stat(proofPath)
+	before, err := c.native.auxiliary("a/proof/" + record.ProofDigest)
 	checkContract(t, err)
+	beforeWrites := c.native.counts.Writes
 	checkContract(t, c.UpsertRepositoryFamily(ctx, storage.RepositoryFamily{FamilyID: "F", CommonDirIdentity: "/family", State: "present"}))
-	after, err := os.Stat(proofPath)
+	if c.native.counts.Writes-beforeWrites != len(c.native.header.BeforeKeys)+2 {
+		t.Fatal("unrelated transition rewrote auxiliary proof bytes")
+	}
+	after, err := c.native.auxiliary("a/proof/" + record.ProofDigest)
 	checkContract(t, err)
-	if before.Size() != after.Size() || before.ModTime() != after.ModTime() {
-		t.Fatal("catalog rewrite rewrote immutable proof")
+	if !bytes.Equal(before, after) {
+		t.Fatal("unrelated catalog change rewrote immutable proof")
 	}
 	beforeState := catalogState(t, c)
 	_, err = c.primary.PublishContractAttachmentsWithInputsContext(ctx, []storage.ContractAttachmentPublishTarget{target}, 2)
@@ -153,15 +152,9 @@ func TestAttachmentProofObjectsPrecedeManifestAndAreReused(t *testing.T) {
 func replaceProofManifest(t *testing.T, c *catalog, record contractAttachmentRecord) {
 	t.Helper()
 	key := contractAttachmentKey(attachmentKeyOf(record.Attachment))
-	c.manifest.Attachments[key] = record
-	raw, err := marshalCatalogManifest(c.manifest)
+	raw, err := json.Marshal(record)
 	checkContract(t, err)
-	c.pointer.Active = digest(raw)
-	c.pointer.Checksum = pointerChecksum(c.pointer)
-	checkContract(t, os.WriteFile(filepath.Join(c.root, "catalog", c.pointer.Active+".json"), raw, 0600))
-	pointerRaw, err := json.Marshal(c.pointer)
-	checkContract(t, err)
-	checkContract(t, os.WriteFile(filepath.Join(c.root, "current"), pointerRaw, 0600))
+	nativeFixtureRaw(t, c.root, catalogPebbleChange{Key: "d/attachment/" + key, Value: raw})
 }
 
 func TestAttachmentProofObjectRefusals(t *testing.T) {
@@ -170,18 +163,20 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 			c := newCatalog(t)
 			target := publishProofFixture(t, c)
 			record := c.manifest.Attachments[contractAttachmentKey(contractStateKey(target.Expected))]
-			path := filepath.Join(c.root, "catalog", record.ProofDigest+".proof")
-			raw, err := os.ReadFile(path)
+			proofKey := "a/proof/" + record.ProofDigest
+			raw, err := c.native.auxiliary(proofKey)
 			checkContract(t, err)
+			root := c.root
+			checkContract(t, c.Close())
 			switch kind {
 			case "missing":
-				checkContract(t, os.Remove(path))
+				nativeFixtureRaw(t, root, catalogPebbleChange{Key: proofKey, Delete: true})
 			case "digest":
-				checkContract(t, os.WriteFile(path, append(raw, ' '), 0600))
+				nativeFixtureRaw(t, root, catalogPebbleChange{Key: proofKey, Value: append(raw, ' ')})
 			case "truncated":
-				checkContract(t, os.WriteFile(path, []byte(`{"format":`), 0600))
+				nativeFixtureRaw(t, root, catalogPebbleChange{Key: proofKey, Value: []byte(`{"format":`)})
 			case "unknown field":
-				checkContract(t, os.WriteFile(path, []byte(`{"unknown":true}`), 0600))
+				nativeFixtureRaw(t, root, catalogPebbleChange{Key: proofKey, Value: []byte(`{"unknown":true}`)})
 			case "format", "nested proof", "header", "work", "witness", "ack":
 				var object attachmentProofObject
 				checkContract(t, json.Unmarshal(raw, &object))
@@ -202,25 +197,15 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 				raw, err = json.Marshal(object)
 				checkContract(t, err)
 				record.ProofDigest = digest(raw)
-				checkContract(t, os.WriteFile(filepath.Join(c.root, "catalog", record.ProofDigest+".proof"), raw, 0600))
+				nativeFixtureRaw(t, root, catalogPebbleChange{Key: "a/proof/" + record.ProofDigest, Value: raw})
 				replaceProofManifest(t, c, record)
 			case "locator":
 				record.ProofDigest = "../alias"
 				replaceProofManifest(t, c, record)
 			case "inline":
 				record.Work = []graph.ContractWork{{Token: "inline"}}
-				c.manifest.Attachments[contractAttachmentKey(contractStateKey(target.Expected))] = record
-				raw, err := json.Marshal(c.manifest)
-				checkContract(t, err)
-				c.pointer.Active = digest(raw)
-				c.pointer.Checksum = pointerChecksum(c.pointer)
-				checkContract(t, os.WriteFile(filepath.Join(c.root, "catalog", c.pointer.Active+".json"), raw, 0600))
-				pointerRaw, err := json.Marshal(c.pointer)
-				checkContract(t, err)
-				checkContract(t, os.WriteFile(filepath.Join(c.root, "current"), pointerRaw, 0600))
+				replaceProofManifest(t, c, record)
 			}
-			root := c.root
-			checkContract(t, c.Close())
 			reopened, err := openCatalog(root, catalogOptions{})
 			if kind == "locator" || kind == "inline" {
 				if reopened != nil {
@@ -240,7 +225,7 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 			before := catalogState(t, reopened)
 			key := contractStateKey(target.Expected)
 			var first string
-			messages := map[string]string{"missing": "no such file", "digest": "digest mismatch", "truncated": "unexpected EOF", "unknown field": "unknown field", "format": "invalid attachment proof format", "nested proof": "invalid attachment proof format", "header": "header mismatch", "work": "attachment work namespace/state", "witness": "invalid or unavailable contract input vector", "ack": "attachment acknowledgment batch"}
+			messages := map[string]string{"missing": os.ErrNotExist.Error(), "digest": "digest mismatch", "truncated": "unexpected EOF", "unknown field": "unknown field", "format": "invalid attachment proof format", "nested proof": "invalid attachment proof format", "header": "header mismatch", "work": "attachment work namespace/state", "witness": "invalid or unavailable contract input vector", "ack": "attachment acknowledgment batch"}
 			for read := 0; read < 2; read++ {
 				a, witnesses, err := reopened.primary.ContractAttachmentProofContext(context.Background(), key)
 				if a != nil || witnesses != nil || err == nil {
@@ -257,6 +242,9 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 					}
 				} else if !errors.As(err, &failure) || failure.Kind != corruptPayload {
 					t.Fatalf("%s error kind: %v", kind, err)
+				}
+				if kind == "missing" && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("missing native proof lost its cause", err)
 				}
 				if !strings.Contains(err.Error(), messages[kind]) {
 					t.Fatalf("%s error message: %v", kind, err)
@@ -281,64 +269,44 @@ func TestAttachmentProofObjectRefusals(t *testing.T) {
 }
 
 func TestAttachmentProofFaultsLeaveOldPublication(t *testing.T) {
-	// The same names describe the proof write first and the manifest write
-	// second. Both occurrences must retain the old selected publication.
 	for _, point := range []string{"manifest_write", "manifest_sync", "manifest_rename", "catalog_dir_sync"} {
-		for occurrence := 1; occurrence <= 2; occurrence++ {
-			t.Run(fmt.Sprintf("%s/%d", point, occurrence), func(t *testing.T) {
-				c := newCatalog(t)
-				s, physical, work := contractCore(t, c, "R", "actor", "one")
-				target := contractTarget(t, c, s, physical, []graph.ContractWork{work}, "payload")
-				old, seen := c.pointer.Active, 0
-				c.opts.faultHook = func(name string) error {
-					if name == point {
-						seen++
-						if seen == occurrence {
-							return errors.New("stop proof/manifest")
-						}
-					}
-					return nil
+		t.Run(point, func(t *testing.T) {
+			c := newCatalog(t)
+			s, physical, work := contractCore(t, c, "R", "actor", "one")
+			target := contractTarget(t, c, s, physical, []graph.ContractWork{work}, "payload")
+			old, seen := c.pointer.Active, 0
+			c.opts.faultHook = func(name string) error {
+				if name == point {
+					seen++
+					return errors.New("stop native proof/header batch")
 				}
-				_, err := c.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{target}, 1)
-				if err == nil || seen != occurrence {
-					t.Fatalf("fault occurrence not reached: %v %d", err, seen)
+				return nil
+			}
+			_, err := c.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{target}, 1)
+			if err == nil || seen != 1 {
+				t.Fatal("native fault alias not reached once", point, seen, err)
+			}
+			root := c.root
+			checkContract(t, c.Close())
+			for key := range nativeFixtureState(t, root) {
+				if strings.HasPrefix(key, "a/proof/") {
+					t.Fatal("pre-Sync fault retained a separately durable proof")
 				}
-				if occurrence == 2 {
-					entries, err := os.ReadDir(filepath.Join(c.root, "catalog"))
-					checkContract(t, err)
-					proofs := 0
-					for _, entry := range entries {
-						if strings.HasSuffix(entry.Name(), ".proof") {
-							key := strings.TrimSuffix(entry.Name(), ".proof")
-							_, err := readAttachmentProofFile(filepath.Join(c.root, "catalog", entry.Name()), key)
-							checkContract(t, err)
-							proofs++
-						}
-					}
-					if proofs != 1 {
-						t.Fatalf("second stop lacks durable unreferenced proof: %d", proofs)
-					}
-				}
-				root := c.root
-				checkContract(t, c.Close())
-				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", ".proof-torn"), []byte(`{"format":`), 0600))
-				reopened, err := openCatalog(root, catalogOptions{})
-				checkContract(t, err)
-				defer func() { checkContract(t, reopened.Close()) }()
-				if reopened.pointer.Active != old || len(reopened.manifest.Attachments) != 0 {
-					t.Fatal("orphan proof changed publication")
-				}
-				// New owner retries the logical request with a fresh reservation;
-				// the old sealed writer is not transferred implicitly.
-				source := reopened.primary.AtGenerationStore(target.Witnesses[0].GenerationID).(*store)
-				retry := contractTarget(t, reopened, source, physical, []graph.ContractWork{work}, "retry")
-				results, err := reopened.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{retry}, 2)
-				checkContract(t, err)
-				if len(results) != 1 || results[0].PayloadGeneration != retry.Attachment.PayloadGeneration {
-					t.Fatal("logical retry lost result")
-				}
-			})
-		}
+			}
+			reopened, err := openCatalog(root, catalogOptions{})
+			checkContract(t, err)
+			defer func() { checkContract(t, reopened.Close()) }()
+			if reopened.pointer.Active != old || len(reopened.manifest.Attachments) != 0 {
+				t.Fatal("failed proof batch changed publication")
+			}
+			source := reopened.primary.AtGenerationStore(target.Witnesses[0].GenerationID).(*store)
+			retry := contractTarget(t, reopened, source, physical, []graph.ContractWork{work}, "retry")
+			results, err := reopened.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{retry}, 2)
+			checkContract(t, err)
+			if len(results) != 1 || results[0].PayloadGeneration != retry.Attachment.PayloadGeneration {
+				t.Fatal("logical retry lost result")
+			}
+		})
 	}
 }
 

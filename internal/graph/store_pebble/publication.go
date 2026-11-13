@@ -1,13 +1,10 @@
 package store_pebble
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"maps"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -83,19 +80,26 @@ func (c *catalog) prepare(ctx context.Context, candidate *sealedBase, changes pu
 		record.Value = canonical
 		changes.Records[key] = record
 		manifest.Records[key] = record
+		manifest.changed("record/" + key)
 	}
 	// Changes are a route delta, not permission to withdraw another view.
-	maps.Copy(manifest.Routes, changes.Routes)
+	for key, value := range changes.Routes {
+		manifest.Routes[key] = value
+		manifest.changed("route/" + key)
+	}
 	if target == selectedPublication {
 		for key, reference := range manifest.Versions {
 			v := candidate.reference.Version
 			if reference.Version.Repository == v.Repository && reference.Version.View == v.View {
 				delete(manifest.Versions, key)
+				manifest.changed("version/" + key)
 			}
 		}
 		manifest.Versions[candidate.reference.Version.key()] = candidate.reference
+		manifest.changed("version/" + candidate.reference.Version.key())
 	}
 	manifest.SealedGenerations[candidate.reference.Generation] = candidate.reference
+	manifest.changedGeneration(candidate.reference.Generation)
 	manifest.Epoch++
 	manifest.Predecessor = b.record.Request.Expected.Manifest
 	versions := make(map[string]versionRef, len(manifest.Versions))
@@ -145,39 +149,30 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 		}
 		return nil
 	}
+	lease := b.baseline.Load()
+	if lease == nil || expected.Owner != c.native.owner {
+		c.mu.Unlock()
+		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
+	}
+	lease.owner.mu.Lock()
+	live := lease.ended == nil && lease.snapshot != nil
+	lease.owner.mu.Unlock()
+	if !live {
+		c.mu.Unlock()
+		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
+	}
 	snapshot := cloneManifest(c.manifest)
 	sameManifest := c.pointer.Active == expected.Manifest
-	var releaseBaseline func()
-	if p.target == selectedPublication && !sameManifest && expected.Manifest != "" {
-		c.pinHistoryRoot(expected.Manifest)
-		held := true
-		releaseBaseline = func() {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if held {
-				c.releaseHistoryRoot(expected.Manifest)
-				held = false
-			}
-		}
-		defer releaseBaseline()
-	}
 	c.mu.Unlock()
-	// An already-attached candidate is a stale publication, not authority to
-	// load a forged proof header that aliases its generation.
 	if snapshot.SealedGenerations[p.candidate.reference.Generation].Generation != 0 {
 		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
 	}
 	baseline := snapshot
 	if p.target == selectedPublication && !sameManifest {
-		baseline = emptyManifest()
-		if expected.Manifest != "" {
-			raw, err := c.readCatalogManifest(filepath.Join(c.root, "catalog", expected.Manifest+".json"), &baseline)
-			if err != nil {
-				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, err)
-			}
-			if digest(raw) != expected.Manifest {
-				return fail(corruptPayload, "publish guard", p.candidate.reference.Version, errors.New("expected manifest digest mismatch"))
-			}
+		var err error
+		baseline, err = lease.baseline()
+		if err != nil {
+			return err
 		}
 		for key, reference := range snapshot.Attachments {
 			if _, old := baseline.Attachments[key]; !old {
@@ -186,10 +181,6 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 				}
 			}
 		}
-	}
-	// The complete baseline is now local; no later step rereads its pages.
-	if releaseBaseline != nil {
-		releaseBaseline()
 	}
 	c.identity.writeMu.Lock()
 	defer c.identity.writeMu.Unlock()
@@ -250,18 +241,27 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 		return fail(staleGuard, "publish", p.candidate.reference.Version, storage.ErrCatalogStaleGuard)
 	}
 	manifest := cloneManifest(c.manifest)
-	maps.Copy(manifest.Routes, p.changes.Routes)
-	maps.Copy(manifest.Records, p.changes.Records)
+	for key, value := range p.changes.Routes {
+		manifest.Routes[key] = value
+		manifest.changed("route/" + key)
+	}
+	for key, value := range p.changes.Records {
+		manifest.Records[key] = value
+		manifest.changed("record/" + key)
+	}
 	if p.target == selectedPublication {
 		for key, reference := range manifest.Versions {
 			version := p.candidate.reference.Version
 			if reference.Version.Repository == version.Repository && reference.Version.View == version.View {
 				delete(manifest.Versions, key)
+				manifest.changed("version/" + key)
 			}
 		}
 		manifest.Versions[p.candidate.reference.Version.key()] = p.candidate.reference
+		manifest.changed("version/" + p.candidate.reference.Version.key())
 	}
 	manifest.SealedGenerations[p.candidate.reference.Generation] = p.candidate.reference
+	manifest.changedGeneration(p.candidate.reference.Generation)
 	manifest.GenerationHighWater = c.generationHighWater
 	if err := recordNativeGenerationPublication(&manifest, b, publishedAt); err != nil {
 		return err
@@ -280,87 +280,16 @@ func (p *preparedBasePublication) Publish(ctx context.Context, publishedAt int64
 	if err := contextError(ctx, "publish", p.candidate.reference.Version); err != nil {
 		return err
 	}
-	return c.commitManifest(ctx, manifest, witness, p.candidate.reference.Version)
+	if err := c.commitManifest(ctx, manifest, witness, p.candidate.reference.Version); err != nil {
+		return err
+	}
+	b.releaseBaseline()
+	return nil
 }
 
 // commitManifest requires c.mu and a fully validated guarded manifest.
 func (c *catalog) commitManifest(ctx context.Context, manifest catalogManifest, witness operationWitness, version versionRef) error {
-	// Step 3. Only the durable boundary packs the immutable root and pages;
-	// callers and validation retain the complete logical catalog shape.
-	raw, pages, encoding, err := marshalCatalogHistoryCached(manifest, c.history.encoding)
-	if err != nil {
-		return err
-	}
-	token, err := randomToken()
-	if err != nil {
-		return fail(ioFailure, "publish", version, err)
-	}
-	name := ".manifest-" + token
-	catalogDir := filepath.Join(c.root, "catalog")
-	if err = c.writeCatalogManifestObjects(name, raw, pages); err != nil {
-		return err
-	}
-	var wire catalogManifest
-	written, err := readJSON(filepath.Join(catalogDir, name), &wire)
-	if err != nil {
-		return fail(corruptPayload, "publish", version, err)
-	}
-	if !bytes.Equal(written, raw) {
-		return fail(corruptPayload, "publish", version, errors.New("written manifest differs from validated root"))
-	}
-	manifestDigest := digest(raw)
-	if err = os.Rename(filepath.Join(catalogDir, name), filepath.Join(catalogDir, manifestDigest+".json")); err != nil {
-		return fail(ioFailure, "publish", version, err)
-	}
-	c.rememberHistoryFile(manifestDigest + ".json")
-	if err = c.point("manifest_rename"); err != nil {
-		return err
-	}
-	if err = syncDirectory(catalogDir); err != nil {
-		return fail(ioFailure, "publish", version, err)
-	}
-	if err = c.point("catalog_dir_sync"); err != nil {
-		return err
-	}
-	// Step 4. Replace is visibility commit; parent sync precedes admission/ack.
-	pointer := currentPointer{Format: catalogFormat, Active: manifestDigest, Previous: manifest.Predecessor, Witness: witness}
-	pointer.Checksum = pointerChecksum(pointer)
-	pointerRaw, err := json.Marshal(pointer)
-	if err != nil {
-		return fail(invalidInput, "publish", version, err)
-	}
-	pointerName := ".pointer-" + token
-	if err = c.writeObject(c.root, pointerName, pointerRaw, "pointer_write", "pointer_sync"); err != nil {
-		return err
-	}
-	if err = contextError(ctx, "publish", version); err != nil {
-		return err
-	}
-	// Even an OS error from replace can be ambiguous. No rollback or implicit retry.
-	c.uncertain = true
-	if err = os.Rename(filepath.Join(c.root, pointerName), filepath.Join(c.root, "current")); err != nil {
-		return fail(indeterminate, "publish", version, err)
-	}
-	if err = c.point("pointer_replace"); err != nil {
-		return fail(indeterminate, "publish", version, err)
-	}
-	if err = syncDirectory(c.root); err != nil {
-		return fail(indeterminate, "publish", version, err)
-	}
-	if err = c.point("pointer_parent_sync"); err != nil {
-		return fail(indeterminate, "publish", version, err)
-	}
-	// Step 5. The deferred exclusion release admits E1. E0 mappings stay pinned.
-	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
-	pageSet := make(map[string]bool, len(pages))
-	for key := range pages {
-		pageSet[key] = true
-	}
-	c.installHistorySnapshot(manifestDigest, &catalogHistorySnapshot{pages: pageSet, encoding: encoding}, false)
-	c.installContractHistory()
-	c.installGenerationRecords()
-	c.bestEffortCollectCatalogHistory()
-	return nil
+	return c.commitNativeManifest(ctx, manifest, witness, version)
 }
 func (c *catalog) Operation(ctx context.Context, operation string) (*operationWitness, error) {
 	if err := contextError(ctx, "operation", versionRef{}); err != nil {
@@ -407,7 +336,6 @@ func (c *catalog) Open(ctx context.Context, route string) (*pinnedBase, error) {
 	reference := c.manifest.Versions[version.key()]
 	pin := &pinnedBase{Capabilities: []string{"graph"}, Witness: *cloneWitness(c.pointer.Witness), Version: version, Epoch: c.manifest.Epoch, Manifest: c.pointer.Active, owner: c, seal: reference.Seal}
 	c.pins[reference.Seal]++
-	c.pinHistoryRoot(pin.Manifest)
 	c.mu.Unlock()
 	// The resource pin closes select-before-pin. Bulk validation/mapping does
 	// not hold the publication exclusion, and Close must now refuse this pin.
@@ -426,6 +354,5 @@ func (p *pinnedBase) Release() error {
 	}
 	p.released = true
 	p.owner.pins[p.seal]--
-	p.owner.releaseHistoryRoot(p.Manifest)
 	return nil
 }

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -73,6 +72,7 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 		t.Fatal("fallback fault point was not reached", point)
 	}
 	if mode == "interrupt" {
+		forbidden := requestFor(c, "forbidden", "V2")
 		stop := errors.New("interrupted catalog boundary")
 		seen := false
 		c.opts.faultHook = func(name string) error {
@@ -100,7 +100,7 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 			wantKind(t, err, indeterminate)
 			_, err = c.Open(t.Context(), "checkout-A")
 			wantKind(t, err, indeterminate)
-			_, err = c.Begin(t.Context(), requestFor(c, "forbidden", "V2"))
+			_, err = c.Begin(t.Context(), forbidden)
 			wantKind(t, err, indeterminate)
 		}
 		// Deliberately bypass Close and all test cleanup. No descriptor, native DB
@@ -167,7 +167,7 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 	req := requestFor(c, "recovery-E1", "V1")
 	// The exact original guard belongs to E0, not the recovered pointer.
 	var record attemptRecord
-	_, err = readJSON(filepath.Join(root, "builds", digest([]byte(req.Operation)), "attempt.json"), &record)
+	_, err = c.readMetadata("attempt", digest([]byte(req.Operation)), &record)
 	checkContract(t, err)
 	replay, err := c.Begin(t.Context(), record.Request)
 	if version == "V1" {

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -75,14 +77,25 @@ func (c *catalog) loadGenerationIdentities() error {
 		if !entry.IsDir() {
 			return fail(corruptPayload, "load generations", versionRef{}, storage.ErrCatalogInvalidValue)
 		}
+	}
+	rows, err := c.native.auxiliaryAttempts()
+	if err != nil {
+		return fail(ioFailure, "load generations", versionRef{}, err)
+	}
+	var reservation int64
+	_, reservationErr := c.readMetadata("reservation", "", &reservation)
+	if reservationErr != nil && !errors.Is(reservationErr, os.ErrNotExist) {
+		return fail(corruptPayload, "load generations", versionRef{}, reservationErr)
+	}
+	if reservation < 0 {
+		return fail(corruptPayload, "load generations", versionRef{}, storage.ErrCatalogInvalidValue)
+	}
+	for _, operationDigest := range slices.Sorted(maps.Keys(rows)) {
 		var record attemptRecord
-		_, err := readJSON(filepath.Join(c.root, "builds", entry.Name(), "attempt.json"), &record)
-		if errors.Is(err, os.ErrNotExist) {
-			continue // an interrupted pre-record directory has no allocated identity
-		}
+		err := decodeCatalogMetadata(rows[operationDigest], &record)
 		if err != nil {
 			if incompleteAttempt(err) {
-				if err := c.refuseIncompleteAttemptPayload(entry.Name()); err != nil {
+				if err := c.refuseIncompleteAttemptPayload(operationDigest); err != nil {
 					return err
 				}
 				continue // an empty interrupted reservation has no payload authority
@@ -96,7 +109,7 @@ func (c *catalog) loadGenerationIdentities() error {
 		if err != nil {
 			return err
 		}
-		if record.Generation <= 0 || !record.Request.Inputs.Version.valid() || record.Request.Operation == "" || entry.Name() != digest([]byte(record.Request.Operation)) || record.InputDigest != digest(raw) || record.Incarnation == "" || record.OwnerToken == "" {
+		if record.Generation <= 0 || !record.Request.Inputs.Version.valid() || record.Request.Operation == "" || operationDigest != digest([]byte(record.Request.Operation)) || record.InputDigest != digest(raw) || record.Incarnation == "" || record.OwnerToken == "" {
 			return fail(corruptPayload, "load generations", record.Request.Inputs.Version, storage.ErrCatalogInvalidValue)
 		}
 		g := c.generations[record.Generation]
@@ -113,7 +126,7 @@ func (c *catalog) loadGenerationIdentities() error {
 		// exact Begin path still reports its retained marker error.
 		if g.reference.Generation == 0 {
 			var sealed sealedReference
-			if _, err := readJSON(filepath.Join(c.root, "builds", entry.Name(), "sealed.json"), &sealed); err == nil && sealed.Generation == record.Generation && sealed.Version == record.Request.Inputs.Version && sealed.InputDigest == record.InputDigest && validDigest(sealed.Seal) {
+			if _, err := c.readMetadata("sealed", operationDigest, &sealed); err == nil && sealed.Generation == record.Generation && sealed.Version == record.Request.Inputs.Version && sealed.InputDigest == record.InputDigest && validDigest(sealed.Seal) {
 				g.reference = sealed
 			}
 		}
@@ -122,6 +135,10 @@ func (c *catalog) loadGenerationIdentities() error {
 		}
 		c.generationHighWater = max(c.generationHighWater, record.Generation)
 	}
+	if c.generationHighWater > reservation {
+		return fail(corruptPayload, "load generations", versionRef{}, errors.New("incomplete native allocation reservation"))
+	}
+	c.generationHighWater = max(c.generationHighWater, reservation)
 	return nil
 }
 

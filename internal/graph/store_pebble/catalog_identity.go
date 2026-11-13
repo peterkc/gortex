@@ -64,7 +64,7 @@ func (c *catalog) UpsertRepositoryFamily(ctx context.Context, f storage.Reposito
 			return err
 		}
 		if exists && old.CommonDirIdentity != f.CommonDirIdentity {
-			delete(m.Records, nativeCatalogKey("common", old.CommonDirIdentity))
+			catalogDeleteRecord(m, nativeCatalogKey("common", old.CommonDirIdentity))
 		}
 		if err := nativeCatalogPut(m, index, f.FamilyID); err != nil {
 			return err
@@ -215,13 +215,13 @@ func (c *catalog) UpsertDedicatedGraph(ctx context.Context, g storage.DedicatedG
 		}
 		if exists {
 			if old.RepoPrefix != g.RepoPrefix {
-				delete(m.Records, nativeCatalogKey("prefix", old.RepoPrefix))
+				catalogDeleteRecord(m, nativeCatalogKey("prefix", old.RepoPrefix))
 			}
 			if old.OwnerCheckoutID != "" && old.OwnerCheckoutID != g.OwnerCheckoutID {
-				delete(m.Records, nativeCatalogKey("owner", old.OwnerCheckoutID))
+				catalogDeleteRecord(m, nativeCatalogKey("owner", old.OwnerCheckoutID))
 			}
 			if old.IsPrimaryBase && (!g.IsPrimaryBase || old.FamilyID != g.FamilyID) {
-				delete(m.Records, nativeCatalogKey("primary", old.FamilyID))
+				catalogDeleteRecord(m, nativeCatalogKey("primary", old.FamilyID))
 			}
 		}
 		for index, value := range indexes {

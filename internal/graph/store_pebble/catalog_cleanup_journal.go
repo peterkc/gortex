@@ -48,7 +48,7 @@ func (c *catalog) DeleteCleanupEntry(ctx context.Context, id string) error {
 		if _, found := m.Records[key]; !found {
 			return storage.ErrCatalogNotFound
 		}
-		delete(m.Records, key)
+		catalogDeleteRecord(m, key)
 		return nil
 	})
 }
@@ -185,7 +185,7 @@ func (c *catalog) DeleteCleanupAttempt(ctx context.Context, id, expected string)
 		if err := requireNativeCleanupAttempt(current, expected); err != nil {
 			return err
 		}
-		delete(m.Records, key)
+		catalogDeleteRecord(m, key)
 		return nil
 	})
 }
@@ -208,7 +208,7 @@ func (c *catalog) DeleteCompletedCleanupForRecovery(ctx context.Context, checkou
 			return err
 		}
 		if found && entry.Phase == storage.CleanupPhaseDone {
-			delete(m.Records, key)
+			catalogDeleteRecord(m, key)
 		}
 		return nil
 	})

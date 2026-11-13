@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -95,6 +93,9 @@ func TestPrunedAttachmentWitnessReplayAndClosedGuard(t *testing.T) {
 			result, err := c.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{first}, 2)
 			checkContract(t, err)
 			firstOperation := c.pointer.Witness.Operation
+			attachmentSnapshot, err := c.native.begin()
+			checkContract(t, err)
+			defer attachmentSnapshot.release()
 			checkContract(t, c.UpsertRepositoryFamily(t.Context(), storage.RepositoryFamily{FamilyID: "prune", CommonDirIdentity: "/prune", State: "present"}))
 			w, err := c.Operation(t.Context(), firstOperation)
 			if !errors.Is(err, storage.ErrCatalogNotFound) {
@@ -109,8 +110,7 @@ func TestPrunedAttachmentWitnessReplayAndClosedGuard(t *testing.T) {
 				t.Fatal("attachment replay lost recorded result")
 			}
 			// Compare the attachment-only snapshot, before the unrelated catalog row.
-			var attachmentManifest catalogManifest
-			_, err = c.readCatalogManifest(filepath.Join(c.root, "catalog", c.pointer.Previous+".json"), &attachmentManifest)
+			attachmentManifest, err := attachmentSnapshot.baseline()
 			checkContract(t, err)
 			switch kind {
 			case "remove caller":
@@ -190,37 +190,11 @@ func TestAttachmentProofCacheIndependentOfSealValidation(t *testing.T) {
 	if record.Work != nil || record.Witnesses != nil || record.Attachment.CompletedTokens != nil {
 		t.Fatal("proof cache hydrated manifest")
 	}
-	checkContract(t, os.WriteFile(filepath.Join(root, "catalog", record.ProofDigest+".proof"), []byte("not JSON"), 0600))
+	checkContract(t, reopened.writeMetadata(t.Context(), []catalogPebbleChange{{Key: "a/proof/" + record.ProofDigest, Value: []byte(`{"not":"proof"}`)}}))
 	a, _, err := reopened.primary.ContractAttachmentProofContext(t.Context(), contractStateKey(target.Expected))
 	checkContract(t, err)
 	if a == nil || a.PayloadGeneration != target.Attachment.PayloadGeneration {
 		t.Fatal("verified immutable digest was re-read")
-	}
-}
-
-func TestSealMarkerWriteFailureIsDurableAndRestartable(t *testing.T) {
-	c := newCatalog(t)
-	req := fullPayloadRequest()
-	id, handle, err := c.primary.BeginPayloadGenerationStore(t.Context(), req)
-	checkContract(t, err)
-	b := c.generations[id].attempt
-	path := filepath.Join(c.root, "builds", digest([]byte(b.record.Request.Operation)), "sealed.json")
-	checkContract(t, os.Mkdir(path, 0700))
-	if err := handle.(*store).PublishPayloadGeneration(t.Context(), id, 1); err == nil {
-		t.Fatal("sealed marker failure ignored")
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "failure.json")); err != nil {
-		t.Fatalf("sealed marker failure not recorded: %v", err)
-	}
-	root := c.root
-	checkContract(t, c.Close())
-	reopened, err := openCatalog(root, catalogOptions{})
-	checkContract(t, err)
-	defer func() { checkContract(t, reopened.Close()) }()
-	next, _, adopted, err := reopened.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)
-	checkContract(t, err)
-	if next <= id || adopted {
-		t.Fatal("failed marker transferred old writer")
 	}
 }
 

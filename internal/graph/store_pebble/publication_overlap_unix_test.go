@@ -239,7 +239,7 @@ func TestIncompleteAttemptWithRetainedPayloadRefusesOpen(t *testing.T) {
 			if kind == "sealed" {
 				checkContract(t, os.RemoveAll(filepath.Join(dir, "private")))
 			}
-			checkContract(t, os.WriteFile(filepath.Join(dir, "attempt.json"), []byte(`{"generation":`), 0600))
+			nativeFixtureRaw(t, root, catalogPebbleChange{Key: "a/attempt/" + digest([]byte(b.Operation)), Value: []byte(`{"generation":`)})
 			reopened, err := openCatalog(root, catalogOptions{})
 			if reopened != nil {
 				checkContract(t, reopened.Close())
@@ -280,29 +280,24 @@ func TestContractProofHeaderCanonicalShapeAndNilTokens(t *testing.T) {
 }
 
 func TestBasePublicationRefusesMissingOrChangedExpectedManifest(t *testing.T) {
-	for _, kind := range []string{"missing", "digest"} {
+	for _, kind := range []string{"released", "reopened"} {
 		t.Run(kind, func(t *testing.T) {
 			c := newCatalog(t)
-			ctx := context.Background()
 			source, state, work := contractCore(t, c, "R", "actor", "old")
 			b, prepared := baseReplacementForAttachment(t, c, state)
-			old := b.attempt.record.Request.Expected.Manifest
 			target := contractTarget(t, c, source, state, []graph.ContractWork{work}, "guard-manifest")
-			_, err := c.primary.PublishContractAttachmentsWithInputsContext(ctx, []storage.ContractAttachmentPublishTarget{target}, 1)
+			_, err := c.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{target}, 1)
 			checkContract(t, err)
-			path := filepath.Join(c.root, "catalog", old+".json")
-			if kind == "missing" {
-				checkContract(t, os.Remove(path))
+			if kind == "released" {
+				b.attempt.releaseBaseline()
 			} else {
-				raw, err := os.ReadFile(path)
-				checkContract(t, err)
-				checkContract(t, os.WriteFile(path, append(raw, ' '), 0600))
+				checkContract(t, c.Recover(t.Context()))
 			}
 			before := catalogState(t, c)
-			err = prepared.Publish(ctx, 2)
-			wantKind(t, err, corruptPayload)
-			if catalogState(t, c) != before {
-				t.Fatal("missing baseline changed publication")
+			err = prepared.Publish(t.Context(), 2)
+			wantKind(t, err, staleGuard)
+			if !errors.Is(err, storage.ErrCatalogStaleGuard) || catalogState(t, c) != before {
+				t.Fatal("ended native baseline changed publication", err)
 			}
 		})
 	}

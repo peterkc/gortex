@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -174,9 +173,9 @@ func TestGenerationIdentityCorruptionRefuses(t *testing.T) {
 			case "old-format":
 				record.Format = catalogFormat - 1
 			}
-			path := filepath.Join(root, "builds", digest([]byte(record.Request.Operation)), "attempt.json")
-			checkContract(t, os.Remove(path))
-			checkContract(t, writeSyncedJSON(path, record))
+			raw, err := json.Marshal(record)
+			checkContract(t, err)
+			nativeFixtureAuxiliary(t, root, catalogPebbleChange{Key: "a/attempt/" + digest([]byte(record.Request.Operation)), Value: raw})
 			if reopened, err := openCatalog(root, catalogOptions{}); err == nil {
 				checkContract(t, reopened.Close())
 				t.Fatal("corrupt generation identity opened")

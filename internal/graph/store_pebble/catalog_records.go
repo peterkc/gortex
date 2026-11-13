@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -86,6 +85,7 @@ func nativeCatalogPut(m *catalogManifest, key string, value any) error {
 		return fail(resourceCap, "catalog record", versionRef{}, errors.New("native record revision exhausted"))
 	}
 	m.Records[key] = catalogRecord{Revision: old.Revision + 1, Fingerprint: digest(raw), Value: raw}
+	m.changed("record/" + key)
 	return nil
 }
 
@@ -119,7 +119,7 @@ func (c *catalog) changeRecords(ctx context.Context, operation string, change fu
 	if err := change(&next); err != nil {
 		return err
 	}
-	if reflect.DeepEqual(next.Records, c.manifest.Records) {
+	if len(next.pending.keys) == 0 {
 		return nil
 	}
 	if next.Epoch == math.MaxUint64 {
@@ -132,17 +132,18 @@ func (c *catalog) changeRecords(ctx context.Context, operation string, change fu
 	if err != nil {
 		return fail(ioFailure, operation, versionRef{}, err)
 	}
-	rowBytes, err := json.Marshal(next.Records)
+	fingerprint, err := catalogCandidateFingerprint(next)
 	if err != nil {
 		return fail(invalidInput, operation, versionRef{}, err)
 	}
-	witness := operationWitness{CatalogTransition: true, Operation: "catalog:" + token, InputDigest: digest(rowBytes), PublicationDigest: digest(rowBytes), PublishedAt: time.Now().Unix(), Epoch: next.Epoch, Predecessor: next.Predecessor, Versions: map[string]versionRef{}}
+	witness := operationWitness{CatalogTransition: true, Operation: "catalog:" + token, InputDigest: fingerprint, PublicationDigest: fingerprint, PublishedAt: time.Now().Unix(), Epoch: next.Epoch, Predecessor: next.Predecessor, Versions: map[string]versionRef{}}
 	for key, ref := range next.Versions {
 		witness.Versions[key] = ref.Version
 	}
 	for key, old := range next.Operations {
 		if old.CatalogTransition {
 			delete(next.Operations, key)
+			next.changed("witness/" + key)
 		}
 	}
 	retainOperationWitness(&next, witness)

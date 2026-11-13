@@ -112,8 +112,8 @@ func TestClosedBuildAccessCannotWriteFailureForNewOwner(t *testing.T) {
 					b.Store.AddNode(&graph.Node{ID: "late"})
 				}
 			}()
-			failurePath := filepath.Join(root, "builds", digest([]byte(req.Operation)), "failure.json")
-			if _, err = os.Stat(failurePath); !errors.Is(err, os.ErrNotExist) {
+			var failure buildFailure
+			if _, err = next.readMetadata("failure", digest([]byte(req.Operation)), &failure); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("stale handle wrote durable failure: %v", err)
 			}
 			if _, err = next.Begin(context.Background(), req); err == nil {
@@ -180,7 +180,7 @@ func TestSealFailureIsDurableAndRemovesTemporaryInventory(t *testing.T) {
 		t.Fatal("invalid private namespace sealed")
 	}
 	var failure buildFailure
-	if _, err = readJSON(filepath.Join(root, "builds", digest([]byte(req.Operation)), "failure.json"), &failure); err != nil || failure.InputDigest != b.attempt.record.InputDigest {
+	if _, err = c.readMetadata("failure", digest([]byte(req.Operation)), &failure); err != nil || failure.InputDigest != b.attempt.record.InputDigest {
 		t.Fatalf("failed seal not durable: %+v %v", failure, err)
 	}
 	entries, err := os.ReadDir(filepath.Join(root, "objects"))
@@ -240,23 +240,15 @@ func TestCatalogCreationRefusesUnsyncableParent(t *testing.T) {
 
 func TestEmptyCurrentPointerRefusesChangedWitness(t *testing.T) {
 	c := newCatalog(t)
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-	pointer := c.pointer
-	pointer.Witness.Operation = "not-an-empty-publication"
-	// Keep the old empty-state checksum so this is not a valid pointer.
-	raw, err := json.Marshal(pointer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(c.root, "current"), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	header := c.native.header
+	checkContract(t, c.Close())
+	header.Result = "not-an-empty-publication"
+	raw, err := json.Marshal(header)
+	checkContract(t, err)
+	nativeFixtureRaw(t, c.root, catalogPebbleChange{Key: "h", Value: raw})
 	fresh, err := openCatalog(c.root, catalogOptions{})
-	if err == nil {
-		_ = fresh.Close()
-		t.Fatal("changed empty-state witness accepted")
+	if fresh != nil {
+		checkContract(t, fresh.Close())
 	}
 	wantKind(t, err, corruptPayload)
 }

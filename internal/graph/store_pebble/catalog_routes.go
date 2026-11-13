@@ -188,7 +188,7 @@ func (c *catalog) DeleteCheckoutRoute(ctx context.Context, id string) error {
 		if _, found := m.Records[key]; !found {
 			return storage.ErrCatalogNotFound
 		}
-		delete(m.Records, key)
+		catalogDeleteRecord(m, key)
 		return nil
 	})
 	if err == nil {

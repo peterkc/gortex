@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/storage"
 )
@@ -98,6 +99,8 @@ type catalogRecord struct {
 	Value       json.RawMessage `json:"value"`
 }
 type catalogGuard struct {
+	Owner    string `json:"owner"`
+	live     *catalogPebblePublication
 	Manifest string                 `json:"manifest"`
 	Records  map[string]recordGuard `json:"records"`
 }
@@ -121,6 +124,7 @@ type sealedReference struct {
 	InputDigest string     `json:"input_digest"`
 }
 type catalogManifest struct {
+	pending     *catalogChangeSet
 	HistoryRoot string `json:"history_root,omitempty"`
 
 	Format        int                         `json:"format"`
@@ -165,6 +169,8 @@ type currentPointer struct {
 // A hook error leaves files in place; it never starts a later step or deletes work.
 type catalogOptions struct {
 	faultHook func(string) error
+	// Private native-I/O test seam; nil uses Pebble's default filesystem.
+	metadataFS vfs.FS
 	// Native tests observe completed page I/O, not additional fault boundaries.
 	historyIO func(string)
 	// Private collection I/O seam; nil uses os.Remove.
@@ -290,6 +296,7 @@ func validateManifest(m catalogManifest) error {
 	return validateContractAttachments(m)
 }
 func cloneManifest(m catalogManifest) catalogManifest {
+	m.pending = &catalogChangeSet{keys: map[string]bool{}, proofs: map[string][]byte{}}
 	m.Attachments, m.PublishedInputs, m.PublishedSources = maps.Clone(m.Attachments), maps.Clone(m.PublishedInputs), maps.Clone(m.PublishedSources)
 	m.SealedGenerations = maps.Clone(m.SealedGenerations)
 	m.Versions, m.Routes, m.Records, m.Operations, m.CleanupFences = maps.Clone(m.Versions), maps.Clone(m.Routes), maps.Clone(m.Records), maps.Clone(m.Operations), maps.Clone(m.CleanupFences)

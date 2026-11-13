@@ -33,7 +33,7 @@ func changeNativeCheckoutRoot(m *catalogManifest, checkoutID, root string, add b
 			ids = append(ids, checkoutID)
 		}
 		if len(ids) == 0 {
-			delete(m.Records, key)
+			catalogDeleteRecord(m, key)
 			continue
 		}
 		slices.Sort(ids)

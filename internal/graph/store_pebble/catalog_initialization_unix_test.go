@@ -14,69 +14,35 @@ import (
 )
 
 func TestInitialPointerCrashKeepsCurrentAtomic(t *testing.T) {
-	for _, torn := range []string{"", "{\"format\":"} {
-		root := filepath.Join(t.TempDir(), "store")
-		stopped := errors.New("initial pointer write stopped")
-		var orphan string
-		c, err := openCatalog(root, catalogOptions{faultHook: func(point string) error {
-			if point != "pointer_write" {
-				return nil
-			}
-			if _, err := os.Stat(filepath.Join(root, "current")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("current visible before rename: %v", err)
-			}
-			names, err := filepath.Glob(filepath.Join(root, ".pointer-initialize-*"))
-			if err != nil || len(names) != 1 {
-				t.Fatalf("temporary pointer: %v %v", names, err)
-			}
-			orphan = names[0]
-			if err := os.WriteFile(orphan, []byte(torn), 0600); err != nil {
-				t.Fatal(err)
-			}
-			return stopped
-		}})
-		if c != nil || !errors.Is(err, stopped) {
-			t.Fatalf("initial stop=%v %v", c, err)
-		}
-		c, err = openCatalog(root, catalogOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var pointer currentPointer
-		_, readErr := readJSON(filepath.Join(root, "current"), &pointer)
-		if readErr != nil || pointer.Format != catalogFormat || pointer.Active != "" || pointer.Checksum != pointerChecksum(pointer) {
-			t.Fatal("incomplete current after recovery", pointer, readErr)
-		}
-		raw, err := os.ReadFile(orphan)
-		if err != nil || string(raw) != torn {
-			t.Fatal("initial recovery changed orphan bytes", err)
-		}
-		if err := c.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, point := range []string{"pointer_sync", "pointer_replace", "pointer_parent_sync"} {
+	aliases := []string{"pointer_write", "pointer_sync", "pointer_replace", "pointer_parent_sync"}
+	for index, point := range aliases {
 		t.Run(point, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "store")
-			stop := errors.New("stop")
+			stopped := errors.New("initial native alias stopped")
+			var seen []string
 			c, err := openCatalog(root, catalogOptions{faultHook: func(got string) error {
+				seen = append(seen, got)
 				if got == point {
-					return stop
+					return stopped
 				}
 				return nil
 			}})
-			if c != nil || !errors.Is(err, stop) {
-				t.Fatalf("point did not stop: %v %v", c, err)
+			if c != nil || !errors.Is(err, stopped) {
+				t.Fatal("initial alias did not stop open", c, err)
+			}
+			if !reflect.DeepEqual(seen, aliases[:index+1]) {
+				t.Fatal("initial aliases changed order", seen)
 			}
 			c, err = openCatalog(root, catalogOptions{})
-			if err != nil {
-				t.Fatal(err)
+			checkContract(t, err)
+			defer func() { checkContract(t, c.Close()) }()
+			if c.pointer.Active != "" || c.manifest.Epoch != 0 || c.pointer.Checksum != pointerChecksum(c.pointer) {
+				t.Fatal("reopen lost the complete empty selection")
 			}
-			if c.pointer.Active != "" || c.pointer.Checksum != pointerChecksum(c.pointer) {
-				t.Fatal("recovery lost empty publication")
-			}
-			if err := c.Close(); err != nil {
-				t.Fatal(err)
+			build, err := c.Begin(t.Context(), requestFor(c, "after-init-stop", "one"))
+			checkContract(t, err)
+			if build == nil || build.Store == nil || build.attempt.record.Generation != 1 {
+				t.Fatal("reopened E0 is not usable")
 			}
 		})
 	}
@@ -105,8 +71,8 @@ func TestSealCancellationDoesNotRecordWriteFailure(t *testing.T) {
 			if !errors.Is(err, stop) {
 				t.Fatalf("seal cancellation=%v", err)
 			}
-			failure := filepath.Join(c.root, "builds", digest([]byte(b.Operation)), "failure.json")
-			if _, err := os.Stat(failure); !errors.Is(err, os.ErrNotExist) {
+			var failure buildFailure
+			if _, err := c.readMetadata("failure", digest([]byte(b.Operation)), &failure); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("cancellation wrote failure marker", err)
 			}
 			if b.Store.(*store).Err() != nil || c.pointer.Active != "" {
@@ -137,8 +103,8 @@ func TestSealFailureRechecksRevokedClaim(t *testing.T) {
 	if !errors.As(err, &typed) {
 		t.Fatal("seal did not report failure", err)
 	}
-	failure := filepath.Join(c.root, "builds", digest([]byte(b.Operation)), "failure.json")
-	if _, err := os.Stat(failure); !errors.Is(err, os.ErrNotExist) {
+	var failure buildFailure
+	if _, err := c.readMetadata("failure", digest([]byte(b.Operation)), &failure); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("revoked owner wrote failure marker", err)
 	}
 }

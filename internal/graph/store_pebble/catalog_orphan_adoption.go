@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strconv"
 
 	"github.com/zzet/gortex/internal/storage"
@@ -55,10 +54,10 @@ func (c *catalog) Adopt(ctx context.Context, request baseBuildRequest, locator s
 		return err
 	}
 	// These terminal markers do not grant sealed adoption authority.
-	dir := filepath.Join(c.root, "builds", digest([]byte(req.Operation)))
-	for _, name := range []string{"failure.json", "stopped.json"} {
+	operationDigest := digest([]byte(req.Operation))
+	for _, name := range []string{"failure", "stopped"} {
 		var marker buildStop
-		if _, err := readJSON(filepath.Join(dir, name), &marker); !errors.Is(err, os.ErrNotExist) {
+		if _, err := c.readMetadata(name, operationDigest, &marker); !errors.Is(err, os.ErrNotExist) {
 			if err != nil {
 				return fail(corruptPayload, "adopt sealed generation", locator.Version, err)
 			}
@@ -94,6 +93,7 @@ func (c *catalog) Adopt(ctx context.Context, request baseBuildRequest, locator s
 			return nativeCatalogStale("candidate already published or fenced")
 		}
 		m.SealedGenerations[locator.Generation] = locator
+		m.changedGeneration(locator.Generation)
 		if err := recordNativeGenerationPublication(m, &buildAttempt{record: record}, 0); err != nil {
 			return err
 		}

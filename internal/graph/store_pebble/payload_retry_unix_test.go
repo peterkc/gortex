@@ -136,11 +136,9 @@ func TestPayloadBeginPriorOwnerRejectsBadFailure(t *testing.T) {
 				if variant == "schema" {
 					value = map[string]any{"format": failure.Format, "operation": failure.Operation, "input_digest": failure.InputDigest, "unexpected": true}
 				}
-				dir := filepath.Join(c.root, "builds", digest([]byte(record.Request.Operation)))
-				temp := filepath.Join(dir, "failure.fixture")
-				checkContract(t, writeSyncedJSON(temp, value))
-				checkContract(t, os.Rename(temp, filepath.Join(dir, "failure.json")))
-				checkContract(t, syncDirectory(dir))
+				raw, err := json.Marshal(value)
+				checkContract(t, err)
+				nativeFixtureAuxiliary(t, c.root, catalogPebbleChange{Key: "a/failure/" + digest([]byte(record.Request.Operation)), Value: raw})
 			}
 			opened, err := openCatalog(c.root, catalogOptions{})
 			checkContract(t, err)

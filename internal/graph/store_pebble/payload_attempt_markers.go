@@ -1,9 +1,10 @@
 package store_pebble
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 )
 
 // A stopped attempt is terminal private work, not a retained storage failure.
@@ -18,8 +19,15 @@ func (c *catalog) recordBuildStop(b *buildAttempt) error {
 		return err
 	}
 	marker := buildStop{Format: catalogFormat, Operation: b.record.Request.Operation, InputDigest: b.record.InputDigest}
-	path := filepath.Join(c.root, "builds", digest([]byte(marker.Operation)), "stopped.json")
-	return writeSyncedJSON(path, marker)
+	raw, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	err = c.writeMetadata(context.Background(), []catalogPebbleChange{{Key: "a/stopped/" + digest([]byte(marker.Operation)), Value: raw}})
+	if err == nil {
+		b.releaseBaseline()
+	}
+	return err
 }
 
 // Only a prior-incarnation attempt reaches this path under exclusive ownership.
@@ -37,9 +45,9 @@ const (
 // Reads exactly the evidence used by restart admission. Collection uses the
 // same classification but never writes a marker or grants a replacement writer.
 func (c *catalog) readPriorAttemptStatus(record attemptRecord) (priorAttemptStatus, error) {
-	dir := filepath.Join(c.root, "builds", digest([]byte(record.Request.Operation)))
+	operationDigest := digest([]byte(record.Request.Operation))
 	var failure buildFailure
-	_, err := readJSON(filepath.Join(dir, "failure.json"), &failure)
+	_, err := c.readMetadata("failure", operationDigest, &failure)
 	if err == nil {
 		if failure.Format != catalogFormat || failure.Operation != record.Request.Operation || failure.InputDigest != record.InputDigest {
 			return priorAttemptEnded, errors.New("invalid durable failure record")
@@ -50,7 +58,7 @@ func (c *catalog) readPriorAttemptStatus(record attemptRecord) (priorAttemptStat
 		return priorAttemptEnded, err
 	}
 	var stopped buildStop
-	_, err = readJSON(filepath.Join(dir, "stopped.json"), &stopped)
+	_, err = c.readMetadata("stopped", operationDigest, &stopped)
 	if err == nil {
 		if stopped != (buildStop{Format: catalogFormat, Operation: record.Request.Operation, InputDigest: record.InputDigest}) {
 			return priorAttemptEnded, errors.New("invalid durable stopped record")
@@ -61,7 +69,7 @@ func (c *catalog) readPriorAttemptStatus(record attemptRecord) (priorAttemptStat
 		return priorAttemptEnded, err
 	}
 	var sealed sealedReference
-	_, err = readJSON(filepath.Join(dir, "sealed.json"), &sealed)
+	_, err = c.readMetadata("sealed", operationDigest, &sealed)
 	if errors.Is(err, os.ErrNotExist) {
 		return priorAttemptUnsealed, nil
 	}
@@ -78,8 +86,11 @@ func (c *catalog) priorAttemptTerminal(g *generationEntry, operation string) err
 	}
 	if status == priorAttemptUnsealed {
 		failure := buildFailure{Format: catalogFormat, Operation: record.Request.Operation, InputDigest: record.InputDigest}
-		path := filepath.Join(c.root, "builds", digest([]byte(record.Request.Operation)), "failure.json")
-		if err := writeSyncedJSON(path, failure); err != nil {
+		raw, err := json.Marshal(failure)
+		if err != nil {
+			return err
+		}
+		if err := c.writeMetadata(context.Background(), []catalogPebbleChange{{Key: "a/failure/" + digest([]byte(record.Request.Operation)), Value: raw}}); err != nil {
 			return fail(ioFailure, operation, record.Request.Inputs.Version, err)
 		}
 	}

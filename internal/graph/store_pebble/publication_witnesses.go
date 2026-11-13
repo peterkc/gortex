@@ -7,7 +7,9 @@ func retainOperationWitness(manifest *catalogManifest, witness operationWitness)
 	for key, old := range manifest.Operations {
 		if old.AdapterPublication {
 			delete(manifest.Operations, key)
+			manifest.changed("witness/" + key)
 		}
 	}
 	manifest.Operations[witness.Operation] = witness
+	manifest.changed("witness/" + witness.Operation)
 }

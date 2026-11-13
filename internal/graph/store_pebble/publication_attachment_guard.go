@@ -10,6 +10,7 @@ import (
 // explicitly permitted by X1-base; whole-struct equality rejects a change to
 // every other field, including any field added to catalogManifest later.
 func (c *catalog) onlyAddedAttachments(before, current catalogManifest) bool {
+	before.pending, current.pending = nil, nil
 	if current.Epoch <= before.Epoch {
 		return false
 	}

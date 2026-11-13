@@ -269,7 +269,7 @@ func TestCatalogPebbleCommitAllFaultBoundariesAndLostReply(t *testing.T) {
 				t.Fatal("fault admitted pending state")
 			}
 			if stopIndex >= 13 {
-				if !n.uncertain {
+				if !n.uncertain.Load() {
 					t.Fatal("post-Sync error did not fence admission")
 				}
 				if _, err = n.pin([]string{"route"}); err == nil {

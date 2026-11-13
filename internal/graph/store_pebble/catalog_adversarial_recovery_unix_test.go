@@ -48,15 +48,15 @@ func TestUnselectedRecoveryDamageRefusesByNameWithoutBlockingOpen(t *testing.T) 
 				checkContract(t, os.WriteFile(filepath.Join(dir, "seal.json"), raw, 0600))
 				locator.Seal = digest(raw)
 				checkContract(t, os.Rename(dir, filepath.Join(root, "objects", locator.Seal)))
-				marker := filepath.Join(root, "builds", digest([]byte(req.Operation)), "sealed.json")
-				checkContract(t, os.Remove(marker))
-				checkContract(t, writeSyncedJSON(marker, locator))
+				raw, err = json.Marshal(locator)
+				checkContract(t, err)
+				nativeFixtureAuxiliary(t, root, catalogPebbleChange{Key: "a/sealed/" + digest([]byte(req.Operation)), Value: raw})
 			}
 			reopened, err := openCatalog(root, catalogOptions{})
 			checkContract(t, err)
 			defer func() { checkContract(t, reopened.Close()) }()
 			before, files := catalogState(t, reopened), fileNames(t, root)
-			err = reopened.Adopt(t.Context(), req, locator, catalogGuard{Manifest: reopened.pointer.Active, Records: map[string]recordGuard{}})
+			err = reopened.Adopt(t.Context(), req, locator, catalogGuard{Owner: reopened.native.owner, Manifest: reopened.pointer.Active, Records: map[string]recordGuard{}})
 			kind := corruptPayload
 			if name == "wrong-format-seal" {
 				kind = unsupported
@@ -112,7 +112,7 @@ func TestTornUnselectedObjectsDoNotBlockEarlierPublication(t *testing.T) {
 }
 
 func TestMissingOrEscapingProofRefusesLazilyAndKeepsEarlierState(t *testing.T) {
-	for _, name := range []string{"missing", "symlink"} {
+	for _, name := range []string{"missing", "malformed-native-value"} {
 		t.Run(name, func(t *testing.T) {
 			c := newCatalog(t)
 			b := startBuild(t, c, requestFor(c, "initial", "V0"), "Before")
@@ -122,18 +122,13 @@ func TestMissingOrEscapingProofRefusesLazilyAndKeepsEarlierState(t *testing.T) {
 			for _, value := range c.manifest.Attachments {
 				reference = value
 			}
-			proof := filepath.Join(c.root, "catalog", reference.ProofDigest+".proof")
 			root := c.root
 			checkContract(t, c.Close())
-			if name == "missing" {
-				checkContract(t, os.Remove(proof))
-			} else {
-				outside := filepath.Join(t.TempDir(), "proof")
-				checkContract(t, os.Rename(proof, outside))
-				if err := os.Symlink(outside, proof); err != nil {
-					t.Skipf("symlink fixture unavailable: %v", err)
-				}
+			change := catalogPebbleChange{Key: "a/proof/" + reference.ProofDigest, Delete: name == "missing"}
+			if !change.Delete {
+				change.Value = []byte(`{"locator":"../outside"}`)
 			}
+			nativeFixtureRaw(t, root, change)
 			reopened, err := openCatalog(root, catalogOptions{})
 			checkContract(t, err)
 			defer func() { checkContract(t, reopened.Close()) }()

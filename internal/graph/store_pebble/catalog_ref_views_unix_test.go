@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -759,7 +757,7 @@ func TestRefViewInitialGenerationAdmissionAndRetainedGraphFence(t *testing.T) {
 	root := c.root
 	operation := c.generations[id].record.Request.Operation
 	checkContract(t, c.Close())
-	checkContract(t, os.Remove(filepath.Join(root, "builds", digest([]byte(operation)), "attempt.json")))
+	nativeFixtureAuxiliary(t, root, catalogPebbleChange{Key: "a/attempt/" + digest([]byte(operation)), Delete: true})
 	reopened, err := openCatalog(root, catalogOptions{})
 	checkContract(t, err)
 	defer func() { checkContract(t, reopened.Close()) }()

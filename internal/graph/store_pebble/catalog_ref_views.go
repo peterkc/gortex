@@ -190,7 +190,7 @@ func nativeOwnedRefBuild(m catalogManifest, id, token string) (storage.RefViewBu
 }
 func nativePutRefBuild(m *catalogManifest, b storage.RefViewBuild) error {
 	if b.State != storage.ViewGenerationBuilding {
-		delete(m.Records, nativeRefSlot(b))
+		catalogDeleteRecord(m, nativeRefSlot(b))
 	}
 	return nativeCatalogPut(m, nativeCatalogKey("ref-build", b.BuildID), b)
 }
@@ -421,15 +421,15 @@ func (c *catalog) DeleteRefView(ctx context.Context, id string) error {
 				return err
 			}
 			if b.RefViewID == id {
-				delete(m.Records, key)
-				delete(m.Records, nativeCatalogKey("ref-token", b.BuildToken))
+				catalogDeleteRecord(m, key)
+				catalogDeleteRecord(m, nativeCatalogKey("ref-token", b.BuildToken))
 				if b.State == storage.ViewGenerationBuilding {
-					delete(m.Records, nativeRefSlot(b))
+					catalogDeleteRecord(m, nativeRefSlot(b))
 				}
 			}
 		}
-		delete(m.Records, nativeCatalogKey("ref", id))
-		delete(m.Records, nativeRefSelector(v))
+		catalogDeleteRecord(m, nativeCatalogKey("ref", id))
+		catalogDeleteRecord(m, nativeRefSelector(v))
 		return nil
 	})
 	if err == nil {

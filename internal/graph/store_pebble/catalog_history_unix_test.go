@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -67,6 +65,7 @@ func catalogHistoryFixture(t *testing.T, c *catalog) {
 			witness := m.Operations["history-source"]
 			witness.Operation, witness.InputDigest = replay.Operation, inputDigest
 			m.Operations[witness.Operation] = witness
+			m.changed("witness/" + witness.Operation)
 		}
 		return nil
 	}))
@@ -74,21 +73,13 @@ func catalogHistoryFixture(t *testing.T, c *catalog) {
 
 func verifyCatalogHistory(t *testing.T, c *catalog) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(c.root, "catalog", c.pointer.Active+".json"))
+	raw, err := json.Marshal(c.native.header)
 	checkContract(t, err)
-	if len(raw) > 64<<10 {
-		t.Fatalf("lifetime history grew the root manifest: %d bytes", len(raw))
+	if len(raw) > 64<<10 || len(c.native.rows) > 2 {
+		t.Fatalf("history grew native selection metadata: header=%d outcome-cache=%d", len(raw), len(c.native.rows))
 	}
-	t.Logf("manifest bytes=%d, attachments=%d, terminal ref builds=%d", len(raw), len(c.manifest.Attachments), historyFixtureBuilds)
-	var wire catalogManifest
-	checkContract(t, json.Unmarshal(raw, &wire))
-	if !validDigest(wire.HistoryRoot) || len(wire.Operations) != 0 || len(wire.Attachments) != 0 || len(wire.PublishedInputs) != 0 || len(wire.PublishedSources) != 0 || len(wire.SealedGenerations) != 0 || len(wire.CleanupFences) != 0 {
-		t.Fatal("retained history or an exact index stayed inline")
-	}
-	for key := range wire.Records {
-		if strings.HasPrefix(key, nativeCatalogPrefix+"ref-build/") || strings.HasPrefix(key, nativeCatalogPrefix+"ref-token/") {
-			t.Fatal("ref build or token evidence stayed inline")
-		}
+	if c.manifest.HistoryRoot != "" {
+		t.Fatal("native current model retained a custom history root")
 	}
 	if len(c.manifest.Attachments) != historyFixtureAttachments || len(c.manifest.PublishedInputs) != historyFixtureAttachments || len(c.manifest.PublishedSources) != historyFixtureAttachments {
 		t.Fatal("history lost attachment headers or either exact index")
@@ -117,12 +108,16 @@ func verifyCatalogHistory(t *testing.T, c *catalog) {
 		}
 	}
 	var attempt attemptRecord
-	_, err = readJSON(filepath.Join(c.root, "builds", digest([]byte("history-source")), "attempt.json"), &attempt)
+	_, err = c.readMetadata("attempt", digest([]byte("history-source")), &attempt)
 	checkContract(t, err)
-	replay, err := c.Begin(t.Context(), attempt.Request)
-	checkContract(t, err)
-	if replay.Store != nil || replay.Completed == nil || replay.Completed.Operation != "history-source" {
-		t.Fatal("known selected outcome did not replay through history")
+	for _, operation := range []string{"history-source", "history-operation-000", "history-operation-099"} {
+		request := attempt.Request
+		request.Operation = operation
+		replay, err := c.Begin(t.Context(), request)
+		checkContract(t, err)
+		if replay.Store != nil || replay.Completed == nil || replay.Completed.Operation != operation {
+			t.Fatal("known outcome did not replay through native retained history", operation)
+		}
 	}
 	wrong := attempt.Request
 	wrong.Inputs.SourceManifest += "changed"
@@ -193,145 +188,5 @@ func TestCatalogHistoryPageFaultsRecoverInNewProcess(t *testing.T) {
 			recoveryProcess(t, root, "history-interrupt", point)
 			recoveryProcess(t, root, "history-verify", point)
 		})
-	}
-}
-
-func TestHistoryObjectsRefuseOversizedBeforeWriting(t *testing.T) {
-	c := newCatalog(t)
-	large := make([]byte, maxCatalogBytes+1)
-	for _, mode := range []string{"manifest", "page"} {
-		t.Run(mode, func(t *testing.T) {
-			before := fileNames(t, c.root)
-			raw, pages := []byte(`{}`), map[string][]byte{}
-			if mode == "manifest" {
-				raw = large
-			} else {
-				pages[digest(large)] = large
-			}
-			wantKind(t, c.writeCatalogManifestObjects(".manifest-too-large", raw, pages), resourceCap)
-			if !slices.Equal(before, fileNames(t, c.root)) {
-				t.Fatal("oversized history write created an object")
-			}
-		})
-	}
-}
-
-func TestHistoryPageDamageAndOperationalRefusals(t *testing.T) {
-	for _, mode := range []string{"missing", "digest", "torn", "permission", "symlink", "valid-digest-malformed"} {
-		t.Run(mode, func(t *testing.T) {
-			c := newCatalog(t)
-			b := startBuild(t, c, requestFor(c, "before", "V0"), "Before")
-			publishBuild(t, c, b, changesFor(b.Version))
-			b = startBuild(t, c, requestFor(c, "after", "V1"), "After")
-			publishBuild(t, c, b, changesFor(b.Version))
-			pointer, root := c.pointer, c.root
-			checkContract(t, c.Close())
-			var wire catalogManifest
-			_, err := readJSON(filepath.Join(root, "catalog", pointer.Active+".json"), &wire)
-			checkContract(t, err)
-			path := filepath.Join(root, "catalog", wire.HistoryRoot+".history")
-			switch mode {
-			case "missing":
-				checkContract(t, os.Remove(path))
-			case "digest":
-				raw, err := os.ReadFile(path)
-				checkContract(t, err)
-				checkContract(t, os.WriteFile(path, append(raw, ' '), 0600))
-			case "torn":
-				checkContract(t, os.WriteFile(path, []byte(`{"format":`), 0600))
-			case "permission":
-				checkContract(t, os.Chmod(path, 0000))
-				t.Cleanup(func() { checkContract(t, os.Chmod(path, 0600)) })
-				if f, err := os.Open(path); err == nil {
-					checkContract(t, f.Close())
-					t.Skip("filesystem permits reading chmod 0000 files")
-				} else if !errors.Is(err, os.ErrPermission) {
-					t.Fatal(err)
-				}
-			case "symlink":
-				checkContract(t, os.Rename(path, path+".original"))
-				checkContract(t, os.Symlink(filepath.Base(path)+".original", path))
-			case "valid-digest-malformed":
-				raw := []byte(fmt.Sprintf(`{"format":%d,"entries":[],"unexpected":true}`, catalogFormat))
-				wire.HistoryRoot = digest(raw)
-				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", wire.HistoryRoot+".history"), raw, 0600))
-				raw, err = json.Marshal(wire)
-				checkContract(t, err)
-				pointer.Active = digest(raw)
-				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", pointer.Active+".json"), raw, 0600))
-				pointer.Checksum = pointerChecksum(pointer)
-				raw, err = json.Marshal(pointer)
-				checkContract(t, err)
-				checkContract(t, os.WriteFile(filepath.Join(root, "current"), raw, 0600))
-			}
-			before, err := os.ReadFile(filepath.Join(root, "current"))
-			checkContract(t, err)
-			next, err := openCatalog(root, catalogOptions{})
-			if mode == "missing" || mode == "digest" || mode == "torn" {
-				checkContract(t, err)
-				defer func() { checkContract(t, next.Close()) }()
-				if next.pointer.Witness.RecoveredFrom != pointer.Active || next.pointer.Previous != "" {
-					t.Fatal("page damage did not commit one whole fallback")
-				}
-				pin, err := next.Open(t.Context(), "checkout-A")
-				checkContract(t, err)
-				if pin.Reader.GetNode("R:a").Name != "Before" {
-					t.Fatal("page damage mixed the selected publication")
-				}
-				checkContract(t, pin.Release())
-				return
-			}
-			if next != nil {
-				checkContract(t, next.Close())
-			}
-			wantKind(t, err, corruptPayload)
-			if mode == "permission" && !errors.Is(err, os.ErrPermission) {
-				t.Fatal("lost permission cause", err)
-			}
-			after, readErr := os.ReadFile(filepath.Join(root, "current"))
-			checkContract(t, readErr)
-			if string(before) != string(after) {
-				t.Fatal("non-damage history failure replaced current")
-			}
-		})
-	}
-}
-
-func TestHistoryIndexAndPageSizesStayBounded(t *testing.T) {
-	c := newCatalog(t)
-	m := emptyManifest()
-	m.Epoch = 1
-	for i := range 1024 {
-		operation := fmt.Sprintf("nested/operation-字-%04d", i)
-		witness := operationWitness{Operation: operation, InputDigest: strings.Repeat("a", 64), PublicationDigest: strings.Repeat("b", 64), Epoch: 1, Versions: map[string]versionRef{}}
-		for j := range 8 {
-			witness.Versions[fmt.Sprint(j)] = versionRef{Repository: strings.Repeat("R", 64), View: strings.Repeat("V", 64), Version: fmt.Sprintf("version-%d", j)}
-		}
-		m.Operations[operation] = witness
-	}
-	raw, pages, err := marshalCatalogHistory(m)
-	checkContract(t, err)
-	if len(pages) <= historyPageFanout || len(raw) > 4096 || len(m.Operations) != 1024 {
-		t.Fatal("fixture did not cross one bounded index or mutated logical history", len(pages), len(raw), len(m.Operations))
-	}
-	var wire catalogManifest
-	checkContract(t, json.Unmarshal(raw, &wire))
-	for key, body := range pages {
-		var page catalogHistoryPage
-		checkContract(t, json.Unmarshal(body, &page))
-		if digest(body) != key || len(body) > historyPageBytes || len(page.Children) > historyPageFanout {
-			t.Fatal("unbounded or unauthenticated history page", key, len(body), len(page.Children))
-		}
-	}
-	checkContract(t, c.writeCatalogManifestObjects(".manifest-index-test", raw, pages))
-	_, err = c.loadCatalogHistory(&wire, wire.HistoryRoot)
-	checkContract(t, err)
-	if !reflect.DeepEqual(wire.Operations, m.Operations) {
-		t.Fatal("multi-level history index lost an exact operation")
-	}
-	other, again, err := marshalCatalogHistory(m)
-	checkContract(t, err)
-	if string(raw) != string(other) || !reflect.DeepEqual(pages, again) {
-		t.Fatal("history pages depend on map iteration order")
 	}
 }

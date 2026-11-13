@@ -4,6 +4,7 @@ package store_pebble
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,10 +28,10 @@ func TestSealedOrphanNeedsExplicitAdoptionInNewProcess(t *testing.T) {
 func runOrphanRecoveryProcess(t *testing.T, c *catalog, mode string) {
 	t.Helper()
 	var record attemptRecord
-	_, err := readJSON(filepath.Join(c.root, "builds", digest([]byte("orphan")), "attempt.json"), &record)
+	_, err := c.readMetadata("attempt", digest([]byte("orphan")), &record)
 	checkContract(t, err)
 	var locator sealedReference
-	_, err = readJSON(filepath.Join(c.root, "builds", digest([]byte("orphan")), "sealed.json"), &locator)
+	_, err = c.readMetadata("sealed", digest([]byte("orphan")), &locator)
 	checkContract(t, err)
 	if len(c.manifest.Routes) != 0 || len(c.manifest.Versions) != 0 {
 		t.Fatal("orphan auto-published")
@@ -39,11 +40,11 @@ func runOrphanRecoveryProcess(t *testing.T, c *catalog, mode string) {
 		if len(c.manifest.SealedGenerations) != 0 {
 			t.Fatal("open silently adopted orphan")
 		}
-		checkContract(t, c.Adopt(t.Context(), record.Request, locator, catalogGuard{Manifest: c.pointer.Active, Records: map[string]recordGuard{}}))
+		checkContract(t, c.Adopt(t.Context(), record.Request, locator, catalogGuard{Owner: c.native.owner, Manifest: c.pointer.Active, Records: map[string]recordGuard{}}))
 	}
 	if mode == "orphan-complete" {
 		if len(c.manifest.SealedGenerations) == 0 {
-			checkContract(t, c.Adopt(t.Context(), record.Request, locator, catalogGuard{Manifest: c.pointer.Active, Records: map[string]recordGuard{}}))
+			checkContract(t, c.Adopt(t.Context(), record.Request, locator, catalogGuard{Owner: c.native.owner, Manifest: c.pointer.Active, Records: map[string]recordGuard{}}))
 		}
 		claims := 0
 		for key := range c.manifest.Records {
@@ -77,7 +78,7 @@ func runOrphanRecoveryProcess(t *testing.T, c *catalog, mode string) {
 }
 
 func TestSealedOrphanAdoptionRefusalsPreserveState(t *testing.T) {
-	for _, name := range []string{"live-owner", "inputs", "locator", "missing-file", "stale-guard", "fence", "failure", "cancelled"} {
+	for _, name := range []string{"live-owner", "inputs", "locator", "missing-file", "stale-guard", "earlier-owner", "fence", "failure", "cancelled"} {
 		t.Run(name, func(t *testing.T) {
 			c := newCatalog(t)
 			req := requestFor(c, "orphan", "V1")
@@ -91,7 +92,7 @@ func TestSealedOrphanAdoptionRefusalsPreserveState(t *testing.T) {
 				checkContract(t, err)
 				defer func() { checkContract(t, c.Close()) }()
 			}
-			expected := catalogGuard{Manifest: c.pointer.Active, Records: map[string]recordGuard{}}
+			expected := catalogGuard{Owner: c.native.owner, Manifest: c.pointer.Active, Records: map[string]recordGuard{}}
 			kind := staleOwner
 			ctx := t.Context()
 			switch name {
@@ -107,11 +108,16 @@ func TestSealedOrphanAdoptionRefusalsPreserveState(t *testing.T) {
 			case "stale-guard":
 				expected.Manifest = strings.Repeat("a", 64)
 				kind = staleGuard
+			case "earlier-owner":
+				expected.Owner = req.Expected.Owner
+				kind = staleGuard
 			case "fence":
 				c.manifest.CleanupFences[locator.Version.key()] = "retiring"
 				kind = staleGuard
 			case "failure":
-				checkContract(t, writeSyncedJSON(filepath.Join(c.root, "builds", digest([]byte(req.Operation)), "failure.json"), buildFailure{Format: catalogFormat, Operation: req.Operation, InputDigest: locator.InputDigest}))
+				raw, err := json.Marshal(buildFailure{Format: catalogFormat, Operation: req.Operation, InputDigest: locator.InputDigest})
+				checkContract(t, err)
+				checkContract(t, c.writeMetadata(t.Context(), []catalogPebbleChange{{Key: "a/failure/" + digest([]byte(req.Operation)), Value: raw}}))
 			case "cancelled":
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)
@@ -175,7 +181,7 @@ func TestRecoveredSealedLocatorEnablesExplicitDedicatedAdoption(t *testing.T) {
 	}
 	before, err := os.ReadFile(filepath.Join(root, "objects", candidate.reference.Seal, "seal.json"))
 	checkContract(t, err)
-	checkContract(t, reopened.Adopt(t.Context(), attempt.record.Request, candidate.reference, catalogGuard{Manifest: reopened.pointer.Active, Records: map[string]recordGuard{}}))
+	checkContract(t, reopened.Adopt(t.Context(), attempt.record.Request, candidate.reference, catalogGuard{Owner: reopened.native.owner, Manifest: reopened.pointer.Active, Records: map[string]recordGuard{}}))
 	adoption := nativeAdoptClaim(t, reopened, claim)
 	if adoption.GenerationID != claim.GenerationID {
 		t.Fatal("dedicated adoption changed physical locator")

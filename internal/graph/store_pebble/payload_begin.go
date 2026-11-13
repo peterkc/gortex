@@ -89,9 +89,14 @@ func (s *store) BeginPayloadGenerationStoreWithStatus(ctx context.Context, req s
 	if err != nil {
 		return 0, nil, false, fail(ioFailure, "begin payload generation", versionRef{}, err)
 	}
-	request := payloadBaseRequest(req, identity, "payload:"+token, catalogGuard{Manifest: c.pointer.Active, Records: map[string]recordGuard{}})
+	guard, err := c.captureGuard(map[string]recordGuard{})
+	if err != nil {
+		return 0, nil, false, err
+	}
+	request := payloadBaseRequest(req, identity, "payload:"+token, guard)
 	captured, fingerprint, err := captureBuildRequest(request)
 	if err != nil {
+		releaseUnusedGuard(request.Expected)
 		return 0, nil, false, err
 	}
 	build, err := c.beginCaptured(captured, fingerprint)

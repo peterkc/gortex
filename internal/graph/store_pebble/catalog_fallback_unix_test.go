@@ -4,10 +4,11 @@ package store_pebble
 
 import (
 	"encoding/json"
-	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -74,53 +75,58 @@ func TestCorruptActivePublicationFallsBackAsOneWholeVector(t *testing.T) {
 			m := cloneManifest(c.manifest)
 			m.Epoch++
 			m.Predecessor = c.pointer.Active
+			for key := range m.Versions {
+				m.changed("version/" + key)
+			}
 			m.Versions = map[string]sealedReference{r.Version.key(): rr.reference, s.Version.key(): sr.reference}
+			for key := range m.Versions {
+				m.changed("version/" + key)
+			}
 			m.SealedGenerations[rr.reference.Generation] = rr.reference
+			m.changedGeneration(rr.reference.Generation)
 			m.Routes = map[string]versionRef{"checkout-A": r.Version, "checkout-S": s.Version}
+			for key := range m.Routes {
+				m.changed("route/" + key)
+			}
 			w := operationWitness{Operation: "cohort", InputDigest: rr.reference.InputDigest, PublicationDigest: rr.reference.InputDigest, Epoch: m.Epoch, Predecessor: m.Predecessor, Versions: map[string]versionRef{r.Version.key(): r.Version, s.Version.key(): s.Version}}
 			retainOperationWitness(&m, w)
 			checkContract(t, validateManifest(m))
 			checkContract(t, c.commitManifest(t.Context(), m, w, versionRef{}))
 			suspect, root := c.pointer.Active, c.root
 			checkContract(t, c.Close())
-			switch kind {
-			case "missing-graph":
+			if kind == "missing-graph" {
 				checkContract(t, os.RemoveAll(filepath.Join(root, "objects", rr.reference.Seal, "graph")))
-			case "missing-manifest":
-				checkContract(t, os.Remove(filepath.Join(root, "catalog", suspect+".json")))
-			case "digest-mismatch":
-				raw, err := os.ReadFile(filepath.Join(root, "catalog", suspect+".json"))
-				checkContract(t, err)
-				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", suspect+".json"), append(raw, ' '), 0600))
-			case "torn-manifest":
-				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", suspect+".json"), []byte(`{"format":`), 0600))
-			case "wrong-format":
-				m.Format--
-				raw, err := marshalCatalogManifest(m)
-				checkContract(t, err)
-				key := digest(raw)
-				checkContract(t, writeSyncedJSON(filepath.Join(root, "catalog", key+".json"), m))
-				var pointer currentPointer
-				_, err = readJSON(filepath.Join(root, "current"), &pointer)
-				checkContract(t, err)
-				pointer.Active = key
-				pointer.Checksum = pointerChecksum(pointer)
-				checkContract(t, os.Remove(filepath.Join(root, "current")))
-				checkContract(t, writeSyncedJSON(filepath.Join(root, "current"), pointer))
-				suspect = key
-			}
-			if kind == "wrong-format" {
-				before, err := os.ReadFile(filepath.Join(root, "current"))
-				checkContract(t, err)
+			} else {
+				header := c.native.header
+				change := catalogPebbleChange{Key: "h"}
+				switch kind {
+				case "missing-manifest":
+					change.Delete = true
+				case "digest-mismatch":
+					header.BeforeDigest = strings.Repeat("0", 64)
+				case "torn-manifest":
+					change.Value = []byte(`{"format":`)
+				case "wrong-format":
+					header.Format++
+				}
+				if !change.Delete && change.Value == nil {
+					var err error
+					change.Value, err = json.Marshal(header)
+					checkContract(t, err)
+				}
+				nativeFixtureRaw(t, root, change)
+				before := nativeFixtureState(t, root)
 				opened, err := openCatalog(root, catalogOptions{})
 				if opened != nil {
 					checkContract(t, opened.Close())
 				}
-				wantKind(t, err, unsupported)
-				after, err := os.ReadFile(filepath.Join(root, "current"))
-				checkContract(t, err)
-				if string(before) != string(after) {
-					t.Fatal("unknown valid-digest format triggered fallback")
+				expected := corruptPayload
+				if kind == "wrong-format" {
+					expected = unsupported
+				}
+				wantKind(t, err, expected)
+				if !reflect.DeepEqual(before, nativeFixtureState(t, root)) {
+					t.Fatal("native metadata failure triggered fallback or reset")
 				}
 				return
 			}
@@ -140,17 +146,14 @@ func TestRecoveryRefusesWhenNoCompletePreviousVector(t *testing.T) {
 	for _, ref := range []sealedReference{s0.reference, s1.reference} {
 		checkContract(t, os.Remove(filepath.Join(root, "objects", ref.Seal, "seal.json")))
 	}
-	before, err := os.ReadFile(filepath.Join(root, "current"))
-	checkContract(t, err)
+	before := nativeFixtureState(t, root)
 	opened, err := openCatalog(root, catalogOptions{})
 	if opened != nil {
 		checkContract(t, opened.Close())
 	}
 	wantKind(t, err, corruptPayload)
-	after, err := os.ReadFile(filepath.Join(root, "current"))
-	checkContract(t, err)
-	if string(before) != string(after) {
-		t.Fatal("incomplete fallback replaced pointer")
+	if !reflect.DeepEqual(before, nativeFixtureState(t, root)) {
+		t.Fatal("incomplete fallback changed native selection")
 	}
 }
 
@@ -160,57 +163,55 @@ func TestFallbackManifestWitnessAndDigestRefusals(t *testing.T) {
 			c := newCatalog(t)
 			b := startBuild(t, c, requestFor(c, "one", "V0"), "Before")
 			publishBuild(t, c, b, changesFor(b.Version))
-			previous := cloneManifest(c.manifest)
 			b = startBuild(t, c, requestFor(c, "two", "V1"), "After")
-			publishBuild(t, c, b, changesFor(b.Version))
-			pointer := c.pointer
+			candidate := publishBuild(t, c, b, changesFor(b.Version))
+			header := c.native.header
+			witness := c.pointer.Witness
+			root := c.root
 			checkContract(t, c.Close())
-			// Reach recoverPrevious before active pointer-witness validation.
-			checkContract(t, os.Remove(filepath.Join(c.root, "catalog", pointer.Active+".json")))
-			if name == "witness" {
-				previous.Operations = map[string]operationWitness{}
-			}
-			if name == "epoch" {
-				pointer.Witness.Epoch = 0
-			}
-			if name == "exhausted" {
-				pointer.Witness.Epoch = math.MaxUint64
-			}
-			raw, err := json.Marshal(previous)
-			checkContract(t, err)
-			key := digest(raw)
-			if key != pointer.Previous {
-				checkContract(t, writeSyncedJSON(filepath.Join(c.root, "catalog", key+".json"), previous))
-			}
-			pointer.Previous = key
-			if name == "digest" {
-				previous.Records["tampered"] = catalogRecord{Revision: 1, Fingerprint: "wrong-bytes", Value: json.RawMessage(`{}`)}
-				tampered, err := marshalCatalogManifest(previous)
+			checkContract(t, os.RemoveAll(filepath.Join(root, "objects", candidate.reference.Seal, "graph")))
+			var changes []catalogPebbleChange
+			switch name {
+			case "digest":
+				header.BeforeDigest = strings.Repeat("0", 64)
+			case "witness":
+				changes = append(changes, catalogPebbleChange{Key: "d/" + header.PreviousResult, Delete: true})
+			case "epoch":
+				header.Previous = header.Epoch
+			case "exhausted":
+				header.Epoch = math.MaxUint64
+				witness.Epoch = math.MaxUint64
+				raw, err := json.Marshal(witness)
 				checkContract(t, err)
-				checkContract(t, os.WriteFile(filepath.Join(c.root, "catalog", key+".json"), tampered, 0600))
+				rows := nativeFixtureState(t, root)
+				var outcome catalogPebbleOutcome
+				checkContract(t, json.Unmarshal(rows["d/"+header.Result], &outcome))
+				outcome.Epoch, outcome.Value = math.MaxUint64, raw
+				changes = append(changes, catalogPebbleChange{Key: "d/witness/" + witness.Operation, Value: raw})
+				raw, err = json.Marshal(outcome)
+				checkContract(t, err)
+				changes = append(changes, catalogPebbleChange{Key: "d/" + header.Result, Value: raw})
 			}
-			pointer.Checksum = pointerChecksum(pointer)
-			checkContract(t, os.Remove(filepath.Join(c.root, "current")))
-			checkContract(t, writeSyncedJSON(filepath.Join(c.root, "current"), pointer))
-			before, err := os.ReadFile(filepath.Join(c.root, "current"))
+			raw, err := json.Marshal(header)
 			checkContract(t, err)
-			next, err := openCatalog(c.root, catalogOptions{})
+			changes = append(changes, catalogPebbleChange{Key: "h", Value: raw})
+			nativeFixtureRaw(t, root, changes...)
+			before := nativeFixtureState(t, root)
+			next, err := openCatalog(root, catalogOptions{})
 			if next != nil {
 				checkContract(t, next.Close())
 			}
-			kind := corruptPayload
+			expected := corruptPayload
 			if name == "exhausted" {
-				kind = resourceCap
+				expected = resourceCap
 			}
-			wantKind(t, err, kind)
-			want := map[string]string{"digest": "previous manifest digest mismatch", "witness": "previous publication witness is missing or ambiguous", "epoch": "publication epoch is out of order", "exhausted": "publication epoch exhausted"}[name]
-			if !strings.Contains(err.Error(), want) || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "rebuild derived data") {
-				t.Fatalf("wrong fallback refusal: %v", err)
+			wantKind(t, err, expected)
+			want := map[string]string{"digest": "invalid native predecessor digest or epoch", "witness": "native publication result is missing", "epoch": "invalid native predecessor digest or epoch", "exhausted": "publication epoch exhausted"}[name]
+			if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "rebuild derived data") {
+				t.Fatal("wrong native predecessor refusal", err)
 			}
-			after, readErr := os.ReadFile(filepath.Join(c.root, "current"))
-			checkContract(t, readErr)
-			if string(before) != string(after) {
-				t.Fatal("unproven fallback replaced current")
+			if !reflect.DeepEqual(before, nativeFixtureState(t, root)) {
+				t.Fatal("unproven predecessor changed native selection")
 			}
 		})
 	}
@@ -271,12 +272,11 @@ func TestValidDigestMalformedManifestAndSealNeverFallback(t *testing.T) {
 			b = startBuild(t, c, requestFor(c, "next", "V1"), "Next")
 			candidate := publishBuild(t, c, b, changesFor(b.Version))
 			root := c.root
-			pointer := c.pointer
-			m := cloneManifest(c.manifest)
 			checkContract(t, c.Close())
-			raw := []byte(`{"format":`)
 			expected := corruptPayload
-			if kind == "unknown-seal-format" {
+			if kind == "malformed-manifest" {
+				nativeFixtureRaw(t, root, catalogPebbleChange{Key: "d/catalog/scalars", Value: []byte(`{"format":`)})
+			} else {
 				dir := filepath.Join(root, "objects", candidate.reference.Seal)
 				var seal baseSeal
 				_, err := readJSON(filepath.Join(dir, "seal.json"), &seal)
@@ -288,32 +288,19 @@ func TestValidDigestMalformedManifestAndSealNeverFallback(t *testing.T) {
 				changed.Seal = digest(raw)
 				checkContract(t, os.WriteFile(filepath.Join(dir, "seal.json"), raw, 0600))
 				checkContract(t, os.Rename(dir, filepath.Join(root, "objects", changed.Seal)))
-				m.Versions[changed.Version.key()] = changed
-				m.SealedGenerations[changed.Generation] = changed
-				raw, err = marshalCatalogManifest(m)
+				raw, err = json.Marshal(changed)
 				checkContract(t, err)
-				// Record the intentionally malformed manifest under its genuine digest.
-				pointer.Active = digest(raw)
-				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", pointer.Active+".json"), raw, 0600))
+				nativeFixtureRaw(t, root, catalogPebbleChange{Key: "d/version/" + changed.Version.key(), Value: raw}, catalogPebbleChange{Key: "d/generation/" + fmt.Sprint(changed.Generation), Value: raw})
 				expected = unsupported
-			} else {
-				pointer.Active = digest(raw)
-				checkContract(t, os.WriteFile(filepath.Join(root, "catalog", pointer.Active+".json"), raw, 0600))
 			}
-			pointer.Checksum = pointerChecksum(pointer)
-			checkContract(t, os.Remove(filepath.Join(root, "current")))
-			checkContract(t, writeSyncedJSON(filepath.Join(root, "current"), pointer))
-			before, err := os.ReadFile(filepath.Join(root, "current"))
-			checkContract(t, err)
+			before := nativeFixtureState(t, root)
 			opened, err := openCatalog(root, catalogOptions{})
 			if opened != nil {
 				checkContract(t, opened.Close())
 			}
 			wantKind(t, err, expected)
-			after, err := os.ReadFile(filepath.Join(root, "current"))
-			checkContract(t, err)
-			if string(before) != string(after) {
-				t.Fatal("malformed valid-digest record fell back")
+			if !reflect.DeepEqual(before, nativeFixtureState(t, root)) {
+				t.Fatal("malformed native metadata or unsupported sealed bytes fell back")
 			}
 		})
 	}

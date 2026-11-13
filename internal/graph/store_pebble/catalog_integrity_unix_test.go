@@ -3,16 +3,9 @@
 package store_pebble
 
 import (
-	"context"
+	"encoding/json"
 	"errors"
-	"os"
-	"os/exec"
-	"os/signal"
-	"path/filepath"
-	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/zzet/gortex/internal/storage"
 )
@@ -36,7 +29,7 @@ func TestAttachmentVerificationHistoryPrunedAtCommit(t *testing.T) {
 	if len(c.verifiedProofs) != 1 || !c.attachmentProofVerified(header) || c.attachmentProofVerified(attachmentReference(orphan)) {
 		t.Fatal("commit retained orphan verification or lost selected proof")
 	}
-	if _, err := os.Stat(filepath.Join(c.root, "catalog", orphan.ProofDigest+".proof")); err != nil {
+	if _, err := c.native.auxiliary("a/proof/" + orphan.ProofDigest); err != nil {
 		t.Fatal("cache pruning removed immutable disk bytes", err)
 	}
 	got, _, err := c.primary.ContractAttachmentProofContext(t.Context(), contractStateKey(target.Expected))
@@ -58,7 +51,7 @@ func TestAttachmentVerificationHistoryPrunedAtCommit(t *testing.T) {
 
 func TestPriorAttemptErrorsNameCallerAndPreserveState(t *testing.T) {
 	for _, caller := range []string{"payload", "claim"} {
-		for _, failure := range []string{"write", "corrupt"} {
+		for _, failure := range []string{"corrupt"} {
 			t.Run(caller+"/"+failure, func(t *testing.T) {
 				c := newCatalog(t)
 				var id int64
@@ -83,21 +76,13 @@ func TestPriorAttemptErrorsNameCallerAndPreserveState(t *testing.T) {
 				}
 				record := c.generations[id].record
 				checkContract(t, c.Close())
+				raw, err := json.Marshal(buildFailure{Format: catalogFormat - 1, Operation: record.Request.Operation, InputDigest: record.InputDigest})
+				checkContract(t, err)
+				nativeFixtureAuxiliary(t, c.root, catalogPebbleChange{Key: "a/failure/" + digest([]byte(record.Request.Operation)), Value: raw})
 				opened, err := openCatalog(c.root, catalogOptions{})
 				checkContract(t, err)
 				defer func() { checkContract(t, opened.Close()) }()
-				dir := filepath.Join(c.root, "builds", digest([]byte(record.Request.Operation)))
 				kind := corruptPayload
-				if failure == "write" {
-					// Loaded identity remains, but the missing parent makes marker creation fail.
-					checkContract(t, os.Rename(dir, dir+".held"))
-					defer func() { checkContract(t, os.Rename(dir+".held", dir)) }()
-					kind = ioFailure
-				} else {
-					checkContract(t, writeSyncedJSON(filepath.Join(dir, "failure.json"), buildFailure{
-						Format: catalogFormat - 1, Operation: record.Request.Operation, InputDigest: record.InputDigest,
-					}))
-				}
 				before, files := opened.pointer, fileNames(t, opened.root)
 				err = invoke(opened)
 				wantKind(t, err, kind)
@@ -108,42 +93,5 @@ func TestPriorAttemptErrorsNameCallerAndPreserveState(t *testing.T) {
 				nativeUnchanged(t, opened, before, files)
 			})
 		}
-	}
-}
-
-func TestPrivateRecordWriteFailureProcessHelper(t *testing.T) {
-	if os.Getenv("PEBBLE_RECORD_WRITE_LIMIT") != "yes" {
-		return
-	}
-	dir := t.TempDir()
-	var limit syscall.Rlimit
-	checkContract(t, syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit))
-	checkContract(t, syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 0, Max: limit.Max}))
-	defer func() { checkContract(t, syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit)) }()
-	signal.Ignore(syscall.SIGXFSZ)
-	defer signal.Reset(syscall.SIGXFSZ)
-	for _, marker := range []string{"sealed.json", "failure.json"} {
-		err := writeSyncedJSON(filepath.Join(dir, marker), struct{}{})
-		var pathErr *os.PathError
-		if !errors.Is(err, syscall.EFBIG) || !errors.As(err, &pathErr) || pathErr.Op != "write" || !strings.HasPrefix(filepath.Base(pathErr.Path), "."+marker+"-") {
-			t.Fatalf("failure must follow CreateTemp at Write: %v", err)
-		}
-		entries, readErr := os.ReadDir(dir)
-		checkContract(t, readErr)
-		if len(entries) != 0 {
-			t.Fatalf("failed %s write retained files: %v", marker, entries)
-		}
-	}
-}
-
-func TestPrivateRecordWriteFailureCleansTemp(t *testing.T) {
-	executable, err := os.Executable()
-	checkContract(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	command := exec.CommandContext(ctx, executable, "-test.run=^TestPrivateRecordWriteFailureProcessHelper$")
-	command.Env = append(os.Environ(), "PEBBLE_RECORD_WRITE_LIMIT=yes")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("isolated marker write failure: %v\n%s", err, output)
 	}
 }

@@ -4,9 +4,6 @@ package store_pebble
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -18,52 +15,17 @@ func TestCachedAttachmentProofRestoresVerificationAfterHistoryInstall(t *testing
 	source, state, work := contractCore(t, c, "R", "actor", "input")
 	base, prepared := baseReplacementForAttachment(t, c, state)
 	target := contractTarget(t, c, source, state, []graph.ContractWork{work}, "proof-window")
-	manifestWrites := 0
-	pruned := false
-	c.opts.faultHook = func(point string) error {
-		if point != "manifest_write" {
-			return nil
-		}
-		manifestWrites++
-		if manifestWrites != 2 {
-			return nil
-		}
-		// The proof is durable and remembered, but the current manifest is
-		// still the predecessor. Exercise the same history install Recover
-		// can run in the preceding unlocked proof-write window.
-		entries, err := os.ReadDir(filepath.Join(c.root, "catalog"))
-		checkContract(t, err)
-		var header contractAttachmentRecord
-		for _, entry := range entries {
-			if !strings.HasSuffix(entry.Name(), ".proof") {
-				continue
-			}
-			key := strings.TrimSuffix(entry.Name(), ".proof")
-			record, err := readAttachmentProofFile(filepath.Join(c.root, "catalog", entry.Name()), key)
-			checkContract(t, err)
-			header = attachmentReference(record)
-		}
-		if header.ProofDigest == "" || !c.attachmentProofVerified(header) {
-			t.Fatal("fixture did not write an authenticated proof before its manifest")
-		}
-		_, err = c.loadAttachmentProof(header)
-		checkContract(t, err)
-		c.installContractHistory()
-		if c.attachmentProofVerified(header) || c.attachmentProofs[header.ProofDigest].ProofDigest != header.ProofDigest {
-			t.Fatal("fixture did not prune verification while retaining the body")
-		}
-		pruned = true
-		return nil
-	}
 	result, err := c.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{target}, 2)
-	c.opts.faultHook = nil
 	checkContract(t, err)
-	if !pruned || len(result) != 1 || result[0].PayloadGeneration != target.Attachment.PayloadGeneration {
-		t.Fatal("attachment did not complete after the interleaved install", result)
+	if len(result) != 1 || result[0].PayloadGeneration != target.Attachment.PayloadGeneration {
+		t.Fatal("attachment did not complete", result)
 	}
 	header := c.manifest.Attachments[contractAttachmentKey(contractStateKey(target.Expected))]
-	if c.attachmentProofVerified(header) {
-		t.Fatal("manifest installation invented missing verification")
+	_, err = c.loadAttachmentProof(header)
+	checkContract(t, err)
+	c.verifiedProofs = nil
+	if c.attachmentProofVerified(header) || c.attachmentProofs[header.ProofDigest].ProofDigest != header.ProofDigest {
+		t.Fatal("fixture did not prune verification while retaining the body")
 	}
 	checkContract(t, prepared.Publish(t.Context(), 3))
 	if !c.attachmentProofVerified(header) {

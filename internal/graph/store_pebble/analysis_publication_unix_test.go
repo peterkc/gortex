@@ -7,8 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -219,31 +219,19 @@ func TestBasePublicationRejectsNonNativeAttachmentLocator(t *testing.T) {
 }
 func TestBasePublicationRejectsExpectedManifestWithEqualEpoch(t *testing.T) {
 	c := newCatalog(t)
-	ctx := context.Background()
 	source, state, work := contractCore(t, c, "R", "actor", "old")
-	target := contractTarget(t, c, source, state, []graph.ContractWork{work}, "epoch-attachment")
-	_, err := c.primary.PublishContractAttachmentsWithInputsContext(ctx, []storage.ContractAttachmentPublishTarget{target}, 1)
-	checkContract(t, err)
-	// Begin accepts a well-formed expected-manifest locator. This manifest has
-	// equal epoch and all current operation witnesses, but omits the attachment.
-	before := cloneManifest(c.manifest)
-	delete(before.Attachments, contractAttachmentKey(attachmentKeyOf(target.Attachment)))
-	delete(before.SealedGenerations, target.Attachment.PayloadGeneration)
-	indexes := emptyManifest()
-	for _, record := range before.Attachments {
-		addContractIndexes(&indexes, record)
-	}
-	before.PublishedInputs, before.PublishedSources = indexes.PublishedInputs, indexes.PublishedSources
-	name := writeExpectedManifest(t, c, before)
 	req := requestFor(c, "equal-epoch-base", "next")
-	req.Expected.Manifest = name
-	b := startBuild(t, c, req, "New")
-	candidate := sealBuild(t, c, b)
-	base, err := c.Prepare(ctx, candidate, changesFor(b.Version))
+	defer releaseUnusedGuard(req.Expected)
+	target := contractTarget(t, c, source, state, []graph.ContractWork{work}, "epoch-attachment")
+	_, err := c.primary.PublishContractAttachmentsWithInputsContext(t.Context(), []storage.ContractAttachmentPublishTarget{target}, 1)
 	checkContract(t, err)
-	unchanged := catalogState(t, c)
-	if err := base.Publish(ctx, 2); !errors.Is(err, storage.ErrCatalogStaleGuard) || catalogState(t, c) != unchanged {
-		t.Fatal("equal epoch accepted", err)
+	// A caller cannot relabel an old captured snapshot as the current epoch.
+	req.Expected.Manifest = c.pointer.Active
+	before, files := catalogState(t, c), fileNames(t, c.root)
+	_, err = c.Begin(t.Context(), req)
+	wantKind(t, err, staleGuard)
+	if !errors.Is(err, storage.ErrCatalogStaleGuard) || before != catalogState(t, c) || !slices.Equal(files, fileNames(t, c.root)) {
+		t.Fatal("forged equal-epoch authority accepted or wrote state", err)
 	}
 }
 
@@ -269,16 +257,30 @@ func TestAnalysisNonGraphRetentionSurvivesRestart(t *testing.T) {
 	}
 }
 
-func writeExpectedManifest(t *testing.T, c *catalog, manifest catalogManifest) string {
+func captureExpectedNativeManifest(t *testing.T, c *catalog, manifest catalogManifest) catalogGuard {
 	t.Helper()
-	raw, err := json.Marshal(manifest)
+	desired, err := catalogPebbleManifestRows(manifest)
 	checkContract(t, err)
-	name := digest(raw)
-	dir := filepath.Join(c.root, "catalog")
-	checkContract(t, c.writeObject(dir, ".expected", raw, "", ""))
-	checkContract(t, os.Rename(filepath.Join(dir, ".expected"), filepath.Join(dir, name+".json")))
-	checkContract(t, syncDirectory(dir))
-	return name
+	current, err := catalogPebbleManifestRows(c.manifest)
+	checkContract(t, err)
+	var planted, restored []catalogPebbleChange
+	for key, value := range current {
+		if _, ok := desired[key]; !ok {
+			planted = append(planted, catalogPebbleChange{Key: "d/" + key, Delete: true})
+		}
+		restored = append(restored, catalogPebbleChange{Key: "d/" + key, Value: value})
+	}
+	for key, value := range desired {
+		planted = append(planted, catalogPebbleChange{Key: "d/" + key, Value: value})
+		if _, ok := current[key]; !ok {
+			restored = append(restored, catalogPebbleChange{Key: "d/" + key, Delete: true})
+		}
+	}
+	nativeFixtureLiveRaw(t, c, planted...)
+	guard, err := c.captureGuard(map[string]recordGuard{})
+	checkContract(t, err)
+	nativeFixtureLiveRaw(t, c, restored...)
+	return guard
 }
 
 func TestBasePublicationRejectsExpectedManifestWithChangedOldIndexes(t *testing.T) {
@@ -288,18 +290,17 @@ func TestBasePublicationRejectsExpectedManifestWithChangedOldIndexes(t *testing.
 			ctx := context.Background()
 			source, state, work := contractCore(t, c, "R", "actor", "old")
 			before := cloneManifest(c.manifest)
-			target := contractTarget(t, c, source, state, []graph.ContractWork{work}, "index-attachment")
-			_, err := c.primary.PublishContractAttachmentsWithInputsContext(ctx, []storage.ContractAttachmentPublishTarget{target}, 1)
-			checkContract(t, err)
-			// Expected.Manifest is a caller-supplied digest. readJSON verifies its
-			// bytes, not these derived indexes. Current-only validation is insufficient.
 			if kind == "inputs" {
 				before.PublishedInputs["forged-old-index"] = true
 			} else {
 				before.PublishedSources["forged-old-index"] = true
 			}
 			req := requestFor(c, "changed-old-index", "next")
-			req.Expected.Manifest = writeExpectedManifest(t, c, before)
+			releaseUnusedGuard(req.Expected)
+			req.Expected = captureExpectedNativeManifest(t, c, before)
+			target := contractTarget(t, c, source, state, []graph.ContractWork{work}, "index-attachment")
+			_, err := c.primary.PublishContractAttachmentsWithInputsContext(ctx, []storage.ContractAttachmentPublishTarget{target}, 1)
+			checkContract(t, err)
 			b := startBuild(t, c, req, "New")
 			candidate := sealBuild(t, c, b)
 			base, err := c.Prepare(ctx, candidate, changesFor(b.Version))

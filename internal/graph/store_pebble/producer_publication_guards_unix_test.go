@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -31,8 +30,9 @@ func TestCompletedSealKeepsSuccessWhenCancellationArrivesAtFinalSync(t *testing.
 	if candidate == nil || b.attempt.state.Load() != sealed {
 		t.Fatal("completed seal was relabeled cancelled")
 	}
-	for _, name := range []string{"failure.json", "stopped.json"} {
-		_, err := os.Stat(filepath.Join(c.root, "builds", digest([]byte(b.Operation)), name))
+	for _, name := range []string{"failure", "stopped"} {
+		var marker buildStop
+		_, err := c.readMetadata(name, digest([]byte(b.Operation)), &marker)
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("late cancellation wrote terminal marker", name, err)
 		}

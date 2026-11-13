@@ -1,6 +1,8 @@
 package store_pebble
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -146,10 +148,11 @@ func (c *catalog) loadAttachmentProof(reference contractAttachmentRecord) (contr
 	c.proofMu.Unlock()
 	// Only this digest's readers wait. No cache mutex spans file I/O, and seal
 	// validation and publication selection remain independent.
-	path, err := c.ownedPath(filepath.Join("catalog", key+".proof"))
+	var object attachmentProofObject
+	raw, err := c.readMetadata("proof", key, &object)
 	var record contractAttachmentRecord
 	if err == nil {
-		record, err = readAttachmentProof(path, key, verified.ProofDigest == key)
+		record, err = decodedAttachmentProof(raw, object, key, verified.ProofDigest == key)
 	} else {
 		err = fail(corruptPayload, "attachment proof", versionRef{}, err)
 	}
@@ -201,40 +204,62 @@ func readAttachmentProof(path, key string, verified bool) (contractAttachmentRec
 	return object.Record, nil
 }
 
-// Proof objects use the existing catalog durable boundaries. A fault leaves an
-// unreferenced temp/object, never a manifest that names unsynced proof bytes.
-func (c *catalog) writeAttachmentProof(record contractAttachmentRecord) (contractAttachmentRecord, error) {
+func decodedAttachmentProof(raw []byte, object attachmentProofObject, key string, verified bool) (contractAttachmentRecord, error) {
+	if digest(raw) != key {
+		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof digest mismatch"))
+	}
+	if object.Format != catalogFormat || object.Record.ProofDigest != "" {
+		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("invalid attachment proof format"))
+	}
+	object.Record.ProofDigest = key
+	if !verified {
+		if err := validateAttachmentProof(object.Record); err != nil {
+			return contractAttachmentRecord{}, err
+		}
+	}
+	return object.Record, nil
+}
+
+// The selecting batch owns these bytes. No body enters the current read model.
+func (c *catalog) prepareAttachmentProof(record contractAttachmentRecord) (contractAttachmentRecord, []byte, error) {
 	record = summarizeAttachment(record)
-	raw, err := json.Marshal(attachmentProofObject{Format: catalogFormat, Record: record})
+	object := attachmentProofObject{Format: catalogFormat, Record: record}
+	raw, err := json.Marshal(object)
 	if err != nil {
-		return contractAttachmentRecord{}, err
+		return contractAttachmentRecord{}, nil, err
 	}
-	token, err := randomToken()
-	if err != nil {
-		return contractAttachmentRecord{}, fail(ioFailure, "attachment proof", versionRef{}, err)
-	}
-	dir := filepath.Join(c.root, "catalog")
-	name := ".proof-" + token
-	if err = c.writeObject(dir, name, raw, "manifest_write", "manifest_sync"); err != nil {
-		return contractAttachmentRecord{}, err
+	if len(raw) > maxCatalogBytes {
+		return contractAttachmentRecord{}, nil, fail(resourceCap, "attachment proof", versionRef{}, errors.New("catalog object exceeds 64 MiB"))
 	}
 	key := digest(raw)
-	record, err = readAttachmentProofFile(filepath.Join(dir, name), key)
+	record, err = decodedAttachmentProof(raw, object, key, false)
+	if err != nil {
+		return contractAttachmentRecord{}, nil, err
+	}
+	existing, err := c.native.auxiliary("a/proof/" + key)
+	if err == nil {
+		if !bytes.Equal(existing, raw) {
+			return contractAttachmentRecord{}, nil, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof digest mismatch"))
+		}
+		raw = nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return contractAttachmentRecord{}, nil, err
+	}
+	return record, raw, nil
+}
+
+// Standalone immutable-object creation is used by private corruption fixtures.
+// Domain publication stages the same body in its selecting batch instead.
+func (c *catalog) writeAttachmentProof(record contractAttachmentRecord) (contractAttachmentRecord, error) {
+	prepared, raw, err := c.prepareAttachmentProof(record)
 	if err != nil {
 		return contractAttachmentRecord{}, err
 	}
-	if err = os.Rename(filepath.Join(dir, name), filepath.Join(dir, key+".proof")); err != nil {
-		return contractAttachmentRecord{}, fail(ioFailure, "attachment proof", versionRef{}, err)
+	if raw != nil {
+		err = c.writeMetadata(context.Background(), []catalogPebbleChange{{Key: "a/proof/" + prepared.ProofDigest, Value: raw}})
 	}
-	if err = c.point("manifest_rename"); err != nil {
-		return contractAttachmentRecord{}, err
+	if err == nil {
+		c.rememberAttachmentProof(prepared)
 	}
-	if err = syncDirectory(dir); err != nil {
-		return contractAttachmentRecord{}, fail(ioFailure, "attachment proof", versionRef{}, err)
-	}
-	if err = c.point("catalog_dir_sync"); err != nil {
-		return contractAttachmentRecord{}, err
-	}
-	c.rememberAttachmentProof(record)
-	return record, nil
+	return prepared, err
 }

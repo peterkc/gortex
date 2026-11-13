@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -50,8 +49,8 @@ func TestPayloadBeginNewestPublishedSiblingWinsAfterRestart(t *testing.T) {
 				}
 			}
 			c.opts.faultHook = nil
-			failurePath := filepath.Join(c.root, "builds", digest([]byte(c.generations[first].record.Request.Operation)), "failure.json")
-			if _, err := os.Stat(failurePath); !errors.Is(err, os.ErrNotExist) {
+			var failure buildFailure
+			if _, err := c.readMetadata("failure", digest([]byte(c.generations[first].record.Request.Operation)), &failure); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("older attempt has a durable failure", err)
 			}
 			second, raw, adopted, err := c.primary.BeginPayloadGenerationStoreWithStatus(t.Context(), req)

@@ -67,9 +67,11 @@ func (c *catalog) installContractHistory() {
 func addContractIndexes(m *catalogManifest, record contractAttachmentRecord) {
 	for _, key := range record.InputKeys {
 		m.PublishedInputs[key] = true
+		m.changed("input/" + key)
 	}
 	for _, key := range record.SourceKeys {
 		m.PublishedSources[key] = true
+		m.changed("source/" + key)
 	}
 }
 func summarizeAttachment(record contractAttachmentRecord) contractAttachmentRecord {
@@ -419,15 +421,24 @@ func (s *store) PublishContractAttachmentsWithInputsContext(ctx context.Context,
 			}
 		}
 		manifest.SealedGenerations[candidate.reference.Generation] = candidate.reference
+		manifest.changedGeneration(candidate.reference.Generation)
 		a := targets[i].Attachment
 		a.CompletedTokens = slices.Clone(a.CompletedTokens)
 		slices.Sort(a.CompletedTokens)
 		// The durable object detaches scopes and every caller-owned proof slice.
-		record, err := c.writeAttachmentProof(contractAttachmentRecord{Epoch: manifest.Epoch + 1, Attachment: a, Witnesses: targets[i].Witnesses, Work: targets[i].Work, PublishedAt: publishedAt})
+		record, proofBody, err := c.prepareAttachmentProof(contractAttachmentRecord{Epoch: manifest.Epoch + 1, Attachment: a, Witnesses: targets[i].Witnesses, Work: targets[i].Work, PublishedAt: publishedAt})
 		if err != nil {
 			return nil, err
 		}
+		if proofBody != nil {
+			manifest.pending.proofs[record.ProofDigest] = proofBody
+		}
+		if manifest.pending.verifiedProofs == nil {
+			manifest.pending.verifiedProofs = make(map[string]contractAttachmentRecord)
+		}
+		manifest.pending.verifiedProofs[record.ProofDigest] = attachmentReference(record)
 		manifest.Attachments[contractAttachmentKey(attachmentKeyOf(a))] = attachmentReference(record)
+		manifest.changed("attachment/" + contractAttachmentKey(attachmentKeyOf(a)))
 		addContractIndexes(&manifest, record)
 		results[i].PayloadGeneration = a.PayloadGeneration
 		changed = true

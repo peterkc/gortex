@@ -71,6 +71,7 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 	if err := b.payload.Err(); err != nil {
 		err = errors.Join(err, c.recordBuildFailure(b))
 		b.state.Store(failed)
+		b.releaseBaseline()
 		b.payload.mu.Unlock()
 		c.mu.Unlock()
 		return nil, fail(corruptPayload, "seal", b.record.Request.Inputs.Version, errors.Join(storage.ErrPayloadGenerationIncomplete, err))
@@ -98,27 +99,36 @@ func (c *catalog) sealCaptured(ctx context.Context, handle *baseBuild) (*sealedB
 			}
 		}
 		b.state.Store(failed)
+		b.releaseBaseline()
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err = c.checkClaim(b); err != nil {
 		b.state.Store(failed)
+		b.releaseBaseline()
 		return nil, err
 	}
 	if err = c.checkGenerationLabel(b); err != nil {
 		b.state.Store(failed)
+		b.releaseBaseline()
 		return nil, err
 	}
 	if err = b.payload.readContext(context.WithoutCancel(ctx), func(r baseRows) error {
 		return b.payload.validateEffectiveProducers(r, b.record.Request.Inputs.RequiredProducers)
 	}); err != nil {
 		b.state.Store(failed)
+		b.releaseBaseline()
 		return nil, err
 	}
-	if err = writeSyncedJSON(filepath.Join(c.root, "builds", digest([]byte(b.record.Request.Operation)), "sealed.json"), candidate.reference); err != nil {
+	marker, err := json.Marshal(candidate.reference)
+	if err != nil {
+		return nil, err
+	}
+	if err = c.writeMetadata(context.WithoutCancel(ctx), []catalogPebbleChange{{Key: "a/sealed/" + digest([]byte(b.record.Request.Operation)), Value: marker}}); err != nil {
 		err = errors.Join(err, c.recordBuildFailure(b))
 		b.state.Store(failed)
+		b.releaseBaseline()
 		return nil, fail(ioFailure, "seal", b.record.Request.Inputs.Version, err)
 	}
 	c.validationMu.Lock()

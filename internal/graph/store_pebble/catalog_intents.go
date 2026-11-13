@@ -306,8 +306,8 @@ func (c *catalog) CompleteIntentTransition(ctx context.Context, checkout, id str
 		if !found || t.TransitionID != id {
 			return nativeCatalogStale("intent transition changed")
 		}
-		delete(m.Records, nativeCatalogKey("transition", checkout))
-		delete(m.Records, nativeCatalogKey("transition-id", id))
+		catalogDeleteRecord(m, nativeCatalogKey("transition", checkout))
+		catalogDeleteRecord(m, nativeCatalogKey("transition-id", id))
 		row, _, err := nativeCatalogRead[storage.Checkout](*m, nativeCatalogKey("checkout", checkout))
 		if err != nil {
 			return err

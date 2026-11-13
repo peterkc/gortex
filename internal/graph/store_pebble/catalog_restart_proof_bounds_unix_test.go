@@ -108,7 +108,7 @@ func TestPriorBuildRestartAllocatesWithoutWriterTransfer(t *testing.T) {
 						t.Fatal("private writer transferred")
 					}
 					var marker buildFailure
-					_, err := readJSON(filepath.Join(root, "builds", digest([]byte(old.Request.Operation)), "failure.json"), &marker)
+					_, err := c.readMetadata("failure", digest([]byte(old.Request.Operation)), &marker)
 					checkContract(t, err)
 					if marker != (buildFailure{Format: catalogFormat, Operation: old.Request.Operation, InputDigest: old.InputDigest}) {
 						t.Fatal(marker)
@@ -221,10 +221,9 @@ func TestAttachmentHeaderAndSummaryRefusals(t *testing.T) {
 		t.Fatal("summary mismatch accepted")
 	}
 	// A cache miss rechecks bytes even when semantic validation was completed.
-	path := filepath.Join(c.root, "catalog", header.ProofDigest+".proof")
-	raw, err := os.ReadFile(path)
+	raw, err := c.native.auxiliary("a/proof/" + header.ProofDigest)
 	checkContract(t, err)
-	checkContract(t, os.WriteFile(path, append(raw, ' '), 0600))
+	checkContract(t, c.writeMetadata(t.Context(), []catalogPebbleChange{{Key: "a/proof/" + header.ProofDigest, Value: append(raw, ' ')}}))
 	c.attachmentProofs = nil
 	_, err = c.loadAttachmentProof(header)
 	wantKind(t, err, corruptPayload)

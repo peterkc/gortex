@@ -271,9 +271,11 @@ func TestPayloadRequestCaptureAndCorruptRecordRefusal(t *testing.T) {
 	raw, err := json.Marshal(record.Request)
 	checkContract(t, err)
 	record.InputDigest = digest(raw)
+	legacy := requestFor(c, "legacy", "legacy")
 	checkContract(t, c.Close())
-	dir := filepath.Join(c.root, "builds", digest([]byte(record.Request.Operation)))
-	checkContract(t, writeAttemptRecord(dir, record))
+	raw, err = json.Marshal(record)
+	checkContract(t, err)
+	nativeFixtureAuxiliary(t, c.root, catalogPebbleChange{Key: "a/attempt/" + digest([]byte(record.Request.Operation)), Value: raw})
 	reopened, err := openCatalog(c.root, catalogOptions{})
 	if err == nil {
 		checkContract(t, reopened.Close())
@@ -281,7 +283,6 @@ func TestPayloadRequestCaptureAndCorruptRecordRefusal(t *testing.T) {
 	}
 	// Direct native build digests stay byte-identical when this optional field
 	// is absent; no old request identity is silently reinterpreted.
-	legacy := requestFor(c, "legacy", "legacy")
 	raw, err = json.Marshal(legacy)
 	checkContract(t, err)
 	var decoded map[string]any
@@ -293,16 +294,17 @@ func TestPayloadRequestCaptureAndCorruptRecordRefusal(t *testing.T) {
 }
 
 func TestPayloadAttemptRecordCapLeavesNoFinalRecord(t *testing.T) {
-	dir := t.TempDir()
+	c := newCatalog(t)
 	record := attemptRecord{InputDigest: strings.Repeat("x", maxCatalogBytes)}
-	err := writeAttemptRecord(dir, record)
+	raw, err := json.Marshal(record)
+	checkContract(t, err)
+	before := fileNames(t, c.root)
+	err = c.writeMetadata(t.Context(), []catalogPebbleChange{{Key: "a/attempt/" + digest([]byte("oversize")), Value: raw}})
 	var failure *lifecycleError
 	if !errors.As(err, &failure) || failure.Kind != resourceCap {
 		t.Fatal("oversized attempt did not refuse", err)
 	}
-	entries, err := os.ReadDir(dir)
-	checkContract(t, err)
-	if len(entries) != 0 {
+	if !reflect.DeepEqual(before, fileNames(t, c.root)) {
 		t.Fatal("oversized attempt created files")
 	}
 }

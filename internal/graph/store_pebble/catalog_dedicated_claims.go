@@ -180,13 +180,21 @@ func (c *catalog) ClaimDedicatedBaseBuild(ctx context.Context, req storage.Claim
 			Token  string
 		}{req.Desire, req.AttemptToken})
 		operation := "dedicated:" + digest(raw)
+		var expected catalogGuard
 		if prior := c.builds[operation]; prior != nil {
 			original := prior.record.Request.Inputs.PayloadRequest
 			if original != nil {
 				r.CreatedAt = original.CreatedAt
 			}
+			expected = prior.record.Request.Expected
+		} else {
+			expected, err = c.captureGuard(map[string]recordGuard{})
+			if err != nil {
+				return err
+			}
+			defer releaseUnusedGuard(expected)
 		}
-		request, fingerprint, err := captureBuildRequest(payloadBaseRequest(r, identity, operation, catalogGuard{Records: map[string]recordGuard{}}))
+		request, fingerprint, err := captureBuildRequest(payloadBaseRequest(r, identity, operation, expected))
 		if err != nil {
 			return err
 		}

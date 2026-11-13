@@ -38,7 +38,7 @@ func TestHistoryTerminalRequestsReleaseRootsAcrossRestart(t *testing.T) {
 				}
 				b = startBuild(t, c, req, "Candidate")
 			}
-			baseline := b.attempt.record.Request.Expected.Manifest
+			lease := b.attempt.baseline.Load()
 			switch kind {
 			case "failure":
 				checkContract(t, c.recordBuildFailure(b.attempt))
@@ -93,109 +93,35 @@ func TestHistoryTerminalRequestsReleaseRootsAcrossRestart(t *testing.T) {
 			for _, token := range []string{"advance-1", "advance-2"} {
 				checkContract(t, c.UpsertCleanupEntry(t.Context(), journalFixture(token)))
 			}
-			path := filepath.Join(c.root, "catalog", baseline+".json")
-			_, err := os.Stat(path)
-			if kind == "prior-unsealed" {
-				checkContract(t, err)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("terminal request retained baseline", err)
-			}
-			root := c.root
-			checkContract(t, c.Close())
-			garbage := historyGarbage(t, c, "garbage-before-reopen")
-			next, err := openCatalog(root, catalogOptions{})
-			checkContract(t, err)
-			defer func() { checkContract(t, next.Close()) }()
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("terminal-only baseline protected on restart", err)
-			}
-			if _, err := os.Stat(garbage); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("terminal missing root deferred collection", err)
-			}
-			garbage = historyGarbage(t, next, "garbage-after-reopen")
-			next.mu.Lock()
-			next.rememberHistoryFile(filepath.Base(garbage))
-			next.mu.Unlock()
-			checkContract(t, next.UpsertCleanupEntry(t.Context(), journalFixture("next-owner")))
-			if _, err := os.Stat(garbage); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("reopened owner stopped collecting", err)
+			if lease == nil {
+				t.Fatal("build never acquired a baseline")
 			}
 			if kind == "prior-unsealed" {
-				marker := filepath.Join(root, "builds", digest([]byte(b.Operation)), "failure.json")
-				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("GC wrote FF1 failure authority", err)
+				if lease.snapshot == nil {
+					t.Fatal("live unsealed request lost its baseline")
 				}
+			} else if lease.snapshot != nil || b.attempt.baseline.Load() != nil {
+				t.Fatal("terminal request retained a native snapshot")
 			}
-		})
-	}
-}
-func TestHistoryFailureEvidenceReleasesOnlyExactIdentity(t *testing.T) {
-	for _, kind := range []string{"exact", "format", "operation", "digest", "schema"} {
-		t.Run(kind, func(t *testing.T) {
-			c := newCatalog(t)
-			checkContract(t, c.UpsertCleanupEntry(t.Context(), journalFixture("baseline")))
-			b := startBuild(t, c, requestFor(c, "failure-evidence", "v"), "Candidate")
-			record := b.attempt.record
-			marker := buildFailure{Format: catalogFormat, Operation: b.Operation, InputDigest: record.InputDigest}
-			switch kind {
-			case "format":
-				marker.Format--
-			case "operation":
-				marker.Operation = "other"
-			case "digest":
-				marker.InputDigest = "other"
-			}
-			path := filepath.Join(c.root, "builds", digest([]byte(b.Operation)), "failure.json")
-			if kind == "schema" {
-				checkContract(t, os.WriteFile(path, []byte(`{"unknown":true}`), 0600))
-			} else {
-				checkContract(t, writeSyncedJSON(path, marker))
-			}
-			for _, token := range []string{"advance-1", "advance-2"} {
-				checkContract(t, c.UpsertCleanupEntry(t.Context(), journalFixture(token)))
-			}
-			baseline := filepath.Join(c.root, "catalog", record.Request.Expected.Manifest+".json")
 			root := c.root
 			checkContract(t, c.Close())
+			if lease.snapshot != nil {
+				t.Fatal("owner close retained the prior live snapshot")
+			}
 			next, err := openCatalog(root, catalogOptions{})
 			checkContract(t, err)
 			defer func() { checkContract(t, next.Close()) }()
-			_, err = os.Stat(baseline)
-			if kind == "exact" {
+			if len(next.native.live) != 0 {
+				t.Fatal("restart reconstructed ended publication authority")
+			}
+			if kind == "prior-unsealed" {
+				var marker buildFailure
+				_, err := next.readMetadata("failure", digest([]byte(b.Operation)), &marker)
 				if !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("exact failure kept root", err)
+					t.Fatal("open wrote failure authority for an abandoned build", err)
 				}
-			} else {
-				checkContract(t, err)
 			}
 		})
-	}
-}
-func TestHistoryDamagedProtectedRootDefersOnlyCollection(t *testing.T) {
-	c := newCatalog(t)
-	checkContract(t, c.UpsertCleanupEntry(t.Context(), journalFixture("baseline")))
-	baseline := filepath.Join(c.root, "catalog", c.pointer.Active+".json")
-	original, err := os.ReadFile(baseline)
-	checkContract(t, err)
-	checkContract(t, c.UpsertCleanupEntry(t.Context(), journalFixture("next")))
-	if filepath.Base(baseline) != c.pointer.Previous+".json" {
-		t.Fatal("fixture lost previous protection")
-	}
-	root := c.root
-	checkContract(t, c.Close())
-	checkContract(t, os.WriteFile(baseline, append(append([]byte{}, original...), ' '), 0600))
-	garbage := historyGarbage(t, c, "protected-garbage")
-	next, err := openCatalog(root, catalogOptions{})
-	checkContract(t, err)
-	defer func() { checkContract(t, next.Close()) }()
-	checkContract(t, next.Recover(t.Context()))
-	if _, err := os.Stat(garbage); err != nil || !next.history.collectionWarned {
-		t.Fatal("damaged protected root did not defer deletion", err)
-	}
-	checkContract(t, os.WriteFile(baseline, original, 0600))
-	checkContract(t, next.UpsertCleanupEntry(t.Context(), journalFixture("repaired")))
-	if _, err := os.Stat(garbage); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("collection did not resume after repair", err)
 	}
 }
 func TestHistoryPriorSealedBaselineCollectedBeforeSuccessfulAdopt(t *testing.T) {
@@ -203,26 +129,28 @@ func TestHistoryPriorSealedBaselineCollectedBeforeSuccessfulAdopt(t *testing.T) 
 	checkContract(t, c.UpsertCleanupEntry(t.Context(), journalFixture("baseline")))
 	b := startBuild(t, c, requestFor(c, "orphan-no-baseline", "v"), "Orphan")
 	locator := sealBuild(t, c, b).reference
-	baseline := filepath.Join(c.root, "catalog", b.attempt.record.Request.Expected.Manifest+".json")
+	lease := b.attempt.baseline.Load()
 	for _, token := range []string{"advance-1", "advance-2"} {
 		checkContract(t, c.UpsertCleanupEntry(t.Context(), journalFixture(token)))
 	}
-	if _, err := os.Stat(baseline); err != nil {
-		t.Fatal("live sealed request lost baseline", err)
+	if lease == nil || lease.snapshot == nil {
+		t.Fatal("live sealed request lost its baseline")
 	}
 	root := c.root
 	checkContract(t, c.Close())
-	garbage := historyGarbage(t, c, "prior-sealed-garbage")
+	if lease.snapshot != nil {
+		t.Fatal("owner close retained the sealed publication baseline")
+	}
 	next, err := openCatalog(root, catalogOptions{})
 	checkContract(t, err)
 	defer func() { checkContract(t, next.Close()) }()
-	if _, err := os.Stat(baseline); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("prior sealed request retained old baseline", err)
+	if len(next.native.live) != 0 {
+		t.Fatal("restart reconstructed old publication authority")
 	}
-	if _, err := os.Stat(garbage); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("prior sealed request blocked collection", err)
-	}
-	checkContract(t, next.Adopt(t.Context(), b.attempt.record.Request, locator, catalogGuard{Manifest: next.pointer.Active, Records: map[string]recordGuard{}}))
+	expected, err := next.captureGuard(map[string]recordGuard{})
+	checkContract(t, err)
+	defer releaseUnusedGuard(expected)
+	checkContract(t, next.Adopt(t.Context(), b.attempt.record.Request, locator, expected))
 	if next.manifest.SealedGenerations[locator.Generation] != locator {
 		t.Fatal("explicit adoption lost locator")
 	}

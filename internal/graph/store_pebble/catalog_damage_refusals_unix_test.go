@@ -5,25 +5,27 @@ package store_pebble
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 )
 
 func TestRecoveryNonDamageRefusesWithoutChangingPublication(t *testing.T) {
-	for _, mode := range []string{"permission-manifest", "permission-seal", "permission-inventory", "symlink-manifest", "symlink-seal", "symlink-inventory"} {
+	for _, mode := range []string{"permission-seal", "permission-inventory", "symlink-seal", "symlink-inventory"} {
 		t.Run(mode, func(t *testing.T) {
 			c := newCatalog(t)
 			b := startBuild(t, c, requestFor(c, "before", "V0"), "Before")
 			publishBuild(t, c, b, changesFor(b.Version))
 			b = startBuild(t, c, requestFor(c, "after", "V1"), "After")
 			sealed := publishBuild(t, c, b, changesFor(b.Version))
-			root, pointer := c.root, c.pointer
+			root := c.root
 			checkContract(t, c.Close())
-			path := filepath.Join(root, "catalog", pointer.Active+".json")
+			path := filepath.Join(root, "objects", sealed.reference.Seal, "seal.json")
 			if strings.HasSuffix(mode, "seal") {
 				path = filepath.Join(root, "objects", sealed.reference.Seal, "seal.json")
 			}
@@ -46,8 +48,7 @@ func TestRecoveryNonDamageRefusesWithoutChangingPublication(t *testing.T) {
 				checkContract(t, os.Rename(path, path+".original"))
 				checkContract(t, os.Symlink(filepath.Base(path)+".original", path))
 			}
-			before, err := os.ReadFile(filepath.Join(root, "current"))
-			checkContract(t, err)
+			before := nativeFixtureState(t, root)
 			next, err := openCatalog(root, catalogOptions{})
 			if next != nil {
 				checkContract(t, next.Close())
@@ -59,9 +60,8 @@ func TestRecoveryNonDamageRefusesWithoutChangingPublication(t *testing.T) {
 			if strings.HasPrefix(mode, "symlink") && !strings.Contains(err.Error(), "symlink") && !strings.Contains(err.Error(), "non-regular") {
 				t.Fatalf("symlink refusal lost its cause: %v", err)
 			}
-			after, readErr := os.ReadFile(filepath.Join(root, "current"))
-			checkContract(t, readErr)
-			if string(before) != string(after) {
+			after := nativeFixtureState(t, root)
+			if !reflect.DeepEqual(before, after) {
 				t.Fatal("non-damage error replaced the publication")
 			}
 		})
@@ -74,7 +74,7 @@ func TestRecoveryMatchingInventoryOpenFailureIsNotDamage(t *testing.T) {
 	publishBuild(t, c, b, changesFor(b.Version))
 	b = startBuild(t, c, requestFor(c, "after", "V1"), "After")
 	sealed := publishBuild(t, c, b, changesFor(b.Version))
-	m, pointer, root := cloneManifest(c.manifest), c.pointer, c.root
+	root := c.root
 	checkContract(t, c.Close())
 	dir := filepath.Join(root, "objects", sealed.reference.Seal)
 	var seal baseSeal
@@ -100,16 +100,10 @@ func TestRecoveryMatchingInventoryOpenFailureIsNotDamage(t *testing.T) {
 	changed.Seal = digest(raw)
 	checkContract(t, os.WriteFile(filepath.Join(dir, "seal.json"), raw, 0600))
 	checkContract(t, os.Rename(dir, filepath.Join(root, "objects", changed.Seal)))
-	m.SealedGenerations[changed.Generation] = changed
-	m.Versions[changed.Version.key()] = changed
-	raw, err = marshalCatalogManifest(m)
+	raw, err = json.Marshal(changed)
 	checkContract(t, err)
-	pointer.Active = digest(raw)
-	pointer.Checksum = pointerChecksum(pointer)
-	checkContract(t, os.WriteFile(filepath.Join(root, "catalog", pointer.Active+".json"), raw, 0600))
-	raw, err = json.Marshal(pointer)
-	checkContract(t, err)
-	checkContract(t, os.WriteFile(filepath.Join(root, "current"), raw, 0600))
+	nativeFixtureRaw(t, root, catalogPebbleChange{Key: "d/version/" + changed.Version.key(), Value: raw}, catalogPebbleChange{Key: fmt.Sprint("d/generation/", changed.Generation), Value: raw})
+	before := nativeFixtureState(t, root)
 	next, err := openCatalog(root, catalogOptions{})
 	if next != nil {
 		checkContract(t, next.Close())
@@ -119,9 +113,8 @@ func TestRecoveryMatchingInventoryOpenFailureIsNotDamage(t *testing.T) {
 	if errors.As(err, &damage) {
 		t.Fatalf("matching inventory open failure classified as damage: %v", err)
 	}
-	after, readErr := os.ReadFile(filepath.Join(root, "current"))
-	checkContract(t, readErr)
-	if string(raw) != string(after) {
+	after := nativeFixtureState(t, root)
+	if !reflect.DeepEqual(before, after) {
 		t.Fatal("malformed native payload replaced the publication")
 	}
 }
@@ -186,12 +179,10 @@ func TestRecoveryDamageClassification(t *testing.T) {
 func TestMissingPublicationWithoutPreviousNamesRebuild(t *testing.T) {
 	c := newCatalog(t)
 	b := startBuild(t, c, requestFor(c, "one", "V0"), "Before")
-	publishBuild(t, c, b, changesFor(b.Version))
-	path := filepath.Join(c.root, "current")
+	selected := publishBuild(t, c, b, changesFor(b.Version))
 	checkContract(t, c.Close())
-	checkContract(t, os.Remove(filepath.Join(c.root, "catalog", c.pointer.Active+".json")))
-	before, err := os.ReadFile(path)
-	checkContract(t, err)
+	checkContract(t, os.RemoveAll(filepath.Join(c.root, "objects", selected.reference.Seal, "graph")))
+	before := nativeFixtureState(t, c.root)
 	next, err := openCatalog(c.root, catalogOptions{})
 	if next != nil {
 		checkContract(t, next.Close())
@@ -200,9 +191,7 @@ func TestMissingPublicationWithoutPreviousNamesRebuild(t *testing.T) {
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "no previous publication") || !strings.Contains(err.Error(), "rebuild derived data") {
 		t.Fatalf("missing state/action/cause: %v", err)
 	}
-	after, readErr := os.ReadFile(path)
-	checkContract(t, readErr)
-	if string(before) != string(after) {
-		t.Fatal("missing previous publication changed current")
+	if !reflect.DeepEqual(before, nativeFixtureState(t, c.root)) {
+		t.Fatal("missing previous publication changed native selection")
 	}
 }

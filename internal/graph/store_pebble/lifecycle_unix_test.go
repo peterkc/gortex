@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/storage"
 )
 
@@ -39,13 +40,17 @@ func newCatalog(t *testing.T) *catalog {
 	return c
 }
 func requestFor(c *catalog, operation, version string) baseBuildRequest {
+	guard, err := c.captureGuard(map[string]recordGuard{})
+	if err != nil {
+		panic(err)
+	}
 	return baseBuildRequest{Operation: operation, Inputs: baseInputs{
 		Version:        versionRef{Repository: "repository-R", View: "checkout-A", Version: version},
 		SourceManifest: "source-" + version, Fingerprints: map[string]string{"a.go": "bytes-" + version},
 		LowerViewFingerprint: "none", Dependencies: map[string]versionRef{}, ConfigRecipe: "config-1",
 		ExtractorRecipes: map[string]string{"go": "extractor-1"}, ResolverRecipe: "resolver-1",
 		SourceProvenance: "commit-" + version, RequiredCapabilities: []string{"graph"}, MasksFingerprint: "none",
-	}, Expected: catalogGuard{Manifest: c.pointer.Active, Records: map[string]recordGuard{}}}
+	}, Expected: guard}
 }
 func startBuild(t *testing.T, c *catalog, request baseBuildRequest, name string) *baseBuild {
 	t.Helper()
@@ -269,9 +274,10 @@ func TestPrivateBuildIsNotServable(t *testing.T) {
 	if before != catalogState(t, c) {
 		t.Fatal("unsealed attempt changed catalog")
 	}
-	var pointer currentPointer
-	if _, err := readJSON(filepath.Join(c.root, "current"), &pointer); err != nil || pointer.Active != "" {
-		t.Fatalf("private output changed the empty current pointer: %+v %v", pointer, err)
+	var header catalogPebbleHeader
+	checkContract(t, decodeCatalogMetadata(nativeFixtureHeaderBytes(t, c), &header))
+	if header.Epoch != 0 || header.Previous != 0 {
+		t.Fatalf("private output selected a publication: %+v", header)
 	}
 }
 func TestSealedAndStaleOwnerWritesRefuse(t *testing.T) {
@@ -490,6 +496,8 @@ func TestCatalogCommitOrderAndFaultStops(t *testing.T) {
 			initial := startBuild(t, c, requestFor(c, "initial", "V0"), "Before")
 			publishBuild(t, c, initial, changesFor(initial.Version))
 			oldManifest, oldState := c.pointer.Active, catalogState(t, c)
+			blocked := requestFor(c, "blocked", "V2")
+			defer releaseUnusedGuard(blocked.Expected)
 			var seen, stoppedFiles []string
 			stop := errors.New("injected stop")
 			c.opts.faultHook = func(point string) error {
@@ -539,7 +547,7 @@ func TestCatalogCommitOrderAndFaultStops(t *testing.T) {
 				} else {
 					wantKind(t, err, indeterminate)
 				}
-				if _, err := c.Begin(context.Background(), requestFor(c, "blocked", "V2")); err == nil {
+				if _, err := c.Begin(context.Background(), blocked); err == nil {
 					t.Fatal("uncertain pointer admitted a build")
 				} else {
 					wantKind(t, err, indeterminate)
@@ -558,14 +566,6 @@ func TestCatalogCommitOrderAndFaultStops(t *testing.T) {
 func assertOrderedEffect(t *testing.T, c *catalog, point, oldManifest string) {
 	t.Helper()
 	names := fileNames(t, c.root)
-	contains := func(part string) bool {
-		for _, name := range names {
-			if strings.Contains(name, part) {
-				return true
-			}
-		}
-		return false
-	}
 	switch point {
 	case "payload_write", "payload_sync":
 		entries, err := os.ReadDir(filepath.Join(c.root, "objects"))
@@ -613,48 +613,27 @@ func assertOrderedEffect(t *testing.T, c *catalog, point, oldManifest string) {
 				t.Fatal("inventory point precedes immutable inventory rename")
 			}
 		}
-	case "manifest_write", "manifest_sync":
-		if !contains("catalog/.manifest-") {
-			t.Fatal("manifest point precedes temporary manifest bytes")
-		}
-		for _, name := range names {
-			if strings.HasPrefix(name, "catalog/.manifest-") {
-				var manifest catalogManifest
-				if _, err := readJSON(filepath.Join(c.root, filepath.FromSlash(name)), &manifest); err != nil || manifest.Epoch != 2 || manifest.Predecessor != oldManifest || manifest.Routes["checkout-A"].Version != "V1" {
-					t.Fatalf("temporary manifest is incomplete: %+v %v", manifest, err)
-				}
-			}
-		}
-	case "manifest_rename", "catalog_dir_sync":
-		entries, err := os.ReadDir(filepath.Join(c.root, "catalog"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		count := 0
-		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), ".json") {
-				count++
-			}
-		}
-		if count != 2 {
-			t.Fatalf("manifest point has %d immutable manifests", count)
-		}
-	case "pointer_write", "pointer_sync":
-		if !contains(".pointer-") {
-			t.Fatal("pointer point precedes temporary pointer")
-		}
-		for _, name := range names {
-			if strings.HasPrefix(name, ".pointer-") {
-				var pointer currentPointer
-				if _, err := readJSON(filepath.Join(c.root, name), &pointer); err != nil || pointer.Active == oldManifest || pointer.Previous != oldManifest || pointer.Witness.Epoch != 2 || pointer.Checksum != pointerChecksum(pointer) {
-					t.Fatalf("temporary pointer is incomplete: %+v %v", pointer, err)
-				}
-			}
+	case "manifest_write", "manifest_sync", "manifest_rename", "catalog_dir_sync", "pointer_write", "pointer_sync":
+		var header catalogPebbleHeader
+		checkContract(t, decodeCatalogMetadata(nativeFixtureHeaderBytes(t, c), &header))
+		if catalogEpochToken(header.Epoch) != oldManifest || header.Epoch != 1 {
+			t.Fatalf("pre-Sync alias changed native selection: %+v", header)
 		}
 	case "pointer_replace", "pointer_parent_sync":
-		var pointer currentPointer
-		if _, err := readJSON(filepath.Join(c.root, "current"), &pointer); err != nil || pointer.Active == oldManifest || pointer.Previous != oldManifest || pointer.Witness.Epoch != 2 || !c.uncertain {
-			t.Fatalf("pointer replacement is not complete: %+v %v", pointer, err)
+		var header catalogPebbleHeader
+		checkContract(t, decodeCatalogMetadata(nativeFixtureHeaderBytes(t, c), &header))
+		if header.Epoch != 2 || catalogEpochToken(header.Previous) != oldManifest || c.manifest.Epoch != 1 {
+			t.Fatalf("post-Sync alias lacks complete durable/unadmitted selection: %+v", header)
+		}
+		raw, closer, err := c.native.db.Get([]byte("d/" + header.Result))
+		checkContract(t, err)
+		var outcome catalogPebbleOutcome
+		checkContract(t, decodeCatalogMetadata(raw, &outcome))
+		checkContract(t, closer.Close())
+		var witness operationWitness
+		checkContract(t, decodeCatalogMetadata(outcome.Value, &witness))
+		if outcome.Epoch != 2 || witness.Epoch != 2 || witness.Predecessor != oldManifest || witness.Operation != "next" {
+			t.Fatal("post-Sync native receipt is incomplete", outcome, witness)
 		}
 	}
 	if c.pointer.Active != oldManifest {
@@ -811,8 +790,7 @@ func TestSealRetainsPrivateFailureAndRejectsStaleDependency(t *testing.T) {
 		t.Fatal("failed private bytes served")
 	}
 	var durable buildFailure
-	failurePath := filepath.Join(c.root, "builds", digest([]byte(b.Operation)), "failure.json")
-	if _, err = readJSON(failurePath, &durable); err != nil || durable.Operation != b.Operation || durable.InputDigest != b.attempt.record.InputDigest {
+	if _, err = c.readMetadata("failure", digest([]byte(b.Operation)), &durable); err != nil || durable.Operation != b.Operation || durable.InputDigest != b.attempt.record.InputDigest {
 		t.Fatalf("private failure is not durable: %+v %v", durable, err)
 	}
 	if err = c.Close(); err == nil {
@@ -853,6 +831,14 @@ func TestCatalogManifestAndJSONRefusals(t *testing.T) {
 		if _, err := readJSON(name, &pointer); err == nil {
 			t.Fatalf("bad JSON accepted: %s", raw)
 		}
+		native := newCatalog(t)
+		checkContract(t, native.Close())
+		nativeFixtureRaw(t, native.root, catalogPebbleChange{Key: "h", Value: []byte(raw)})
+		opened, err := openCatalog(native.root, catalogOptions{})
+		if opened != nil {
+			checkContract(t, opened.Close())
+		}
+		wantKind(t, err, corruptPayload)
 	}
 	cases := []struct {
 		name   string
@@ -915,41 +901,30 @@ func TestCrossVersionOutputsRefuseGraphOnlySeal(t *testing.T) {
 func TestCatalogPointerAndSealRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(*currentPointer)
+		change func(*catalogPebbleHeader)
 	}{
-		{"format", func(p *currentPointer) { p.Format = 2 }},
-		{"active-digest", func(p *currentPointer) { p.Active = "../outside" }},
-		{"previous-digest", func(p *currentPointer) { p.Previous = "../outside" }},
-		{"checksum", func(p *currentPointer) { p.Checksum = "wrong" }},
+		{"format", func(h *catalogPebbleHeader) { h.Format = 2 }},
+		{"active-digest", func(h *catalogPebbleHeader) { h.Result = "../outside" }},
+		{"previous-digest", func(h *catalogPebbleHeader) { h.PreviousResult = "../outside" }},
+		{"checksum", func(h *catalogPebbleHeader) { h.BeforeDigest = "wrong" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := filepath.Join(t.TempDir(), "store")
-			c, err := openCatalog(root, catalogOptions{})
-			if err != nil {
-				t.Fatal(err)
+			c := newCatalog(t)
+			header := c.native.header
+			checkContract(t, c.Close())
+			tc.change(&header)
+			raw, err := json.Marshal(header)
+			checkContract(t, err)
+			nativeFixtureRaw(t, c.root, catalogPebbleChange{Key: "h", Value: raw})
+			opened, err := openCatalog(c.root, catalogOptions{})
+			if opened != nil {
+				checkContract(t, opened.Close())
 			}
-			if err = c.Close(); err != nil {
-				t.Fatal(err)
-			}
-			pointer := currentPointer{Format: catalogFormat, Active: strings.Repeat("a", 64)}
-			pointer.Checksum = pointerChecksum(pointer)
-			tc.change(&pointer)
-			if err = os.Remove(filepath.Join(root, "current")); err != nil {
-				t.Fatal(err)
-			}
-			if err = writeSyncedJSON(filepath.Join(root, "current"), pointer); err != nil {
-				t.Fatal(err)
-			}
-			opened, err := openCatalog(root, catalogOptions{})
-			if err == nil {
-				opened.Close()
-				t.Fatal("bad pointer accepted")
-			}
+			expected := corruptPayload
 			if tc.name == "format" {
-				wantKind(t, err, unsupported)
-			} else {
-				wantKind(t, err, corruptPayload)
+				expected = unsupported
 			}
+			wantKind(t, err, expected)
 		})
 	}
 	c := newCatalog(t)
@@ -994,9 +969,10 @@ func TestMissingCurrentPointerDoesNotLookLikeEmptyStorage(t *testing.T) {
 	b := startBuild(t, c, requestFor(c, "published", "V1"), "Retained")
 	publishBuild(t, c, b, changesFor(b.Version))
 	old := mustPin(t, c)
-	if err := os.Remove(filepath.Join(c.root, "current")); err != nil {
-		t.Fatal(err)
-	}
+	batch := c.native.db.NewBatch()
+	checkContract(t, batch.Delete([]byte("h"), nil))
+	checkContract(t, persistence.CommitMetadata(batch))
+	checkContract(t, batch.Close())
 	wantKind(t, c.Recover(context.Background()), corruptPayload)
 	if _, err := c.Open(context.Background(), "checkout-A"); err == nil {
 		t.Fatal("failed recovery admitted a new reader")
