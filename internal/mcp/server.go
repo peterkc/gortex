@@ -31,6 +31,7 @@ import (
 	"github.com/zzet/gortex/internal/llm/registry"
 	"github.com/zzet/gortex/internal/llm/svc"
 	"github.com/zzet/gortex/internal/modelhint"
+	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/profiles"
@@ -2355,12 +2356,17 @@ func (s *Server) InitNotebook(repoPath string) error {
 	if s == nil || s.authoredOwner == nil {
 		return ErrAuthoredRequiresDaemon
 	}
-	s.notebook = &notebookManager{}
-	if repoPath == "" {
-		return nil
+	paths, err := s.authoredOwner.AuthoredPaths()
+	if err != nil {
+		return err
 	}
-	records := s.authoredOwner.Sidecar(persistence.DefaultSidecarPath(filepath.Join(repoPath, ".gortex")))
-	s.notebook = &notebookManager{sidecar: records, repoKey: persistence.RepoCacheKey(repoPath), legacyDir: filepath.Join(repoPath, ".gortex", "notebook"), ttl: 30 * 24 * time.Hour}
+	key := ""
+	if repoPath != "" {
+		repoPath = pathkey.CanonicalPath(repoPath)
+		key = persistence.RepoCacheKey(repoPath)
+	}
+	records := s.authoredOwner.Sidecar(persistence.DefaultSidecarPath(paths.DataDir))
+	s.notebook = &notebookManager{sidecar: records, repoKey: key, repoRoot: repoPath, ttl: 30 * 24 * time.Hour}
 	_, s.notebook.loadErr = records.LoadNotebookRows(s.notebook.repoKey)
 	return s.notebook.loadErr
 }

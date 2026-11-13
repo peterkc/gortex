@@ -3,36 +3,37 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/zzet/gortex/internal/pathkey"
+	"github.com/zzet/gortex/internal/persistence"
 )
 
 // notebookTimeFormat is RFC3339Nano so consecutive saves within
 // the same second remain distinguishable on wire output.
 const notebookTimeFormat = time.RFC3339Nano
 
-// registerNotebookTools wires the repository-local persistent
-// notebook — the third memory axis below session notes
-// (per-session) and cross-session memories (workspace-wide, in the
-// cache dir). Notebook entries live at .gortex/notebook/<id>.md so
-// they can be committed to git and reviewed in PRs.
+// registerNotebookTools wires the central authored notebook. The request's
+// repository root selects its namespace; legacy Markdown is migration-only.
 //
 // Surface:
-//   notebook_save  — create or update an entry
-//   notebook_find  — case-insensitive substring search over
-//                    title / body / tags
-//   notebook_list  — every entry sorted Updated DESC
-//   notebook_show  — return a single entry by ID
-//   notebook_used  — bump UsedCount + LastUsed (resets TTL)
+//
+//	notebook_save  — create or update an entry
+//	notebook_find  — case-insensitive substring search over
+//	                 title / body / tags
+//	notebook_list  — every entry sorted Updated DESC
+//	notebook_show  — return a single entry by ID
+//	notebook_used  — bump UsedCount + LastUsed (resets TTL)
 //
 // 30-day TTL pruner runs at every save: entries unused (or never
 // touched after Updated) for longer than that age out.
 func (s *Server) registerNotebookTools() {
 	s.addTool(
 		mcp.NewTool("notebook_save",
-			mcp.WithDescription("Persist a repository-local notebook entry to .gortex/notebook/<id>.md. Entries are checked into git, travel with the repo, and survive daemon restarts. Use for agent-authored notes that should be visible in PR review (vs cross-session memories which live in the cache dir). Pass `id` to update an existing entry; omit to create with a fresh ID."),
+			mcp.WithDescription("Persist a central notebook entry for the request repository. Entries survive daemon restarts and graph removal, but are not written into the repository. Existing .gortex/notebook Markdown is an explicit storage migrate source only. Pass `id` to update an existing entry; omit to create with a fresh ID."),
 			mcp.WithString("body", mcp.Description("Markdown body. Required for create; optional for update.")),
 			mcp.WithString("title", mcp.Description("Short caption for the entry list.")),
 			mcp.WithString("tags", mcp.Description("Comma-separated tags.")),
@@ -104,9 +105,75 @@ func notebookEntryToWire(e notebookEntry, includeBody bool) map[string]any {
 	return m
 }
 
+// notebookFor selects a canonical request namespace without rebinding the
+// server-wide manager. No tracked-repository inventory owns notebook lifetime.
+func (s *Server) notebookFor(ctx context.Context) (*notebookManager, error) {
+	if err := s.ensureAuthoredAvailable(); err != nil {
+		return nil, err
+	}
+	nm := s.notebook
+	root := SessionCWDFromContext(ctx)
+	if root != "" {
+		if !filepath.IsAbs(root) {
+			return nil, fmt.Errorf("notebook repository root must be absolute")
+		}
+		if s.multiIndexer != nil {
+			if prefix := s.multiIndexer.RepoForFile(root); prefix != "" {
+				root, _ = s.multiIndexer.RepoRoot(prefix)
+			} else if repos, _, contained := s.multiIndexer.ContainedReposScope(root); contained {
+				if len(repos) != 1 {
+					return nil, fmt.Errorf("notebook request spans multiple repositories; use a repository working directory")
+				}
+				root, _ = s.multiIndexer.RepoRoot(repos[0])
+			} else if gitRoot := gitRepoRoot(root); gitRoot != "" {
+				root = gitRoot
+			}
+		} else if nm.repoRoot != "" && pathkey.CanonicalHasPathPrefix(root, nm.repoRoot) {
+			root = nm.repoRoot
+		} else if gitRoot := gitRepoRoot(root); gitRoot != "" {
+			root = gitRoot
+		}
+	} else if s.multiIndexer != nil {
+		root, _ = s.multiIndexer.RepoRoot("")
+		if root == "" {
+			return nil, fmt.Errorf("notebook request has no repository root; use a repository working directory")
+		}
+	} else {
+		if nm.repoRoot == "" {
+			return nil, fmt.Errorf("notebook not initialised")
+		}
+		return nm, nil
+	}
+	if root == "" {
+		return nil, fmt.Errorf("notebook repository root is no longer available")
+	}
+	key := persistence.RepoCacheKey(pathkey.CanonicalPath(root))
+	if key == nm.repoKey {
+		return nm, nil
+	}
+	nm.mu.Lock()
+	defer nm.mu.Unlock()
+	if nm.namespaces == nil {
+		nm.namespaces = make(map[string]*notebookManager)
+	}
+	selected := nm.namespaces[key]
+	if selected == nil {
+		selected = &notebookManager{sidecar: nm.sidecar, repoKey: key, repoRoot: pathkey.CanonicalPath(root), ttl: nm.ttl}
+		nm.namespaces[key] = selected
+		_, selected.loadErr = selected.sidecar.LoadNotebookRows(key)
+	} else if selected.loadErr != nil {
+		_, selected.loadErr = selected.sidecar.LoadNotebookRows(key)
+	}
+	return selected, selected.loadErr
+}
+
 func (s *Server) handleNotebookSave(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if s.notebook == nil {
 		return mcp.NewToolResultError("notebook not initialised (call InitNotebook)"), nil
+	}
+	notebook, selectErr := s.notebookFor(ctx)
+	if selectErr != nil {
+		return mcp.NewToolResultError("notebook storage unavailable: " + selectErr.Error()), nil
 	}
 	body := req.GetString("body", "")
 	title := strings.TrimSpace(req.GetString("title", ""))
@@ -121,9 +188,10 @@ func (s *Server) handleNotebookSave(ctx context.Context, req mcp.CallToolRequest
 	}
 	// Preserve creation timestamp + used_count on update.
 	if id != "" {
-		if existing, ok := s.notebook.Get(id); ok {
+		if existing, ok := notebook.Get(id); ok {
 			entry.Created = existing.Created
 			entry.UsedCount = existing.UsedCount
+			entry.SymbolIDs = existing.SymbolIDs
 			entry.LastUsed = existing.LastUsed
 			if body == "" {
 				entry.Body = existing.Body
@@ -139,7 +207,7 @@ func (s *Server) handleNotebookSave(ctx context.Context, req mcp.CallToolRequest
 	if entry.Body == "" && entry.Title == "" && len(entry.Tags) == 0 {
 		return mcp.NewToolResultError("notebook_save requires at least one of: body, title, tags"), nil
 	}
-	saved, err := s.notebook.Save(entry)
+	saved, err := notebook.Save(entry)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("save notebook: %v", err)), nil
 	}
@@ -150,9 +218,13 @@ func (s *Server) handleNotebookFind(ctx context.Context, req mcp.CallToolRequest
 	if s.notebook == nil {
 		return mcp.NewToolResultError("notebook not initialised"), nil
 	}
+	notebook, selectErr := s.notebookFor(ctx)
+	if selectErr != nil {
+		return mcp.NewToolResultError("notebook storage unavailable: " + selectErr.Error()), nil
+	}
 	query := req.GetString("query", "")
 	limit := max(req.GetInt("limit", 50), 1)
-	hits := s.notebook.Find(query)
+	hits := notebook.Find(query)
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
@@ -171,8 +243,12 @@ func (s *Server) handleNotebookList(ctx context.Context, req mcp.CallToolRequest
 	if s.notebook == nil {
 		return mcp.NewToolResultError("notebook not initialised"), nil
 	}
+	notebook, selectErr := s.notebookFor(ctx)
+	if selectErr != nil {
+		return mcp.NewToolResultError("notebook storage unavailable: " + selectErr.Error()), nil
+	}
 	limit := max(req.GetInt("limit", 50), 1)
-	all := s.notebook.List()
+	all := notebook.List()
 	if len(all) > limit {
 		all = all[:limit]
 	}
@@ -190,11 +266,15 @@ func (s *Server) handleNotebookShow(ctx context.Context, req mcp.CallToolRequest
 	if s.notebook == nil {
 		return mcp.NewToolResultError("notebook not initialised"), nil
 	}
+	notebook, selectErr := s.notebookFor(ctx)
+	if selectErr != nil {
+		return mcp.NewToolResultError("notebook storage unavailable: " + selectErr.Error()), nil
+	}
 	id, err := req.RequireString("id")
 	if err != nil {
 		return mcp.NewToolResultError("id is required"), nil
 	}
-	entry, ok := s.notebook.Get(id)
+	entry, ok := notebook.Get(id)
 	if !ok {
 		return mcp.NewToolResultError(fmt.Sprintf("notebook entry %q not found", id)), nil
 	}
@@ -205,11 +285,15 @@ func (s *Server) handleNotebookUsed(ctx context.Context, req mcp.CallToolRequest
 	if s.notebook == nil {
 		return mcp.NewToolResultError("notebook not initialised"), nil
 	}
+	notebook, selectErr := s.notebookFor(ctx)
+	if selectErr != nil {
+		return mcp.NewToolResultError("notebook storage unavailable: " + selectErr.Error()), nil
+	}
 	id, err := req.RequireString("id")
 	if err != nil {
 		return mcp.NewToolResultError("id is required"), nil
 	}
-	entry, mErr := s.notebook.MarkUsed(id)
+	entry, mErr := notebook.MarkUsed(id)
 	if mErr != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("mark used: %v", mErr)), nil
 	}

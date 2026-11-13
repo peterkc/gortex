@@ -119,9 +119,9 @@ type SideStores struct {
 	// frecency tracker (the implicit-signal stores).
 	FeedbackDir  string
 	FeedbackRepo string
-	// NotebookPath is the repository-local notebook root (committed to
-	// git so it travels with the repo); empty leaves the notebook
-	// uninitialised.
+	// NotebookPath names a default repository namespace and legacy source,
+	// never a writable DB root. Daemon requests select their own repository;
+	// an empty default requires an explicit request root.
 	NotebookPath string
 }
 

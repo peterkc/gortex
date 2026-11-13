@@ -14,18 +14,14 @@ import (
 	"github.com/zzet/gortex/internal/persistence"
 )
 
-// notebookEntry is a single repository-local persistent notebook
-// record. Stored as a markdown file under .gortex/notebook/<id>.md
-// with a YAML frontmatter header for metadata + a markdown body.
-//
-// The notebook is the third memory axis below session notes
-// (per-session, expires) and cross-session memories (workspace-wide,
-// in cache dir): notebook entries live in the repo working tree so
-// they can be committed to git and reviewed in PRs.
+// notebookEntry is a central authored notebook record, partitioned by the
+// canonical repository root. Legacy .gortex/notebook/<id>.md files are explicit
+// migration sources, not live writable storage.
 type notebookEntry struct {
 	ID        string
 	Title     string
 	Tags      []string
+	SymbolIDs []string
 	Created   time.Time
 	Updated   time.Time
 	LastUsed  time.Time
@@ -33,21 +29,19 @@ type notebookEntry struct {
 	Body      string
 }
 
-// notebookManager owns the repository notebook store, now backed by
-// the SQLite sidecar DB (the sidecar lives at <repoPath>/.gortex/
-// sidecar.sqlite, co-located with the repo as the markdown layout was).
-// A nil sidecar yields a no-op manager so test fixtures and
-// single-shot CLI calls don't fail. The notebookEntry shape is
-// unchanged; only the persistence layer moved from per-entry markdown
-// files to sqlite rows.
+// notebookManager binds one repository namespace to the daemon's central
+// record interface. Per-root managers share that interface, but keep their
+// read/modify/write mutex for concurrent notebook_used calls.
 type notebookManager struct {
-	mu      sync.Mutex
-	sidecar notebookRecords
-	repoKey string
-	loadErr error
-	// legacyDir is the historical <repoPath>/.gortex/notebook/ markdown
-	// directory, kept so the one-shot migration can find + rename old
-	// <id>.md files. Empty when uninitialised.
+	mu       sync.Mutex
+	sidecar  notebookRecords
+	repoKey  string
+	loadErr  error
+	repoRoot string
+	// namespaces is guarded by mu; each value has its own operation mutex.
+	namespaces map[string]*notebookManager
+	// legacyDir is used only by legacy constructor fixtures. Runtime managers
+	// never ingest or rename sources; explicit migration takes source roots.
 	legacyDir string
 	// ttl applies to LastUsed when set: entries unused for longer
 	// than ttl are pruned at save time. 0 disables pruning.
@@ -66,6 +60,7 @@ func importLegacyNotebookMD(id, contents string) (persistence.NotebookRow, bool)
 		Title:     e.Title,
 		Body:      e.Body,
 		Tags:      e.Tags,
+		SymbolIDs: e.SymbolIDs,
 		UsedCount: e.UsedCount,
 		LastUsed:  e.LastUsed,
 		Created:   e.Created,
@@ -80,6 +75,7 @@ func rowToEntry(r persistence.NotebookRow) notebookEntry {
 		ID:        r.ID,
 		Title:     r.Title,
 		Tags:      r.Tags,
+		SymbolIDs: r.SymbolIDs,
 		Created:   r.Created,
 		Updated:   r.Updated,
 		LastUsed:  r.LastUsed,
@@ -94,6 +90,7 @@ func entryToRow(e notebookEntry) persistence.NotebookRow {
 		Title:     e.Title,
 		Body:      e.Body,
 		Tags:      e.Tags,
+		SymbolIDs: e.SymbolIDs,
 		UsedCount: e.UsedCount,
 		LastUsed:  e.LastUsed,
 		Created:   e.Created,
@@ -279,6 +276,9 @@ func notebookMarshal(e notebookEntry) string {
 	if len(e.Tags) > 0 {
 		fmt.Fprintf(&b, "tags: [%s]\n", strings.Join(e.Tags, ", "))
 	}
+	if len(e.SymbolIDs) > 0 {
+		fmt.Fprintf(&b, "symbol_ids: [%s]\n", strings.Join(e.SymbolIDs, ", "))
+	}
 	if !e.Created.IsZero() {
 		fmt.Fprintf(&b, "created: %s\n", e.Created.UTC().Format(time.RFC3339Nano))
 	}
@@ -325,6 +325,8 @@ func notebookUnmarshal(s string) (notebookEntry, error) {
 			entry.Title = yamlUnescapeOneLine(v)
 		case "tags":
 			entry.Tags = parseYAMLInlineList(v)
+		case "symbol_ids":
+			entry.SymbolIDs = parseYAMLInlineList(v)
 		case "created":
 			if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
 				entry.Created = t
