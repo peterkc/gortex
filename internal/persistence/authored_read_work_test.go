@@ -31,15 +31,13 @@ func TestAuthoredAdaptersBoundReadsAndStrictMutationInputs(t *testing.T) {
 		authoredTestRecord(t, AuthoredSavingsMeta, "", "first_seen", 1, AuthoredInteger{Value: 5}),
 		authoredTestRecord(t, AuthoredSavingsMeta, "", "last_updated", 1, AuthoredInteger{Value: 7}))
 	require.NoError(t, s.Write(updates))
-	visits, objects := 0, 0
+	visits := 0
 	s.recordVisited = func() { visits++ }
-	s.readFile = func(path string) ([]byte, error) { objects++; return readAuthoredFile(path) }
 	check := func(name string, want int, run func()) {
 		t.Helper()
-		visits, objects = 0, 0
+		visits = 0
 		run()
 		require.Equal(t, want, visits, name+": copy only the requested family/key")
-		require.Zero(t, objects, name+": unchanged objects must stay cached")
 	}
 	check("notes", 1, func() {
 		rows, err := s.LoadNotesRows("repo")

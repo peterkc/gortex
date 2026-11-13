@@ -116,3 +116,10 @@ type authoredSavingsMeta struct {
 type authoredSequence struct {
 	Value int64 `json:"value"`
 }
+
+type authoredAccountingDrop struct {
+	Checksum string `json:"checksum"`
+}
+type authoredAccountingEventID struct {
+	WriteID string `json:"write_id"`
+}

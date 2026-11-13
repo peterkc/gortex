@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -14,43 +15,7 @@ func (s *AuthoredStore) AddSavingsObservation(event SavingsEvent) error {
 }
 
 func (s *AuthoredStore) AddSavingsObservations(events []SavingsEvent) error {
-	if s == nil || len(events) == 0 {
-		return nil
-	}
-	rows := make([]SavingsEvent, len(events))
-	buckets := map[string]SavingsTotalsRow{}
-	var first, last int64
-	for i, event := range events {
-		if event.TS.IsZero() {
-			event.TS = time.Now()
-		}
-		ts := event.TS.UTC().UnixNano()
-		event.TS = time.Unix(0, ts).UTC()
-		rows[i] = event
-		if first == 0 || ts < first {
-			first = ts
-		}
-		last = max(last, ts)
-		keys := []string{""}
-		if event.Repo != "" {
-			keys = append(keys, "repo:"+event.Repo)
-		}
-		if event.Language != "" {
-			keys = append(keys, "lang:"+event.Language)
-		}
-		for _, key := range keys {
-			row := buckets[key]
-			row.Saved += event.Saved
-			row.Returned += event.Returned
-			row.Calls++
-			buckets[key] = row
-		}
-	}
-	err := s.mutateAuthored(authoredSavingsReads(buckets), func(records []AuthoredRecord) ([]AuthoredRecord, error) {
-		return s.authoredSavingsUpdates(records, rows, buckets, map[string]int64{"first_seen": first, "last_updated": last})
-	})
-
-	return err
+	return s.ApplyAccounting(AccountingBatch{Savings: events})
 }
 
 func authoredSavingsReads(buckets map[string]SavingsTotalsRow) []authoredRead {
@@ -168,7 +133,11 @@ func (s *AuthoredStore) SavingsEventsSince(since time.Time) ([]SavingsEvent, err
 	if s == nil {
 		return nil, nil
 	}
-	records, err := s.loadAuthored(AuthoredSavingsEvents, "")
+	_, records, err := s.snapshotAuthored([]authoredRead{{kind: AuthoredSavingsEvents}, {kind: AuthoredAccountingEventIDs}})
+	if err != nil {
+		return nil, err
+	}
+	orders, err := authoredEventOrders(records, "savings")
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +147,9 @@ func (s *AuthoredStore) SavingsEventsSince(since time.Time) ([]SavingsEvent, err
 	}
 	var rows []eventRow
 	for _, record := range records {
+		if record.Kind != AuthoredSavingsEvents || record.Tombstone {
+			continue
+		}
 		var row authoredSavingsEvent
 		if err := decodeAuthoredJSON(record.Data, &row); err != nil {
 			return nil, err
@@ -194,6 +166,9 @@ func (s *AuthoredStore) SavingsEventsSince(since time.Time) ([]SavingsEvent, err
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i].event.TS.UnixNano(), rows[j].event.TS.UnixNano()
 		if a != b {
+			return a < b
+		}
+		if a, b := orders[strconv.FormatInt(rows[i].id, 10)], orders[strconv.FormatInt(rows[j].id, 10)]; a != b {
 			return a < b
 		}
 		return rows[i].id < rows[j].id
@@ -321,13 +296,13 @@ func (s *AuthoredStore) ResetSavings() error {
 	if s == nil {
 		return nil
 	}
-	return s.mutateAuthored([]authoredRead{{kind: AuthoredSavingsEvents}, {kind: AuthoredSavingsTotals}, {kind: AuthoredSavingsMeta}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
+	return s.mutateAuthored([]authoredRead{{kind: AuthoredSavingsEvents}, {kind: AuthoredSavingsTotals}, {kind: AuthoredSavingsMeta}, {kind: AuthoredAccountingEventIDs}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
 		var updates []AuthoredRecord
 		for _, record := range records {
 			if record.Tombstone {
 				continue
 			}
-			if record.Kind == AuthoredSavingsEvents || record.Kind == AuthoredSavingsTotals || record.Kind == AuthoredSavingsMeta {
+			if record.Kind == AuthoredSavingsEvents || record.Kind == AuthoredSavingsTotals || record.Kind == AuthoredSavingsMeta || (record.Kind == AuthoredAccountingEventIDs && strings.HasPrefix(record.ID, "savings/")) {
 				record.Revision++
 				record.Tombstone = true
 				record.Data = nil

@@ -1,29 +1,13 @@
 package persistence
 
 import (
-	"encoding/json"
 	"sort"
 	"strconv"
 	"time"
 )
 
 func (s *AuthoredStore) AddCLIEvent(ts time.Time, sessionID, verb string) error {
-	if s == nil {
-		return nil
-	}
-	if ts.IsZero() {
-		ts = time.Now()
-	}
-	row := authoredCLIEvent{TS: time.Unix(0, ts.UTC().UnixNano()).UTC(), SessionID: sessionID, Verb: verb}
-	return s.mutateAuthored([]authoredRead{{AuthoredSequences, "", []string{string(AuthoredCLIEvents)}}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
-		id, sequence, err := s.nextAuthoredEvent(records, AuthoredCLIEvents)
-		if err != nil {
-			return nil, err
-		}
-		data, err := json.Marshal(row)
-		event := AuthoredRecord{Kind: AuthoredCLIEvents, ID: strconv.FormatInt(id, 10), Revision: 1, Data: data}
-		return []AuthoredRecord{sequence, event}, err
-	})
+	return s.ApplyAccounting(AccountingBatch{CLI: []CLIEvent{{TS: ts, SessionID: sessionID, Verb: verb}}})
 }
 
 type authoredCLIEventRow struct {
@@ -32,12 +16,19 @@ type authoredCLIEventRow struct {
 }
 
 func (s *AuthoredStore) cliEventRows() ([]authoredCLIEventRow, error) {
-	records, err := s.loadAuthored(AuthoredCLIEvents, "")
+	_, records, err := s.snapshotAuthored([]authoredRead{{kind: AuthoredCLIEvents}, {kind: AuthoredAccountingEventIDs}})
+	if err != nil {
+		return nil, err
+	}
+	orders, err := authoredEventOrders(records, "cli")
 	if err != nil {
 		return nil, err
 	}
 	var rows []authoredCLIEventRow
 	for _, record := range records {
+		if record.Kind != AuthoredCLIEvents || record.Tombstone {
+			continue
+		}
 		var row authoredCLIEvent
 		if err := decodeAuthoredJSON(record.Data, &row); err != nil {
 			return nil, err
@@ -51,6 +42,9 @@ func (s *AuthoredStore) cliEventRows() ([]authoredCLIEventRow, error) {
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i].event.TS.UnixNano(), rows[j].event.TS.UnixNano()
 		if a != b {
+			return a < b
+		}
+		if a, b := orders[strconv.FormatInt(rows[i].id, 10)], orders[strconv.FormatInt(rows[j].id, 10)]; a != b {
 			return a < b
 		}
 		return rows[i].id < rows[j].id

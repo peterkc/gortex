@@ -27,8 +27,8 @@ type SavedScope struct {
 	Paths []string `json:"paths,omitempty"`
 }
 
-// scopeStore is a small registry of SavedScopes backed by the SQLite
-// sidecar DB. It survives daemon restarts. Scopes are global (not
+// scopeStore is a small registry of SavedScopes in the daemon-owned
+// authored DB. It survives daemon restarts. Scopes are global (not
 // repo-scoped). The in-memory byName map mirrors the scopes table so
 // reads stay lock-cheap; mutations write through to the sidecar. All
 // exported methods are safe for concurrent use.
@@ -41,9 +41,8 @@ type scopeStore struct {
 
 // scopesFilePath returns the legacy on-disk location of the saved-scope
 // store, honouring GORTEX_SCOPES_PATH (used by tests) over the cache
-// default. The sidecar DB lives next to it (<dir>/sidecar.sqlite); a
-// pre-existing scopes.json at this path is imported once, then renamed
-// to scopes.json.bak.
+// default. Its directory preserves the former scope namespace. Only an
+// explicit migration reads pre-existing scopes.json; runtime never renames it.
 func scopesFilePath() string {
 	if p := strings.TrimSpace(os.Getenv("GORTEX_SCOPES_PATH")); p != "" {
 		return p

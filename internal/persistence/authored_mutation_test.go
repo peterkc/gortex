@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,24 +30,21 @@ func TestAuthoredMutationStrictConflictAndPublicIdempotency(t *testing.T) {
 
 func TestAuthoredMutationBuildRunsOnceUnderWriterLock(t *testing.T) {
 	store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
-	external := flock.New(filepath.Join(store.dir, "LOCK"))
-	defer external.Close()
 	calls := 0
 	failure := errors.New("build refused")
 	err := store.mutateAuthored([]authoredRead{{AuthoredNotes, "repo", []string{"n"}}}, func([]AuthoredRecord) ([]AuthoredRecord, error) {
 		calls++
-		locked, err := external.TryLock()
-		require.NoError(t, err)
-		if locked {
-			_ = external.Unlock()
-		}
-		require.False(t, locked, "the build must own the cross-process writer lock")
+		external, err := acquireAuthoredLock(filepath.Join(store.dir, "db"))
+		require.Nil(t, external)
+		require.ErrorIs(t, err, ErrAuthoredOwnerHeld)
 		return nil, failure
 	})
 	require.ErrorIs(t, err, failure)
 	require.Equal(t, 1, calls)
-	_, err = os.Stat(filepath.Join(store.dir, "CURRENT"))
-	require.ErrorIs(t, err, os.ErrNotExist)
+	revision, rows, err := store.Snapshot()
+	require.NoError(t, err)
+	require.Zero(t, revision)
+	require.Empty(t, rows)
 	closed, err := OpenAuthoredStore(filepath.Join(t.TempDir(), "authored"))
 	require.NoError(t, err)
 	require.NoError(t, closed.Close())
@@ -75,26 +71,11 @@ func TestAuthoredMutationCounterProcess(t *testing.T) {
 		value, err = s.BumpSessionEpoch("repo")
 		require.NoError(t, err)
 	} else {
-		s, err := OpenAuthoredStore(filepath.Join(dir, "authored"))
-		require.NoError(t, err)
-		defer s.Close()
 		require.NoError(t, enc.Encode("ready"))
 		var goAhead string
 		require.NoError(t, dec.Decode(&goAhead))
-		require.NoError(t, s.mutateAuthored([]authoredRead{{AuthoredToolSurfaceMeta, "repo", []string{""}}}, func(records []AuthoredRecord) ([]AuthoredRecord, error) {
-			prior := authoredPrior(records, AuthoredToolSurfaceMeta, "repo", "")
-			var epoch AuthoredSessionEpoch
-			if prior.Revision > 0 && !prior.Tombstone {
-				if err := json.Unmarshal(prior.Data, &epoch); err != nil {
-					return nil, err
-				}
-			}
-
-			epoch.SessionEpoch++
-			value = epoch.SessionEpoch
-			row, err := authoredUpdate(records, AuthoredToolSurfaceMeta, "repo", "", epoch)
-			return []AuthoredRecord{row}, err
-		}))
+		require.NoError(t, enc.Encode("epoch"))
+		require.NoError(t, dec.Decode(&value))
 	}
 	require.NoError(t, enc.Encode(value))
 }
@@ -107,6 +88,10 @@ func TestAuthoredMutationProcessesPreserveBothCounterIncrements(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
+			var native *AuthoredStore
+			if !sqlite {
+				native = openAuthoredTestStore(t, filepath.Join(dir, "authored"))
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			t.Cleanup(cancel)
 			exe, err := os.Executable()
@@ -137,7 +122,15 @@ func TestAuthoredMutationProcessesPreserveBothCounterIncrements(t *testing.T) {
 				require.NoError(t, json.NewEncoder(input).Encode("go"))
 			}
 			values := map[int64]bool{}
-			for _, dec := range decoders {
+			for n, dec := range decoders {
+				if !sqlite {
+					var request string
+					require.NoError(t, dec.Decode(&request))
+					require.Equal(t, "epoch", request)
+					value, err := native.BumpSessionEpoch("repo")
+					require.NoError(t, err)
+					require.NoError(t, json.NewEncoder(inputs[n]).Encode(value))
+				}
 				var value int64
 				require.NoError(t, dec.Decode(&value))
 				values[value] = true
@@ -152,74 +145,55 @@ func TestAuthoredMutationLockHolderProcess(t *testing.T) {
 	if dir == "" {
 		return
 	}
-	external := flock.New(filepath.Join(dir, "LOCK"))
-	defer external.Close()
-	require.NoError(t, external.Lock())
+	lock, err := acquireAuthoredLock(filepath.Join(dir, "db"))
+	require.NoError(t, err)
+	defer lock.Close()
 	require.NoError(t, json.NewEncoder(os.Stdout).Encode("locked"))
 	var release string
 	require.NoError(t, json.NewDecoder(os.Stdin).Decode(&release))
-	require.NoError(t, external.Unlock())
 }
 
 func TestAuthoredMutationNoChangeWaitsForWriterOrReturnsBusy(t *testing.T) {
-	for _, release := range []bool{true, false} {
-		t.Run(map[bool]string{true: "release", false: "busy"}[release], func(t *testing.T) {
-			s := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
-			row := authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})
-			require.NoError(t, s.Write([]AuthoredRecord{row}))
-			before, err := os.ReadFile(filepath.Join(s.dir, "CURRENT"))
-			require.NoError(t, err)
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			t.Cleanup(cancel)
-			exe, err := os.Executable()
-			require.NoError(t, err)
-			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestAuthoredMutationLockHolderProcess$")
-			cmd.Env = append(os.Environ(), "GORTEX_AUTHORED_LOCK_HOLDER="+s.dir)
-			input, err := cmd.StdinPipe()
-			require.NoError(t, err)
-			output, err := cmd.StdoutPipe()
-			require.NoError(t, err)
-			cmd.Stderr = os.Stderr
-			require.NoError(t, cmd.Start())
-			t.Cleanup(func() { _ = input.Close(); require.NoError(t, cmd.Wait()) })
-			var ready string
-			require.NoError(t, json.NewDecoder(output).Decode(&ready))
-			require.Equal(t, "locked", ready)
-			calls := 0
-			done := make(chan error, 1)
-			started := time.Now()
-			go func() {
-				done <- s.mutateAuthored([]authoredRead{{AuthoredNotes, "repo", []string{"n"}}}, func([]AuthoredRecord) ([]AuthoredRecord, error) { calls++; return nil, nil })
-			}()
-			if release {
-				select {
-				case err := <-done:
-					t.Fatalf("mutation returned before the writer released LOCK: %v", err)
-				case <-time.After(100 * time.Millisecond):
-				}
-				require.NoError(t, json.NewEncoder(input).Encode("release"))
-			}
-			select {
-			case err := <-done:
-				if release {
-					require.NoError(t, err)
-					require.Equal(t, 1, calls)
-				} else {
-					require.ErrorIs(t, err, ErrAuthoredBusy)
-					require.GreaterOrEqual(t, time.Since(started), 5*time.Second, "match SQLite busy_timeout(5000)")
-					require.Zero(t, calls)
-					require.NoError(t, json.NewEncoder(input).Encode("release"))
-				}
-			case <-time.After(7 * time.Second):
-				t.Fatal("mutation exceeded its busy bound")
-			}
-			after, err := os.ReadFile(filepath.Join(s.dir, "CURRENT"))
-			require.NoError(t, err)
-			require.Equal(t, before, after, "no-change or rejected build must not publish")
-			revision, records, err := s.Snapshot()
-			require.NoError(t, err)
-			require.Equal(t, uint64(1), revision)
-			require.Equal(t, []AuthoredRecord{row}, records)
-		})
-	}
+	s := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+	row := authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})
+	require.NoError(t, s.Write([]AuthoredRecord{row}))
+	require.NoError(t, s.Close())
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestAuthoredMutationLockHolderProcess$")
+	cmd.Env = append(os.Environ(), "GORTEX_AUTHORED_LOCK_HOLDER="+s.dir)
+	input, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	output, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	cmd.Stderr = os.Stderr
+	require.NoError(t, cmd.Start())
+	joined := false
+	t.Cleanup(func() {
+		_ = input.Close()
+		if !joined {
+			require.NoError(t, cmd.Wait())
+		}
+	})
+	var ready string
+	require.NoError(t, json.NewDecoder(output).Decode(&ready))
+	require.Equal(t, "locked", ready)
+	other, err := OpenAuthoredStore(s.dir)
+	require.Nil(t, other)
+	require.ErrorIs(t, err, ErrAuthoredOwnerHeld)
+	require.NoError(t, json.NewEncoder(input).Encode("release"))
+	require.NoError(t, cmd.Wait())
+	joined = true
+	// Wait was observed once; cleanup only closes the pipe after this point.
+	input.Close()
+	s = openAuthoredTestStore(t, s.dir)
+	calls := 0
+	require.NoError(t, s.mutateAuthored([]authoredRead{{AuthoredNotes, "repo", []string{"n"}}}, func([]AuthoredRecord) ([]AuthoredRecord, error) { calls++; return nil, nil }))
+	require.Equal(t, 1, calls)
+	revision, rows, err := s.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), revision)
+	require.Equal(t, []AuthoredRecord{row}, rows)
 }

@@ -14,14 +14,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"modernc.org/sqlite"
 )
 
 func TestAuthoredOwnerSQLiteRowsPartitionsAndReopen(t *testing.T) {
 	base := t.TempDir()
 	workspace := filepath.Join(base, "sidecar.sqlite")
 	global := filepath.Join(base, "memories", "sidecar.sqlite")
-	owner := NewAuthoredService(t.TempDir())
+	dataDir := t.TempDir()
+	owner := NewAuthoredService(dataDir)
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	records := owner.Sidecar(workspace)
 	globals := owner.Sidecar(global)
@@ -43,6 +43,13 @@ func TestAuthoredOwnerSQLiteRowsPartitionsAndReopen(t *testing.T) {
 	require.NoError(t, records.UpsertScope(scope))
 	direct, err := OpenSidecar(workspace)
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, direct.Close()) })
+	require.NoError(t, direct.UpsertNote("repo", note))
+	require.NoError(t, direct.UpsertMemory("repo", memory))
+	require.NoError(t, direct.UpsertNotebook("repo", notebook))
+	require.NoError(t, direct.UpsertSuppression("repo", suppression))
+	require.NoError(t, direct.UpsertPromotedTool("repo", promotion))
+	require.NoError(t, direct.UpsertScope(scope))
 	compare := func() {
 		wn, err := direct.LoadNotesRows("repo")
 		require.NoError(t, err)
@@ -100,7 +107,7 @@ func TestAuthoredOwnerSQLiteRowsPartitionsAndReopen(t *testing.T) {
 	}
 	compare()
 	require.NoError(t, owner.Close())
-	owner = NewAuthoredService(t.TempDir())
+	owner = NewAuthoredService(dataDir)
 	records, globals = owner.Sidecar(workspace), owner.Sidecar(global)
 	direct, err = OpenSidecar(workspace)
 	require.NoError(t, err)
@@ -153,7 +160,7 @@ func TestAuthoredOwnerAliasesShareOneHandle(t *testing.T) {
 	changed, err := second.PrefixSymbolIDs("", nil)
 	require.NoError(t, err)
 	require.Zero(t, changed)
-	reopened, err := OpenSidecar(filepath.Join(real, "sidecar.sqlite"))
+	reopened, err := OpenAuthoredStore(owner.store.dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 	require.NotSame(t, first.store, reopened)
@@ -167,8 +174,14 @@ func TestAuthoredOwnerRetainsOpenCauseAndRetriesOnlyPerCall(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	open := owner.open
 	var attempts atomic.Int64
-	owner.open = func(path string) (*SidecarStore, error) { attempts.Add(1); return open(path) }
-	records := owner.Sidecar(filepath.Join(parent, "sidecar.sqlite"))
+	owner.open = func(path string) (*AuthoredStore, error) {
+		attempts.Add(1)
+		if info, err := os.Stat(parent); err == nil && !info.IsDir() {
+			return nil, errors.New("blocked authored root")
+		}
+		return open(path)
+	}
+	records := owner.Sidecar(filepath.Join(t.TempDir(), "sidecar.sqlite"))
 	require.Zero(t, attempts.Load())
 	_, err := records.LoadNotesRows("repo")
 	require.Error(t, err)
@@ -196,7 +209,7 @@ func TestAuthoredOwnerSerializesReopenAndJoinsCallsBeforeClose(t *testing.T) {
 		open := owner.open
 		entered, release := make(chan struct{}), make(chan struct{})
 		var attempts atomic.Int64
-		owner.open = func(path string) (*SidecarStore, error) {
+		owner.open = func(path string) (*AuthoredStore, error) {
 			if attempts.Add(1) == 1 {
 				close(entered)
 				<-release
@@ -224,7 +237,7 @@ func TestAuthoredOwnerSerializesReopenAndJoinsCallsBeforeClose(t *testing.T) {
 		inCall, finishCall := make(chan struct{}), make(chan struct{})
 		finished := make(chan error, 1)
 		go func() {
-			finished <- records.withSidecar(func(s *SidecarStore) error {
+			finished <- records.withSidecar(func(s *AuthoredStore) error {
 				close(inCall)
 				<-finishCall
 				return s.UpsertNote("repo", NoteEntry{ID: "last"})
@@ -309,10 +322,12 @@ func TestAuthoredOwnerAccountingMatchesSQLiteAndRollsBackWholeBatch(t *testing.T
 	require.NoError(t, records.ImportLegacySavings(nil, time.Time{}, time.Time{}, nil))
 	require.True(t, records.SavingsLegacyImportDone())
 	require.NoError(t, records.ResetSavings())
-	require.NoError(t, records.withSidecar(func(s *SidecarStore) error {
-		_, err := s.db.Exec(`CREATE TRIGGER reject_cli BEFORE INSERT ON cli_events WHEN NEW.verb = 'reject' BEGIN SELECT RAISE(ABORT, 'rejected'); END`)
-		return err
-	}))
+	records.store.engine.fault = func(point string) error {
+		if point == "before_commit" {
+			return errors.New("rejected")
+		}
+		return nil
+	}
 	err = records.ApplyAccounting(AccountingBatch{Savings: events, CLI: []CLIEvent{{TS: at, Verb: "reject"}}})
 	require.ErrorContains(t, err, "rejected")
 	ge, err = records.SavingsEventsSince(time.Time{})
@@ -332,7 +347,7 @@ func TestAuthoredOwnerProcessReopenHelper(t *testing.T) {
 	if path == "" {
 		return
 	}
-	owner := NewAuthoredService(t.TempDir())
+	owner := NewAuthoredService(filepath.Dir(path))
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	rows, err := owner.Sidecar(path).LoadNotesRows("repo")
 	require.NoError(t, err)
@@ -341,7 +356,7 @@ func TestAuthoredOwnerProcessReopenHelper(t *testing.T) {
 
 func TestAuthoredOwnerProcessReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sidecar.sqlite")
-	owner := NewAuthoredService(t.TempDir())
+	owner := NewAuthoredService(filepath.Dir(path))
 	require.NoError(t, owner.Sidecar(path).UpsertNote("repo", NoteEntry{ID: "persisted", Body: "survives"}))
 	require.NoError(t, owner.Close())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -372,22 +387,15 @@ func TestAuthoredOwnerPermissionCauseMatchesSQLiteAndRecovers(t *testing.T) {
 	}
 	parent := filepath.Join(t.TempDir(), "denied")
 	require.NoError(t, os.Mkdir(parent, 0o700))
-	owner := NewAuthoredService(filepath.Dir(parent))
+	owner := NewAuthoredService(parent)
 	t.Cleanup(func() { _ = os.Chmod(parent, 0o700); require.NoError(t, owner.Close()) })
-	path := filepath.Join(parent, "sidecar.sqlite")
-	records := owner.Sidecar(path)
+	records := owner.Sidecar(DefaultSidecarPath(parent))
 	require.NoError(t, os.Chmod(parent, 0))
 	_, pathErr := ResolveAuthoredPaths(parent)
 	require.ErrorIs(t, pathErr, os.ErrPermission)
-	_, directErr := OpenSidecar(path)
-	var directCause *sqlite.Error
-	require.ErrorAs(t, directErr, &directCause)
-	require.Equal(t, 14, directCause.Code(), "SQLite reports SQLITE_CANTOPEN for this fixture")
 	_, err := records.LoadNotesRows("repo")
-	var cause *sqlite.Error
-	require.ErrorAs(t, err, &cause)
-	require.Equal(t, directCause.Code(), cause.Code())
-	require.Equal(t, directErr.Error(), err.Error())
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.NotErrorIs(t, err, ErrAuthoredOwnerHeld)
 	require.Same(t, err, records.OpenError())
 	require.NoError(t, os.Chmod(parent, 0o700))
 	require.NoError(t, records.UpsertNote("repo", NoteEntry{ID: "after-permission"}))
@@ -400,12 +408,12 @@ func TestAuthoredServiceAvailabilityRetriesOnceAndReusesOpenHandle(t *testing.T)
 	cause := errors.New("initial authored open fault")
 	failed := true
 	opens := 0
-	owner.open = func(path string) (*SidecarStore, error) {
+	owner.open = func(path string) (*AuthoredStore, error) {
 		opens++
 		if failed {
 			return nil, cause
 		}
-		return OpenSidecar(path)
+		return openRuntimeAuthored(path)
 	}
 	records := owner.Sidecar(filepath.Join(t.TempDir(), "sidecar.sqlite"))
 	_, err := records.LoadNotesRows("repo")

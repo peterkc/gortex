@@ -4,6 +4,7 @@ package persistence
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -37,7 +38,7 @@ func authoredAssertNoTemps(t *testing.T, dir string) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	for _, entry := range entries {
-		require.False(t, strings.HasPrefix(entry.Name(), ".authored-"), entry.Name())
+		require.False(t, strings.HasPrefix(entry.Name(), ".selection-"), entry.Name())
 	}
 }
 
@@ -80,8 +81,8 @@ func TestAuthoredStoreRecordsRoundTrip(t *testing.T) {
 	require.Zero(t, revision)
 	require.Empty(t, records)
 	require.NoError(t, store.Write(nil))
-	_, err = os.Stat(filepath.Join(dir, "CURRENT"))
-	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(filepath.Join(dir, "selection.json"))
+	require.NoError(t, err, "fresh identity is selected before first use")
 	require.NoError(t, store.Write(updates))
 	// A caller must not retain a mutable alias of published bytes.
 	updates[0].Data[0] = '!'
@@ -93,9 +94,9 @@ func TestAuthoredStoreRecordsRoundTrip(t *testing.T) {
 	}
 	authoredAssertNoTemps(t, dir)
 	require.NoError(t, store.Close())
-	// A torn temporary file and an orphan immutable object are never selected.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".authored-torn"), []byte("{"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "record-orphan.json"), []byte("{"), 0o600))
+	// Unselected temporary bytes and unrelated evidence never become records.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".selection-interrupted"), []byte("{"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "unselected-evidence"), []byte("{"), 0o600))
 	store = openAuthoredTestStore(t, dir)
 	revision, records, err = store.Snapshot()
 	require.NoError(t, err)
@@ -126,14 +127,14 @@ func TestAuthoredStoreRevisionsAndTombstones(t *testing.T) {
 	store := openAuthoredTestStore(t, dir)
 	note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "original"})
 	require.NoError(t, store.Write([]AuthoredRecord{note}))
-	firstPointer, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+	firstPointer, err := os.ReadFile(filepath.Join(dir, "selection.json"))
 	require.NoError(t, err)
 	// Same revision with different content must still refuse.
 	conflicting := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "conflicting"})
 	require.ErrorIs(t, store.Write([]AuthoredRecord{conflicting}), ErrAuthoredConflict)
 	note.Revision = 3
 	require.ErrorIs(t, store.Write([]AuthoredRecord{note}), ErrAuthoredConflict)
-	afterRefusal, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+	afterRefusal, err := os.ReadFile(filepath.Join(dir, "selection.json"))
 	require.NoError(t, err)
 	require.Equal(t, firstPointer, afterRefusal)
 	tombstone := AuthoredRecord{Kind: AuthoredNotes, RepoKey: "repo", ID: "note", Revision: 2, Tombstone: true}
@@ -225,12 +226,12 @@ func TestAuthoredStoreRejectsInvalidRecords(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "authored")
 			store := openAuthoredTestStore(t, dir)
 			require.NoError(t, store.Write([]AuthoredRecord{note}))
-			before, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+			before, err := os.ReadFile(filepath.Join(dir, "selection.json"))
 			require.NoError(t, err)
 			update := note
 			update.Revision = 2
 			require.ErrorIs(t, store.Write(test.edit(update)), test.err)
-			after, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+			after, err := os.ReadFile(filepath.Join(dir, "selection.json"))
 			require.NoError(t, err)
 			require.Equal(t, before, after)
 			revision, records, err := store.Snapshot()
@@ -242,107 +243,22 @@ func TestAuthoredStoreRejectsInvalidRecords(t *testing.T) {
 	}
 }
 
-func authoredWriteFixture(t *testing.T, dir, kind string, data []byte) string {
-	t.Helper()
-	digest := authoredDigest(data)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, kind+"-"+digest+".json"), data, 0o600))
-	return digest
-}
-
 func TestAuthoredStoreRejectsCorruptSnapshots(t *testing.T) {
-	cases := []string{"pointer JSON", "pointer schema", "pointer unknown field", "pointer revision", "pointer previous digest", "active digest", "manifest hash", "manifest JSON", "manifest schema", "manifest revision", "manifest unknown field", "record digest", "record hash", "record JSON", "record unknown field", "record unknown data field", "duplicate record", "missing record"}
-	for _, name := range cases {
-		t.Run(name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "authored")
-			store := openAuthoredTestStore(t, dir)
-			note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "retained"})
-			require.NoError(t, store.Write([]AuthoredRecord{note}))
-			pointer := store.current
-			data, err := os.ReadFile(filepath.Join(dir, "manifest-"+pointer.Active+".json"))
-			require.NoError(t, err)
-			var manifest authoredManifest
-			require.NoError(t, json.Unmarshal(data, &manifest))
-			require.NoError(t, store.Close())
-			switch name {
-			case "pointer schema":
-				pointer.Schema++
-			case "pointer revision":
-				pointer.Revision = 0
-				manifest.Revision = 0
-			case "pointer previous digest":
-				pointer.Previous = "../escape"
-			case "active digest":
-				pointer.Active = "../escape"
-			case "manifest hash":
-				require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest-"+pointer.Active+".json"), append(bytes.Clone(data), '\n'), 0o600))
-			case "record hash":
-				recordPath := filepath.Join(dir, "record-"+manifest.Records[0]+".json")
-				recordData, readErr := os.ReadFile(recordPath)
-				require.NoError(t, readErr)
-				require.NoError(t, os.WriteFile(recordPath, append(recordData, '\n'), 0o600))
-			case "missing record":
-				require.NoError(t, os.Remove(filepath.Join(dir, "record-"+manifest.Records[0]+".json")))
-			case "record digest":
-				manifest.Records[0] = "../escape"
-			case "record JSON", "record unknown field", "record unknown data field":
-				var recordData []byte
-				switch name {
-				case "record JSON":
-					recordData = []byte(`{`)
-				case "record unknown field":
-					recordData = []byte(`{"kind":"notes","repo_key":"repo","id":"note","revision":1,"future":1,"data":{"ID":"note"}}`)
-				case "record unknown data field":
-					recordData = []byte(`{"kind":"notes","repo_key":"repo","id":"note","revision":1,"data":{"ID":"note","future":1}}`)
-				}
-				manifest.Records[0] = authoredWriteFixture(t, dir, "record", recordData)
-			case "duplicate record":
-				manifest.Records = append(manifest.Records, manifest.Records[0])
-			case "manifest schema":
-				manifest.Schema++
-			case "manifest revision":
-				manifest.Revision++
-			}
-			// Re-sign test-only objects so schema/refusal tests reach the intended
-			// parser rather than failing an earlier integrity check.
-			if strings.HasPrefix(name, "record ") && name != "record hash" || name == "duplicate record" || name == "manifest schema" || name == "manifest revision" || name == "pointer revision" {
-				data, err = json.Marshal(manifest)
-				require.NoError(t, err)
-				pointer.Active = authoredWriteFixture(t, dir, "manifest", data)
-			}
-			if name == "manifest JSON" || name == "manifest unknown field" {
-				data = []byte(`{`)
-				if name == "manifest unknown field" {
-					data = []byte(`{"schema":1,"revision":1,"records":[],"future":true}`)
-				}
-				pointer.Active = authoredWriteFixture(t, dir, "manifest", data)
-			}
-			pointerData, err := json.Marshal(pointer)
-			require.NoError(t, err)
-			if name == "pointer JSON" {
-				pointerData = []byte(`{`)
-			}
-			if name == "pointer unknown field" {
-				pointerData = append(pointerData[:len(pointerData)-1], []byte(`,"future":true}`)...)
-			}
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "CURRENT"), pointerData, 0o600))
-			opened, err := OpenAuthoredStore(dir)
-			if opened != nil {
-				require.NoError(t, opened.Close())
-			}
-			if name == "missing record" {
-				require.ErrorIs(t, err, os.ErrNotExist)
-			} else {
-				require.ErrorIs(t, err, ErrAuthoredInvalid)
-			}
-			require.Nil(t, opened)
-			unchanged, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
-			require.NoError(t, err)
-			require.Equal(t, pointerData, unchanged)
-			// A failed open releases ownership but cannot recreate missing state.
-			require.NoError(t, os.Remove(filepath.Join(dir, "CURRENT")))
-			_, err = OpenAuthoredStore(dir)
-			require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
-			openAuthoredTestStore(t, filepath.Join(t.TempDir(), "fresh"))
+	for _, raw := range []string{`{`, `{"kind":"notes","repo_key":"repo","id":"n","revision":1,"future":1,"data":{"id":"n"}}`, `{"kind":"notes","repo_key":"repo","id":"n","revision":1,"data":{"id":"n","future":1}}`} {
+		t.Run(raw, func(t *testing.T) {
+			store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+			good := authoredTestRecord(t, AuthoredNotes, "repo", "good", 1, NoteEntry{ID: "good", Body: "retained"})
+			require.NoError(t, store.Write([]AuthoredRecord{good}))
+			batch := store.engine.db.NewBatch()
+			defer batch.Close()
+			require.NoError(t, batch.Set(authoredTuple('r', "", string(AuthoredNotes), "repo", "n"), []byte(raw), nil))
+			require.NoError(t, store.engine.commit(batch))
+			_, rows, err := store.Snapshot()
+			require.Nil(t, rows)
+			require.ErrorIs(t, err, ErrAuthoredInvalid)
+			rows, err = store.loadAuthored(AuthoredNotes, "repo")
+			require.Nil(t, rows)
+			require.ErrorIs(t, err, ErrAuthoredInvalid)
 		})
 	}
 }
@@ -375,67 +291,42 @@ func TestAuthoredStoreOwnerFailureCleanupAndReopen(t *testing.T) {
 }
 
 func TestAuthoredStorePublicationFailureAndReconcile(t *testing.T) {
-	for _, boundary := range []string{"objects", "pointer"} {
+	for _, boundary := range []string{"before_commit", "after_commit"} {
 		t.Run(boundary, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "authored")
-			store := openAuthoredTestStore(t, dir)
+			store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
 			note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "old"})
 			require.NoError(t, store.Write([]AuthoredRecord{note}))
-			oldPointer := store.current
-			failure := errors.New("directory sync refused")
-			store.syncDirectory = func(dir string) error {
-				entries, err := os.ReadDir(dir)
-				if err != nil {
-					return err
-				}
-				records, manifests := 0, 0
-				for _, entry := range entries {
-					if strings.HasPrefix(entry.Name(), "record-") {
-						records++
-					}
-					if strings.HasPrefix(entry.Name(), "manifest-") {
-						manifests++
-					}
-				}
-				data, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
-				if err != nil {
-					return err
-				}
-				var current authoredPointer
-				if err := json.Unmarshal(data, &current); err != nil {
-					return err
-				}
-				if boundary == "objects" && records > 1 && manifests > 1 || boundary == "pointer" && current.Revision == 2 {
+			failure := errors.New("metadata publication refused")
+			store.engine.fault = func(point string) error {
+				if point == boundary {
 					return failure
 				}
-				return syncAuthoredDirectory(dir)
+				return nil
 			}
 			update := authoredTestRecord(t, AuthoredNotes, "repo", "note", 2, NoteEntry{ID: "note", Body: "new"})
 			err := store.Write([]AuthoredRecord{update})
 			require.ErrorIs(t, err, failure)
-			authoredAssertNoTemps(t, dir)
-			if boundary == "pointer" {
+			if boundary == "after_commit" {
 				require.ErrorIs(t, err, ErrAuthoredIndeterminate)
 				_, _, err = store.Snapshot()
 				require.ErrorIs(t, err, ErrAuthoredIndeterminate)
 				require.ErrorIs(t, store.Write([]AuthoredRecord{update}), ErrAuthoredIndeterminate)
 			} else {
-				revision, records, err := store.Snapshot()
+				revision, rows, err := store.Snapshot()
 				require.NoError(t, err)
 				require.Equal(t, uint64(1), revision)
-				require.Equal(t, []AuthoredRecord{note}, records)
+				require.Equal(t, []AuthoredRecord{note}, rows)
 			}
 			require.NoError(t, store.Close())
-			store = openAuthoredTestStore(t, dir)
-			revision, records, err := store.Snapshot()
+			store = openAuthoredTestStore(t, store.dir)
+			revision, rows, err := store.Snapshot()
 			require.NoError(t, err)
-			if boundary == "pointer" {
+			if boundary == "after_commit" {
 				require.Equal(t, uint64(2), revision)
-				require.Equal(t, []AuthoredRecord{update}, records)
-				require.Equal(t, oldPointer.Active, store.current.Previous)
+				require.Equal(t, []AuthoredRecord{update}, rows)
 			} else {
 				require.Equal(t, uint64(1), revision)
-				require.Equal(t, []AuthoredRecord{note}, records)
+				require.Equal(t, []AuthoredRecord{note}, rows)
 			}
 		})
 	}
@@ -469,100 +360,55 @@ func TestAuthoredStoreConcurrentExpectedRevision(t *testing.T) {
 
 func TestAuthoredStoreRevisionExhaustion(t *testing.T) {
 	store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
-	manifest := authoredManifest{Schema: authoredSchema, Revision: ^uint64(0)}
-	data, err := json.Marshal(manifest)
-	require.NoError(t, err)
-	pointer := authoredPointer{Schema: authoredSchema, Revision: manifest.Revision, Active: authoredWriteFixture(t, store.dir, "manifest", data)}
-	data, err = json.Marshal(pointer)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(store.dir, "CURRENT"), data, 0o600))
+	batch := store.engine.db.NewBatch()
+	defer batch.Close()
+	require.NoError(t, batch.Set(store.metaKey("revision"), binary.BigEndian.AppendUint64(nil, ^uint64(0)), nil))
+	require.NoError(t, store.engine.commit(batch))
 	note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note"})
 	require.ErrorIs(t, store.Write([]AuthoredRecord{note}), ErrAuthoredConflict)
-	after, err := os.ReadFile(filepath.Join(store.dir, "CURRENT"))
+	revision, rows, err := store.Snapshot()
 	require.NoError(t, err)
-	require.Equal(t, data, after)
+	require.Equal(t, ^uint64(0), revision)
+	require.Empty(t, rows)
 }
 
 func TestAuthoredStoreAtomicFileFailures(t *testing.T) {
-	for _, boundary := range []string{"file sync", "readback", "seek", "rename"} {
-		t.Run(boundary, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "authored")
-			store := openAuthoredTestStore(t, dir)
-			note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "old"})
-			require.NoError(t, store.Write([]AuthoredRecord{note}))
-			before, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
-			require.NoError(t, err)
-			failure := errors.New("file sync refused")
-			switch boundary {
-			case "file sync":
-				store.syncFile = func(*os.File) error { return failure }
-			case "readback":
-				store.syncFile = func(file *os.File) error {
-					_, err := file.WriteAt([]byte("!"), 0)
-					if err != nil {
-						return err
-					}
-					return file.Sync()
-				}
-			case "seek":
-				store.syncFile = func(file *os.File) error { return file.Close() }
-			}
-			update := authoredTestRecord(t, AuthoredNotes, "repo", "note", 2, NoteEntry{ID: "note", Body: "new"})
-			if boundary == "rename" {
-				data, err := json.Marshal(update)
-				require.NoError(t, err)
-				require.NoError(t, os.Mkdir(filepath.Join(dir, "record-"+authoredDigest(data)+".json"), 0o700))
-			}
-			err = store.Write([]AuthoredRecord{update})
-			switch boundary {
-			case "file sync":
-				require.ErrorIs(t, err, failure)
-			case "readback":
-				require.ErrorIs(t, err, ErrAuthoredInvalid)
-			case "seek":
-				require.ErrorIs(t, err, os.ErrClosed)
-			default:
-				require.Error(t, err)
-			}
-			after, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
-			require.NoError(t, err)
-			require.Equal(t, before, after)
-			authoredAssertNoTemps(t, dir)
-			require.NoError(t, store.Close())
-			store = openAuthoredTestStore(t, dir)
-			revision, records, err := store.Snapshot()
-			require.NoError(t, err)
-			require.Equal(t, uint64(1), revision)
-			require.Equal(t, []AuthoredRecord{note}, records)
-		})
+	store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+	note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "old"})
+	require.NoError(t, store.Write([]AuthoredRecord{note}))
+	failure := errors.New("batch preparation failed")
+	store.engine.fault = func(point string) error {
+		if point == "before_commit" {
+			return failure
+		}
+		return nil
 	}
+	update := authoredTestRecord(t, AuthoredNotes, "repo", "note", 2, NoteEntry{ID: "note", Body: "new"})
+	require.ErrorIs(t, store.Write([]AuthoredRecord{update}), failure)
+	require.NoError(t, store.Close())
+	store = openAuthoredTestStore(t, store.dir)
+	revision, rows, err := store.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), revision)
+	require.Equal(t, []AuthoredRecord{note}, rows)
 }
 
 func TestAuthoredStoreMissingCurrentRefusesExistingObjects(t *testing.T) {
-	for _, kind := range []string{"manifest", "snapshot"} {
-		t.Run(kind, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "authored")
-			store := openAuthoredTestStore(t, dir)
-			if kind == "snapshot" {
-				note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "retained"})
-				require.NoError(t, store.Write([]AuthoredRecord{note}))
-				require.NoError(t, os.Remove(filepath.Join(dir, "CURRENT")))
-			} else {
-				require.NoError(t, os.WriteFile(filepath.Join(dir, kind+"-orphan.json"), []byte("{}"), 0o600))
-			}
-			require.NoError(t, store.Close())
-			entries, err := os.ReadDir(dir)
-			require.NoError(t, err)
-			reopened, err := OpenAuthoredStore(dir)
-			require.Nil(t, reopened)
-			require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
-			after, err := os.ReadDir(dir)
-			require.NoError(t, err)
-			require.Equal(t, entries, after)
-			_, err = OpenAuthoredStore(dir)
-			require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
-		})
+	store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+	note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "retained"})
+	require.NoError(t, store.Write([]AuthoredRecord{note}))
+	require.NoError(t, store.Close())
+	require.NoError(t, os.Remove(filepath.Join(store.dir, "selection.json")))
+	before, err := os.ReadDir(filepath.Join(store.dir, "db"))
+	require.NoError(t, err)
+	for range 2 {
+		reopened, err := OpenAuthoredStore(store.dir)
+		require.Nil(t, reopened)
+		require.ErrorIs(t, err, ErrAuthoredMissingCurrent)
 	}
+	after, err := os.ReadDir(filepath.Join(store.dir, "db"))
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
 
 func TestAuthoredStoreIdenticalRecordRewriteIsNoOp(t *testing.T) {
@@ -570,7 +416,7 @@ func TestAuthoredStoreIdenticalRecordRewriteIsNoOp(t *testing.T) {
 	store := openAuthoredTestStore(t, dir)
 	note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "same"})
 	require.NoError(t, store.Write([]AuthoredRecord{note, note}))
-	pointer, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+	pointer, err := os.ReadFile(filepath.Join(dir, "selection.json"))
 	require.NoError(t, err)
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
@@ -578,7 +424,7 @@ func TestAuthoredStoreIdenticalRecordRewriteIsNoOp(t *testing.T) {
 	after, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Equal(t, entries, after)
-	pointerAfter, err := os.ReadFile(filepath.Join(dir, "CURRENT"))
+	pointerAfter, err := os.ReadFile(filepath.Join(dir, "selection.json"))
 	require.NoError(t, err)
 	require.Equal(t, pointer, pointerAfter)
 	conflicting := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "different"})
@@ -635,14 +481,13 @@ func TestAuthoredStoreBoundedReadWriteAndOwnerErrors(t *testing.T) {
 	require.NoError(t, file.Close())
 	_, err = readAuthoredFile(path)
 	require.ErrorIs(t, err, ErrAuthoredInvalid)
-	replaced, err := store.writeAtomic("too-large", make([]byte, maxAuthoredFileBytes+1))
-	require.False(t, replaced)
-	require.ErrorIs(t, err, ErrAuthoredInvalid)
-	_, err = os.Stat(filepath.Join(dir, "too-large"))
-	require.ErrorIs(t, err, os.ErrNotExist)
-	authoredAssertNoTemps(t, dir)
-	// Oversized pointer and object reads use the same bounded boundary.
-	require.NoError(t, os.Rename(path, filepath.Join(dir, "CURRENT")))
+	note := authoredTestRecord(t, AuthoredNotes, "repo", "large", 1, NoteEntry{ID: "large", Body: strings.Repeat("x", maxAuthoredFileBytes)})
+	require.ErrorIs(t, store.Write([]AuthoredRecord{note}), ErrAuthoredInvalid)
+	revision, rows, err := store.Snapshot()
+	require.NoError(t, err)
+	require.Zero(t, revision)
+	require.Empty(t, rows)
+	require.NoError(t, os.Rename(path, filepath.Join(dir, "selection.json")))
 	require.NoError(t, store.Close())
 	_, err = OpenAuthoredStore(dir)
 	require.ErrorIs(t, err, ErrAuthoredInvalid)
@@ -650,36 +495,33 @@ func TestAuthoredStoreBoundedReadWriteAndOwnerErrors(t *testing.T) {
 	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
 	_, err = OpenAuthoredStore(blocked)
 	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrAuthoredBusy)
+	require.NotErrorIs(t, err, ErrAuthoredOwnerHeld)
 }
 func TestAuthoredStoreSnapshotDoesNotWaitForPointerIO(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "authored")
-	store := openAuthoredTestStore(t, dir)
+	store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
 	note := authoredTestRecord(t, AuthoredNotes, "repo", "note", 1, NoteEntry{ID: "note", Body: "body"})
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan error, 1)
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(release) }) })
-	syncs := 0
-	store.syncDirectory = func(path string) error {
-		syncs++
-		if syncs == 2 {
+	points := 0
+	store.engine.fault = func(point string) error {
+		points++
+		if point == "before_commit" {
 			close(entered)
 			<-release
 		}
-		return syncAuthoredDirectory(path)
+		return nil
 	}
 	go func() { done <- store.Write([]AuthoredRecord{note}) }()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
-		t.Fatal("pointer sync not reached")
+		t.Fatal("native commit not reached")
 	}
 	snapshot := make(chan error, 1)
 	go func() {
-		revision, records, err := store.Snapshot()
-		if err == nil && (revision != 0 || len(records) != 0) {
+		revision, rows, err := store.Snapshot()
+		if err == nil && (revision != 0 || len(rows) != 0) {
 			err = errors.New("snapshot changed before acknowledgement")
 		}
 		snapshot <- err
@@ -688,14 +530,7 @@ func TestAuthoredStoreSnapshotDoesNotWaitForPointerIO(t *testing.T) {
 	case err := <-snapshot:
 		require.NoError(t, err)
 	case <-time.After(time.Second):
-		once.Do(func() { close(release) })
-		select {
-		case err := <-done:
-			require.NoError(t, err)
-		case <-time.After(5 * time.Second):
-			t.Fatal("write did not stop after pointer release")
-		}
-		t.Fatal("Snapshot blocked on pointer I/O")
+		t.Fatal("Snapshot blocked on metadata I/O")
 	}
 	once.Do(func() { close(release) })
 	select {
@@ -704,33 +539,31 @@ func TestAuthoredStoreSnapshotDoesNotWaitForPointerIO(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("write did not finish")
 	}
-	require.Equal(t, 2, syncs)
+	require.Equal(t, 2, points)
 }
 
 func TestAuthoredStoreSchemaRefusalNamesVersions(t *testing.T) {
-	for _, kind := range []string{"pointer", "manifest"} {
+	for _, kind := range []string{"selection", "identity"} {
 		t.Run(kind, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "authored")
-			store := openAuthoredTestStore(t, dir)
-			require.NoError(t, store.Write([]AuthoredRecord{authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})}))
-			pointer := store.current
-			require.NoError(t, store.Close())
-			if kind == "pointer" {
-				pointer.Schema = 73
-			} else {
-				raw, err := os.ReadFile(filepath.Join(dir, "manifest-"+pointer.Active+".json"))
-				require.NoError(t, err)
-				var manifest authoredManifest
-				require.NoError(t, json.Unmarshal(raw, &manifest))
-				manifest.Schema = 73
-				raw, err = json.Marshal(manifest)
-				require.NoError(t, err)
-				pointer.Active = authoredWriteFixture(t, dir, "manifest", raw)
-			}
-			raw, err := json.Marshal(pointer)
+			store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
+			selected, err := readAuthoredSelection(AuthoredPaths{Root: store.dir, DB: filepath.Join(store.dir, "db"), Selection: filepath.Join(store.dir, "selection.json")})
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "CURRENT"), raw, 0o600))
-			_, err = OpenAuthoredStore(dir)
+			if kind == "identity" {
+				raw, err := json.Marshal(authoredDBIdentity{Format: 73, SelectionID: selected.SelectionID, Identity: selected.Authored.Identity, FreshInitID: selected.FreshInitID})
+				require.NoError(t, err)
+				batch := store.engine.db.NewBatch()
+				defer batch.Close()
+				require.NoError(t, batch.Set(authoredIdentityKey, raw, nil))
+				require.NoError(t, store.engine.commit(batch))
+			}
+			require.NoError(t, store.Close())
+			if kind == "selection" {
+				selected.Format = 73
+				raw, err := json.Marshal(selected)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(store.dir, "selection.json"), raw, 0o600))
+			}
+			_, err = OpenAuthoredStore(store.dir)
 			require.ErrorIs(t, err, ErrAuthoredInvalid)
 			require.Contains(t, err.Error(), "schema 73, supported 1")
 		})

@@ -299,10 +299,12 @@ func TestAuthoredReportCommandsShowPendingAndNeverImportLegacy(t *testing.T) {
 	require.NoError(t, runErr)
 	var rendered map[string]any
 	require.NoError(t, json.Unmarshal([]byte(output), &rendered))
+	require.Equal(t, paths.DB, rendered["path"])
 	require.EqualValues(t, 1, rendered["pending_drops"])
 	require.EqualValues(t, 0, rendered["calls_counted"])
 	history, err := loadHistory("", 0, false)
 	require.NoError(t, err)
+	require.Equal(t, paths.DB, history.Path)
 	require.Equal(t, 1, history.PendingDrops)
 	var gain bytes.Buffer
 	renderGainHistory(&gain, history, "")
@@ -431,4 +433,28 @@ func TestAuthoredReportNativeLockIOErrorNeverSelectsSocket(t *testing.T) {
 	_, err = runAuthoredReport(t.Context(), base, false, "receipt", receiptReportParams{})
 	require.Error(t, err)
 	require.Zero(t, dialed)
+}
+
+// The real report envelope reads committed records through the owner. It does
+// not flush the fixture writer's live buffer or create a second native owner.
+type authoredHistoryWriter struct {
+	*savings.Store
+	records *persistence.AuthoredSidecar
+}
+
+func openAuthoredHistoryWriter(t *testing.T, base string) (*authoredHistoryWriter, error) {
+	t.Helper()
+	owner := persistence.NewAuthoredService(base)
+	records := owner.Sidecar(persistence.DefaultSidecarPath(base))
+	if err := owner.EnsureAvailable(); err != nil {
+		_ = owner.Close()
+		return nil, err
+	}
+	store := savings.NewWithRecords(records)
+	t.Cleanup(func() { require.NoError(t, store.Close()); require.NoError(t, owner.Close()) })
+	controller := &realController{authored: owner}
+	installAuthoredSocket(t, func(context.Context) (authoredControlClient, error) {
+		return fixtureAuthoredSocket(controller, false), nil
+	})
+	return &authoredHistoryWriter{Store: store, records: records}, nil
 }

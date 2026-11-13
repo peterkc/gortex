@@ -2,8 +2,8 @@ package persistence
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,73 +16,48 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 
-	"github.com/gofrs/flock"
+	"github.com/cockroachdb/pebble/v2"
 )
 
 var (
 	ErrAuthoredUnsupportedFilesystem = errors.New("authored store requires a supported local filesystem")
 	ErrAuthoredUnsupportedPlatform   = errors.New("authored record store requires darwin or linux")
-	ErrAuthoredMissingObject         = errors.New("authored selected object is missing after reload")
-	ErrAuthoredCleanup               = errors.New("authored snapshot committed but cleanup is incomplete")
-	ErrAuthoredMissingCurrent        = errors.New("authored record objects exist but CURRENT is missing")
+	ErrAuthoredMissingCurrent        = errors.New("authored candidate exists without selection.json; resume only its initialization or explicit migration")
 	ErrAuthoredInvalid               = errors.New("invalid authored record store")
 	ErrAuthoredConflict              = errors.New("authored revision conflict")
-	ErrAuthoredBusy                  = errors.New("authored record writer is busy")
 	ErrAuthoredClosed                = errors.New("authored record store is closed")
 	ErrAuthoredIndeterminate         = errors.New("authored publication needs close and reopen to reconcile")
+	ErrAuthoredReadOnly              = errors.New("authored record store is read-only")
 )
 
 const authoredSchema = 1
 const maxAuthoredFileBytes = 64 << 20
-const maxAuthoredSegmentRecords = 1024
-const authoredReadAttempts = 3
 
-type authoredManifest struct {
-	Schema   int               `json:"schema"`
-	Revision uint64            `json:"revision"`
-	Records  []string          `json:"records"`
-	Segments []authoredSegment `json:"segments,omitempty"`
-}
-
-type authoredSegment struct {
-	Digest string `json:"digest"`
-	Count  int    `json:"count"`
-}
-
-type authoredPointer struct {
-	Schema   int    `json:"schema"`
-	Revision uint64 `json:"revision"`
-	Active   string `json:"active"`
-	Previous string `json:"previous,omitempty"`
-}
-
-// AuthoredStore owns one versioned authored snapshot, not a graph transaction.
-// A path-cached handle serializes local writers; the OS lock covers one Write.
-// Production still selects SidecarStore until validated migration.
+// AuthoredStore is a record view of one separately owned Pebble DB. The scope
+// retains the former sidecar partition; it is not another writable database.
+// Adapters keep the original Kind/RepoKey/ID and their schema-1 wire records.
 type AuthoredStore struct {
-	mu            sync.Mutex
-	writeMu       sync.Mutex
+	engine        *authoredEngine
 	dir           string
-	lock          *flock.Flock
-	current       authoredPointer
-	records       map[authoredKey]AuthoredRecord
-	families      map[authoredFamily]map[authoredKey]struct{}
-	eventMax      map[AuthoredKind]int64
-	recordVisited func() // optional work-count observer, like readFile
-	objects       map[authoredKey]string
-	locations     map[authoredKey]int
-	cache         authoredObjectCache
-	readFile      func(string) ([]byte, error)
-	segments      []authoredSegment
-	segmentKeys   [][]authoredKey
-	holders       int // protected by authoredCacheMu
-	publishing    bool
+	scope         string
+	root          bool
+	holders       int // protected by authoredCacheMu; explicit low-level opens only
+	recordVisited func()
+}
+
+type authoredEngine struct {
+	mu            sync.RWMutex // joins reads and writes before closing the DB and native lock
+	writeMu       sync.Mutex
+	viewMu        sync.RWMutex
+	published     *pebble.Snapshot
+	db            *pebble.DB
+	lock          *pebble.Lock
 	closed        bool
-	indeterminate bool
-	syncDirectory func(string) error
-	syncFile      func(*os.File) error
+	readOnly      bool
+	indeterminate atomic.Bool
+	fault         func(string) error
 }
 
 var (
@@ -90,277 +65,248 @@ var (
 	authoredCache   = map[string]*AuthoredStore{}
 )
 
-// OpenAuthoredStore opens a separate directory without importing or selecting
-// any SQLite data. The parent directory must already exist. Only CURRENT names
-// active data. Each successful open holds one reference to the absolute-path owner.
+// OpenAuthoredStore is the explicit low-level owner used by record adapters and
+// fixtures. Runtime owners use the canonical DataDir layout, never old SQL paths.
 func OpenAuthoredStore(dir string) (*AuthoredStore, error) {
 	return openAuthoredStore(dir, authoredSupportedFilesystem)
 }
 
-func openAuthoredStore(dir string, filesystem func(string) error) (_ *AuthoredStore, err error) {
+func openAuthoredStore(dir string, filesystem func(string) error) (*AuthoredStore, error) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("open authored store on %s: %w", runtime.GOOS, ErrAuthoredUnsupportedPlatform)
 	}
 	if dir == "" {
 		return nil, fmt.Errorf("open authored store: empty directory: %w", ErrAuthoredInvalid)
 	}
-	dir, err = filepath.Abs(dir)
+	dir, err := canonicalAuthoredPath(dir)
 	if err != nil {
 		return nil, err
 	}
 	authoredCacheMu.Lock()
-	store := authoredCache[dir]
-	if store != nil {
-		store.holders++
-	}
-	authoredCacheMu.Unlock()
-	if store != nil {
-		if err := store.reconcile(); err != nil {
-			_ = store.Close()
-			return nil, err
+	defer authoredCacheMu.Unlock()
+	if s := authoredCache[dir]; s != nil {
+		if s.engine.indeterminate.Load() {
+			return nil, ErrAuthoredIndeterminate
 		}
-		return store, nil
+		s.holders++
+		return s, nil
 	}
 	if err := filesystem(dir); err != nil {
 		return nil, fmt.Errorf("open authored filesystem: %w", err)
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("open authored directory: %w", err)
-	}
-	// Refuse storage that cannot support the directory-sync durability promise.
-	if err := syncAuthoredDirectory(dir); err != nil {
-		return nil, fmt.Errorf("open authored directory sync: %w", err)
-	}
-	if err := syncAuthoredDirectory(filepath.Dir(dir)); err != nil {
-		return nil, fmt.Errorf("open authored parent sync: %w", err)
-	}
-	owner := &AuthoredStore{dir: dir, lock: flock.New(filepath.Join(dir, "LOCK")), syncDirectory: syncAuthoredDirectory, syncFile: (*os.File).Sync}
-	if err := owner.lockWriter(); err != nil {
-		return nil, err
-	}
-	held := true
-	defer func() {
-		if held {
-			err = errors.Join(err, owner.lock.Unlock())
-		}
-	}()
-	s, err := loadAuthoredSnapshot(dir)
+	paths := AuthoredPaths{DataDir: filepath.Dir(dir), Root: dir, DB: filepath.Join(dir, "db"), Selection: filepath.Join(dir, "selection.json")}
+	s, err := openSelectedAuthored(paths, false)
 	if err != nil {
 		return nil, err
 	}
-	s.lock, s.syncDirectory, s.syncFile = owner.lock, owner.syncDirectory, owner.syncFile
-	if err := s.cleanup(); err != nil {
-		return nil, err
-	}
-	// The shared flock object must be unlocked before another local holder
-	// can find it in the cache and start a Write.
-	held = false
-	if err := owner.lock.Unlock(); err != nil {
-		return nil, err
-	}
-	authoredCacheMu.Lock()
-	store = authoredCache[dir]
-	if store == nil {
-		s.holders = 1
-		authoredCache[dir] = s
-	} else {
-		store.holders++
-	}
-	authoredCacheMu.Unlock()
-	if store != nil {
-		_ = owner.lock.Close()
-		if err := store.reconcile(); err != nil {
-			_ = store.Close()
-			return nil, err
-		}
-		return store, nil
-	}
+	s.holders = 1
+	authoredCache[dir] = s
 	return s, nil
 }
 
-// Reopening reconciles an uncertain publication for every remaining holder.
-func (s *AuthoredStore) reconcile() (err error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	s.mu.Lock()
-	uncertain := s.indeterminate
-	s.mu.Unlock()
-	if !uncertain {
-		return nil
-	}
-	if err := s.lockWriter(); err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, s.lock.Unlock()) }()
-	loaded, err := loadAuthoredSnapshot(s.dir)
-	if err != nil {
-		return err
-	}
-	loaded.syncDirectory = s.syncDirectory
-	if err := loaded.cleanup(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.current, s.records, s.objects = loaded.current, loaded.records, loaded.objects
-	s.families, s.eventMax = loaded.families, loaded.eventMax
-	s.segments, s.segmentKeys = loaded.segments, loaded.segmentKeys
-	s.cache, s.locations = loaded.cache, loaded.locations
-	s.indeterminate = false
-	s.mu.Unlock()
-	return nil
-}
-
-func readAuthoredPointer(dir string) (authoredPointer, error) {
-	pointer, err := readAuthoredFile(filepath.Join(dir, "CURRENT"))
-	if errors.Is(err, os.ErrNotExist) {
-		directory, openErr := os.Open(dir)
-		if openErr != nil {
-			return authoredPointer{}, openErr
-		}
-		defer directory.Close()
-		for {
-			entries, readErr := directory.ReadDir(64)
-			for _, entry := range entries {
-				if strings.HasPrefix(entry.Name(), "manifest-") {
-					// A crash before the first CURRENT and a deleted committed CURRENT
-					// have the same bytes. Neither can be automatically deleted safely.
-					return authoredPointer{}, fmt.Errorf("authored manifest exists without CURRENT; restore CURRENT from backup, or remove this store only if it never completed a write: %w", ErrAuthoredMissingCurrent)
-				}
-			}
-			if readErr == io.EOF {
-				return authoredPointer{}, nil
-			}
-			if readErr != nil {
-				return authoredPointer{}, readErr
-			}
-		}
-	}
-	if err != nil {
-		return authoredPointer{}, fmt.Errorf("read authored pointer: %w", err)
-	}
-	var current authoredPointer
-	if err := decodeAuthoredJSON(pointer, &current); err != nil {
-		return current, fmt.Errorf("decode authored pointer: %w: %w", ErrAuthoredInvalid, err)
-	}
-	if current.Schema != authoredSchema {
-		return current, fmt.Errorf("authored pointer schema %d, supported %d: %w", current.Schema, authoredSchema, ErrAuthoredInvalid)
-	}
-	return current, nil
-}
-
-func loadAuthoredSnapshot(dir string) (*AuthoredStore, error) {
-	pointer, err := readAuthoredPointer(dir)
-	if err != nil {
-		return nil, err
-	}
-	return loadAuthoredSnapshotFrom(dir, pointer)
-}
-
-// An unpinned reader may lose an old object to cleanup after selecting CURRENT.
-// Reload the whole pointer, never return the surviving subset or an empty view.
-func loadAuthoredSnapshotFrom(dir string, pointer authoredPointer) (*AuthoredStore, error) {
-	loaded, err := loadAuthoredRefresh(dir, pointer, authoredObjectCache{}, nil, nil, readAuthoredFile, nil)
-	if err != nil {
-		return nil, err
-	}
-	return authoredStoreFromRefresh(dir, loaded)
-}
-
-func readAuthoredSnapshotAt(dir string, pointer authoredPointer) (*AuthoredStore, error) {
-	loaded, err := readAuthoredRefresh(dir, pointer, authoredObjectCache{}, nil, nil, readAuthoredFile, nil)
-	if err != nil {
-		return nil, err
-	}
-	return authoredStoreFromRefresh(dir, loaded)
-}
-
-func authoredStoreFromRefresh(dir string, loaded *authoredRefresh) (*AuthoredStore, error) {
-	s := &AuthoredStore{dir: dir, records: make(map[authoredKey]AuthoredRecord), families: make(map[authoredFamily]map[authoredKey]struct{}), eventMax: make(map[AuthoredKind]int64), locations: make(map[authoredKey]int)}
-	if err := s.applyRefresh(loaded); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
-func authoredDigest(data []byte) string {
-	digest := sha256.Sum256(data)
-	return hex.EncodeToString(digest[:])
-}
-
-func authoredDigestValid(digest string) bool {
-	decoded, err := hex.DecodeString(digest)
-	return err == nil && len(decoded) == sha256.Size && strings.ToLower(digest) == digest
-}
-
-func (s *AuthoredStore) readObject(kind, digest string) ([]byte, error) {
-	if !authoredDigestValid(digest) {
-		return nil, fmt.Errorf("authored %s digest: %w", kind, ErrAuthoredInvalid)
-	}
-	readFile := s.readFile
-	if readFile == nil {
-		readFile = readAuthoredFile
-	}
-	data, err := readFile(filepath.Join(s.dir, kind+"-"+digest+".json"))
-	if err != nil {
-		return nil, fmt.Errorf("read authored %s %s: %w", kind, digest, err)
-	}
-	if authoredDigest(data) != digest {
-		return nil, fmt.Errorf("authored %s %s hash mismatch: %w", kind, digest, ErrAuthoredInvalid)
-	}
-	return data, nil
+func (s *AuthoredStore) scoped(scope string) *AuthoredStore {
+	return &AuthoredStore{engine: s.engine, dir: s.dir, scope: scope}
 }
 
 func (s *AuthoredStore) ready() error {
-	if s.closed {
+	if s.engine.closed {
 		return ErrAuthoredClosed
 	}
-	if s.indeterminate {
+	if s.engine.indeterminate.Load() {
 		return ErrAuthoredIndeterminate
 	}
 	return nil
 }
 
-// Snapshot returns owned copies, including tombstones, in composite-key order.
+// Snapshot returns caller-owned records, including tombstones, in the original
+// composite-key order. Pebble pins one committed view, including its revision.
 func (s *AuthoredStore) Snapshot() (uint64, []AuthoredRecord, error) {
 	return s.snapshotAuthored(nil)
 }
 
 func (s *AuthoredStore) snapshotAuthored(reads []authoredRead) (uint64, []AuthoredRecord, error) {
-	s.mu.Lock()
+	s.engine.mu.RLock()
+	defer s.engine.mu.RUnlock()
 	if err := s.ready(); err != nil {
-		s.mu.Unlock()
 		return 0, nil, err
 	}
-	before := s.current
-	cache, readFile := s.cache, s.readFile
-	segments, segmentKeys := s.segments, s.segmentKeys
-	if s.publishing {
-		defer s.mu.Unlock()
-		return before.Revision, s.selectedRecords(reads), nil
-	}
-	s.mu.Unlock()
-	pointer, err := readAuthoredPointer(s.dir)
-	if err != nil && (before.Revision != 0 || !errors.Is(err, ErrAuthoredMissingCurrent)) {
+	s.engine.viewMu.RLock()
+	defer s.engine.viewMu.RUnlock()
+	snapshot := s.engine.published
+	revision, err := authoredCounter(snapshot, s.metaKey("revision"))
+	if err != nil {
 		return 0, nil, err
 	}
-	var loaded *authoredRefresh
-	if pointer != before {
-		loaded, err = loadAuthoredRefresh(s.dir, pointer, cache, segments, segmentKeys, readFile, s.recordVisited)
+	records, err := s.selectedRecords(snapshot, reads)
+	return revision, records, err
+}
+
+type authoredReader interface {
+	Get([]byte) ([]byte, io.Closer, error)
+	NewIter(*pebble.IterOptions) (*pebble.Iterator, error)
+}
+
+func authoredCounter(reader authoredReader, key []byte) (uint64, error) {
+	raw, closer, err := reader.Get(key)
+	if errors.Is(err, pebble.ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer closer.Close()
+	if len(raw) != 8 {
+		return 0, fmt.Errorf("authored counter %x: %w", key, ErrAuthoredInvalid)
+	}
+	return binary.BigEndian.Uint64(raw), nil
+}
+
+func authoredTuple(prefix byte, parts ...string) []byte {
+	key := []byte{prefix}
+	for _, part := range parts {
+		key = binary.AppendUvarint(key, uint64(len(part)))
+		key = append(key, part...)
+	}
+	return key
+}
+func (s *AuthoredStore) metaKey(name string) []byte { return authoredTuple('m', s.scope, name) }
+func (s *AuthoredStore) recordKey(record AuthoredRecord) []byte {
+	return authoredTuple('r', s.scope, string(record.Kind), record.RepoKey, record.ID)
+}
+func authoredPrefixEnd(prefix []byte) []byte {
+	end := bytes.Clone(prefix)
+	for i := len(end) - 1; i >= 0; i-- {
+		if end[i] != 255 {
+			end[i]++
+			return end[:i+1]
+		}
+	}
+	return nil
+}
+
+// Write checks all guards before applying one synced native batch. Identical
+// revisions remain no-ops. No effect is retried after an uncertain commit.
+func (s *AuthoredStore) Write(updates []AuthoredRecord) error {
+	return s.write(updates, authoredWriteOptions{allowIdentical: true})
+}
+
+type authoredWriteOptions struct {
+	allowIdentical bool
+	build          func() ([]AuthoredRecord, error)
+}
+
+func (s *AuthoredStore) write(updates []AuthoredRecord, options authoredWriteOptions) error {
+	s.engine.writeMu.Lock()
+	defer s.engine.writeMu.Unlock()
+	s.engine.mu.RLock()
+	defer s.engine.mu.RUnlock()
+	if err := s.ready(); err != nil {
+		return err
+	}
+	if s.engine.readOnly {
+		return ErrAuthoredReadOnly
+	}
+	var err error
+	if options.build != nil {
+		updates, err = options.build()
 		if err != nil {
-			return 0, nil, err
+			return err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.ready(); err != nil {
-		return 0, nil, err
+	next := make(map[authoredKey]AuthoredRecord, len(updates))
+	for _, update := range updates {
+		record, err := normalizeAuthoredRecord(update)
+		if err != nil {
+			return err
+		}
+		key := record.key()
+		previous, changed := next[key]
+		if !changed {
+			previous, err = s.readRecord(s.engine.db, s.recordKey(record))
+			if err != nil {
+				return err
+			}
+		}
+		if options.allowIdentical && record.Revision == previous.Revision && record.Tombstone == previous.Tombstone && bytes.Equal(record.Data, previous.Data) {
+			continue
+		}
+		if changed || record.Revision != previous.Revision+1 {
+			return fmt.Errorf("authored %s/%s revision %d: %w", record.Kind, record.ID, record.Revision, ErrAuthoredConflict)
+		}
+		next[key] = record
 	}
-	if loaded != nil && !s.publishing && s.current == before {
-		if err := s.applyRefresh(loaded); err != nil {
-			return 0, nil, err
+	if len(next) == 0 {
+		return nil
+	}
+	revision, err := authoredCounter(s.engine.db, s.metaKey("revision"))
+	if err != nil {
+		return err
+	}
+	if revision == ^uint64(0) {
+		return fmt.Errorf("authored snapshot revision exhausted: %w", ErrAuthoredConflict)
+	}
+	batch := s.engine.db.NewBatch()
+	defer batch.Close()
+	maxima := map[AuthoredKind]uint64{}
+	for _, record := range next {
+		raw, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		if len(raw) > maxAuthoredFileBytes {
+			return fmt.Errorf("authored record exceeds %d bytes: %w", maxAuthoredFileBytes, ErrAuthoredInvalid)
+		}
+		if err = batch.Set(s.recordKey(record), raw, nil); err != nil {
+			return err
+		}
+		if authoredEvent(record.Kind) {
+			id, err := authoredEventID(record.ID)
+			if err != nil {
+				return err
+			}
+			maxima[record.Kind] = max(maxima[record.Kind], uint64(id))
 		}
 	}
-	return s.current.Revision, s.selectedRecords(reads), nil
+	for kind, value := range maxima {
+		key := s.metaKey("max/" + string(kind))
+		previous, err := authoredCounter(s.engine.db, key)
+		if err != nil {
+			return err
+		}
+		if err = batch.Set(key, binary.BigEndian.AppendUint64(nil, max(previous, value)), nil); err != nil {
+			return err
+		}
+	}
+	if err = batch.Set(s.metaKey("revision"), binary.BigEndian.AppendUint64(nil, revision+1), nil); err != nil {
+		return err
+	}
+	return s.engine.commit(batch)
+}
+
+func (e *authoredEngine) point(name string) error {
+	if e.fault != nil {
+		return e.fault(name)
+	}
+	return nil
+}
+func (e *authoredEngine) commit(batch *pebble.Batch) error {
+	if err := e.point("before_commit"); err != nil {
+		return err
+	}
+	if err := CommitMetadata(batch); err != nil {
+		e.indeterminate.Store(true)
+		return fmt.Errorf("%w: %w", ErrAuthoredIndeterminate, err)
+	}
+	if err := e.point("after_commit"); err != nil {
+		e.indeterminate.Store(true)
+		return fmt.Errorf("%w: %w", ErrAuthoredIndeterminate, err)
+	}
+	e.viewMu.Lock()
+	previous := e.published
+	e.published = e.db.NewSnapshot()
+	err := previous.Close()
+	e.viewMu.Unlock()
+	return err
 }
 
 func authoredSortedRecords(records map[authoredKey]AuthoredRecord) []AuthoredRecord {
@@ -372,7 +318,6 @@ func authoredSortedRecords(records map[authoredKey]AuthoredRecord) []AuthoredRec
 	}
 	return out
 }
-
 func authoredSortedKeys[V any](records map[authoredKey]V) []authoredKey {
 	keys := slices.Collect(maps.Keys(records))
 	slices.SortFunc(keys, func(a, b authoredKey) int {
@@ -387,276 +332,58 @@ func authoredSortedKeys[V any](records map[authoredKey]V) []authoredKey {
 	return keys
 }
 
-// Write publishes all updates together. Each record's Revision is its expected
-// previous revision plus one (one for a new identity). Unrelated writes merge;
-// a stale record guard refuses the whole batch. Identical stored revisions are
-// idempotent no-ops. Snapshot's store revision is informational, not a guard.
-// A post-rename sync failure is indeterminate and requires close and reopen.
-func (s *AuthoredStore) Write(updates []AuthoredRecord) error {
-	return s.write(updates, authoredWriteOptions{allowIdentical: true})
-}
-
-type authoredWriteOptions struct {
-	allowIdentical bool
-	build          func() ([]AuthoredRecord, error)
-}
-
-func (s *AuthoredStore) write(updates []AuthoredRecord, options authoredWriteOptions) (err error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	s.mu.Lock()
-	if err := s.ready(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	s.publishing = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.publishing = false
-		s.mu.Unlock()
-	}()
-	if err := s.lockWriter(); err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, s.lock.Unlock()) }()
-	pointer, err := readAuthoredPointer(s.dir)
-	if err != nil {
-		return err
-	}
-	if pointer != s.current {
-		loaded, err := loadAuthoredRefresh(s.dir, pointer, s.cache, s.segments, s.segmentKeys, s.readFile, s.recordVisited)
-		if err != nil {
-			return err
-		}
-		s.mu.Lock()
-		err = s.applyRefresh(loaded)
-		s.mu.Unlock()
-		if err != nil {
-			return err
-		}
-	}
-	if err := s.cleanup(); err != nil {
-		return err
-	}
-	if options.build != nil {
-		updates, err = options.build()
-		if err != nil {
-			return err
-		}
-	}
-	firstPublication, replaced := s.current.Revision == 0, false
-	defer func() {
-		if err != nil && firstPublication && !replaced {
-			// The lock excludes other writers; startup cleanup removed record-only
-			// leftovers before this attempt. Only this Write's objects can remain.
-			err = errors.Join(err, s.cleanup())
-		}
-	}()
-	next := make(map[authoredKey]AuthoredRecord, len(updates))
-	changed := make(map[authoredKey]bool, len(updates))
-	for _, update := range updates {
-		record, err := normalizeAuthoredRecord(update)
-		if err != nil {
-			return err
-		}
-		key := record.key()
-		previous, exists := next[key]
-		if !exists {
-			previous = s.records[key]
-		}
-		if options.allowIdentical && record.Revision == previous.Revision && record.Tombstone == previous.Tombstone && bytes.Equal(record.Data, previous.Data) {
-			continue
-		}
-		if changed[key] || record.Revision != previous.Revision+1 {
-			return fmt.Errorf("authored %s/%s revision %d: %w", record.Kind, record.ID, record.Revision, ErrAuthoredConflict)
-		}
-		changed[key] = true
-		next[key] = record
-	}
-	if len(changed) == 0 {
-		return nil
-	}
-	if s.current.Revision == ^uint64(0) {
-		return fmt.Errorf("authored snapshot revision exhausted: %w", ErrAuthoredConflict)
-	}
-	objects := maps.Clone(s.objects)
-	cache := s.cache.clone()
-	manifest := authoredManifest{Schema: authoredSchema, Revision: s.current.Revision + 1}
-	for key, record := range next {
-		if authoredEvent(key.kind) {
-			continue
-		}
-		data, err := json.Marshal(record)
-		if err != nil {
-			return err
-		}
-		digest := authoredDigest(data)
-		if _, err := s.writeAtomic("record-"+digest+".json", data); err != nil {
-			return fmt.Errorf("write authored record: %w", err)
-		}
-		objects[key] = digest
-		cache.records[digest] = record
-	}
-	// Only snapshot records contribute per-record references to the manifest.
-	for _, key := range authoredSortedKeys(objects) {
-		manifest.Records = append(manifest.Records, objects[key])
-	}
-	segments, segmentKeys, err := s.writeEventSegments(next, changed, &cache)
-	if err != nil {
-		return err
-	}
-	manifest.Segments = segments
-	manifestData, err := json.Marshal(manifest)
-	if err != nil {
-		return err
-	}
-	digest := authoredDigest(manifestData)
-	if _, err := s.writeAtomic("manifest-"+digest+".json", manifestData); err != nil {
-		return fmt.Errorf("write authored manifest: %w", err)
-	}
-	if err := s.syncDirectory(s.dir); err != nil {
-		return fmt.Errorf("sync authored objects: %w", err)
-	}
-	pointer = authoredPointer{Schema: authoredSchema, Revision: manifest.Revision, Active: digest, Previous: s.current.Active}
-	pointerData, err := json.Marshal(pointer)
-	if err != nil {
-		return err
-	}
-	replaced, err = s.writeAtomic("CURRENT", pointerData)
-	if err != nil {
-		if replaced {
-			s.mu.Lock()
-			s.indeterminate = true
-			s.mu.Unlock()
-			return fmt.Errorf("sync authored pointer: %w: %w", ErrAuthoredIndeterminate, err)
-		}
-		return fmt.Errorf("write authored pointer: %w", err)
-	}
-	// Directory sync is acknowledged before exposing the new snapshot in memory.
-	s.mu.Lock()
-	for _, record := range next {
-		s.indexRecord(record)
-	}
-	for index, segment := range segments {
-		if index >= len(s.segments) || segment.Digest != s.segments[index].Digest {
-			for _, key := range segmentKeys[index] {
-				s.locations[key] = index
-			}
-		}
-	}
-	s.current, s.objects = pointer, objects
-	s.segments, s.segmentKeys = segments, segmentKeys
-	s.cache = cache.retain(manifest, pointer)
-	s.mu.Unlock()
-	if err := s.cleanup(); err != nil {
-		return fmt.Errorf("%w: %w", ErrAuthoredCleanup, err)
-	}
-	return nil
-}
-
-// writeAtomic validates the exact bytes read back from the synced temporary
-// file. The input was marshaled only after schema validation. The caller syncs
-// the immutable-object directory once before writing CURRENT. A failed CURRENT
-// directory sync returns replaced=true so the caller can refuse further use.
-func (s *AuthoredStore) writeAtomic(name string, data []byte) (replaced bool, err error) {
-	if len(data) > maxAuthoredFileBytes {
-		return false, fmt.Errorf("authored file exceeds %d bytes: %w", maxAuthoredFileBytes, ErrAuthoredInvalid)
-	}
-	file, err := os.CreateTemp(s.dir, ".authored-*")
-	if err != nil {
-		return false, err
-	}
-	defer func() {
-		_ = file.Close()
-		_ = os.Remove(file.Name())
-	}()
-	if _, err := file.Write(data); err != nil {
-		return false, err
-	}
-	if err := s.syncFile(file); err != nil {
-		return false, err
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return false, err
-	}
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return false, err
-	}
-	if hex.EncodeToString(hash.Sum(nil)) != authoredDigest(data) {
-		return false, fmt.Errorf("authored temporary file hash mismatch: %w", ErrAuthoredInvalid)
-	}
-	if err := file.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Rename(file.Name(), filepath.Join(s.dir, name)); err != nil {
-		return false, err
-	}
-	if name == "CURRENT" {
-		return true, s.syncDirectory(s.dir)
-	}
-	return true, nil
-}
-
-func syncAuthoredDirectory(dir string) error {
-	file, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	return errors.Join(file.Sync(), file.Close())
-}
-
-// Close releases one successful OpenAuthoredStore call. Each successful Open
-// must have exactly one Close: a repeated Close can release another holder.
-// The last release waits for the writer and closes the cached owner; records
-// stay on disk.
+// Scoped adapters borrow the engine. A root joins operations, closes Pebble,
+// then releases its native lock. Cached low-level opens each release one hold.
 func (s *AuthoredStore) Close() error {
+	if !s.root {
+		return nil
+	}
 	authoredCacheMu.Lock()
-	if authoredCache[s.dir] != s {
-		authoredCacheMu.Unlock()
-		return nil
+	if authoredCache[s.dir] == s {
+		s.holders--
+		if s.holders > 0 {
+			authoredCacheMu.Unlock()
+			return nil
+		}
+		delete(authoredCache, s.dir)
 	}
-	s.holders--
-	if s.holders != 0 {
-		authoredCacheMu.Unlock()
-		return nil
-	}
-	delete(authoredCache, s.dir)
 	authoredCacheMu.Unlock()
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	return s.lock.Close()
+	s.engine.mu.Lock()
+	defer s.engine.mu.Unlock()
+	if s.engine.closed {
+		return nil
+	}
+	s.engine.closed = true
+	return errors.Join(s.engine.point("before_close"), s.engine.published.Close(), s.engine.db.Close(), s.engine.lock.Close())
 }
 
+func authoredDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+func authoredDigestValid(digest string) bool {
+	raw, err := hex.DecodeString(digest)
+	return err == nil && len(raw) == sha256.Size && strings.ToLower(digest) == digest
+}
 func readAuthoredFile(path string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxAuthoredFileBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(file, maxAuthoredFileBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxAuthoredFileBytes {
+	if len(raw) > maxAuthoredFileBytes {
 		return nil, fmt.Errorf("authored file exceeds %d bytes: %w", maxAuthoredFileBytes, ErrAuthoredInvalid)
 	}
-	return data, nil
+	return raw, nil
 }
-
-func (s *AuthoredStore) lockWriter() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := s.lock.TryLockContext(ctx, 10*time.Millisecond)
+func syncAuthoredDirectory(dir string) error {
+	file, err := os.Open(dir)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("lock authored writer: %w: %w", ErrAuthoredBusy, err)
-		}
-		return fmt.Errorf("lock authored writer: %w", err)
+		return err
 	}
-	return nil
+	return errors.Join(file.Sync(), file.Close())
 }

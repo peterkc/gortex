@@ -3,24 +3,22 @@ package persistence
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sort"
 	"sync"
 
-	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
 var ErrAuthoredServiceClosed = errors.New("persistence: authored service is closed")
 
-// AuthoredService owns the daemon's SQLite handles until the records step moves
-// them into the selected authored DB. It does not import or change their paths.
+// AuthoredService owns the daemon's one selected authored Pebble DB. Legacy
+// sidecar paths are namespace identities, never writable database locations.
 // Each record call borrows the owner until completion; Close joins those calls.
 type AuthoredService struct {
 	dataDir      string
 	paths        AuthoredPaths
-	lock         *pebble.Lock
-	mu           sync.Mutex // admission and bindings only; never held across SQL
+	store        *AuthoredStore
+	mu           sync.Mutex // admission and bindings; root open is serialized
 	records      map[string]*AuthoredSidecar
 	unopened     int
 	users        sync.WaitGroup
@@ -31,11 +29,11 @@ type AuthoredService struct {
 	dropCancel   context.CancelFunc
 	dropDone     chan struct{}
 	dropReport   func(error)
-	open         func(string) (*SidecarStore, error)
+	open         func(string) (*AuthoredStore, error)
 }
 
 func NewAuthoredService(dataDir string) *AuthoredService {
-	return &AuthoredService{dataDir: dataDir, records: make(map[string]*AuthoredSidecar), open: OpenSidecar}
+	return &AuthoredService{dataDir: dataDir, records: make(map[string]*AuthoredSidecar), open: openRuntimeAuthored}
 }
 
 // Sidecar binds a stable record-interface adapter. Opening is lazy, so an open
@@ -53,7 +51,7 @@ func (s *AuthoredService) Sidecar(path string) *AuthoredSidecar {
 	return records
 }
 
-// SidecarPaths snapshots the current SQLite bindings, including failed/lazy
+// SidecarPaths snapshots the former sidecar namespace bindings, including failed/lazy
 // opens. It grants no access and is used to verify an owner's path isolation.
 func (s *AuthoredService) SidecarPaths() []string {
 	s.mu.Lock()
@@ -68,7 +66,7 @@ func (s *AuthoredService) SidecarPaths() []string {
 
 // EnsureAvailable tries each unopened binding once. Successful handles are
 // never reopened or replayed. The per-binding lock serializes concurrent opens.
-// A healthy service checks only admission state, without scans or SQL.
+// A healthy service checks only admission state, without scans or I/O.
 func (s *AuthoredService) EnsureAvailable() error {
 	s.mu.Lock()
 	if s.closed {
@@ -76,7 +74,7 @@ func (s *AuthoredService) EnsureAvailable() error {
 		return ErrAuthoredServiceClosed
 	}
 	if s.unopened == 0 {
-		held := s.lock != nil
+		held := s.store != nil
 		s.mu.Unlock()
 		if held {
 			return nil
@@ -90,23 +88,20 @@ func (s *AuthoredService) EnsureAvailable() error {
 	s.mu.Unlock()
 	sort.Slice(records, func(i, j int) bool { return records[i].path < records[j].path })
 	for _, record := range records {
-		if err := record.withSidecar(func(*SidecarStore) error { return nil }); err != nil {
+		if err := record.withSidecar(func(*AuthoredStore) error { return nil }); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Close stops admission, joins every borrowed call and closes the actual SQL
-// handles. Callers stop/join their producers before releasing this owner.
+// Close stops admission, joins every borrowed call and closes the actual DB
+// before releasing its native lock. Callers stop/join their producers before releasing this owner.
 func (s *AuthoredService) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
-		records := make([]*AuthoredSidecar, 0, len(s.records))
-		for _, record := range s.records {
-			records = append(records, record)
-		}
+
 		cancel, done := s.dropCancel, s.dropDone
 		s.mu.Unlock()
 		if cancel != nil {
@@ -114,19 +109,9 @@ func (s *AuthoredService) Close() error {
 			<-done
 		}
 		s.users.Wait()
-		sort.Slice(records, func(i, j int) bool { return records[i].path < records[j].path })
-		var errs []error
-		for _, r := range records {
-			if r.store != nil {
-				if err := r.store.Close(); err != nil {
-					errs = append(errs, fmt.Errorf("authored sidecar %s: %w", r.path, err))
-				}
-			}
+		if s.store != nil {
+			s.closeErr = s.store.Close()
 		}
-		if s.lock != nil {
-			errs = append(errs, s.lock.Close())
-		}
-		s.closeErr = errors.Join(errs...)
 	})
 	return s.closeErr
 }
@@ -137,12 +122,12 @@ func (s *AuthoredService) Close() error {
 type AuthoredSidecar struct {
 	owner   *AuthoredService
 	path    string
-	mu      sync.Mutex // serializes open/reopen, not ordinary SQL operations
-	store   *SidecarStore
+	mu      sync.Mutex // serializes open/reopen, not ordinary record operations
+	store   *AuthoredStore
 	openErr error
 }
 
-func (r *AuthoredSidecar) withSidecar(call func(*SidecarStore) error) error {
+func (r *AuthoredSidecar) withSidecar(call func(*AuthoredStore) error) error {
 	r.owner.mu.Lock()
 	if r.owner.closed {
 		r.owner.mu.Unlock()
@@ -155,7 +140,7 @@ func (r *AuthoredSidecar) withSidecar(call func(*SidecarStore) error) error {
 	if r.store == nil {
 		r.openErr = r.owner.acquireOwnership()
 		if r.openErr == nil {
-			r.store, r.openErr = r.owner.open(r.path)
+			r.store = r.owner.store.scoped(r.path)
 		}
 		if r.openErr == nil {
 			r.owner.mu.Lock()

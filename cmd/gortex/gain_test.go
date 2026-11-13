@@ -16,7 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	gortexmcp "github.com/zzet/gortex/internal/mcp"
-	"github.com/zzet/gortex/internal/persistence"
+	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/savings"
 )
 
@@ -154,9 +154,10 @@ func TestLoadHistory_SinceZeroUsesCumulative(t *testing.T) {
 	// Populate a ledger with a known total, then call loadHistory with
 	// since=0. The result must come from the cumulative snapshot, not
 	// an event scan.
-	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	dir := platform.DataDir()
 	seedAuthoredReportRoot(t, dir)
-	store, err := savings.Open(persistence.DefaultSidecarPath(dir))
+	store, err := openAuthoredHistoryWriter(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func TestLoadHistory_SinceZeroUsesCumulative(t *testing.T) {
 	if err := store.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	h, err := loadHistory(dir, 0, false)
+	h, err := loadHistory("", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,9 +176,10 @@ func TestLoadHistory_SinceZeroUsesCumulative(t *testing.T) {
 }
 
 func TestLoadHistory_WindowFiltersEvents(t *testing.T) {
-	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	dir := platform.DataDir()
 	seedAuthoredReportRoot(t, dir)
-	store, err := savings.Open(persistence.DefaultSidecarPath(dir))
+	store, err := openAuthoredHistoryWriter(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +189,7 @@ func TestLoadHistory_WindowFiltersEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h, err := loadHistory(dir, 24*time.Hour, false)
+	h, err := loadHistory("", 24*time.Hour, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,9 +265,10 @@ func TestGainCmd_Registered(t *testing.T) {
 // not drain a live writer's buffer or close its shared legacy handle.
 func TestLoadHistory_SeesEveryBufferedObservation(t *testing.T) {
 	const observations = 12
-	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	dir := platform.DataDir()
 	seedAuthoredReportRoot(t, dir)
-	writer, err := savings.Open(persistence.DefaultSidecarPath(dir))
+	writer, err := openAuthoredHistoryWriter(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +281,7 @@ func TestLoadHistory_SeesEveryBufferedObservation(t *testing.T) {
 		wantSaved += int64(100 + i)
 	}
 	for _, since := range []time.Duration{0, 24 * time.Hour} {
-		h, err := loadHistory(dir, since, false)
+		h, err := loadHistory("", since, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,7 +296,7 @@ func TestLoadHistory_SeesEveryBufferedObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, since := range []time.Duration{0, 24 * time.Hour} {
-		h, err := loadHistory(dir, since, false)
+		h, err := loadHistory("", since, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,26 +309,23 @@ func TestLoadHistory_SeesEveryBufferedObservation(t *testing.T) {
 // Closing a private read-only report must leave the legacy writer and its
 // pending window intact. A subsequent explicit Store read still flushes it.
 func TestLoadHistory_CloseDoesNotDropTheWritersWindow(t *testing.T) {
-	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	dir := platform.DataDir()
 	seedAuthoredReportRoot(t, dir)
-	path := persistence.DefaultSidecarPath(dir)
-	writer, err := savings.Open(path)
+	writer, err := openAuthoredHistoryWriter(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = writer.Close() })
 
 	writer.AddObservation(savings.Observation{Repo: "/r", Language: "go", Tool: "read_file", Saved: 7})
-	if _, err := loadHistory(dir, 0, false); err != nil { // opens + closes its own handle
+	if _, err := loadHistory("", 0, false); err != nil { // opens + closes its own handle
 		t.Fatal(err)
 	}
 
 	// Re-read through a fresh handle: the first observation must be on disk
 	// and nothing may be counted as dropped.
-	reader, err := savings.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reader := savings.NewWithRecords(writer.records)
 	defer func() { _ = reader.Close() }()
 	snap, err := reader.Snapshot()
 	if err != nil {

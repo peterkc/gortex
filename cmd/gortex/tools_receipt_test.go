@@ -189,9 +189,9 @@ func stubDaemonReachable(t *testing.T) {
 // sidecar, so Part B has something to read back.
 func seedCLIEvents(t *testing.T, sessionID string, verbs ...string) {
 	t.Helper()
-	sc, err := persistence.OpenSidecar(persistence.DefaultSidecarPath(platform.DataDir()))
-	require.NoError(t, err)
-	defer sc.Close()
+	owner := persistence.NewAuthoredService(platform.DataDir())
+	defer func() { require.NoError(t, owner.Close()) }()
+	sc := owner.Sidecar(persistence.DefaultSidecarPath(platform.DataDir()))
 	base := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
 	for i, v := range verbs {
 		require.NoError(t, sc.AddCLIEvent(base.Add(time.Duration(i)*time.Minute), sessionID, v))

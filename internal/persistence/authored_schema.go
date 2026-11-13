@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 )
 
 // AuthoredKind names a record family in the authored schema, independently of
@@ -14,19 +15,21 @@ import (
 type AuthoredKind string
 
 const (
-	AuthoredNotes           AuthoredKind = "notes"
-	AuthoredMemories        AuthoredKind = "memories"
-	AuthoredScopes          AuthoredKind = "scopes"
-	AuthoredNotebooks       AuthoredKind = "notebooks"
-	AuthoredSuppressions    AuthoredKind = "suppressions"
-	AuthoredPromotedTools   AuthoredKind = "promoted_tools"
-	AuthoredToolSurfaceMeta AuthoredKind = "tool_surface_meta"
-	AuthoredSavingsEvents   AuthoredKind = "savings_events"
-	AuthoredSavingsTotals   AuthoredKind = "savings_totals"
-	AuthoredSavingsMeta     AuthoredKind = "savings_meta"
-	AuthoredCLIEvents       AuthoredKind = "cli_events"
-	AuthoredMigrationMarks  AuthoredKind = "migration_marks"
-	AuthoredSequences       AuthoredKind = "sequences"
+	AuthoredNotes              AuthoredKind = "notes"
+	AuthoredMemories           AuthoredKind = "memories"
+	AuthoredScopes             AuthoredKind = "scopes"
+	AuthoredNotebooks          AuthoredKind = "notebooks"
+	AuthoredSuppressions       AuthoredKind = "suppressions"
+	AuthoredPromotedTools      AuthoredKind = "promoted_tools"
+	AuthoredToolSurfaceMeta    AuthoredKind = "tool_surface_meta"
+	AuthoredSavingsEvents      AuthoredKind = "savings_events"
+	AuthoredSavingsTotals      AuthoredKind = "savings_totals"
+	AuthoredSavingsMeta        AuthoredKind = "savings_meta"
+	AuthoredCLIEvents          AuthoredKind = "cli_events"
+	AuthoredMigrationMarks     AuthoredKind = "migration_marks"
+	AuthoredSequences          AuthoredKind = "sequences"
+	AuthoredAccountingDrops    AuthoredKind = "accounting_drops"
+	AuthoredAccountingEventIDs AuthoredKind = "accounting_event_ids"
 )
 
 // AuthoredRecord retains the original composite identity. ID is the old row
@@ -126,6 +129,20 @@ func normalizeAuthoredRecord(r AuthoredRecord) (AuthoredRecord, error) {
 		data, global = &authoredSavingsTotalsRow{}, true
 	case AuthoredSavingsMeta:
 		data, global = &authoredSavingsMeta{}, true
+	case AuthoredAccountingDrops:
+		if !validAuthoredID(r.ID) {
+			return r, fmt.Errorf("authored drop ID: %w", ErrAuthoredInvalid)
+		}
+		data, global = &authoredAccountingDrop{}, true
+	case AuthoredAccountingEventIDs:
+		parts := strings.Split(r.ID, "/")
+		if len(parts) != 2 || (parts[0] != "savings" && parts[0] != "cli") {
+			return r, fmt.Errorf("authored event-order identity: %w", ErrAuthoredInvalid)
+		}
+		if _, err := authoredEventID(parts[1]); err != nil {
+			return r, err
+		}
+		data, global = &authoredAccountingEventID{}, true
 	case AuthoredMigrationMarks:
 		data = &AuthoredMigrationMark{}
 	case AuthoredSequences:

@@ -79,9 +79,10 @@ func TestAuthoredDropNineKilledProducersAndStartupImport(t *testing.T) {
 	_, err = owner.dropImporter.Import(context.Background(), time.Now())
 	require.NoError(t, err)
 	require.NoError(t, owner.Close())
-	reopened, err := OpenSidecar(DefaultSidecarPath(base))
+	report, err := OpenAuthoredReport(base)
 	require.NoError(t, err)
-	defer reopened.Close()
+	defer report.Close()
+	reopened := report.Records
 	totals, _, _, err := reopened.SavingsTotals()
 	require.NoError(t, err)
 	require.Equal(t, SavingsTotalsRow{Saved: 9, Returned: 18, Calls: 9}, totals[""])
@@ -89,7 +90,7 @@ func TestAuthoredDropNineKilledProducersAndStartupImport(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 9)
 	require.Equal(t, time.Unix(5, 0).UTC(), rows[0].TS)
-	var markers int
-	require.NoError(t, reopened.db.QueryRow(`SELECT COUNT(*) FROM accounting_drops`).Scan(&markers))
-	require.Equal(t, 9, markers)
+	_, markers, err := reopened.snapshotAuthored([]authoredRead{{kind: AuthoredAccountingDrops}})
+	require.NoError(t, err)
+	require.Len(t, markers, 9)
 }

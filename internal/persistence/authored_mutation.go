@@ -6,14 +6,14 @@ import (
 	"math"
 )
 
-// Build once under the same cross-process lock that reloads and publishes.
-// The five-second native lock wait can refuse under contention; it is not a
-// fair SQLite-equivalent queue. Public Write keeps replay idempotency.
+// Build once under the same owner exclusion that checks guards and commits.
+// Public Write keeps replay idempotency.
 func (s *AuthoredStore) mutateAuthored(reads []authoredRead, build func([]AuthoredRecord) ([]AuthoredRecord, error)) error {
 	return s.write(nil, authoredWriteOptions{build: func() ([]AuthoredRecord, error) {
-		s.mu.Lock()
-		records := s.selectedRecords(reads)
-		s.mu.Unlock()
+		records, err := s.selectedRecords(s.engine.db, reads)
+		if err != nil {
+			return nil, err
+		}
 		return build(records)
 	}})
 }
@@ -82,7 +82,11 @@ func (s *AuthoredStore) nextAuthoredEvent(records []AuthoredRecord, kind Authore
 			return 0, AuthoredRecord{}, err
 		}
 	}
-	sequence.Value = max(sequence.Value, s.eventMax[kind])
+	maximum, err := s.eventMaximum(kind)
+	if err != nil {
+		return 0, AuthoredRecord{}, err
+	}
+	sequence.Value = max(sequence.Value, maximum)
 	if sequence.Value == math.MaxInt64 {
 		return 0, AuthoredRecord{}, fmt.Errorf("authored %s sequence exhausted: %w", kind, ErrAuthoredInvalid)
 	}

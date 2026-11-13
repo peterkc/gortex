@@ -33,9 +33,9 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 			paths := map[string]string{"workspace": persistence.DefaultSidecarPath(cache), "global": persistence.DefaultSidecarPath(platform.MemoriesDir()), "notebook": persistence.DefaultSidecarPath(dataDir), "scopes": persistence.DefaultSidecarPath(filepath.Dir(scopeSource))}
 			key := persistence.RepoCacheKey(repo)
 			at := time.Unix(1700000000, 0).UTC()
+			seedOwner := persistence.NewAuthoredService(dataDir)
 			for kind, path := range paths {
-				seed, err := persistence.OpenSidecar(path)
-				require.NoError(t, err)
+				seed := seedOwner.Sidecar(path)
 				switch kind {
 				case "workspace":
 					require.NoError(t, seed.UpsertNote(key, persistence.NoteEntry{ID: "note", Body: "retained note", Timestamp: at, UpdatedAt: at}))
@@ -50,17 +50,17 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 				}
 				require.NoError(t, seed.Close())
 			}
-			// Close deliberately leaves committed WAL. Corrupting only the DB
-			// header would be repaired by WAL recovery, so block the DB path
-			// with a directory while retaining the complete original DB/WAL.
-			held := paths[target] + ".held"
-			require.NoError(t, os.Rename(paths[target], held))
-			require.NoError(t, os.Mkdir(paths[target], 0o700))
+			require.NoError(t, seedOwner.Close())
+			nativePaths, err := persistence.ResolveAuthoredPaths(dataDir)
+			require.NoError(t, err)
+			held := nativePaths.DB + ".held"
+			require.NoError(t, os.Rename(nativePaths.DB, held))
+			require.NoError(t, os.WriteFile(nativePaths.DB, []byte("blocked native DB directory"), 0o600))
 			blocked := true
 			clearFault := func() {
 				if blocked {
-					require.NoError(t, os.Remove(paths[target]))
-					require.NoError(t, os.Rename(held, paths[target]))
+					require.NoError(t, os.Remove(nativePaths.DB))
+					require.NoError(t, os.Rename(held, nativePaths.DB))
 					blocked = false
 				}
 			}
@@ -68,6 +68,9 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 			owner := persistence.NewAuthoredService(dataDir)
 			t.Cleanup(func() { require.NoError(t, owner.Close()) })
 			_ = srv.InitAuthored(owner, cache, repo, notebookRoot)
+			if target == "scopes" {
+				_ = srv.scopeStoreOrInit()
+			}
 			ledger := savings.NewWithRecords(owner.Sidecar(paths["workspace"]))
 			t.Cleanup(func() { _ = ledger.Close() })
 			srv.InitSavings(ledger, repo)
@@ -164,7 +167,7 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 			late := legacyCall(1, name, legacyArgs)
 			require.True(t, late.IsError, toolResultText(late))
 			require.Contains(t, toolResultText(late), persistence.ErrAuthoredServiceClosed.Error())
-			freshOwner := persistence.NewAuthoredService(t.TempDir())
+			freshOwner := persistence.NewAuthoredService(dataDir)
 			t.Cleanup(func() { require.NoError(t, freshOwner.Close()) })
 			fresh := &Server{}
 			_ = fresh.InitAuthored(freshOwner, cache, repo, notebookRoot)
@@ -340,16 +343,19 @@ func testDaemonSavedScopeCause(t *testing.T, lookup func(*Server, mcpgo.CallTool
 	srv, _ := setupTestServer(t)
 	path := filepath.Join(t.TempDir(), "sidecar.sqlite")
 	t.Setenv("GORTEX_SCOPES_PATH", filepath.Join(filepath.Dir(path), "scopes.json"))
-	seed, err := persistence.OpenSidecar(path)
+	dataDir := t.TempDir()
+	seedOwner := persistence.NewAuthoredService(dataDir)
+	require.NoError(t, seedOwner.Sidecar(path).UpsertScope(persistence.ScopeRow{Name: "kept", Repos: []string{"repo"}}))
+	require.NoError(t, seedOwner.Close())
+	nativePaths, err := persistence.ResolveAuthoredPaths(dataDir)
 	require.NoError(t, err)
-	require.NoError(t, seed.UpsertScope(persistence.ScopeRow{Name: "kept", Repos: []string{"repo"}}))
-	require.NoError(t, seed.Close())
-	held := path + ".held"
-	require.NoError(t, os.Rename(path, held))
-	require.NoError(t, os.Mkdir(path, 0o700))
-	owner := persistence.NewAuthoredService(t.TempDir())
+	held := nativePaths.DB + ".held"
+	require.NoError(t, os.Rename(nativePaths.DB, held))
+	require.NoError(t, os.WriteFile(nativePaths.DB, []byte("blocked native DB directory"), 0o600))
+	owner := persistence.NewAuthoredService(dataDir)
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	srv.authoredOwner = owner
+	_ = srv.scopeStoreOrInit()
 	req := mcpgo.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"scope": "kept"}
 	err = lookup(srv, req)
@@ -360,7 +366,7 @@ func testDaemonSavedScopeCause(t *testing.T, lookup func(*Server, mcpgo.CallTool
 	require.NotContains(t, err.Error(), "unknown scope")
 	// No saved-scope dependency: the same graph resolver remains usable.
 	require.NoError(t, lookup(srv, mcpgo.CallToolRequest{}))
-	require.NoError(t, os.Remove(path))
-	require.NoError(t, os.Rename(held, path))
+	require.NoError(t, os.Remove(nativePaths.DB))
+	require.NoError(t, os.Rename(held, nativePaths.DB))
 	require.NoError(t, lookup(srv, req), "the existing saved scope recovers without restarting")
 }

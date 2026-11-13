@@ -26,7 +26,7 @@ func (s *AuthoredService) StartAccountingDrops(dataDir string, records *Authored
 	if err := records.OpenError(); err != nil {
 		return err
 	}
-	if err := records.withSidecar(func(*SidecarStore) error { return nil }); err != nil {
+	if err := records.withSidecar(func(*AuthoredStore) error { return nil }); err != nil {
 		return err
 	}
 	s.mu.Lock()

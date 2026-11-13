@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -23,7 +22,7 @@ func TestAuthoredDropOwnerRecoveryStartsOnceAndCloseJoins(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, owner.Close()) })
 		cause := errors.New("initial open refused")
 		opens := 0
-		owner.open = func(path string) (*SidecarStore, error) { opens++; return nil, cause }
+		owner.open = func(path string) (*AuthoredStore, error) { opens++; return nil, cause }
 		records := owner.Sidecar(DefaultSidecarPath(base))
 		_, err = records.LoadNotesRows("repo")
 		require.ErrorIs(t, err, cause)
@@ -41,7 +40,7 @@ func TestAuthoredDropOwnerRecoveryStartsOnceAndCloseJoins(t *testing.T) {
 			<-release
 			return records.ApplyAccounting(batch)
 		})
-		owner.open = func(path string) (*SidecarStore, error) { opens++; return OpenSidecar(path) }
+		owner.open = func(path string) (*AuthoredStore, error) { opens++; return openRuntimeAuthored(path) }
 		require.NoError(t, owner.EnsureAvailable())
 		<-entered
 		require.Equal(t, 2, opens)
@@ -76,7 +75,7 @@ func TestAuthoredDropStartupImportsAndNeverCreatesSelectedDatabase(t *testing.T)
 	owner := NewAuthoredService(base)
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	records := owner.Sidecar(DefaultSidecarPath(base))
-	require.NoError(t, records.withSidecar(func(*SidecarStore) error { return nil }))
+	require.NoError(t, records.withSidecar(func(*AuthoredStore) error { return nil }))
 	// Install the importer before startup with an existing healthy binding.
 	owner.mu.Lock()
 	owner.dropImporter = NewAuthoredDropImporter(base, records)
@@ -90,16 +89,17 @@ func TestAuthoredDropStartupImportsAndNeverCreatesSelectedDatabase(t *testing.T)
 	owner.mu.Unlock()
 	<-completed
 	require.NoError(t, owner.Close())
-	reopened, err := OpenSidecar(DefaultSidecarPath(base))
+	report, err := OpenAuthoredReport(base)
 	require.NoError(t, err)
-	defer reopened.Close()
+	defer report.Close()
+	reopened := report.Records
 	rows, err := reopened.CLIEventsSince(time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, []CLIEvent{{TS: time.Unix(11, 0).UTC(), Verb: "read"}}, rows)
 	paths, err := ResolveAuthoredPaths(base)
 	require.NoError(t, err)
-	_, err = os.Stat(filepath.Join(paths.DB, "CURRENT"))
-	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(paths.Selection)
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = NewAuthoredDropImporter(base, reopened).Import(ctx, time.Now())

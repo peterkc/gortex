@@ -11,6 +11,7 @@ import (
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/indexer"
+	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/query"
 )
 
@@ -69,7 +70,9 @@ func buildLearnedServer(t *testing.T, cacheDir, dir string) *Server {
 	eng := query.NewEngine(g)
 	cfg := ToolPolicyConfig{Preset: "agent", Mode: "defer"}
 	srv := NewServer(eng, g, idx, nil, zap.NewNop(), nil, MultiRepoOptions{ToolPolicy: &cfg})
-	attachTestAuthoredOwner(t, srv)
+	owner := persistence.NewAuthoredService(cacheDir)
+	srv.authoredOwner = owner
+	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	_ = srv.InitLearnedTools(cacheDir, dir)
 	return srv
 }
@@ -96,6 +99,7 @@ func TestLearnedSurface_SurvivesRestart(t *testing.T) {
 
 	// Session 2 (restart): a fresh server re-promotes it from persistence,
 	// so it is in the cold agent tools/list without any discovery hop.
+	require.NoError(t, s1.authoredOwner.Close())
 	s2 := buildLearnedServer(t, cacheDir, dir)
 	require.True(t, s2.isLearnedPromoted("get_architecture"))
 	names2 := listToolNamesForSession(t, s2, "")

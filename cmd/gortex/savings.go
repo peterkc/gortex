@@ -87,7 +87,7 @@ func runSavings(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	dbPath := persistence.DefaultSidecarPath(paths.DataDir)
+	dbPath := paths.DB
 	if savingsReset {
 		if _, err := matchingAuthoredControl(cmd.Context(), paths.Root, daemon.ControlAuthoredReset, "", nil); err != nil {
 			return fmt.Errorf("reset: %w", err)

@@ -26,7 +26,7 @@ const maxMemoriesCap = 10000
 // compounds the longer a team uses Gortex.
 //
 // Memories live alongside the graph as a separate, persistent
-// side-store backed by the SQLite sidecar DB. The in-memory slice +
+// namespace in the daemon-owned authored DB. The in-memory slice +
 // scorers are unchanged from the gob.gz era; only the persistence
 // layer changed. A nil sidecar yields an in-memory-only manager
 // (test fixtures, single-shot CLI calls).

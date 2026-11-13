@@ -49,14 +49,16 @@ func TestCloseReleasesTheGlobalMemoriesSidecar(t *testing.T) {
 	}
 
 	sidecar := persistence.DefaultSidecarPath(platform.MemoriesDir())
-	if _, err := os.Stat(sidecar); err != nil {
-		t.Fatalf("the stack opened no global memories sidecar, so this test proves nothing: %v", err)
-	}
-	// OpenSidecar hands back the cached handle, so this is the instance the
-	// stack is holding — not a second one.
-	held, err := persistence.OpenSidecar(sidecar)
+	paths, err := persistence.ResolveAuthoredPaths(platform.DataDir())
 	if err != nil {
-		t.Fatalf("OpenSidecar: %v", err)
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(paths.Selection); err != nil {
+		t.Fatalf("the stack opened no native authored store: %v", err)
+	}
+	held := stack.Authored.Sidecar(sidecar)
+	if _, err := held.LoadMemoriesRows(persistence.RepoCacheKey("global")); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := stack.Close(); err != nil {
@@ -65,11 +67,12 @@ func TestCloseReleasesTheGlobalMemoriesSidecar(t *testing.T) {
 
 	// Close must have evicted it from the shared cache, so asking again
 	// builds a fresh handle. Same pointer means the old one is still open.
-	reopened, err := persistence.OpenSidecar(sidecar)
-	if err != nil {
-		t.Fatalf("OpenSidecar after Close: %v", err)
+	freshOwner := persistence.NewAuthoredService(platform.DataDir())
+	t.Cleanup(func() { _ = freshOwner.Close() })
+	reopened := freshOwner.Sidecar(sidecar)
+	if _, err := reopened.LoadMemoriesRows(persistence.RepoCacheKey("global")); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = reopened.Close() })
 	if reopened == held {
 		t.Fatal("Close left the global memories sidecar open: on Windows its handle pins the file and the test's own TempDir cleanup fails")
 	}

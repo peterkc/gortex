@@ -74,14 +74,14 @@ func TestSharedServerCloseReleasesNotebookSidecar(t *testing.T) {
 				}
 				return
 			}
-			if _, err := os.Stat(sidecarPath); err != nil {
-				t.Fatalf("the stack did not create its notebook sidecar: %v", err)
-			}
-			// OpenSidecar returns the handle the notebook manager already owns.
-			sidecar, err := persistence.OpenSidecar(sidecarPath)
+			paths, err := persistence.ResolveAuthoredPaths(platform.DataDir())
 			if err != nil {
-				t.Fatalf("get notebook sidecar: %v", err)
+				t.Fatal(err)
 			}
+			if _, err := os.Stat(paths.Selection); err != nil {
+				t.Fatalf("the stack did not select its notebook DB: %v", err)
+			}
+			sidecar := stack.Authored.Sidecar(sidecarPath)
 			repoKey := persistence.RepoCacheKey(notebookPath)
 			entry := persistence.NotebookRow{ID: "close-regression", Body: "survives stack teardown"}
 			if err := sidecar.UpsertNotebook(repoKey, entry); err != nil {
@@ -98,13 +98,12 @@ func TestSharedServerCloseReleasesNotebookSidecar(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 			closed = true
-			if _, err := sidecar.LoadNotebookRows(repoKey); err == nil || !strings.Contains(err.Error(), "database is closed") {
+			if _, err := sidecar.LoadNotebookRows(repoKey); !errors.Is(err, persistence.ErrAuthoredServiceClosed) {
 				t.Fatalf("notebook handle after stack teardown: got %v, want a closed database", err)
 			}
-			reopened, err := persistence.OpenSidecar(sidecarPath)
-			if err != nil {
-				t.Fatalf("reopen notebook: %v", err)
-			}
+			freshOwner := persistence.NewAuthoredService(platform.DataDir())
+			t.Cleanup(func() { _ = freshOwner.Close() })
+			reopened := freshOwner.Sidecar(sidecarPath)
 			if reopened == sidecar {
 				t.Fatal("stack teardown left the closed notebook handle in the shared cache")
 			}

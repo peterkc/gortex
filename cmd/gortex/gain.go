@@ -345,7 +345,7 @@ func loadHistory(cacheDir string, since time.Duration, skipHistory bool) (*gainH
 		return nil, err
 	}
 	return &gainHistory{
-		Path: persistence.DefaultSidecarPath(paths.DataDir), Since: since,
+		Path: paths.DB, Since: since,
 		Calls: report.Totals.CallsCounted, Saved: report.Totals.TokensSaved,
 		Returned: report.Totals.TokensReturned, PendingDrops: report.PendingDrops,
 		Costs: savings.CostAvoidedAll(report.Totals.TokensSaved),

@@ -1,97 +1,67 @@
 package persistence
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
-	"path/filepath"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
-	"github.com/zzet/gortex/internal/sqliteconn"
 )
 
 var ErrAuthoredOwnerHeld = errors.New("persistence: authored root is held")
 
-// AuthoredReport holds the canonical native ownership lock and a private,
-// physical read-only SQLite handle during the record-interface bridge. It never
-// enters the legacy process cache or creates a missing store. The records step
-// reuses this same Lock with Pebble Options.Lock, not a second authored lock.
+// AuthoredReport holds the same native ownership lock and a private ReadOnly
+// selected DB. Reports never create, import, reset or enter the writer cache.
 type AuthoredReport struct {
 	Paths   AuthoredPaths
-	Records *SidecarStore
-	lock    *pebble.Lock
+	Records *AuthoredStore
+	store   *AuthoredStore
 }
 
-func OpenAuthoredReport(dataDir string) (_ *AuthoredReport, err error) {
+func OpenAuthoredReport(dataDir string) (*AuthoredReport, error) {
 	paths, err := ResolveAuthoredPaths(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(paths.DB)
-	if err != nil {
-		return nil, fmt.Errorf("persistence: selected authored directory: %w", err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("persistence: selected authored directory %q is not a directory", paths.DB)
-	}
-	lock, err := acquireAuthoredLock(paths.DB)
-	if err != nil {
-		return nil, fmt.Errorf("persistence: acquire authored report ownership: %w", err)
-	}
-	report := &AuthoredReport{Paths: paths, lock: lock}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, report.Close())
-		}
-	}()
-	path, err := canonicalAuthoredPath(DefaultSidecarPath(paths.DataDir))
-	if err != nil {
-		return nil, err
-	}
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
-	query := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(0)"}}
-	uri.RawQuery = query.Encode()
-	var db *sql.DB
-	db, err = sqliteconn.Open(uri.String())
+	store, err := openSelectedAuthored(paths, true)
 	if err != nil {
 		return nil, fmt.Errorf("persistence: open read-only authored report: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	report.Records = &SidecarStore{db: db}
-	// Force the physical open while the native lock is held. This checks the
-	// committed DB header, without schema creation, migration or an import.
-	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return nil, fmt.Errorf("persistence: read-only authored report: %w", err)
+	path, err := canonicalAuthoredPath(DefaultSidecarPath(paths.DataDir))
+	if err != nil {
+		return nil, errors.Join(err, store.Close())
 	}
-	return report, nil
+	return &AuthoredReport{Paths: paths, Records: store.scoped(path), store: store}, nil
 }
 
 func (r *AuthoredReport) Close() error {
-	var errs []error
-	if r.Records != nil {
-		errs = append(errs, r.Records.Close())
-		r.Records = nil
+	if r.store == nil {
+		return nil
 	}
-	if r.lock != nil {
-		errs = append(errs, r.lock.Close())
-		r.lock = nil
-	}
-	return errors.Join(errs...)
+	err := r.store.Close()
+	r.store = nil
+	r.Records = nil
+	return err
 }
 
-// acquireOwnership is called only while opening a binding. Ordinary record
-// calls retain their existing admission lock and never touch the filesystem.
+func openRuntimeAuthored(dataDir string) (*AuthoredStore, error) {
+	paths, err := ResolveAuthoredPaths(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return openSelectedAuthored(paths, false)
+}
+
+// Opening is serialized per owner. Healthy calls retain an already-open root;
+// an initial failure has one next-call attempt, never a retry or effect replay.
 func (s *AuthoredService) acquireOwnership() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return ErrAuthoredServiceClosed
 	}
-	if s.lock != nil {
+	if s.store != nil {
 		return nil
 	}
 	if s.dataDir == "" {
@@ -101,14 +71,24 @@ func (s *AuthoredService) acquireOwnership() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(paths.DB, 0o700); err != nil {
-		return fmt.Errorf("persistence: authored ownership directory: %w", err)
+	// Legacy sources are checked only before fresh initialization. A valid
+	// selection remains authoritative even if its old SQLite sources remain.
+	if _, err = os.Stat(paths.Selection); errors.Is(err, os.ErrNotExist) {
+		for path := range s.records {
+			if _, statErr := os.Stat(path); statErr == nil {
+				return fmt.Errorf("%s: %w", path, ErrAuthoredMigrationRequired)
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return statErr
+			}
+		}
+	} else if err != nil {
+		return err
 	}
-	lock, err := acquireAuthoredLock(paths.DB)
+	store, err := s.open(paths.DataDir)
 	if err != nil {
-		return fmt.Errorf("persistence: acquire authored ownership: %w", err)
+		return err
 	}
-	s.paths, s.lock = paths, lock
+	s.paths, s.store = paths, store
 	return nil
 }
 
@@ -120,7 +100,7 @@ func (s *AuthoredService) AuthoredPaths() (AuthoredPaths, error) {
 	if s.closed {
 		return AuthoredPaths{}, ErrAuthoredServiceClosed
 	}
-	if s.lock != nil {
+	if s.store != nil {
 		return s.paths, nil
 	}
 	if s.dataDir == "" {

@@ -32,15 +32,23 @@ func TestAuthoredCounterAdapterProcess(t *testing.T) {
 		require.NoError(t, err)
 		counter = s
 	} else {
-		s, err := OpenAuthoredStore(filepath.Join(dir, "authored"))
-		require.NoError(t, err)
-		counter = s
+		// Native calls are sent to the parent owner after the start barrier.
 	}
-	defer counter.Close()
+	if counter != nil {
+		defer counter.Close()
+	}
 	enc, dec := json.NewEncoder(os.Stdout), json.NewDecoder(os.Stdin)
 	require.NoError(t, enc.Encode("ready"))
 	var start string
 	require.NoError(t, dec.Decode(&start))
+	if counter == nil {
+		require.NoError(t, enc.Encode(os.Getenv("GORTEX_AUTHORED_ADAPTER_FAMILY")))
+		var reply string
+		require.NoError(t, dec.Decode(&reply))
+		require.Equal(t, "done", reply)
+		require.NoError(t, enc.Encode(reply))
+		return
+	}
 	switch os.Getenv("GORTEX_AUTHORED_ADAPTER_FAMILY") {
 	case "epoch":
 		_, err := counter.BumpSessionEpoch("repo")
@@ -92,6 +100,10 @@ func TestAuthoredCounterAdaptersProcessesMatchSQLite(t *testing.T) {
 						require.NoError(t, s.Close())
 					}
 				}
+				var native *AuthoredStore
+				if !sqlite {
+					native = openAuthoredTestStore(t, filepath.Join(dir, "authored"))
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				t.Cleanup(cancel)
 				exe, err := os.Executable()
@@ -122,7 +134,10 @@ func TestAuthoredCounterAdaptersProcessesMatchSQLite(t *testing.T) {
 				for _, input := range inputs {
 					require.NoError(t, json.NewEncoder(input).Encode("go"))
 				}
-				for _, dec := range decoders {
+				for n, dec := range decoders {
+					if !sqlite {
+						serveAuthoredCounter(t, native, dec, inputs[n], family)
+					}
 					var done string
 					require.NoError(t, dec.Decode(&done))
 					require.Equal(t, "done", done)
@@ -230,7 +245,10 @@ func TestAuthoredCounterAdaptersMoreThanEightWritersPreserveAllUpdates(t *testin
 			for _, input := range inputs {
 				require.NoError(t, json.NewEncoder(input).Encode("go"))
 			}
-			for _, dec := range decoders {
+			for n, dec := range decoders {
+				if !sqlite {
+					serveAuthoredCounter(t, native, dec, inputs[n], "all")
+				}
 				var done string
 				require.NoError(t, dec.Decode(&done))
 				require.Equal(t, "done", done)
@@ -278,4 +296,29 @@ func TestAuthoredCounterAdaptersMoreThanEightWritersPreserveAllUpdates(t *testin
 			}
 		})
 	}
+}
+
+func serveAuthoredCounter(t *testing.T, s *AuthoredStore, dec *json.Decoder, input io.Writer, family string) {
+	t.Helper()
+	var request string
+	require.NoError(t, dec.Decode(&request))
+	require.Equal(t, family, request)
+	switch request {
+	case "epoch":
+		_, err := s.BumpSessionEpoch("repo")
+		require.NoError(t, err)
+	case "hit":
+		require.NoError(t, s.BumpSuppressionHit("repo", "key", time.Unix(5, 0)))
+	case "savings":
+		require.NoError(t, s.AddSavingsObservation(SavingsEvent{TS: time.Unix(5, 0), Tool: "tool", Saved: 1, Returned: 2}))
+	case "all":
+		_, err := s.BumpSessionEpoch("repo")
+		require.NoError(t, err)
+		require.NoError(t, s.BumpSuppressionHit("repo", "key", time.Unix(5, 0)))
+		require.NoError(t, s.AddCLIEvent(time.Unix(5, 0), "shared", "query"))
+		require.NoError(t, s.AddSavingsObservation(SavingsEvent{TS: time.Unix(5, 0), Tool: "tool", Saved: 1, Returned: 2}))
+	default:
+		t.Fatal("unknown owner request")
+	}
+	require.NoError(t, json.NewEncoder(input).Encode("done"))
 }

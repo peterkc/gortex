@@ -15,7 +15,7 @@ import (
 var ErrAuthoredRequiresDaemon = errors.New("authored data requires the daemon; start it with `gortex daemon start --detach`")
 
 // InitAuthored injects one daemon owner through the existing consumer seams.
-// Existing SQLite files/keys stay separate until the records/migration step.
+// Former sidecar partitions and original record keys stay separate in Pebble.
 // Binding performs no legacy import and never creates an implicit owner.
 func (s *Server) InitAuthored(owner *persistence.AuthoredService, cacheDir, repoPath, notebookPath string) error {
 	if s.authoredOwner != owner {

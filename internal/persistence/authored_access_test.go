@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,15 +25,14 @@ type authoredPeerReply struct {
 	Notes    []NoteEntry
 }
 
-// The test binary itself represents daemon, CLI and MCP processes. No daemon
-// routing or in-process cache can make their open handles see each other's data.
+// Native fixture clients use a real pipe RPC to the one parent-owned engine.
+// SQLite retains its original direct multi-process writer comparison.
 func TestAuthoredStorePeerProcess(t *testing.T) {
 	dir := os.Getenv("GORTEX_AUTHORED_PEER")
 	if dir == "" {
 		return
 	}
 	sqlite := os.Getenv("GORTEX_AUTHORED_SQLITE") != ""
-	var native *AuthoredStore
 	var sidecar *SidecarStore
 	var err error
 	if sqlite {
@@ -42,9 +40,7 @@ func TestAuthoredStorePeerProcess(t *testing.T) {
 		require.NoError(t, err)
 		defer sidecar.Close()
 	} else {
-		native, err = OpenAuthoredStore(filepath.Join(dir, "authored"))
-		require.NoError(t, err)
-		defer native.Close()
+		// The parent is the native owner; this process is an RPC client.
 	}
 	encoder, decoder := json.NewEncoder(os.Stdout), json.NewDecoder(os.Stdin)
 	require.NoError(t, encoder.Encode(authoredPeerReply{}))
@@ -65,22 +61,8 @@ func TestAuthoredStorePeerProcess(t *testing.T) {
 			reply.Notes, err = sidecar.LoadNotesRows("repo")
 			require.NoError(t, err)
 		} else {
-			if len(request.Updates) > 0 {
-				err = native.Write(request.Updates)
-				reply.Conflict = errors.Is(err, ErrAuthoredConflict)
-				if !reply.Conflict {
-					require.NoError(t, err)
-				}
-			}
-			_, records, err := native.Snapshot()
-			require.NoError(t, err)
-			for _, record := range records {
-				if record.Kind == AuthoredNotes && !record.Tombstone {
-					var note authoredNoteEntry
-					require.NoError(t, json.Unmarshal(record.Data, &note))
-					reply.Notes = append(reply.Notes, NoteEntry(note))
-				}
-			}
+			require.NoError(t, encoder.Encode(request))
+			require.NoError(t, decoder.Decode(&reply))
 		}
 		require.NoError(t, encoder.Encode(reply))
 	}
@@ -91,6 +73,7 @@ type authoredPeer struct {
 	input   io.WriteCloser
 	encoder *json.Encoder
 	decoder *json.Decoder
+	native  *AuthoredStore
 }
 
 func startAuthoredPeer(t *testing.T, dir string, sqlite bool) *authoredPeer {
@@ -112,6 +95,9 @@ func startAuthoredPeer(t *testing.T, dir string, sqlite bool) *authoredPeer {
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() { require.NoError(t, input.Close()); require.NoError(t, cmd.Wait()) })
 	peer := &authoredPeer{cmd: cmd, input: input, encoder: json.NewEncoder(input), decoder: json.NewDecoder(output)}
+	if !sqlite {
+		peer.native = openAuthoredTestStore(t, filepath.Join(dir, "authored"))
+	}
 	var ready authoredPeerReply
 	require.NoError(t, peer.decoder.Decode(&ready))
 	return peer
@@ -120,6 +106,28 @@ func startAuthoredPeer(t *testing.T, dir string, sqlite bool) *authoredPeer {
 func (p *authoredPeer) call(t *testing.T, updates ...AuthoredRecord) authoredPeerReply {
 	t.Helper()
 	require.NoError(t, p.encoder.Encode(authoredPeerRequest{Updates: updates}))
+	if p.native != nil {
+		var request authoredPeerRequest
+		require.NoError(t, p.decoder.Decode(&request))
+		var result authoredPeerReply
+		if len(request.Updates) > 0 {
+			err := p.native.Write(request.Updates)
+			result.Conflict = errors.Is(err, ErrAuthoredConflict)
+			if !result.Conflict {
+				require.NoError(t, err)
+			}
+		}
+		_, rows, err := p.native.Snapshot()
+		require.NoError(t, err)
+		for _, record := range rows {
+			if record.Kind == AuthoredNotes && !record.Tombstone {
+				var row authoredNoteEntry
+				require.NoError(t, json.Unmarshal(record.Data, &row))
+				result.Notes = append(result.Notes, NoteEntry(row))
+			}
+		}
+		require.NoError(t, p.encoder.Encode(result))
+	}
 	var reply authoredPeerReply
 	require.NoError(t, p.decoder.Decode(&reply))
 	return reply
@@ -161,21 +169,21 @@ func TestAuthoredStoreProcessesMergeDisjointWritesAndObserveEachOther(t *testing
 
 func TestAuthoredStoreWriterLockFailureAndRelease(t *testing.T) {
 	store := openAuthoredTestStore(t, filepath.Join(t.TempDir(), "authored"))
-	require.False(t, store.lock.Locked())
-	external := flock.New(filepath.Join(store.dir, "LOCK"))
-	ok, err := external.TryLock()
-	require.NoError(t, err)
-	require.True(t, ok)
-	t.Cleanup(func() { require.NoError(t, external.Close()) })
+	external, err := acquireAuthoredLock(filepath.Join(store.dir, "db"))
+	require.Nil(t, external)
+	require.ErrorIs(t, err, ErrAuthoredOwnerHeld)
 	note := authoredTestRecord(t, AuthoredNotes, "repo", "n", 1, NoteEntry{ID: "n"})
-	require.ErrorIs(t, store.Write([]AuthoredRecord{note}), ErrAuthoredBusy)
-	_, err = os.Stat(filepath.Join(store.dir, "CURRENT"))
-	require.ErrorIs(t, err, os.ErrNotExist)
-	require.NoError(t, external.Unlock())
 	require.NoError(t, store.Write([]AuthoredRecord{note}))
-	require.False(t, store.lock.Locked())
-	store.lock = flock.New(filepath.Join(store.dir, "missing", "LOCK"))
-	err = store.Write(nil)
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrAuthoredBusy)
+	require.NoError(t, store.Close())
+	external, err = acquireAuthoredLock(filepath.Join(store.dir, "db"))
+	require.NoError(t, err)
+	opened, err := OpenAuthoredStore(store.dir)
+	require.Nil(t, opened)
+	require.ErrorIs(t, err, ErrAuthoredOwnerHeld)
+	require.NoError(t, external.Close())
+	store = openAuthoredTestStore(t, store.dir)
+	revision, rows, err := store.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), revision)
+	require.Equal(t, []AuthoredRecord{note}, rows)
 }

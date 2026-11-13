@@ -13,7 +13,7 @@ import (
 
 func TestAuthoredNotesMatchSQLiteTrimAndReopen(t *testing.T) {
 	dir := t.TempDir()
-	sqlite, err := OpenSidecar(filepath.Join(dir, "sidecar.sqlite"))
+	sqlite, err := OpenSidecar(filepath.Join(t.TempDir(), "sidecar.sqlite"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlite.Close()) })
 	native, err := OpenAuthoredStore(filepath.Join(dir, "authored"))
