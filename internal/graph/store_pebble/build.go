@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/storage"
 )
@@ -269,6 +270,7 @@ func (c *catalog) beginCaptured(req baseBuildRequest, fingerprint string) (*base
 	if err != nil {
 		return nil, fail(ioFailure, "build", req.Inputs.Version, err)
 	}
+	payload.writeOptions = pebble.NoSync
 	payload.fullBase = true
 	attempt := &buildAttempt{record: record, payload: payload}
 	baseline.owner.mu.Lock()
