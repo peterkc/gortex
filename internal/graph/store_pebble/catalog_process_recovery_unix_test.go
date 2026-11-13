@@ -135,10 +135,6 @@ func TestCatalogRecoveryProcessHelper(t *testing.T) {
 		cleanupJournalRecoveryProcess(t, c, mode, point)
 		return
 	}
-	if strings.HasPrefix(mode, "history-gc-") {
-		historyGCRecoveryProcess(t, c, mode)
-		return
-	}
 	if strings.HasPrefix(mode, "history-") {
 		historyRecoveryProcess(t, c, mode, point)
 		return

@@ -171,10 +171,6 @@ type catalogOptions struct {
 	faultHook func(string) error
 	// Private native-I/O test seam; nil uses Pebble's default filesystem.
 	metadataFS vfs.FS
-	// Native tests observe completed page I/O, not additional fault boundaries.
-	historyIO func(string)
-	// Private collection I/O seam; nil uses os.Remove.
-	historyRemove func(string) error
 }
 
 func emptyManifest() catalogManifest {

@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 )
 
 // The manifest keeps only identity and a content key. The immutable object owns
@@ -58,47 +56,6 @@ func validateAttachmentHeader(reference contractAttachmentRecord) error {
 		}
 	}
 	return nil
-}
-func (c *catalog) readCatalogManifest(path string, manifest *catalogManifest) ([]byte, error) {
-	raw, _, err := c.readCatalogManifestSnapshot(path, manifest)
-	return raw, err
-}
-func (c *catalog) readCatalogManifestSnapshot(path string, manifest *catalogManifest) ([]byte, *catalogHistorySnapshot, error) {
-	relative, err := filepath.Rel(c.root, path)
-	if err != nil {
-		return nil, nil, err
-	}
-	path, err = c.ownedPath(relative)
-	if err != nil {
-		return nil, nil, err
-	}
-	var wire catalogManifest
-	raw, err := readJSON(path, &wire)
-	expected := strings.TrimSuffix(filepath.Base(path), ".json")
-	if validDigest(expected) && raw != nil && digest(raw) != expected {
-		return raw, nil, fail(corruptPayload, "history manifest", versionRef{}, &damagedObject{errors.New("manifest digest mismatch")})
-	}
-	if err != nil {
-		return raw, nil, err
-	}
-	*manifest = wire
-	snapshot := &catalogHistorySnapshot{pages: map[string]bool{}, encoding: newHistoryEncoding()}
-	if wire.HistoryRoot != "" {
-		if manifest.Format != catalogFormat {
-			return raw, nil, fail(unsupported, "history manifest", versionRef{}, errors.New("unsupported catalog format"))
-		}
-		snapshot, err = c.loadCatalogHistory(manifest, wire.HistoryRoot)
-		if err != nil {
-			return raw, nil, err
-		}
-		manifest.HistoryRoot = ""
-	}
-	for _, reference := range manifest.Attachments {
-		if err := validateAttachmentHeader(reference); err != nil {
-			return raw, nil, err
-		}
-	}
-	return raw, snapshot, nil
 }
 func (c *catalog) rememberAttachmentProof(record contractAttachmentRecord) {
 	c.proofMu.Lock()
@@ -175,33 +132,6 @@ func (c *catalog) loadAttachmentProof(reference contractAttachmentRecord) (contr
 	close(flight.done)
 	c.proofMu.Unlock()
 	return record, err
-}
-
-func readAttachmentProofFile(path, key string) (contractAttachmentRecord, error) {
-	return readAttachmentProof(path, key, false)
-}
-
-// Every disk read authenticates its bytes. A verified digest needs no repeated
-// semantic pass. The caller still compares its exact compact header.
-func readAttachmentProof(path, key string, verified bool) (contractAttachmentRecord, error) {
-	var object attachmentProofObject
-	raw, err := readJSON(path, &object)
-	if err != nil {
-		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, err)
-	}
-	if digest(raw) != key {
-		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("attachment proof digest mismatch"))
-	}
-	if object.Format != catalogFormat || object.Record.ProofDigest != "" {
-		return contractAttachmentRecord{}, fail(corruptPayload, "attachment proof", versionRef{}, errors.New("invalid attachment proof format"))
-	}
-	object.Record.ProofDigest = key
-	if !verified {
-		if err := validateAttachmentProof(object.Record); err != nil {
-			return contractAttachmentRecord{}, err
-		}
-	}
-	return object.Record, nil
 }
 
 func decodedAttachmentProof(raw []byte, object attachmentProofObject, key string, verified bool) (contractAttachmentRecord, error) {

@@ -1,15 +1,10 @@
 package store_pebble
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -39,14 +34,12 @@ type catalog struct {
 	mu          sync.Mutex // publication, pin selection and later cleanup share this exclusion
 	root        string
 	incarnation string
-	lock        io.Closer
 	alive       atomic.Bool
 	opts        catalogOptions
 	uncertain   bool
 	pointer     currentPointer
 	manifest    catalogManifest
 	native      *catalogPebbleAdapter
-	history     catalogHistoryState
 	builds      map[string]*buildAttempt
 	flights     map[int64]*payloadBuildFlightState // process-local writer leases, guarded by mu
 	mapped      map[string]*store
@@ -160,123 +153,6 @@ func (c *catalog) Close() error {
 	}
 	c.mapMu.Unlock()
 	return errors.Join(err, c.native.close())
-}
-func (c *catalog) recoverPointer(ctx context.Context) error {
-	var pointer currentPointer
-	pointerPath, err := c.ownedPath("current")
-	if err == nil {
-		_, err = readJSON(pointerPath, &pointer)
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		// Absence may mean an empty store, never a silently lost publication.
-		entries, listErr := os.ReadDir(filepath.Join(c.root, "catalog"))
-		if listErr != nil {
-			return fail(ioFailure, "recover", versionRef{}, listErr)
-		}
-		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), ".json") {
-				return fail(corruptPayload, "recover", versionRef{}, errors.New("current pointer is missing; retained catalog objects need recovery"))
-			}
-		}
-		if c.pointer.Active != "" {
-			return fail(corruptPayload, "recover", versionRef{}, errors.New("current pointer is missing"))
-		}
-		if err := syncDirectory(filepath.Dir(c.root)); err != nil {
-			return fail(ioFailure, "initialize", versionRef{}, err)
-		}
-		pointer = currentPointer{Format: catalogFormat}
-		pointer.Checksum = pointerChecksum(pointer)
-		raw, _ := json.Marshal(pointer) // all empty-pointer fields have JSON-native types
-		name := ".pointer-initialize-" + c.incarnation
-		if err := c.writeObject(c.root, name, raw, "pointer_write", "pointer_sync"); err != nil {
-			return err
-		}
-		if err := os.Rename(filepath.Join(c.root, name), filepath.Join(c.root, "current")); err != nil {
-			return fail(indeterminate, "initialize", versionRef{}, err)
-		}
-		if err := c.point("pointer_replace"); err != nil {
-			return fail(indeterminate, "initialize", versionRef{}, err)
-		}
-		if err := syncDirectory(c.root); err != nil {
-			return fail(indeterminate, "initialize", versionRef{}, err)
-		}
-		if err := c.point("pointer_parent_sync"); err != nil {
-			return fail(indeterminate, "initialize", versionRef{}, err)
-		}
-		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
-		c.installHistorySnapshot("", &catalogHistorySnapshot{pages: map[string]bool{}, encoding: newHistoryEncoding()}, true)
-		c.installContractHistory()
-		c.installGenerationRecords()
-		return nil
-	}
-	if err != nil {
-		return fail(corruptPayload, "recover", versionRef{}, err)
-	}
-	if pointer.Format != catalogFormat {
-		return fail(unsupported, "recover", versionRef{}, errors.New("unsupported pointer format"))
-	}
-	if pointer.Active == "" && pointer.Checksum == pointerChecksum(pointer) && pointer.Checksum == pointerChecksum(currentPointer{Format: catalogFormat}) {
-		// The durable empty publication precedes every private build. Catalog
-		// objects left by a stopped first publish remain unrouted orphans.
-		if err := syncDirectory(c.root); err != nil {
-			return fail(indeterminate, "recover", versionRef{}, err)
-		}
-		c.pointer, c.manifest, c.uncertain = pointer, emptyManifest(), false
-		c.installHistorySnapshot("", &catalogHistorySnapshot{pages: map[string]bool{}, encoding: newHistoryEncoding()}, true)
-		c.installContractHistory()
-		c.installGenerationRecords()
-		return nil
-	}
-	if !validDigest(pointer.Active) || pointer.Previous != "" && !validDigest(pointer.Previous) || pointer.Checksum != pointerChecksum(pointer) {
-		return fail(corruptPayload, "recover", versionRef{}, errors.New("invalid pointer digest"))
-	}
-	path := filepath.Join(c.root, "catalog", pointer.Active+".json")
-	var manifest catalogManifest
-	raw, historySnapshot, err := c.readCatalogManifestSnapshot(path, &manifest)
-	if err != nil {
-		var failure *lifecycleError
-		if errors.As(err, &failure) && failure.Kind == resourceCap {
-			return err
-		}
-		var damaged *damagedObject
-		if !errors.As(err, &damaged) && !damagedJSON(raw, pointer.Active, err) {
-			return fail(corruptPayload, "recover", versionRef{}, err)
-		}
-		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, err))
-	}
-	if digest(raw) != pointer.Active {
-		return c.recoverPrevious(ctx, pointer, fail(corruptPayload, "recover", versionRef{}, errors.New("manifest digest mismatch")))
-	}
-	if err = validateManifest(manifest); err != nil {
-		return err
-	}
-	witness, ok := manifest.Operations[pointer.Witness.Operation]
-	witnessRaw, _ := json.Marshal(witness)
-	pointerRaw, _ := json.Marshal(pointer.Witness)
-	if !ok || !bytes.Equal(witnessRaw, pointerRaw) || manifest.Predecessor != pointer.Previous || witness.Epoch != manifest.Epoch {
-		return fail(corruptPayload, "recover", versionRef{}, errors.New("pointer witness does not select the manifest"))
-	}
-	// Attachment-only payloads and proofs stay lazy. Selected logical and
-	// native route roots must form one complete publication before admission.
-	if err = c.validateRecoverySelection(manifest); err != nil {
-		var damaged *damagedObject
-		if errors.As(err, &damaged) {
-			return c.recoverPrevious(ctx, pointer, err)
-		}
-		return err
-	}
-	// Reconciliation confirms the observed complete pointer; it never rolls it back.
-	if err = syncDirectory(c.root); err != nil {
-		return fail(indeterminate, "recover", versionRef{}, err)
-	}
-	if pointer.Witness.RecoveredFrom != "" && c.pointer.Active != pointer.Active {
-		slog.Warn("store_pebble selected recovered publication; derived data may be stale", "suspect_manifest", pointer.Witness.RecoveredFrom, "recovered_manifest", pointer.Witness.PublicationDigest)
-	}
-	c.pointer, c.manifest, c.uncertain = pointer, manifest, false
-	c.installHistorySnapshot(pointer.Active, historySnapshot, true)
-	c.installContractHistory()
-	c.installGenerationRecords()
-	return nil
 }
 func (c *catalog) Recover(ctx context.Context) error {
 	if err := contextError(ctx, "recover", versionRef{}); err != nil {

@@ -287,32 +287,6 @@ func incompleteAttempt(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &syntax)
 }
 
-// A partial temporary file has no identity. Only a synced complete record is
-// renamed to attempt.json; Begin never acknowledges an in-place final write.
-func writeAttemptRecord(dir string, record attemptRecord) error {
-	raw, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	if len(raw) > maxCatalogBytes {
-		return fail(resourceCap, "write attempt", record.Request.Inputs.Version, errors.New("catalog object exceeds 64 MiB"))
-	}
-	f, err := os.CreateTemp(dir, ".attempt-")
-	if err != nil {
-		return err
-	}
-	if _, err = f.Write(raw); err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), filepath.Join(dir, "attempt.json")); err != nil {
-		return err
-	}
-	return syncDirectory(dir)
-}
-
 // Only a torn reservation without surviving payload can be ignored. Otherwise
 // its numeric identity cannot safely be allocated again or inferred from bytes.
 func (c *catalog) refuseIncompleteAttemptPayload(operationDigest string) error {

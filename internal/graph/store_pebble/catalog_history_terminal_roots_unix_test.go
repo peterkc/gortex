@@ -6,20 +6,11 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/zzet/gortex/internal/storage"
 )
 
-func historyGarbage(t *testing.T, c *catalog, label string) string {
-	t.Helper()
-	raw := []byte(label)
-	name := digest(raw) + ".history"
-	path := filepath.Join(c.root, "catalog", name)
-	checkContract(t, os.WriteFile(path, raw, 0600))
-	return path
-}
 func TestHistoryTerminalRequestsReleaseRootsAcrossRestart(t *testing.T) {
 	for _, kind := range []string{"failure", "stopped", "claim", "label", "producer", "prior-unsealed"} {
 		t.Run(kind, func(t *testing.T) {

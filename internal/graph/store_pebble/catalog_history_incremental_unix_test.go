@@ -5,8 +5,6 @@ package store_pebble
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -47,29 +45,6 @@ func insertCountedHistory(t *testing.T, c *catalog, i int) {
 		return nativeCatalogPut(m, nativeCatalogKey("cleanup", entry.CleanupID), entry)
 	}))
 }
-func assertOnlyProtectedHistoryFiles(t *testing.T, c *catalog) {
-	t.Helper()
-	roots, err := c.historyCollectionRoots()
-	checkContract(t, err)
-	pages := map[string]bool{}
-	for root := range roots {
-		for key := range c.history.roots[root] {
-			pages[key] = true
-		}
-	}
-	entries, err := os.ReadDir(filepath.Join(c.root, "catalog"))
-	checkContract(t, err)
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasSuffix(name, ".history") && !pages[strings.TrimSuffix(name, ".history")] {
-			t.Fatal("unreachable page remains", name)
-		}
-		if strings.HasSuffix(name, ".json") && !roots[strings.TrimSuffix(name, ".json")] {
-			t.Fatal("unreachable root remains", name)
-		}
-	}
-}
-
 func historyThreeAttachmentOverlap(t *testing.T) (*catalog, storage.PreparedPayloadPublication, string) {
 	t.Helper()
 	c := newCatalog(t)
@@ -125,18 +100,4 @@ func TestHistoryReaderPinRetainsOldRoot(t *testing.T) {
 	}
 	checkContract(t, pin.Release())
 	checkContract(t, c.Close())
-}
-func historyGCRecoveryProcess(t *testing.T, c *catalog, mode string) {
-	if mode == "history-gc-interrupt" {
-		c.opts.historyIO = func(operation string) {
-			if operation == "remove" {
-				os.Exit(0)
-			}
-		}
-		insertCountedHistory(t, c, 129)
-		t.Fatal("collection made no before-crash progress")
-	}
-	assertOnlyProtectedHistoryFiles(t, c)
-	insertCountedHistory(t, c, 130)
-	assertOnlyProtectedHistoryFiles(t, c)
 }
