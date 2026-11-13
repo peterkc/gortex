@@ -64,7 +64,7 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 				}
 			}
 			t.Cleanup(clearFault)
-			owner := persistence.NewAuthoredService()
+			owner := persistence.NewAuthoredService(t.TempDir())
 			t.Cleanup(func() { require.NoError(t, owner.Close()) })
 			srv.InitAuthored(owner, cache, repo, notebookRoot)
 			ledger := savings.NewWithRecords(owner.Sidecar(paths["workspace"]))
@@ -163,7 +163,7 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 			late := legacyCall(1, name, legacyArgs)
 			require.True(t, late.IsError, toolResultText(late))
 			require.Contains(t, toolResultText(late), persistence.ErrAuthoredServiceClosed.Error())
-			freshOwner := persistence.NewAuthoredService()
+			freshOwner := persistence.NewAuthoredService(t.TempDir())
 			t.Cleanup(func() { require.NoError(t, freshOwner.Close()) })
 			fresh := &Server{}
 			fresh.InitAuthored(freshOwner, cache, repo, notebookRoot)
@@ -174,7 +174,7 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 
 func TestDaemonAuthoredGuardCoversRegisteredFamilies(t *testing.T) {
 	srv, _ := setupTestServer(t)
-	owner := persistence.NewAuthoredService()
+	owner := persistence.NewAuthoredService(t.TempDir())
 	require.NoError(t, owner.Close())
 	srv.authoredOwner = owner
 	names := []string{"save_note", "query_notes", "distill_session", "store_memory", "query_memories", "surface_memories", "check_onboarding_performed", "edit_memory", "rename_memory", "notebook_save", "notebook_find", "notebook_list", "notebook_show", "notebook_used", "save_scope", "list_scopes", "delete_scope", "suppress_finding", "replay_episode", "why"}
@@ -226,7 +226,7 @@ func (r *initialNotesFault) LoadNotesRows(key string) ([]persistence.NoteEntry, 
 
 func TestDaemonAuthoredCacheRecoveryIsSerializedAndDoesNotReloadHealthyCaches(t *testing.T) {
 	testenv.Sandbox(t)
-	owner := persistence.NewAuthoredService()
+	owner := persistence.NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	cache, repo := platform.DataDir(), t.TempDir()
 	key := persistence.RepoCacheKey(repo)
@@ -278,7 +278,7 @@ func (r *failedSavingsSnapshot) SavingsTotals() (map[string]persistence.SavingsT
 func TestDaemonGraphStatsSnapshotFailureDoesNotPublishZeros(t *testing.T) {
 	testenv.Sandbox(t)
 	srv, _ := setupTestServer(t)
-	owner := persistence.NewAuthoredService()
+	owner := persistence.NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	records := owner.Sidecar(filepath.Join(t.TempDir(), "sidecar.sqlite"))
 	require.NoError(t, owner.EnsureAvailable())
@@ -306,7 +306,7 @@ func (r *countedScopeLoad) LoadScopes() ([]persistence.ScopeRow, error) {
 	return r.AuthoredSidecar.LoadScopes()
 }
 func TestDaemonLazyScopeFailedInitialLoadDoesNotRetryTwiceInOneCall(t *testing.T) {
-	owner := persistence.NewAuthoredService()
+	owner := persistence.NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	path := filepath.Join(t.TempDir(), "sidecar.sqlite")
 	require.NoError(t, os.Mkdir(path, 0o700))
@@ -345,7 +345,7 @@ func testDaemonSavedScopeCause(t *testing.T, lookup func(*Server, mcpgo.CallTool
 	held := path + ".held"
 	require.NoError(t, os.Rename(path, held))
 	require.NoError(t, os.Mkdir(path, 0o700))
-	owner := persistence.NewAuthoredService()
+	owner := persistence.NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	srv.authoredOwner = owner
 	req := mcpgo.CallToolRequest{}

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -16,6 +17,9 @@ var ErrAuthoredServiceClosed = errors.New("persistence: authored service is clos
 // them into the selected authored DB. It does not import or change their paths.
 // Each record call borrows the owner until completion; Close joins those calls.
 type AuthoredService struct {
+	dataDir      string
+	paths        AuthoredPaths
+	lock         *pebble.Lock
 	mu           sync.Mutex // admission and bindings only; never held across SQL
 	records      map[string]*AuthoredSidecar
 	unopened     int
@@ -30,8 +34,8 @@ type AuthoredService struct {
 	open         func(string) (*SidecarStore, error)
 }
 
-func NewAuthoredService() *AuthoredService {
-	return &AuthoredService{records: make(map[string]*AuthoredSidecar), open: OpenSidecar}
+func NewAuthoredService(dataDir string) *AuthoredService {
+	return &AuthoredService{dataDir: dataDir, records: make(map[string]*AuthoredSidecar), open: OpenSidecar}
 }
 
 // Sidecar binds a stable record-interface adapter. Opening is lazy, so an open
@@ -115,6 +119,9 @@ func (s *AuthoredService) Close() error {
 				}
 			}
 		}
+		if s.lock != nil {
+			errs = append(errs, s.lock.Close())
+		}
 		s.closeErr = errors.Join(errs...)
 	})
 	return s.closeErr
@@ -142,7 +149,10 @@ func (r *AuthoredSidecar) withSidecar(call func(*SidecarStore) error) error {
 	defer r.owner.users.Done()
 	r.mu.Lock()
 	if r.store == nil {
-		r.store, r.openErr = r.owner.open(r.path)
+		r.openErr = r.owner.acquireOwnership()
+		if r.openErr == nil {
+			r.store, r.openErr = r.owner.open(r.path)
+		}
 		if r.openErr == nil {
 			r.owner.mu.Lock()
 			r.owner.unopened--

@@ -980,7 +980,7 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 
 	sideCfg := cfg.SideStores
 	if cfg.Lifecycle == LifecycleDaemon {
-		s.Authored = persistence.NewAuthoredService()
+		s.Authored = persistence.NewAuthoredService(platform.DataDir())
 		srv.InitFeedback(sideCfg.FeedbackDir, sideCfg.FeedbackRepo)
 		srv.InitAuthored(s.Authored, sideCfg.NotesDir, sideCfg.NotesRepo, sideCfg.NotebookPath)
 		srv.InitCombo(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)

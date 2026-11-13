@@ -29,7 +29,7 @@ func TestAuthoredDropSavingsWriterPublishesWithoutDatabase(t *testing.T) {
 	require.Equal(t, 1, status.Pending)
 	_, err = os.Stat(DefaultDBPath())
 	require.True(t, os.IsNotExist(err))
-	owner := persistence.NewAuthoredService()
+	owner := persistence.NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	records := owner.Sidecar(DefaultDBPath())
 	imported, err := persistence.NewAuthoredDropImporter(base, records).Import(context.Background(), time.Now())

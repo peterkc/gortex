@@ -21,7 +21,7 @@ func TestAuthoredOwnerSQLiteRowsPartitionsAndReopen(t *testing.T) {
 	base := t.TempDir()
 	workspace := filepath.Join(base, "sidecar.sqlite")
 	global := filepath.Join(base, "memories", "sidecar.sqlite")
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	records := owner.Sidecar(workspace)
 	globals := owner.Sidecar(global)
@@ -100,7 +100,7 @@ func TestAuthoredOwnerSQLiteRowsPartitionsAndReopen(t *testing.T) {
 	}
 	compare()
 	require.NoError(t, owner.Close())
-	owner = NewAuthoredService()
+	owner = NewAuthoredService(t.TempDir())
 	records, globals = owner.Sidecar(workspace), owner.Sidecar(global)
 	direct, err = OpenSidecar(workspace)
 	require.NoError(t, err)
@@ -130,7 +130,7 @@ func TestAuthoredOwnerAliasesShareOneHandle(t *testing.T) {
 	if err := os.Symlink(real, alias); err != nil {
 		t.Skipf("symlink fixture unavailable: %v", err)
 	}
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	first := owner.Sidecar(filepath.Join(real, "sidecar.sqlite"))
 	second := owner.Sidecar(filepath.Join(alias, "sidecar.sqlite"))
@@ -163,7 +163,7 @@ func TestAuthoredOwnerRetainsOpenCauseAndRetriesOnlyPerCall(t *testing.T) {
 	base := t.TempDir()
 	parent := filepath.Join(base, "blocked")
 	require.NoError(t, os.WriteFile(parent, []byte("not a directory"), 0o600))
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	open := owner.open
 	var attempts atomic.Int64
@@ -190,7 +190,7 @@ func TestAuthoredOwnerRetainsOpenCauseAndRetriesOnlyPerCall(t *testing.T) {
 
 func TestAuthoredOwnerSerializesReopenAndJoinsCallsBeforeClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		owner := NewAuthoredService()
+		owner := NewAuthoredService(t.TempDir())
 		path := filepath.Join(t.TempDir(), "sidecar.sqlite")
 		records := owner.Sidecar(path)
 		open := owner.open
@@ -257,7 +257,7 @@ func TestAuthoredOwnerAccountingMatchesSQLiteAndRollsBackWholeBatch(t *testing.T
 	direct, err := OpenSidecar(filepath.Join(t.TempDir(), "direct.sqlite"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, direct.Close()) })
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	records := owner.Sidecar(filepath.Join(t.TempDir(), "service.sqlite"))
 	at := time.Unix(100, 42).UTC()
@@ -332,7 +332,7 @@ func TestAuthoredOwnerProcessReopenHelper(t *testing.T) {
 	if path == "" {
 		return
 	}
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	rows, err := owner.Sidecar(path).LoadNotesRows("repo")
 	require.NoError(t, err)
@@ -341,7 +341,7 @@ func TestAuthoredOwnerProcessReopenHelper(t *testing.T) {
 
 func TestAuthoredOwnerProcessReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sidecar.sqlite")
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(t.TempDir())
 	require.NoError(t, owner.Sidecar(path).UpsertNote("repo", NoteEntry{ID: "persisted", Body: "survives"}))
 	require.NoError(t, owner.Close())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -355,7 +355,7 @@ func TestAuthoredOwnerProcessReopen(t *testing.T) {
 
 func TestAuthoredOwnerCloseBeforeCallsCreatesNothing(t *testing.T) {
 	base := t.TempDir()
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(base)
 	records := owner.Sidecar(filepath.Join(base, "sidecar.sqlite"))
 	require.NoError(t, owner.Close())
 	require.NoError(t, owner.Close())
@@ -372,7 +372,7 @@ func TestAuthoredOwnerPermissionCauseMatchesSQLiteAndRecovers(t *testing.T) {
 	}
 	parent := filepath.Join(t.TempDir(), "denied")
 	require.NoError(t, os.Mkdir(parent, 0o700))
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(filepath.Dir(parent))
 	t.Cleanup(func() { _ = os.Chmod(parent, 0o700); require.NoError(t, owner.Close()) })
 	path := filepath.Join(parent, "sidecar.sqlite")
 	records := owner.Sidecar(path)
@@ -395,7 +395,7 @@ func TestAuthoredOwnerPermissionCauseMatchesSQLiteAndRecovers(t *testing.T) {
 }
 
 func TestAuthoredServiceAvailabilityRetriesOnceAndReusesOpenHandle(t *testing.T) {
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(t.TempDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	cause := errors.New("initial authored open fault")
 	failed := true

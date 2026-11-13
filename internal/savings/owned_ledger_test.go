@@ -30,7 +30,7 @@ func (r *blockedOwnedLedger) AddSavingsObservations(events []persistence.Savings
 
 func TestAuthoredOwnerSavingsCloseJoinsTimerAndKeepsSharedHandle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		owner := persistence.NewAuthoredService()
+		owner := persistence.NewAuthoredService(t.TempDir())
 		t.Cleanup(func() { require.NoError(t, owner.Close()) })
 		records := owner.Sidecar(filepath.Join(t.TempDir(), "sidecar.sqlite"))
 		blocked := &blockedOwnedLedger{AuthoredSidecar: records, entered: make(chan struct{}), release: make(chan struct{}), done: make(chan struct{})}
@@ -80,7 +80,7 @@ func TestAuthoredOwnerSavingsCloseJoinsTimerAndKeepsSharedHandle(t *testing.T) {
 
 func TestAuthoredOwnerSavingsCloseFlushesPendingOnlyOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		owner := persistence.NewAuthoredService()
+		owner := persistence.NewAuthoredService(t.TempDir())
 		t.Cleanup(func() { require.NoError(t, owner.Close()) })
 		records := owner.Sidecar(filepath.Join(t.TempDir(), "sidecar.sqlite"))
 		store := NewWithRecords(records)

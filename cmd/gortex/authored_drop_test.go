@@ -15,7 +15,7 @@ import (
 
 func TestAuthoredDropRootCLIAlwaysQueuesWithAnOpenOwner(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	owner := persistence.NewAuthoredService()
+	owner := persistence.NewAuthoredService(platform.DataDir())
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	records := owner.Sidecar(persistence.DefaultSidecarPath(platform.DataDir()))
 	_, err := records.CLIEventsSince(time.Time{})
@@ -51,7 +51,7 @@ func TestAuthoredDropDoctorShowsPendingAndOneQuarantineDiagnostic(t *testing.T) 
 	paths, err := persistence.ResolveAuthoredPaths(platform.DataDir())
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(paths.DropNew+"/invalid", []byte("evidence"), 0o600))
-	owner := persistence.NewAuthoredService()
+	owner := persistence.NewAuthoredService(platform.DataDir())
 	defer owner.Close()
 	records := owner.Sidecar(persistence.DefaultSidecarPath(platform.DataDir()))
 	_, err = persistence.NewAuthoredDropImporter(platform.DataDir(), records).Import(context.Background(), time.Now())

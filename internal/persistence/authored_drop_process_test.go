@@ -71,7 +71,7 @@ func TestAuthoredDropNineKilledProducersAndStartupImport(t *testing.T) {
 	require.Equal(t, 9, status.Pending, "publication disappeared with killed producers")
 	_, err = os.Stat(DefaultSidecarPath(base))
 	require.True(t, os.IsNotExist(err), "producer opened a database")
-	owner := NewAuthoredService()
+	owner := NewAuthoredService(base)
 	records := owner.Sidecar(DefaultSidecarPath(base))
 	require.NoError(t, owner.StartAccountingDrops(base, records, nil))
 	// Serialize behind the actual owner importer, not an unrelated importer.
