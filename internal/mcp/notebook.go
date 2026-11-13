@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -53,32 +52,6 @@ type notebookManager struct {
 	// ttl applies to LastUsed when set: entries unused for longer
 	// than ttl are pruned at save time. 0 disables pruning.
 	ttl time.Duration
-}
-
-// newNotebookManager returns a manager whose sidecar DB lives at
-// <repoPath>/.gortex/sidecar.sqlite. Empty repoPath yields a no-disk
-// manager (the methods are still safe to call, they just no-op the
-// persistence and Save returns an honest "not initialised" error). Any
-// legacy <repoPath>/.gortex/notebook/<id>.md files are imported once,
-// then renamed to <id>.md.bak.
-func newNotebookManager(repoPath string) *notebookManager {
-	if repoPath == "" {
-		return &notebookManager{}
-	}
-	gortexDir := filepath.Join(repoPath, ".gortex")
-	sidecar, err := persistence.OpenSidecar(persistence.DefaultSidecarPath(gortexDir))
-	if err != nil || sidecar == nil {
-		return &notebookManager{}
-	}
-	repoKey := persistence.RepoCacheKey(repoPath)
-	legacyDir := filepath.Join(gortexDir, "notebook")
-	_ = sidecar.MigrateLegacyNotebook(repoKey, legacyDir, importLegacyNotebookMD)
-	return &notebookManager{
-		sidecar:   sidecar,
-		repoKey:   repoKey,
-		legacyDir: legacyDir,
-		ttl:       30 * 24 * time.Hour,
-	}
 }
 
 // importLegacyNotebookMD parses a markdown notebook file's contents

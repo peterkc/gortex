@@ -37,34 +37,6 @@ type notesManager struct {
 	loadErr error // retained initial-load cause; daemon tools must recover before using the cache
 }
 
-// newNotesManager constructs a manager, lazily loading any existing
-// notes from the sidecar. Empty cacheDir/repoPath yields a no-disk
-// manager. The sidecar lives at <cacheDir>/sidecar.sqlite; any legacy
-// notes.gob.gz under the per-repo cache subdir is imported once, then
-// renamed to *.bak.
-func newNotesManager(cacheDir, repoPath string) *notesManager {
-	if cacheDir == "" || repoPath == "" {
-		return &notesManager{}
-	}
-	sidecar, err := persistence.OpenSidecar(persistence.DefaultSidecarPath(cacheDir))
-	if err != nil || sidecar == nil {
-		return &notesManager{}
-	}
-	return newNotesManagerFromSidecar(sidecar, persistence.RepoCacheKey(repoPath), persistence.NotesDir(cacheDir, repoPath))
-}
-
-// newNotesManagerFromSidecar builds a notes manager bound to an
-// already-open sidecar + repo key, importing legacyDir/notes.gob.gz
-// once. Used by the daemon path where the sidecar is opened once and
-// shared across managers.
-func newNotesManagerFromSidecar(sidecar *persistence.SidecarStore, repoKey, legacyDir string) *notesManager {
-	if sidecar == nil {
-		return newNotesManagerFromRecords(nil, repoKey)
-	}
-	_ = sidecar.MigrateLegacyNotes(repoKey, legacyDir)
-	return newNotesManagerFromRecords(sidecar, repoKey)
-}
-
 func newNotesManagerFromRecords(records noteRecords, repoKey string) *notesManager {
 	nm := &notesManager{repoKey: repoKey, sidecar: records}
 	if records != nil {

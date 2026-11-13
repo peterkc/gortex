@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/review"
 )
 
@@ -14,24 +13,6 @@ import (
 type suppressionManager struct {
 	store   *review.SuppressionStore
 	repoKey string
-}
-
-// newSuppressionManager opens (or reuses) the shared sidecar at
-// <cacheDir>/sidecar.sqlite and binds a suppression store to repoPath's cache
-// key. Empty cacheDir/repoPath — or an unopenable sidecar — yields an in-memory
-// no-op manager whose store suppresses nothing.
-func newSuppressionManager(cacheDir, repoPath string) *suppressionManager {
-	if cacheDir == "" || repoPath == "" {
-		return &suppressionManager{store: review.NewSuppressionStore(nil)}
-	}
-	sidecar, err := persistence.OpenSidecar(persistence.DefaultSidecarPath(cacheDir))
-	if err != nil || sidecar == nil {
-		return &suppressionManager{store: review.NewSuppressionStore(nil)}
-	}
-	return &suppressionManager{
-		store:   review.NewSuppressionStore(sidecar),
-		repoKey: persistence.RepoCacheKey(repoPath),
-	}
 }
 
 // RepoKey returns the per-repo suppression scope. Empty for an in-memory

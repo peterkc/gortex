@@ -29,20 +29,6 @@ type promotedToolsManager struct {
 	live    map[string]persistence.PromotedToolEntry
 }
 
-func newPromotedToolsManager(cacheDir, repoPath string) *promotedToolsManager {
-	m := &promotedToolsManager{live: map[string]persistence.PromotedToolEntry{}}
-	if cacheDir == "" || repoPath == "" {
-		return m
-	}
-	sidecar, err := persistence.OpenSidecar(persistence.DefaultSidecarPath(cacheDir))
-	if err != nil || sidecar == nil {
-		return m
-	}
-	m.sidecar = sidecar
-	m.repoKey = persistence.RepoCacheKey(repoPath)
-	return m
-}
-
 // Load advances the session epoch, demotes promotions unused past the
 // hysteresis window, and returns the surviving tool names to re-promote
 // into the eager surface. Call once at server startup.

@@ -38,34 +38,6 @@ type memoryManager struct {
 	loadErr error // retained initial-load cause; daemon tools must recover before using the cache
 }
 
-// newMemoryManager constructs a manager, lazily loading any existing
-// memories from the sidecar. Empty cacheDir/repoPath yields a no-disk
-// manager. The sidecar lives at <cacheDir>/sidecar.sqlite; any legacy
-// memories.gob.gz under the per-repo cache subdir is imported once,
-// then renamed to *.bak.
-func newMemoryManager(cacheDir, repoPath string) *memoryManager {
-	if cacheDir == "" || repoPath == "" {
-		return &memoryManager{}
-	}
-	sidecar, err := persistence.OpenSidecar(persistence.DefaultSidecarPath(cacheDir))
-	if err != nil || sidecar == nil {
-		return &memoryManager{}
-	}
-	return newMemoryManagerFromSidecar(sidecar, persistence.RepoCacheKey(repoPath), persistence.MemoriesDir(cacheDir, repoPath))
-}
-
-// newMemoryManagerFromSidecar builds a memory manager bound to an
-// already-open sidecar + repo key, importing legacyDir/memories.gob.gz
-// once. Used by the daemon path where the sidecar is opened once and
-// shared across managers.
-func newMemoryManagerFromSidecar(sidecar *persistence.SidecarStore, repoKey, legacyDir string) *memoryManager {
-	if sidecar == nil {
-		return newMemoryManagerFromRecords(nil, repoKey)
-	}
-	_ = sidecar.MigrateLegacyMemories(repoKey, legacyDir)
-	return newMemoryManagerFromRecords(sidecar, repoKey)
-}
-
 func newMemoryManagerFromRecords(records memoryRecords, repoKey string) *memoryManager {
 	mm := &memoryManager{repoKey: repoKey, sidecar: records}
 	if records != nil {

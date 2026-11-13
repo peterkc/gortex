@@ -51,27 +51,6 @@ func scopesFilePath() string {
 	return filepath.Join(platform.OSCacheDir(), "scopes.json")
 }
 
-// newScopeStore builds a store whose sidecar DB lives next to the given
-// legacy scopes.json path. Any scopes.json present is imported once,
-// then the in-memory map is hydrated from the sidecar. A nil sidecar
-// (open failure) yields an in-memory-only store.
-func newScopeStore(legacyPath string) *scopeStore {
-	sidecarPath := persistence.DefaultSidecarPath(filepath.Dir(legacyPath))
-	sidecar, _ := persistence.OpenSidecar(sidecarPath)
-	return newScopeStoreFromSidecar(sidecar, legacyPath)
-}
-
-// newScopeStoreFromSidecar builds a scope store bound to an already-open
-// sidecar, importing legacyPath/scopes.json once. Used by the daemon
-// path where the sidecar is opened once and shared.
-func newScopeStoreFromSidecar(sidecar *persistence.SidecarStore, legacyPath string) *scopeStore {
-	if sidecar == nil {
-		return newScopeStoreFromRecords(nil)
-	}
-	_ = sidecar.MigrateLegacyScopes(legacyPath)
-	return newScopeStoreFromRecords(sidecar)
-}
-
 func newScopeStoreFromRecords(records scopeRecords) *scopeStore {
 	st := &scopeStore{sidecar: records, byName: map[string]SavedScope{}}
 	if records != nil {
