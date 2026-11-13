@@ -13,6 +13,7 @@ import (
 type AccountingBatch struct {
 	Savings []SavingsEvent
 	CLI     []CLIEvent
+	Drops   []AccountingDrop
 }
 
 // ApplyAccounting commits records and savings totals together. An empty batch
