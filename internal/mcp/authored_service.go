@@ -2,54 +2,47 @@ package mcp
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"time"
+	"errors"
+	"sync"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/zzet/gortex/internal/persistence"
-	"github.com/zzet/gortex/internal/platform"
-	"github.com/zzet/gortex/internal/review"
 )
 
 // InitAuthored injects one daemon owner through the existing consumer seams.
 // Existing SQLite files/keys stay separate until the records/migration step.
 // Unlike the legacy constructors, this binding performs no legacy import.
-func (s *Server) InitAuthored(owner *persistence.AuthoredService, cacheDir, repoPath, notebookPath string) {
+var ErrAuthoredRequiresDaemon = errors.New("authored data requires the daemon; start it with `gortex daemon start --detach`")
+
+func (s *Server) InitAuthored(owner *persistence.AuthoredService, cacheDir, repoPath, notebookPath string) error {
+	if s.authoredOwner != owner {
+		s.scopesOnce = sync.Once{}
+		s.scopes = nil
+	}
 	s.authoredOwner = owner
-	var records *persistence.AuthoredSidecar
-	key := ""
-	if cacheDir != "" && repoPath != "" {
-		records = owner.Sidecar(persistence.DefaultSidecarPath(cacheDir))
-		key = persistence.RepoCacheKey(repoPath)
+	if owner == nil {
+		s.notes = nil
+		s.memories = nil
+		s.globalMemories = nil
+		s.notebook = nil
+		s.suppressions = nil
+		s.promotedTools = nil
+		return ErrAuthoredRequiresDaemon
 	}
-	if records == nil {
-		s.notes = newNotesManagerFromRecords(nil, key)
-		s.memories = newMemoryManagerFromRecords(nil, key)
-		s.promotedTools = &promotedToolsManager{live: make(map[string]persistence.PromotedToolEntry)}
-		s.suppressions = &suppressionManager{store: review.NewSuppressionStoreFromRecords(nil)}
-	} else {
-		s.notes = newNotesManagerFromRecords(records, key)
-		s.memories = newMemoryManagerFromRecords(records, key)
-		s.promotedTools = &promotedToolsManager{sidecar: records, repoKey: key, live: make(map[string]persistence.PromotedToolEntry)}
-		s.suppressions = &suppressionManager{store: review.NewSuppressionStoreFromRecords(records), repoKey: key}
+	return errors.Join(s.InitNotes(cacheDir, repoPath), s.InitMemories(cacheDir, repoPath), s.InitLearnedTools(cacheDir, repoPath), s.InitSuppressions(cacheDir, repoPath), s.InitNotebook(notebookPath))
+}
+
+// authoredRecords binds an existing owner; it never selects or opens a backend.
+func (s *Server) authoredRecords(cacheDir, repoPath string) (*persistence.AuthoredSidecar, string, error) {
+	if s == nil || s.authoredOwner == nil {
+		return nil, "", ErrAuthoredRequiresDaemon
 	}
-	for _, name := range s.promotedTools.Load() {
-		s.EnsureToolPromoted(name)
+	if cacheDir == "" || repoPath == "" {
+		return nil, "", nil
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		global := owner.Sidecar(persistence.DefaultSidecarPath(platform.MemoriesDir()))
-		s.globalMemories = newMemoryManagerFromRecords(global, persistence.RepoCacheKey("global"))
-	}
-	s.notebook = &notebookManager{}
-	if notebookPath != "" {
-		notebook := owner.Sidecar(persistence.DefaultSidecarPath(filepath.Join(notebookPath, ".gortex")))
-		s.notebook = &notebookManager{sidecar: notebook, repoKey: persistence.RepoCacheKey(notebookPath), legacyDir: filepath.Join(notebookPath, ".gortex", "notebook"), ttl: 30 * 24 * time.Hour}
-		// Preserve eager constructor opening without importing Markdown.
-		_, s.notebook.loadErr = notebook.LoadNotebookRows(s.notebook.repoKey)
-	}
+	return s.authoredOwner.Sidecar(persistence.DefaultSidecarPath(cacheDir)), persistence.RepoCacheKey(repoPath), nil
 }
 
 // wrapAuthoredAvailability runs before facade capture, so both the legacy and
@@ -80,10 +73,10 @@ func (s *Server) wrapAuthoredAvailability(name string, handler server.ToolHandle
 
 // ensureAuthoredAvailable never reloads healthy caches. Only a failed initial
 // load is rebuilt, under that manager's existing lock, after one serialized
-// service reopen. Legacy/embedded servers deliberately keep their old policy.
+// service reopen. Ownerless servers refuse before any cache is read.
 func (s *Server) ensureAuthoredAvailable() error {
-	if s.authoredOwner == nil {
-		return nil
+	if s == nil || s.authoredOwner == nil {
+		return ErrAuthoredRequiresDaemon
 	}
 	if err := s.authoredOwner.EnsureAvailable(); err != nil {
 		return err
@@ -112,8 +105,8 @@ func (s *Server) ensureAuthoredAvailable() error {
 // ensureAuthoredScopeAvailable also serves graph requests that explicitly
 // select a saved scope. They need authored data; ordinary graph calls do not.
 func (s *Server) ensureAuthoredScopeAvailable() error {
-	if s.authoredOwner == nil {
-		return nil
+	if s == nil || s.authoredOwner == nil {
+		return ErrAuthoredRequiresDaemon
 	}
 	if err := s.ensureAuthoredAvailable(); err != nil {
 		return err
@@ -123,6 +116,9 @@ func (s *Server) ensureAuthoredScopeAvailable() error {
 
 func (s *Server) ensureAuthoredScopes() error {
 	st := s.scopeStoreOrInit()
+	if st.sidecar == nil {
+		return ErrAuthoredRequiresDaemon
+	}
 	// A lazy scope constructor can make this call's first open attempt. If
 	// that failed, refuse now rather than making a second attempt in one call.
 	if err := st.sidecar.(interface{ OpenError() error }).OpenError(); err != nil {

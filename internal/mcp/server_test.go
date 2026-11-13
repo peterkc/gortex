@@ -57,6 +57,7 @@ func helper() {}
 	eng := query.NewEngine(g)
 	srv := NewServer(eng, g, idx, nil, zap.NewNop(), nil)
 	srv.RunAnalysis()
+	attachTestAuthoredOwner(t, srv)
 	return srv, dir
 }
 

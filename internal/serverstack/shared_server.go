@@ -993,35 +993,10 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 			logger.Warn("serverstack: accounting drop importer awaits authored recovery", zap.Error(err))
 		}
 	} else {
-		// Side-stores. The HTTP path previously wired NONE of these; routing it
-		// through the shared constructor adds notes/memories/savings to it.
-		// Every side store resolves its dir to <dir>/sidecar.sqlite and holds
-		// that handle open; record the files so Close can release them.
-		for _, dir := range []string{sideCfg.NotesDir, sideCfg.FeedbackDir} {
-			if dir != "" {
-				s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(dir))
-			}
-		}
 		srv.InitFeedback(sideCfg.FeedbackDir, sideCfg.FeedbackRepo)
-		srv.InitNotes(sideCfg.NotesDir, sideCfg.NotesRepo)
-		// Learned tool surface: re-promote tools this workspace promoted in
-		// prior sessions (demoting the ones that fell out of use). Runs after
-		// the NewServer register sweep, so the cold tools are already deferred.
-		srv.InitLearnedTools(sideCfg.NotesDir, sideCfg.NotesRepo)
-		// InitMemories opens a second store the SideStores dirs do not name: the
-		// user-level global memories, always mounted at platform.MemoriesDir()
-		// even when this stack configured no side-store dirs at all. Its sidecar
-		// handle is as durable as the others, so record it here or a stack whose
-		// SideStores are empty still leaves one file open at Close.
-		s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(platform.MemoriesDir()))
-		srv.InitMemories(sideCfg.NotesDir, sideCfg.NotesRepo)
-		srv.InitSuppressions(sideCfg.NotesDir, sideCfg.NotesRepo)
-		// The notebook keeps its sidecar below the repository-local .gortex
-		// directory, independently of the other side-store directories above.
-		if sideCfg.NotebookPath != "" {
-			s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(filepath.Join(sideCfg.NotebookPath, ".gortex")))
+		if err := srv.InitAuthored(nil, sideCfg.NotesDir, sideCfg.NotesRepo, sideCfg.NotebookPath); err != nil {
+			logger.Warn("serverstack: embedded authored data unavailable", zap.Error(err))
 		}
-		srv.InitNotebook(sideCfg.NotebookPath)
 		srv.InitCombo(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
 		srv.InitFrecency(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
 

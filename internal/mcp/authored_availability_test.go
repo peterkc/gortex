@@ -195,8 +195,7 @@ func TestDaemonAuthoredGuardCoversRegisteredFamilies(t *testing.T) {
 			require.False(t, called)
 		})
 	}
-	// Registration-time nil owners must still leave a runtime guard installed;
-	// genuine legacy/embedded construction, however, retains its old behavior.
+	// Registration-time nil owners also refuse at call time under D26.
 	srv.authoredOwner = nil
 	called := false
 	tool := mcpgo.NewTool("query_notes")
@@ -204,9 +203,11 @@ func TestDaemonAuthoredGuardCoversRegisteredFamilies(t *testing.T) {
 		called = true
 		return mcpgo.NewToolResultText("legacy"), nil
 	})
-	_, err := handler(context.Background(), mcpgo.CallToolRequest{})
+	result, err := handler(context.Background(), mcpgo.CallToolRequest{})
 	require.NoError(t, err)
-	require.True(t, called)
+	require.True(t, result.IsError)
+	require.Contains(t, toolResultText(result), ErrAuthoredRequiresDaemon.Error())
+	require.False(t, called)
 }
 
 type initialNotesFault struct {

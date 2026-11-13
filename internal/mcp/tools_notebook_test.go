@@ -25,6 +25,7 @@ func newNotebookTestServer(t *testing.T) (*Server, string) {
 		sessions:   newSessionMap(),
 		toolScopes: newScopeRegistry(),
 	}
+	attachTestAuthoredOwner(t, s)
 	s.InitNotebook(dir)
 	return s, dir
 }

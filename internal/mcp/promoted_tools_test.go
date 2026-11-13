@@ -69,6 +69,7 @@ func buildLearnedServer(t *testing.T, cacheDir, dir string) *Server {
 	eng := query.NewEngine(g)
 	cfg := ToolPolicyConfig{Preset: "agent", Mode: "defer"}
 	srv := NewServer(eng, g, idx, nil, zap.NewNop(), nil, MultiRepoOptions{ToolPolicy: &cfg})
+	attachTestAuthoredOwner(t, srv)
 	srv.InitLearnedTools(cacheDir, dir)
 	return srv
 }

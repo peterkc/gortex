@@ -63,12 +63,13 @@ func (s *Server) registerToolsSearch() {
 // response. Returned both inline (in the text content) and as the
 // canonical body so well-typed clients can parse it directly.
 type toolsSearchPayload struct {
-	Query        string             `json:"query"`
-	Deferred     int                `json:"deferred_remaining"`
-	OmittedCount int                `json:"omitted_count,omitempty"`
-	Promoted     []string           `json:"promoted,omitempty"`
-	BrowseNames  []string           `json:"browse_names,omitempty"`
-	Tools        []toolsSearchEntry `json:"tools,omitempty"`
+	PersistenceError string             `json:"persistence_error,omitempty"`
+	Query            string             `json:"query"`
+	Deferred         int                `json:"deferred_remaining"`
+	OmittedCount     int                `json:"omitted_count,omitempty"`
+	Promoted         []string           `json:"promoted,omitempty"`
+	BrowseNames      []string           `json:"browse_names,omitempty"`
+	Tools            []toolsSearchEntry `json:"tools,omitempty"`
 }
 
 type toolsSearchEntry struct {
@@ -126,21 +127,25 @@ func (s *Server) handleToolsSearch(ctx context.Context, req mcp.CallToolRequest)
 	}
 
 	var promotedNames []string
+	var persistenceError string
 	if promote && len(names) > 0 {
 		promotedNames = s.lazy.Promote(names...)
 		// Persist the discovery as a learned promotion so it survives a
 		// daemon restart (subject to demotion after disuse).
 		cwd := SessionCWDFromContext(ctx)
 		for _, n := range promotedNames {
-			s.RecordLearnedPromotion(n, cwd)
+			if err := s.RecordLearnedPromotion(n, cwd); err != nil {
+				persistenceError = err.Error()
+			}
 		}
 	}
 
 	payload := toolsSearchPayload{
-		Query:    query,
-		Deferred: s.lazy.CountDeferred(),
-		Promoted: promotedNames,
-		Tools:    entries,
+		Query:            query,
+		Deferred:         s.lazy.CountDeferred(),
+		Promoted:         promotedNames,
+		PersistenceError: persistenceError,
+		Tools:            entries,
 	}
 	// total counts matches before the max cap; a positive remainder
 	// (either from max_results or the byte budget) means the agent
@@ -182,6 +187,9 @@ func trimToolsSearchEntries(entries []toolsSearchEntry, budget int) ([]toolsSear
 // payload.
 func renderToolsSearchResult(payload toolsSearchPayload) (*mcp.CallToolResult, error) {
 	var b strings.Builder
+	if payload.PersistenceError != "" {
+		fmt.Fprintf(&b, "Learned promotion not saved: %s\n\n", payload.PersistenceError)
+	}
 	if len(payload.Tools) > 0 {
 		b.WriteString("<functions>\n")
 		for _, t := range payload.Tools {

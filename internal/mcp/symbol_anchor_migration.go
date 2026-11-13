@@ -16,16 +16,19 @@ import (
 //
 // Runs after warmup, when the graph is populated and repo prefixes are known.
 // Safe to call on every start: the sidecar marks each repo done.
-func (s *Server) MigrateSymbolAnchors(logger *zap.Logger) {
+func (s *Server) MigrateSymbolAnchors(logger *zap.Logger) error {
+	if s == nil || s.authoredOwner == nil {
+		return ErrAuthoredRequiresDaemon
+	}
 	if s == nil || s.memories == nil || s.memories.sidecar == nil || s.memories.repoKey == "" {
-		return
+		return nil
 	}
 	if s.graph == nil {
-		return
+		return nil
 	}
 	prefixes := s.trackedRepoPrefixes()
 	if len(prefixes) == 0 {
-		return
+		return nil
 	}
 
 	rewritten, err := s.memories.sidecar.PrefixSymbolIDs(s.memories.repoKey, s.symbolAnchorRewriter(prefixes))
@@ -35,10 +38,10 @@ func (s *Server) MigrateSymbolAnchors(logger *zap.Logger) {
 				"notes and memories anchored under the old convention will not surface until re-anchored",
 				zap.Error(err))
 		}
-		return
+		return nil
 	}
 	if rewritten == 0 {
-		return
+		return nil
 	}
 	// The managers cache their rows in memory at construction; reload so the
 	// rewrite is visible without a restart.
@@ -50,6 +53,7 @@ func (s *Server) MigrateSymbolAnchors(logger *zap.Logger) {
 		logger.Info("mcp: migrated stored symbol anchors onto prefixed node ids",
 			zap.Int("rows", rewritten))
 	}
+	return nil
 }
 
 // symbolAnchorRewriter maps a stored anchor to its prefixed form.

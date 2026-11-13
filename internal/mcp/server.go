@@ -2219,10 +2219,18 @@ func (s *Server) InitFeedback(cacheDir, repoPath string) {
 // InitNotes initializes the session-memory manager used by the
 // save_note / query_notes / distill_session tools. Call after
 // NewServer with the cache directory and primary repo path.
-// Empty arguments yield an in-memory-only manager (still wired
-// to the tools, just doesn't flush to disk).
-func (s *Server) InitNotes(cacheDir, repoPath string) {
-	s.notes = newNotesManager(cacheDir, repoPath)
+// Requires an explicitly injected authored owner; ownerless callers refuse.
+func (s *Server) InitNotes(cacheDir, repoPath string) error {
+	records, key, err := s.authoredRecords(cacheDir, repoPath)
+	if err != nil {
+		return err
+	}
+	if records == nil {
+		s.notes = newNotesManagerFromRecords(nil, key)
+	} else {
+		s.notes = newNotesManagerFromRecords(records, key)
+	}
+	return s.notes.loadErr
 }
 
 // InitLearnedTools wires the per-workspace learned tool surface and hydrates
@@ -2230,31 +2238,43 @@ func (s *Server) InitNotes(cacheDir, repoPath string) {
 // hysteresis window, and re-promotes the survivors into the eager surface so
 // a tool the team promoted last session is already live this session. Call
 // after NewServer (once the register sweep has deferred the cold tools).
-// Empty arguments yield an in-memory-only, non-persistent surface.
-func (s *Server) InitLearnedTools(cacheDir, repoPath string) {
-	s.promotedTools = newPromotedToolsManager(cacheDir, repoPath)
+// Requires an explicitly injected authored owner; it never opens a backend.
+func (s *Server) InitLearnedTools(cacheDir, repoPath string) error {
+	records, key, err := s.authoredRecords(cacheDir, repoPath)
+	if err != nil {
+		return err
+	}
+	s.promotedTools = &promotedToolsManager{repoKey: key, live: make(map[string]persistence.PromotedToolEntry)}
+	if records != nil {
+		s.promotedTools.sidecar = records
+	}
 	for _, name := range s.promotedTools.Load() {
 		// Re-promote persisted tools so they ship in the cold tools/list.
 		// EnsureToolPromoted is a no-op for a tool that is not deferred
 		// (already live, or absent), so this is safe under any preset.
 		s.EnsureToolPromoted(name)
 	}
+	return nil
 }
 
 // RecordLearnedPromotion persists that a deferred tool was promoted (or
 // re-used) for the session's workspace, so the learned surface survives a
 // daemon restart. cwd resolves the workspace for diagnostics. A no-op when
 // the learned surface is not wired.
-func (s *Server) RecordLearnedPromotion(name, cwd string) {
-	if s == nil || s.promotedTools == nil || name == "" {
-		return
+func (s *Server) RecordLearnedPromotion(name, cwd string) error {
+	if s == nil || s.authoredOwner == nil {
+		return ErrAuthoredRequiresDaemon
+	}
+	if s.promotedTools == nil || name == "" {
+		return nil
 	}
 	// Floor / always-eager tools are never "learned" — only tools that were
 	// genuinely deferred and promoted on demand belong in the learned set.
 	if isAlwaysKeptTool(name) {
-		return
+		return nil
 	}
 	s.promotedTools.Record(name, s.workspaceIDForCWD(cwd))
+	return nil
 }
 
 // isLearnedPromoted reports whether a tool is in the per-workspace learned
@@ -2296,13 +2316,17 @@ func (s *Server) LearnedToolNames() []string {
 // only tools that were genuinely deferred (newly promoted this call) or are
 // already in the learned set — never the eager floor — so the learned
 // surface tracks exactly the tools worth promoting for this workspace.
-func (s *Server) NoteToolUse(name, cwd string, newlyPromoted bool) {
-	if s == nil || s.promotedTools == nil || name == "" {
-		return
+func (s *Server) NoteToolUse(name, cwd string, newlyPromoted bool) error {
+	if s == nil || s.authoredOwner == nil {
+		return ErrAuthoredRequiresDaemon
+	}
+	if s.promotedTools == nil || name == "" {
+		return nil
 	}
 	if newlyPromoted || s.isLearnedPromoted(name) {
-		s.RecordLearnedPromotion(name, cwd)
+		return s.RecordLearnedPromotion(name, cwd)
 	}
+	return nil
 }
 
 // workspaceIDForCWD best-effort resolves a workspace slug from a session
@@ -2333,8 +2357,18 @@ func (s *Server) workspaceIDForCWD(cwd string) string {
 // Distinct from notes (per-session) and memories (cache-dir cross-
 // session) — notebook entries are committed to git so they travel
 // with the repo and surface in PR reviews.
-func (s *Server) InitNotebook(repoPath string) {
-	s.notebook = newNotebookManager(repoPath)
+func (s *Server) InitNotebook(repoPath string) error {
+	if s == nil || s.authoredOwner == nil {
+		return ErrAuthoredRequiresDaemon
+	}
+	s.notebook = &notebookManager{}
+	if repoPath == "" {
+		return nil
+	}
+	records := s.authoredOwner.Sidecar(persistence.DefaultSidecarPath(filepath.Join(repoPath, ".gortex")))
+	s.notebook = &notebookManager{sidecar: records, repoKey: persistence.RepoCacheKey(repoPath), legacyDir: filepath.Join(repoPath, ".gortex", "notebook"), ttl: 30 * 24 * time.Hour}
+	_, s.notebook.loadErr = records.LoadNotebookRows(s.notebook.repoKey)
+	return s.notebook.loadErr
 }
 
 // InitSuppressions initializes the durable per-repo review-finding
@@ -2343,20 +2377,34 @@ func (s *Server) InitNotebook(repoPath string) {
 // primary repo path. Empty arguments yield an in-memory-only store (still wired
 // to the tools, just doesn't flush to disk). Suppressions persist across daemon
 // restarts and are per-repo, scoped by the same cache key as notes / memories.
-func (s *Server) InitSuppressions(cacheDir, repoPath string) {
-	s.suppressions = newSuppressionManager(cacheDir, repoPath)
+func (s *Server) InitSuppressions(cacheDir, repoPath string) error {
+	records, key, err := s.authoredRecords(cacheDir, repoPath)
+	if err != nil {
+		return err
+	}
+	if records == nil {
+		s.suppressions = &suppressionManager{store: review.NewSuppressionStoreFromRecords(nil)}
+	} else {
+		s.suppressions = &suppressionManager{store: review.NewSuppressionStoreFromRecords(records), repoKey: key}
+	}
+	return nil
 }
 
-func (s *Server) InitMemories(cacheDir, repoPath string) {
-	s.memories = newMemoryManager(cacheDir, repoPath)
-	// Mount the user-level global store. Defaults to ~/.gortex/memories;
-	// an absolute $XDG_DATA_HOME relocates it to
-	// <XDG_DATA_HOME>/gortex/memories. Failures (no $HOME, unreadable
-	// home) leave globalMemories nil; tools detect that and surface a
-	// clear error rather than silently dropping global writes.
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		s.globalMemories = newMemoryManager(platform.MemoriesDir(), "global")
+func (s *Server) InitMemories(cacheDir, repoPath string) error {
+	records, key, err := s.authoredRecords(cacheDir, repoPath)
+	if err != nil {
+		return err
 	}
+	if records == nil {
+		s.memories = newMemoryManagerFromRecords(nil, key)
+	} else {
+		s.memories = newMemoryManagerFromRecords(records, key)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		global := s.authoredOwner.Sidecar(persistence.DefaultSidecarPath(platform.MemoriesDir()))
+		s.globalMemories = newMemoryManagerFromRecords(global, persistence.RepoCacheKey("global"))
+	}
+	return s.memories.loadErr
 }
 
 // resolveMemoryStore picks the right memoryManager for the requested

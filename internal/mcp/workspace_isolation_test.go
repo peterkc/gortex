@@ -67,6 +67,7 @@ func newIsolationServer(t *testing.T) (srv *Server, repoA, repoB string) {
 		MultiIndexer:  mi,
 		ConfigManager: cm,
 	})
+	attachTestAuthoredOwner(t, srv)
 	return srv, repoA, repoB
 }
 

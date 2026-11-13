@@ -898,6 +898,11 @@ func (s *Server) handleChangeContract(ctx context.Context, req mcp.CallToolReque
 	if s == nil || s.graph == nil {
 		return mcp.NewToolResultError("change_contract: server not fully initialised"), nil
 	}
+	if req.GetBool("ack", false) || riskGateEnabled(req) {
+		if err := s.ensureAuthoredAvailable(); err != nil {
+			return mcp.NewToolResultError("authored storage unavailable: " + err.Error()), nil
+		}
+	}
 	// Snapshot the unpublished edits before the walk; the changed symbols
 	// that scope the label are known only once it has run.
 	gaps := s.laggingMutationReceipts(ctx)

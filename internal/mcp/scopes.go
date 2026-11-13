@@ -128,6 +128,9 @@ func (st *scopeStore) list() []SavedScope {
 func (st *scopeStore) put(sc SavedScope) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if st.loadErr == ErrAuthoredRequiresDaemon {
+		return st.loadErr
+	}
 	st.byName[sc.Name] = sc
 	if st.sidecar == nil {
 		return nil
@@ -140,6 +143,9 @@ func (st *scopeStore) put(sc SavedScope) error {
 func (st *scopeStore) remove(name string) (bool, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if st.loadErr == ErrAuthoredRequiresDaemon {
+		return false, st.loadErr
+	}
 	if _, ok := st.byName[name]; !ok {
 		return false, nil
 	}
@@ -158,7 +164,8 @@ func (s *Server) scopeStoreOrInit() *scopeStore {
 			s.scopes = newScopeStoreFromRecords(s.authoredOwner.Sidecar(path))
 			return
 		}
-		s.scopes = newScopeStore(scopesFilePath())
+		s.scopes = newScopeStoreFromRecords(nil)
+		s.scopes.loadErr = ErrAuthoredRequiresDaemon
 	})
 	return s.scopes
 }
