@@ -1,6 +1,10 @@
 package persistence
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -138,4 +142,54 @@ func TestAuthoredReportCanonicalAliasesShareNativeOwnership(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first.Paths, second.Paths)
 	require.NoError(t, second.Close())
+}
+
+type reportCloseBarrier struct {
+	entered, release chan struct{}
+	cause            error
+}
+
+func (c *reportCloseBarrier) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unused prepare")
+}
+func (c *reportCloseBarrier) Begin() (driver.Tx, error)  { return nil, errors.New("unused begin") }
+func (c *reportCloseBarrier) Ping(context.Context) error { return nil }
+func (c *reportCloseBarrier) Close() error               { close(c.entered); <-c.release; return c.cause }
+
+type reportCloseConnector struct{ conn *reportCloseBarrier }
+
+func (c reportCloseConnector) Connect(context.Context) (driver.Conn, error) { return c.conn, nil }
+func (c reportCloseConnector) Driver() driver.Driver                        { return reportCloseDriver{} }
+
+type reportCloseDriver struct{}
+
+func (reportCloseDriver) Open(string) (driver.Conn, error) { return nil, errors.New("unused open") }
+
+func TestAuthoredReportCloseRetainsNativeLockUntilDataCloseCompletes(t *testing.T) {
+	base := t.TempDir()
+	paths, err := ResolveAuthoredPaths(base)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(paths.DB, 0o700))
+	lock, err := pebble.LockDirectory(paths.DB, vfs.Default)
+	require.NoError(t, err)
+	cause := errors.New("data close cause")
+	conn := &reportCloseBarrier{entered: make(chan struct{}), release: make(chan struct{}), cause: cause}
+	db := sql.OpenDB(reportCloseConnector{conn: conn})
+	require.NoError(t, db.Ping())
+	report := &AuthoredReport{Paths: paths, Records: &SidecarStore{db: db}, lock: lock}
+	closed := make(chan error, 1)
+	go func() { closed <- report.Close() }()
+	<-conn.entered
+	other, heldErr := pebble.LockDirectory(paths.DB, vfs.Default)
+	if heldErr == nil {
+		require.NoError(t, other.Close())
+	}
+	close(conn.release)
+	closeErr := <-closed
+	require.Error(t, heldErr, "native lock released before data close finished")
+	require.ErrorIs(t, closeErr, cause)
+	other, err = pebble.LockDirectory(paths.DB, vfs.Default)
+	require.NoError(t, err)
+	require.NoError(t, other.Close())
+	require.NoError(t, report.Close())
 }
