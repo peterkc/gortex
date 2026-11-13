@@ -4,6 +4,37 @@ This guide describes authored-data policy for the storage upgrade. It does not
 provide a real-data migration procedure. Migration on real data needs a separate
 approved run and a backup.
 
+## Selected authored database
+
+The daemon owns one separate Pebble database at `<DataDir>/authored/db`.
+The native database lock stays held until record users and the accounting importer
+have stopped and the database has closed. Graph rebuild, rollback and removal do
+not delete authored records. Accounting producers outside the daemon publish
+queued drops; they do not open this database.
+
+A closed, versioned `selection.json` under `<DataDir>/authored` names the selected
+canonical path, initialization ID and database identity. Fresh initialization
+syncs the database identity before it publishes and syncs this record. Missing or
+invalid selection, a wrong identity and a missing or corrupt selected database
+refuse access. They never create an empty replacement or restore SQLite data.
+Legacy SQLite without a complete migration selection requires `storage migrate`
+or the compatibility release; startup does not import it.
+
+Fresh selection has an empty migrated-catalog list. Until the migration command
+supplies catalog identity validation, a record that names any catalog refuses with
+`migrated selection not supported yet`. This guide is not a real-data cutover
+procedure. **After new authored writes reach Pebble, a rollback to SQLite cannot
+preserve those writes.**
+
+Authored metadata uses a WAL-enabled, synced batch. Drop publication has a
+separate durability policy: **Match today: write, checksum, rename, no syncs.**
+Process exit preserves a published drop; power loss can lose the newest drops.
+The daemon imports a group and its lifetime replay markers in one synced metadata
+batch. An uncertain commit blocks further import until close and reopen reconcile
+it. Reports read committed data through the matching daemon or a private native
+`ReadOnly` open. They do not flush writer buffers, import drops or reset data.
+
+
 ## Central notebooks
 
 Notebook records live centrally under the user data directory. Each canonical
