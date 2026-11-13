@@ -563,26 +563,11 @@ func (s *Store) Snapshot() (File, error) {
 		return cp, nil
 	}
 
-	buckets, firstSeen, lastUpdated, err := s.sc.SavingsTotals()
-	if err != nil {
-		return emptyFile(), fmt.Errorf("savings totals read: %w", err)
+	out, err := (CommittedReader{Records: s.sc}).Snapshot()
+	if err == nil {
+		out.DroppedObservations = s.dropped.Load()
 	}
-	out := emptyFile()
-	out.FirstSeen = firstSeen
-	out.LastUpdated = lastUpdated
-	out.DroppedObservations = s.dropped.Load()
-	for bucket, r := range buckets {
-		t := &Totals{TokensSaved: r.Saved, TokensReturned: r.Returned, CallsCounted: r.Calls}
-		switch {
-		case bucket == "":
-			out.Totals = *t
-		case len(bucket) > 5 && bucket[:5] == "repo:":
-			out.PerRepo[bucket[5:]] = t
-		case len(bucket) > 5 && bucket[:5] == "lang:":
-			out.PerLanguage[bucket[5:]] = t
-		}
-	}
-	return out, nil
+	return out, err
 }
 
 // ToolTotals returns the per-tool aggregate over events with TS >= since
@@ -601,19 +586,7 @@ func (s *Store) ToolTotals(since time.Time) ([]ToolTotal, error) {
 		_, per := AggregateByTool(events)
 		return per, nil
 	}
-	rows, err := s.sc.SavingsToolTotals(since)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ToolTotal, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, ToolTotal{Tool: r.Tool, Totals: Totals{
-			TokensSaved:    r.Saved,
-			TokensReturned: r.Returned,
-			CallsCounted:   r.Calls,
-		}})
-	}
-	return out, nil
+	return (CommittedReader{Records: s.sc}).ToolTotals(since)
 }
 
 // Close flushes anything buffered, then releases the underlying sidecar
@@ -675,25 +648,7 @@ func (s *Store) EventsSince(since time.Time) ([]Event, error) {
 		defer s.mu.Unlock()
 		return FilterSince(s.memEvents, since), nil
 	}
-	rows, err := s.sc.SavingsEventsSince(since)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Event, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, Event{
-			TS:        r.TS,
-			SessionID: r.SessionID,
-			Repo:      r.Repo,
-			Language:  r.Language,
-			Tool:      r.Tool,
-			Model:     r.Model,
-			Client:    r.Client,
-			Returned:  r.Returned,
-			Saved:     r.Saved,
-		})
-	}
-	return out, nil
+	return (CommittedReader{Records: s.sc}).EventsSince(since)
 }
 
 // ModelTotals returns the per-model aggregate over events with TS >= since
@@ -726,19 +681,7 @@ func (s *Store) dimTotals(since time.Time, memAgg func([]Event) []DimTotal, scQu
 		s.mu.Unlock()
 		return memAgg(events), nil
 	}
-	rows, err := scQuery(since)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]DimTotal, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, DimTotal{Name: r.Name, Totals: Totals{
-			TokensSaved:    r.Saved,
-			TokensReturned: r.Returned,
-			CallsCounted:   r.Calls,
-		}})
-	}
-	return out, nil
+	return dimTotalsFromRows(scQuery(since))
 }
 
 // armLocked starts the flush timer if it is not already running. Caller
