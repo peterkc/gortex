@@ -362,6 +362,8 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 	installBuildLaneBusy(state.graph, viewBuilds)
 
 	controller := &realController{
+		authored:      state.shared.Authored,
+		resetSavings:  state.mcpServer.ResetSavings,
 		graph:         state.graph,
 		indexer:       state.indexer,
 		multiIndexer:  state.multiIndexer,

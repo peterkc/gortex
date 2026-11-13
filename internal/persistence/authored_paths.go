@@ -11,6 +11,7 @@ import (
 
 // AuthoredPaths is the D33 layout. Resolving it grants no open or write authority.
 type AuthoredPaths struct {
+	DataDir   string
 	Root      string
 	DB        string
 	DropTmp   string
@@ -22,11 +23,15 @@ type AuthoredPaths struct {
 // ResolveAuthoredPaths computes the layout under dataDir without creating it.
 // Writers pass platform.DataDir(); read-only report selection may pass its DIR.
 func ResolveAuthoredPaths(dataDir string) (AuthoredPaths, error) {
-	root, err := canonicalAuthoredPath(filepath.Join(dataDir, "authored"))
+	canonicalDataDir, err := canonicalAuthoredPath(dataDir)
 	if err != nil {
 		return AuthoredPaths{}, err
 	}
-	paths := AuthoredPaths{Root: root}
+	root, err := canonicalAuthoredPath(filepath.Join(canonicalDataDir, "authored"))
+	if err != nil {
+		return AuthoredPaths{}, err
+	}
+	paths := AuthoredPaths{DataDir: canonicalDataDir, Root: root}
 	children := []*string{&paths.DB, &paths.DropTmp, &paths.DropNew, &paths.DropBad, &paths.Selection}
 	names := []string{"db", filepath.Join("drops", "tmp"), filepath.Join("drops", "new"), filepath.Join("drops", "bad"), "selection.json"}
 	for i, name := range names {

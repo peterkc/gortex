@@ -129,7 +129,9 @@ type ControlResponse struct {
 
 // Control operation kinds. One constant per kind so callers can't typo.
 const (
-	ControlTrack = "track"
+	ControlAuthoredReport = "authored_report"
+	ControlAuthoredReset  = "authored_reset"
+	ControlTrack          = "track"
 	// ControlTrackPreflight observes ownership without registering or saving.
 	ControlTrackPreflight = "track_preflight"
 	ControlUntrack        = "untrack"
@@ -1410,4 +1412,16 @@ func WriteJSONLine(w io.Writer, v any) error {
 	buf = append(buf, '\n')
 	_, err = w.Write(buf)
 	return err
+}
+
+// AuthoredReportParams binds a report to one canonical authored root. Params
+// is report-specific; no request can name an alternate writable data path.
+type AuthoredReportParams struct {
+	Root   string          `json:"root"`
+	Report string          `json:"report"`
+	Params json.RawMessage `json:"params,omitempty"`
+}
+type AuthoredReportResult struct {
+	Root string          `json:"root"`
+	Data json.RawMessage `json:"data"`
 }

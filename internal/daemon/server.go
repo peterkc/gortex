@@ -788,6 +788,33 @@ func (s *Server) handleControl(ctx context.Context, _ *Session, req ControlReque
 		return ControlResponse{ErrorCode: ErrRepoLoading, ErrorMsg: "store is opening or migrating; retry", Retryable: true}
 	}
 	switch req.Kind {
+	case ControlAuthoredReport, ControlAuthoredReset:
+		authored, ok := controller.(interface {
+			AuthoredReport(context.Context, AuthoredReportParams) (AuthoredReportResult, error)
+			ResetAuthoredSavings(context.Context, string) (AuthoredReportResult, error)
+		})
+		if !ok {
+			return controlErr(ErrInternal, "authored reports are not supported")
+		}
+		var params AuthoredReportParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			return controlErr(ErrInternal, err.Error())
+		}
+		var result AuthoredReportResult
+		var err error
+		if req.Kind == ControlAuthoredReset {
+			result, err = authored.ResetAuthoredSavings(ctx, params.Root)
+		} else {
+			result, err = authored.AuthoredReport(ctx, params)
+		}
+		if err != nil {
+			return controlErr(ErrInternal, err.Error())
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return controlErr(ErrInternal, err.Error())
+		}
+		return ControlResponse{OK: true, Result: raw}
 	case ControlTrackPreflight:
 		// Separate from Track so an unsupported/older controller cannot
 		// accidentally register a root for a read-only ownership observation.

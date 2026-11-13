@@ -25,6 +25,7 @@ import (
 	"github.com/zzet/gortex/internal/indexer"
 	gortexmcp "github.com/zzet/gortex/internal/mcp"
 	"github.com/zzet/gortex/internal/pathkey"
+	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/reconcile"
 	"github.com/zzet/gortex/internal/releases"
 	"github.com/zzet/gortex/internal/search"
@@ -41,7 +42,9 @@ import (
 // Methods are serialized via a mutex — track/reload can race with status
 // otherwise. The mutex is coarse; finer locking is a later optimization.
 type realController struct {
-	mu sync.Mutex
+	authored     *persistence.AuthoredService
+	resetSavings func() error
+	mu           sync.Mutex
 	// graph is assigned once when the controller is constructed and never
 	// reassigned, so reading it requires no synchronisation — and must not
 	// take mu. Taking mu for a handle that cannot change bought nothing and

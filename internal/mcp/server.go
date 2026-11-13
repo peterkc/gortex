@@ -2894,6 +2894,21 @@ func (s *Server) FlushSavings() error {
 	return store.Flush()
 }
 
+// ResetSavings is the synchronous daemon-owned mutation used by the CLI.
+func (s *Server) ResetSavings() error {
+	if s == nil || s.authoredOwner == nil {
+		return fmt.Errorf("savings reset requires the daemon; start it with `gortex daemon start --detach`")
+	}
+	if err := s.ensureAuthoredAvailable(); err != nil {
+		return err
+	}
+	store := s.savingsStore()
+	if store == nil {
+		return fmt.Errorf("daemon savings ledger is unavailable")
+	}
+	return store.Reset()
+}
+
 // SetSavingsFlushBounds narrows (or widens) the ledger's coalescing window
 // for this server. The daemon keeps the package default; the one-shot stdio
 // server — which its host SIGKILLs rather than shuts down — tightens it at

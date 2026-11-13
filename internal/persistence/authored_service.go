@@ -76,8 +76,12 @@ func (s *AuthoredService) EnsureAvailable() error {
 		return ErrAuthoredServiceClosed
 	}
 	if s.unopened == 0 {
+		held := s.lock != nil
 		s.mu.Unlock()
-		return nil
+		if held {
+			return nil
+		}
+		return s.acquireOwnership()
 	}
 	records := make([]*AuthoredSidecar, 0, len(s.records))
 	for _, record := range s.records {

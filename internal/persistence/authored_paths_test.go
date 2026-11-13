@@ -19,7 +19,7 @@ func TestAuthoredOwnerPathsResolveMissingParentsWithoutCreating(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(canonicalBase, "missing", "data", "authored")
-	want := AuthoredPaths{Root: root, DB: filepath.Join(root, "db"), DropTmp: filepath.Join(root, "drops", "tmp"), DropNew: filepath.Join(root, "drops", "new"), DropBad: filepath.Join(root, "drops", "bad"), Selection: filepath.Join(root, "selection.json")}
+	want := AuthoredPaths{DataDir: filepath.Dir(root), Root: root, DB: filepath.Join(root, "db"), DropTmp: filepath.Join(root, "drops", "tmp"), DropNew: filepath.Join(root, "drops", "new"), DropBad: filepath.Join(root, "drops", "bad"), Selection: filepath.Join(root, "selection.json")}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths=%+v, want %+v", paths, want)
 	}

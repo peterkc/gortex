@@ -4,10 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/platform"
+	"github.com/zzet/gortex/internal/savings"
 	"github.com/zzet/gortex/internal/testenv"
 )
 
@@ -57,4 +59,27 @@ func TestAuthoredOwnerManagersShareCurrentSQLiteFilesWithoutImport(t *testing.T)
 	require.NoError(t, owner.Close())
 	_, err = srv.notes.Save(persistence.NoteEntry{ID: "late", Body: "refused"})
 	require.ErrorIs(t, err, persistence.ErrAuthoredServiceClosed)
+}
+
+func TestAuthoredReportResetUsesRealDaemonLedgerAndRefusesEmbedded(t *testing.T) {
+	testenv.Sandbox(t)
+	srv, _ := setupTestServer(t)
+	require.ErrorContains(t, srv.ResetSavings(), "requires the daemon")
+	data := platform.DataDir()
+	repo := t.TempDir()
+	owner := persistence.NewAuthoredService(data)
+	t.Cleanup(func() { require.NoError(t, owner.Close()) })
+	srv.InitAuthored(owner, data, repo, t.TempDir())
+	records := owner.Sidecar(persistence.DefaultSidecarPath(data))
+	require.NoError(t, records.AddSavingsObservations([]persistence.SavingsEvent{{TS: time.Now(), Tool: "committed", Saved: 4}}))
+	ledger := savings.NewWithRecords(records)
+	t.Cleanup(func() { require.NoError(t, ledger.Close()) })
+	srv.InitSavings(ledger, repo)
+	ledger.AddObservation(savings.Observation{Tool: "buffered", Saved: 8})
+	require.Equal(t, 1, ledger.Pending())
+	require.NoError(t, srv.ResetSavings())
+	require.Zero(t, ledger.Pending())
+	totals, _, _, err := records.SavingsTotals()
+	require.NoError(t, err)
+	require.Empty(t, totals)
 }

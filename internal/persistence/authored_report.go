@@ -13,6 +13,8 @@ import (
 	"github.com/zzet/gortex/internal/sqliteconn"
 )
 
+var ErrAuthoredOwnerHeld = errors.New("persistence: authored root is held")
+
 // AuthoredReport holds the canonical native ownership lock and a private,
 // physical read-only SQLite handle during the record-interface bridge. It never
 // enters the legacy process cache or creates a missing store. The records step
@@ -35,7 +37,7 @@ func OpenAuthoredReport(dataDir string) (_ *AuthoredReport, err error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("persistence: selected authored directory %q is not a directory", paths.DB)
 	}
-	lock, err := pebble.LockDirectory(paths.DB, vfs.Default)
+	lock, err := acquireAuthoredLock(paths.DB)
 	if err != nil {
 		return nil, fmt.Errorf("persistence: acquire authored report ownership: %w", err)
 	}
@@ -45,7 +47,7 @@ func OpenAuthoredReport(dataDir string) (_ *AuthoredReport, err error) {
 			err = errors.Join(err, report.Close())
 		}
 	}()
-	path, err := canonicalAuthoredPath(DefaultSidecarPath(dataDir))
+	path, err := canonicalAuthoredPath(DefaultSidecarPath(paths.DataDir))
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +104,7 @@ func (s *AuthoredService) acquireOwnership() error {
 	if err := os.MkdirAll(paths.DB, 0o700); err != nil {
 		return fmt.Errorf("persistence: authored ownership directory: %w", err)
 	}
-	lock, err := pebble.LockDirectory(paths.DB, vfs.Default)
+	lock, err := acquireAuthoredLock(paths.DB)
 	if err != nil {
 		return fmt.Errorf("persistence: acquire authored ownership: %w", err)
 	}
@@ -110,20 +112,27 @@ func (s *AuthoredService) acquireOwnership() error {
 	return nil
 }
 
-// AuthoredRoot identifies the exact canonical root of the native lock. An
-// untried service resolves its configured root without creating or opening it.
-func (s *AuthoredService) AuthoredRoot() (string, error) {
+// AuthoredPaths snapshots the physical root captured with native ownership.
+// An untried service resolves its configuration without creating/opening it.
+func (s *AuthoredService) AuthoredPaths() (AuthoredPaths, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return "", ErrAuthoredServiceClosed
+		return AuthoredPaths{}, ErrAuthoredServiceClosed
 	}
 	if s.lock != nil {
-		return s.paths.Root, nil
+		return s.paths, nil
 	}
 	if s.dataDir == "" {
-		return "", errors.New("persistence: authored data directory is empty")
+		return AuthoredPaths{}, errors.New("persistence: authored data directory is empty")
 	}
-	paths, err := ResolveAuthoredPaths(s.dataDir)
-	return paths.Root, err
+	return ResolveAuthoredPaths(s.dataDir)
+}
+
+func acquireAuthoredLock(dir string) (*pebble.Lock, error) {
+	lock, err := pebble.LockDirectory(dir, vfs.Default)
+	if err != nil && nativeAuthoredLockHeld(err) {
+		return nil, fmt.Errorf("%w: %w", ErrAuthoredOwnerHeld, err)
+	}
+	return lock, err
 }
