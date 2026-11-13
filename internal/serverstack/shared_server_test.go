@@ -58,6 +58,21 @@ func TestSharedServerCloseReleasesNotebookSidecar(t *testing.T) {
 				}
 			})
 
+			// D26/FR-31/AC-26: embedded construction never opens authored
+			// data. Keep the daemon's original close/reopen proof below.
+			if tc.lifecycle == LifecycleOneshot {
+				if _, err := os.Stat(sidecarPath); !os.IsNotExist(err) {
+					t.Fatalf("embedded notebook before Close: got %v, want no database", err)
+				}
+				if err := stack.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				closed = true
+				if _, err := os.Stat(sidecarPath); !os.IsNotExist(err) {
+					t.Fatalf("embedded notebook after Close: got %v, want no database", err)
+				}
+				return
+			}
 			if _, err := os.Stat(sidecarPath); err != nil {
 				t.Fatalf("the stack did not create its notebook sidecar: %v", err)
 			}
