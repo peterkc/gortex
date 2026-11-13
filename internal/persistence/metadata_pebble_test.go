@@ -14,7 +14,7 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 )
 
-func TestMetadataPebbleCommitRequiresWALSync(t *testing.T) {
+func TestMetadataCommitRequiresWALSync(t *testing.T) {
 	db, err := pebble.Open("metadata", &pebble.Options{FS: vfs.NewMem(), DisableWAL: true})
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestMetadataPebbleCommitRequiresWALSync(t *testing.T) {
 
 // The check covers native catalog/authored/migration files and this helper.
 // Graph-base commits are deliberately outside the metadata boundary.
-func TestMetadataPebbleCommitSourceBoundary(t *testing.T) {
+func TestMetadataCommitSites(t *testing.T) {
 	calls := 0
 	for _, dir := range []string{".", "../graph/store_pebble"} {
 		entries, err := os.ReadDir(dir)
