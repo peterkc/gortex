@@ -872,3 +872,11 @@ observations at the start, bounded graph/FTS chunks and seal boundaries. This
 is a sampled peak on the shared store; concurrent repository work can contribute
 and a peak between samples can be missed. Missing observations
 are omitted, and these process-local snapshots reset when the store reopens.
+
+## Central notebook storage
+
+Notebook tools use the canonical request repository root as a namespace in the
+central authored store. They do not write `.gortex/notebook/*.md` or create a
+repository-local authored database. Legacy Markdown is an explicit migration
+source only. See [storage upgrade data policy](storage-upgrade.md) for namespaces,
+source preservation and the savings reset limit.
