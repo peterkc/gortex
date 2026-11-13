@@ -145,7 +145,27 @@ func TestAuthoredDropPublicationDoesNotSync(t *testing.T) {
 		})
 	}
 	require.True(t, found)
+	base := t.TempDir()
+	drop, err := NewAccountingDrop(AccountingBatch{CLI: []CLIEvent{{Verb: "query"}}})
+	require.NoError(t, err)
+	syncs := 0
+	create := func(root *os.Root, name string) (io.WriteCloser, error) {
+		file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		return observedAccountingSync{WriteCloser: file, calls: &syncs}, nil
+	}
+	require.NoError(t, drop.publish(base, create, (*os.Root).Rename))
+	require.Zero(t, syncs, "drop publication synced its file")
 }
+
+type observedAccountingSync struct {
+	io.WriteCloser
+	calls *int
+}
+
+func (f observedAccountingSync) Sync() error { (*f.calls)++; return nil }
 
 type failingAccountingFile struct {
 	io.WriteCloser
