@@ -2344,19 +2344,13 @@ func (s *Server) workspaceIDForCWD(cwd string) string {
 // InitMemories initializes the cross-session development-memory
 // manager used by the store_memory / query_memories /
 // surface_memories tools. Call after NewServer with the cache
-// directory and primary repo path. Empty arguments yield an
-// in-memory-only manager (still wired to the tools, just doesn't
-// flush to disk).
+// directory and primary repo path. An explicitly injected owner is required.
 //
 // Memories persist across daemon restarts and context compactions
 // and are workspace-wide — every agent in the same workspace
 // shares the store.
-// InitNotebook mounts the repository-local persistent notebook
-// store at <repoPath>/.gortex/notebook/. Empty repoPath leaves
-// s.notebook nil; tools surface that as "notebook not initialised".
-// Distinct from notes (per-session) and memories (cache-dir cross-
-// session) — notebook entries are committed to git so they travel
-// with the repo and surface in PR reviews.
+// InitNotebook binds the existing notebook partition through the daemon
+// owner. It never opens a backend or imports legacy Markdown itself.
 func (s *Server) InitNotebook(repoPath string) error {
 	if s == nil || s.authoredOwner == nil {
 		return ErrAuthoredRequiresDaemon
@@ -2374,9 +2368,8 @@ func (s *Server) InitNotebook(repoPath string) error {
 // InitSuppressions initializes the durable per-repo review-finding
 // false-positive suppression store used by the review gate and the
 // suppress_finding tool. Call after NewServer with the cache directory and
-// primary repo path. Empty arguments yield an in-memory-only store (still wired
-// to the tools, just doesn't flush to disk). Suppressions persist across daemon
-// restarts and are per-repo, scoped by the same cache key as notes / memories.
+// primary repo path. An explicitly injected owner is required. The partition
+// stays per-repo, scoped by the same cache key as notes and memories.
 func (s *Server) InitSuppressions(cacheDir, repoPath string) error {
 	records, key, err := s.authoredRecords(cacheDir, repoPath)
 	if err != nil {

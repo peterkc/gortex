@@ -43,6 +43,11 @@ Repository-local `.gortex.yaml` files cannot enable this machine-level permissio
 
 With the opt-in, daemon-unavailable launches—including `gortex mcp --index ...`—use a private temporary SQLite store that is removed on exit and rebuild the tree on every launch.
 
+Embedded mode has no authored-data owner. Notes, memories, saved scopes, notebooks, review suppressions and durable learned promotions require the daemon. Embedded reads and writes refuse with `gortex daemon start --detach` guidance, including list, recall, access counters and notebook-used calls. Constructors do not import legacy files or advance promotion epochs. Local library/eval servers also need an explicitly injected authored service.
+
+CLI and savings accounting still publish drops under the normal data directory. Embedded mode does not import those drops or open authored databases. `mcp --cache-dir` does not redirect accounting or grant authored ownership. Graph work and ephemeral tool discovery remain available; discovery reports when durable learned promotion was not saved. This policy does not change daemon proxy, autostart or stop-intent behavior.
+
+
 ## Compact MCP surface
 
 The compact surface consolidates the legacy catalogue into 21 domain tools with compact, stable schemas. Every MCP client connection selects it automatically in `hide` mode unless a higher-precedence forwarded, operator, or instruction-profile policy overrides it — whether or not its `initialize` carried a `clientInfo.name`. Only internal session-less callers (the HTTP dashboard and `/v1` REST routes) retain the server default. Select it explicitly with the neutral `compact` preset alias:

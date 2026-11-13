@@ -219,7 +219,7 @@ func (d *mcpDispatcher) Dispatch(ctx context.Context, sess *daemon.Session, fram
 			newly := d.srv.EnsureToolPromotedForSession(ctx, name)
 			// Record only permitted calls to deferred/learned tools so a rejected
 			// hidden call cannot refresh learned-surface state.
-			d.srv.NoteToolUse(name, cwd, newly)
+			_ = d.srv.NoteToolUse(name, cwd, newly) // accounting/learning does not fail the dispatched tool
 			// Promotion alone is not enough: mcp-go re-applies the tools/list
 			// filter to the requested tool at call time and reports a filtered
 			// tool as "not found". Mark the call as authorized so the surface

@@ -982,7 +982,9 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 	if cfg.Lifecycle == LifecycleDaemon {
 		s.Authored = persistence.NewAuthoredService(platform.DataDir())
 		srv.InitFeedback(sideCfg.FeedbackDir, sideCfg.FeedbackRepo)
-		srv.InitAuthored(s.Authored, sideCfg.NotesDir, sideCfg.NotesRepo, sideCfg.NotebookPath)
+		if err := srv.InitAuthored(s.Authored, sideCfg.NotesDir, sideCfg.NotesRepo, sideCfg.NotebookPath); err != nil {
+			logger.Warn("serverstack: authored data unavailable", zap.Error(err))
+		}
 		srv.InitCombo(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
 		srv.InitFrecency(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
 		records := s.Authored.Sidecar(savings.DefaultDBPath())

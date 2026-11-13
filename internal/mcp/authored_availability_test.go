@@ -66,7 +66,7 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 			t.Cleanup(clearFault)
 			owner := persistence.NewAuthoredService(t.TempDir())
 			t.Cleanup(func() { require.NoError(t, owner.Close()) })
-			srv.InitAuthored(owner, cache, repo, notebookRoot)
+			_ = srv.InitAuthored(owner, cache, repo, notebookRoot)
 			ledger := savings.NewWithRecords(owner.Sidecar(paths["workspace"]))
 			t.Cleanup(func() { _ = ledger.Close() })
 			srv.InitSavings(ledger, repo)
@@ -166,7 +166,7 @@ func TestDaemonAuthoredReadFailureRecoveryProtocol(t *testing.T) {
 			freshOwner := persistence.NewAuthoredService(t.TempDir())
 			t.Cleanup(func() { require.NoError(t, freshOwner.Close()) })
 			fresh := &Server{}
-			fresh.InitAuthored(freshOwner, cache, repo, notebookRoot)
+			_ = fresh.InitAuthored(freshOwner, cache, repo, notebookRoot)
 			require.Len(t, fresh.notes.Query(NoteQueryFilter{TextSearch: "after recovery"}), 1)
 		})
 	}
@@ -234,7 +234,7 @@ func TestDaemonAuthoredCacheRecoveryIsSerializedAndDoesNotReloadHealthyCaches(t 
 	records := owner.Sidecar(persistence.DefaultSidecarPath(cache))
 	require.NoError(t, records.UpsertNote(key, persistence.NoteEntry{ID: "kept", Body: "complete cache"}))
 	srv := &Server{}
-	srv.InitAuthored(owner, cache, repo, "")
+	_ = srv.InitAuthored(owner, cache, repo, "")
 	fault := &initialNotesFault{noteRecords: records, cause: errors.New("initial notes load fault")}
 	fault.failed.Store(true)
 	srv.notes = newNotesManagerFromRecords(fault, key)

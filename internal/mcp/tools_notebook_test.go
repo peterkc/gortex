@@ -26,7 +26,7 @@ func newNotebookTestServer(t *testing.T) (*Server, string) {
 		toolScopes: newScopeRegistry(),
 	}
 	attachTestAuthoredOwner(t, s)
-	s.InitNotebook(dir)
+	_ = s.InitNotebook(dir)
 	return s, dir
 }
 

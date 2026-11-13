@@ -11,11 +11,12 @@ import (
 	"github.com/zzet/gortex/internal/persistence"
 )
 
-// InitAuthored injects one daemon owner through the existing consumer seams.
-// Existing SQLite files/keys stay separate until the records/migration step.
-// Unlike the legacy constructors, this binding performs no legacy import.
+// ErrAuthoredRequiresDaemon refuses ownerless durable access, including reads.
 var ErrAuthoredRequiresDaemon = errors.New("authored data requires the daemon; start it with `gortex daemon start --detach`")
 
+// InitAuthored injects one daemon owner through the existing consumer seams.
+// Existing SQLite files/keys stay separate until the records/migration step.
+// Binding performs no legacy import and never creates an implicit owner.
 func (s *Server) InitAuthored(owner *persistence.AuthoredService, cacheDir, repoPath, notebookPath string) error {
 	if s.authoredOwner != owner {
 		s.scopesOnce = sync.Once{}

@@ -607,7 +607,8 @@ func TestSuppressFinding_SuppressesAcrossReviews(t *testing.T) {
 	srv := indexedSiblingServer(t, dir)
 	// Wire a sidecar-backed suppression store at a temp cache dir.
 	cacheDir := t.TempDir()
-	srv.InitSuppressions(cacheDir, dir)
+	attachTestAuthoredOwner(t, srv)
+	_ = srv.InitSuppressions(cacheDir, dir)
 	require.NotNil(t, srv.suppressions)
 	t.Cleanup(func() {
 		sidecar, err := persistence.OpenSidecar(persistence.DefaultSidecarPath(cacheDir))

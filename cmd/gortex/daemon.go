@@ -866,7 +866,9 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 				return
 			}
 			migrationStep := startWarmupStep(logger, "symbol_anchor_migration")
-			state.mcpServer.MigrateSymbolAnchors(logger)
+			if err := state.mcpServer.MigrateSymbolAnchors(logger); err != nil {
+				logger.Warn("daemon: authored anchor migration unavailable", zap.Error(err))
+			}
 			migrationStep()
 		}
 		scheduleDaemonCompaction(compactionTask, warmupTask, state, logger)

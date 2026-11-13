@@ -479,7 +479,7 @@ func TestHandleDistillSession_FullCycle(t *testing.T) {
 // call.
 func TestNotes_RegisteredOnNewServer(t *testing.T) {
 	srv, _ := setupTestServer(t)
-	srv.InitNotes("", "")
+	_ = srv.InitNotes("", "")
 
 	// Round-trip a save → query → distill through the wired handlers
 	// to confirm the entire family works end-to-end on a real Server

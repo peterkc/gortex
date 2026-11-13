@@ -19,8 +19,8 @@ func TestIndexHealth_SurfacesToolPreset(t *testing.T) {
 	require.False(t, hasLearned)
 
 	// After a learned promotion, the count + names surface.
-	srv.InitLearnedTools(tempSidecarDir(t), tempSidecarDir(t))
-	srv.RecordLearnedPromotion("get_architecture", "")
+	_ = srv.InitLearnedTools(tempSidecarDir(t), tempSidecarDir(t))
+	_ = srv.RecordLearnedPromotion("get_architecture", "")
 	payload = srv.buildIndexHealthPayload()
 	require.Equal(t, 1, payload["learned_tools"])
 	require.Contains(t, payload["learned_tool_names"], "get_architecture")

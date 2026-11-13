@@ -26,6 +26,7 @@ func anchorMigrationServer(t *testing.T, g *graph.Graph, repoKey string) (*Serve
 	t.Cleanup(func() { _ = sidecar.Close() })
 
 	srv := &Server{graph: g}
+	attachTestAuthoredOwner(t, srv)
 	srv.memories = newMemoryManagerFromSidecar(sidecar, repoKey, "")
 	srv.notes = newNotesManagerFromSidecar(sidecar, repoKey, "")
 	return srv, sidecar
@@ -53,7 +54,7 @@ func TestMigrateSymbolAnchorsRestoresSurfacing(t *testing.T) {
 	require.Zero(t, before.Total, "the pre-migration anchor must not match")
 	require.Contains(t, before.AnchorDiagnostic, "different symbol-id convention")
 
-	srv.MigrateSymbolAnchors(zap.NewNop())
+	_ = srv.MigrateSymbolAnchors(zap.NewNop())
 
 	after := srv.memories.Surface(anchors, resolve)
 	require.Equal(t, 1, after.Total, "the migrated anchor must surface again")
@@ -78,7 +79,7 @@ func TestMigrateSymbolAnchorsLeavesAmbiguousAnchorsAlone(t *testing.T) {
 	}))
 	srv.memories.reload()
 
-	srv.MigrateSymbolAnchors(zap.NewNop())
+	_ = srv.MigrateSymbolAnchors(zap.NewNop())
 
 	rows, err := sidecar.LoadMemoriesRows("repo-key")
 	require.NoError(t, err)
@@ -102,7 +103,7 @@ func TestMigrateSymbolAnchorsNeverTouchesAResolvableAnchor(t *testing.T) {
 	}))
 	srv.memories.reload()
 
-	srv.MigrateSymbolAnchors(zap.NewNop())
+	_ = srv.MigrateSymbolAnchors(zap.NewNop())
 
 	rows, err := sidecar.LoadMemoriesRows("repo-key")
 	require.NoError(t, err)

@@ -36,7 +36,7 @@ func TestCloseReleasesTheGlobalMemoriesSidecar(t *testing.T) {
 	conf.Semantic.Enabled = false
 
 	stack, err := NewSharedServer(SharedServerConfig{
-		Lifecycle:   LifecycleOneshot,
+		Lifecycle:   LifecycleDaemon,
 		Index:       repo,
 		BackendPath: filepath.Join(base, "store.sqlite"),
 		Config:      conf,

@@ -187,3 +187,73 @@ func TestEmbeddedAuthoredDiscoveryRefusesDurableLearning(t *testing.T) {
 	require.Empty(t, srv.LearnedToolNames())
 	require.Nil(t, srv.promotedTools)
 }
+
+// Detaching an owner must not leave a lazy scope or cached manager capable of
+// bypassing refusal. Existing DB/WAL and all bookkeeping bytes remain intact.
+func TestEmbeddedAuthoredExistingDataAndOwnerRebind(t *testing.T) {
+	testenv.Sandbox(t)
+	srv, repo := setupTestServer(t)
+	cache, notebook := platform.DataDir(), t.TempDir()
+	t.Setenv("GORTEX_SCOPES_PATH", filepath.Join(t.TempDir(), "scopes.json"))
+	owner := persistence.NewAuthoredService(cache)
+	t.Cleanup(func() { require.NoError(t, owner.Close()) })
+	require.NoError(t, srv.InitAuthored(owner, cache, repo, notebook))
+	records := owner.Sidecar(persistence.DefaultSidecarPath(cache))
+	key := persistence.RepoCacheKey(repo)
+	require.NoError(t, records.UpsertNote(key, persistence.NoteEntry{ID: "kept-note", Body: "kept"}))
+	require.NoError(t, records.UpsertMemory(key, persistence.MemoryEntry{ID: "kept-memory", Body: "kept", AccessCount: 4}))
+	require.NoError(t, records.UpsertSuppression(key, persistence.SuppressionEntry{IdentityKey: "kept-suppression", HitCount: 7}))
+	book := owner.Sidecar(persistence.DefaultSidecarPath(filepath.Join(notebook, ".gortex")))
+	require.NoError(t, book.UpsertNotebook(persistence.RepoCacheKey(notebook), persistence.NotebookRow{ID: "kept-book", Body: "kept", UsedCount: 9}))
+	require.NoError(t, srv.ensureAuthoredScopeAvailable())
+	require.NoError(t, srv.scopeStoreOrInit().put(SavedScope{Name: "kept-scope", Repos: []string{"r"}}))
+	before := map[string][]byte{}
+	for _, path := range []string{persistence.DefaultSidecarPath(cache), persistence.DefaultSidecarPath(platform.MemoriesDir()), persistence.DefaultSidecarPath(filepath.Join(notebook, ".gortex")), persistence.DefaultSidecarPath(filepath.Dir(scopesFilePath()))} {
+		for _, suffix := range []string{"", "-wal"} {
+			b, err := os.ReadFile(path + suffix)
+			if os.IsNotExist(err) {
+				continue
+			}
+			require.NoError(t, err)
+			before[path+suffix] = b
+		}
+	}
+	require.ErrorIs(t, srv.InitAuthored(nil, cache, repo, notebook), ErrAuthoredRequiresDaemon)
+	require.ErrorIs(t, srv.ensureAuthoredScopeAvailable(), ErrAuthoredRequiresDaemon)
+	require.ErrorIs(t, srv.RecordLearnedPromotion("get_architecture", ""), ErrAuthoredRequiresDaemon)
+	require.ErrorIs(t, srv.MigrateSymbolAnchors(nil), ErrAuthoredRequiresDaemon)
+	req := mcpgo.CallToolRequest{}
+	req.Params.Name = "notebook_used"
+	req.Params.Arguments = map[string]any{"id": "kept-book"}
+	tool := mcpgo.NewTool("notebook_used")
+	guarded := srv.prepareTool(&tool, srv.handleNotebookUsed)
+	result, err := guarded(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	require.Contains(t, toolResultText(result), ErrAuthoredRequiresDaemon.Error())
+	require.ErrorIs(t, srv.scopeStoreOrInit().put(SavedScope{Name: "phantom"}), ErrAuthoredRequiresDaemon)
+	for path, want := range before {
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, want, got, path)
+	}
+	rows, err := records.LoadMemoriesRows(key)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, uint64(4), rows[0].AccessCount)
+	suppression, ok := records.LoadSuppression(key, "kept-suppression")
+	require.True(t, ok)
+	require.EqualValues(t, 7, suppression.HitCount)
+	books, err := book.LoadNotebookRows(persistence.RepoCacheKey(notebook))
+	require.NoError(t, err)
+	require.Len(t, books, 1)
+	require.EqualValues(t, 9, books[0].UsedCount)
+	require.NoError(t, srv.InitAuthored(owner, cache, repo, notebook))
+	require.NoError(t, srv.ensureAuthoredAvailable())
+	require.NoError(t, srv.ensureAuthoredScopeAvailable())
+	require.Len(t, srv.notes.Query(NoteQueryFilter{}), 1)
+	scope, ok := srv.lookupScope("kept-scope")
+	require.True(t, ok)
+	require.Equal(t, []string{"r"}, scope.Repos)
+	require.Empty(t, srv.scopeStoreOrInit().byName["phantom"].Name)
+}

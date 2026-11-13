@@ -35,7 +35,8 @@ func hasErrorRiskGate(env changeEnvelope) bool {
 func TestRiskGateAckLifecycle(t *testing.T) {
 	t.Setenv("GORTEX_RISK_GATE_MIN_CALLERS", "1") // Foo has 1 caller (Bar) -> gated
 	srv, g := setupAPIServer(t)
-	srv.InitMemories("", "") // in-memory ack ledger
+	attachTestAuthoredOwner(t, srv)
+	_ = srv.InitMemories("", "") // in-memory ack ledger
 
 	var fooID string
 	for _, n := range g.AllNodes() {
@@ -70,7 +71,8 @@ func TestRiskGateAckLifecycle(t *testing.T) {
 func TestRiskGateOffByDefault(t *testing.T) {
 	t.Setenv("GORTEX_RISK_GATE_MIN_CALLERS", "1")
 	srv, g := setupAPIServer(t)
-	srv.InitMemories("", "")
+	attachTestAuthoredOwner(t, srv)
+	_ = srv.InitMemories("", "")
 
 	var fooID string
 	for _, n := range g.AllNodes() {

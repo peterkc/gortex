@@ -70,7 +70,7 @@ func buildLearnedServer(t *testing.T, cacheDir, dir string) *Server {
 	cfg := ToolPolicyConfig{Preset: "agent", Mode: "defer"}
 	srv := NewServer(eng, g, idx, nil, zap.NewNop(), nil, MultiRepoOptions{ToolPolicy: &cfg})
 	attachTestAuthoredOwner(t, srv)
-	srv.InitLearnedTools(cacheDir, dir)
+	_ = srv.InitLearnedTools(cacheDir, dir)
 	return srv
 }
 
@@ -89,7 +89,7 @@ func TestLearnedSurface_SurvivesRestart(t *testing.T) {
 	require.Equal(t, "deferred", s1.toolStatus("get_architecture"),
 		"non-floor tool starts deferred under the agent preset")
 	require.True(t, s1.EnsureToolPromoted("get_architecture"))
-	s1.NoteToolUse("get_architecture", "", true)
+	_ = s1.NoteToolUse("get_architecture", "", true)
 	names1 := listToolNamesForSession(t, s1, "")
 	require.True(t, names1["get_architecture"],
 		"a learned tool stays visible on the lean agent surface")
