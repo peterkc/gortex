@@ -139,7 +139,7 @@ func TestCatalogPebbleCommitWholePredecessorAndRefusals(t *testing.T) {
 				db, err := pebble.Open(dir, &pebble.Options{})
 				checkContract(t, err)
 				batch := db.NewBatch()
-				for _, ch := range pebbleSpikeDiff(pebbleSpikeEncode(t, pebbleSpikeDecode(t, c.state())), pebbleSpikeEncode(t, current)) {
+				for _, ch := range pebbleSpikeDiff(pebbleSpikeEncode(t, pebbleSpikeDecode(t, pebbleSpikeState(t, c))), pebbleSpikeEncode(t, current)) {
 					checkContract(t, batch.Set([]byte("d/"+ch.Key), ch.Value, nil))
 				}
 				checkContract(t, persistence.CommitMetadata(batch))
@@ -191,7 +191,7 @@ func TestCatalogPebbleCommitWholePredecessorAndRefusals(t *testing.T) {
 				return
 			}
 			checkContract(t, err)
-			restored := pebbleSpikeDecode(t, opened.state())
+			restored := pebbleSpikeDecode(t, pebbleSpikeState(t, opened))
 			if !reflect.DeepEqual(restored.Routes, before.Routes) || !reflect.DeepEqual(restored.Versions, before.Versions) || !reflect.DeepEqual(restored.Records, before.Records) || !reflect.DeepEqual(restored.Operations, before.Operations) {
 				t.Fatal("fallback mixed route/record/witness vectors")
 			}

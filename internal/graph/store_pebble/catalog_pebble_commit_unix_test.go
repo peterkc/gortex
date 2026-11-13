@@ -47,6 +47,24 @@ func pebbleSpikePublish(t *testing.T, c *catalogPebbleAdapter, operation string,
 	return out
 }
 
+func pebbleSpikeNoDBFiles(t *testing.T, fs vfs.FS) {
+	t.Helper()
+	names, err := fs.List("catalog")
+	checkContract(t, err)
+	for _, name := range names {
+		if name != "LOCK" {
+			t.Fatalf("refused initialization created native DB file %q", name)
+		}
+	}
+}
+
+func pebbleSpikeState(t *testing.T, c *catalogPebbleAdapter) catalogPebbleState {
+	t.Helper()
+	state, err := c.state()
+	checkContract(t, err)
+	return state
+}
+
 func pebbleSpikeRows(c *catalogPebbleAdapter) map[string][]byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -84,9 +102,7 @@ func TestCatalogPebbleCommitAtomicReplayAndTerminalPaths(t *testing.T) {
 			if _, err := openCatalogPebbleAdapter("catalog", opts, &bad); !errors.Is(err, storage.ErrCatalogInvalidValue) {
 				t.Fatalf("invalid seed=%v", err)
 			}
-			if _, err := fs.Stat("catalog/CURRENT"); !os.IsNotExist(err) {
-				t.Fatalf("refused initialization created a DB: %v", err)
-			}
+			pebbleSpikeNoDBFiles(t, fs)
 			valid := catalogPebbleState{Epoch: 1, Rows: map[string][]byte{"route": []byte("old")}}
 			c, err := openCatalogPebbleAdapter("catalog", opts, &valid)
 			checkContract(t, err)
@@ -466,7 +482,7 @@ func TestCatalogPebbleCommitSnapshotClosedComparator(t *testing.T) {
 			pending, err := n.begin()
 			checkContract(t, err)
 			pebbleSpikePublish(t, n, "first", pebbleSpikeDiff(n.rows, pebbleSpikeEncode(t, intermediate))...)
-			if kind == "exact revert" && host.onlyAddedAttachments(before, pebbleSpikeDecode(t, n.state())) {
+			if kind == "exact revert" && host.onlyAddedAttachments(before, pebbleSpikeDecode(t, pebbleSpikeState(t, n))) {
 				t.Fatal("intermediate edit unexpectedly accepted")
 			}
 			pebbleSpikePublish(t, n, "second", pebbleSpikeDiff(n.rows, pebbleSpikeEncode(t, state))...)
@@ -477,7 +493,7 @@ func TestCatalogPebbleCommitSnapshotClosedComparator(t *testing.T) {
 			_, err = pending.publish(t.Context(), catalogPebbleRequest{Operation: "pending", InputDigest: "pending", Changes: []catalogPebbleChange{{Key: "manifest/Records/\"pending\"", Value: []byte(`{"revision":1,"fingerprint":"pending","value":{}}`)}}})
 			if want {
 				checkContract(t, err)
-				checkContract(t, opts.Validate(n.state()))
+				checkContract(t, opts.Validate(pebbleSpikeState(t, n)))
 			} else if !errors.Is(err, storage.ErrCatalogStaleGuard) || !reflect.DeepEqual(oldRows, pebbleSpikeRows(n)) || n.header.Epoch != oldEpoch {
 				t.Fatalf("guard error/state=%v", err)
 			}
