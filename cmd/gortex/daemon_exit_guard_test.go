@@ -297,8 +297,8 @@ func TestDaemonExitGuardProcessHelper(t *testing.T) {
 		shared, err := serverstack.NewSharedServer(serverstack.SharedServerConfig{
 			Lifecycle: serverstack.LifecycleDaemon, Index: root, BackendPath: filepath.Join(root, "store.sqlite"),
 			Config: cfg, Global: &config.GlobalConfig{}, Logger: zap.NewNop(), Version: "owned-exit-guard",
-			Embedder:    serverstack.EmbedderRequest{FlagChanged: true, FlagEnabled: false},
-			SavingsPath: filepath.Join(root, "savings.sqlite"), SavingsLegacyJSON: filepath.Join(root, "savings.json"),
+			Embedder:          serverstack.EmbedderRequest{FlagChanged: true, FlagEnabled: false},
+			SavingsLegacyJSON: filepath.Join(root, "savings.json"),
 		})
 		require.NoError(t, err)
 		shared.Graph.AddNode(&graph.Node{ID: "exit-guard-fixture", Kind: graph.KindFunction, Name: "ExitGuardFixture"})

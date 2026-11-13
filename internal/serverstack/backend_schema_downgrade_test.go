@@ -64,6 +64,7 @@ func TestOpenBackendRetainsNewerSchemaWithoutRestartAdvice(t *testing.T) {
 }
 
 func TestSharedServerReleasesLockWhenBackendOpenFails(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, "invalid.sqlite")
 	original := []byte("not a SQLite database")
@@ -78,7 +79,6 @@ func TestSharedServerReleasesLockWhenBackendOpenFails(t *testing.T) {
 		Index:             dir,
 		Config:            &config.Config{},
 		Logger:            zap.NewNop(),
-		SavingsPath:       filepath.Join(dir, "savings.sqlite"),
 		SavingsLegacyJSON: filepath.Join(dir, "savings.json"),
 	}
 	server, err := NewSharedServer(cfg)

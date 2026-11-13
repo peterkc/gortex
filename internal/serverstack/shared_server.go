@@ -96,19 +96,8 @@ type SharedServerConfig struct {
 	// SemanticMode selects the goanalysis provider mode: "callgraph"
 	// builds the call graph; anything else (default) type-checks.
 	SemanticMode string
-	// SavingsPath overrides the token-savings ledger database; empty
-	// defaults to the machine-global sidecar under the data dir
-	// (savings.DefaultDBPath() — the same database the `gortex savings`
-	// CLI reads), independent of SideStores: deriving it from a per-mode
-	// side-store dir would split the ledger between writer and reader.
-	// Tests MUST set it (with SavingsLegacyJSON) to temp paths or the
-	// constructor mutates the developer's real ledger. SavingsRepo
-	// scopes the accumulated totals (empty = workspace-global).
-	// SavingsLegacyJSON names the flat-file era's cumulative
-	// savings.json to import once — its sibling .jsonl event log rides
-	// along; empty uses the historical default location under the
-	// cache dir.
-	SavingsPath       string
+	// SavingsLegacyJSON remains the explicit source for the legacy construction
+	// path. Daemon ownership never imports it; writers always use DataDir.
 	SavingsLegacyJSON string
 	SavingsRepo       string
 }
@@ -145,6 +134,7 @@ type SharedServer struct {
 	MCP          *gortexmcp.Server
 	ConfigMgr    *config.ConfigManager
 	Overlays     *daemon.OverlayManager
+	Authored     *persistence.AuthoredService // daemon-owned current SQLite bridge
 	// CheckoutLifecycle owns every checkout lifecycle side effect — track,
 	// forget, reload, the periodic sweep — for every entry point wired to
 	// this stack. Nil in single-repo standalone, where there is no
@@ -180,6 +170,7 @@ type SharedServer struct {
 	closeErr       error
 	logger         *zap.Logger
 	semanticOwner  *semantic.Manager     // constructed once, immutable after publication
+	savingsOwner   *savings.Store        // joined after all producer cleanups, before authored close
 	telemetryOwner *telemetrySenderOwner // construction-owned, joined before file-store teardown
 	// sidecarPaths are the sidecar databases this stack caused to be
 	// opened — the side stores and the savings ledger. They are released
@@ -252,6 +243,12 @@ func (s *SharedServer) Close() error {
 		for i := len(s.cleanup) - 1; i >= 0; i-- {
 			step := s.cleanup[i]
 			run(step.name, step.close)
+		}
+		if s.savingsOwner != nil {
+			run("savings_flush", s.savingsOwner.Close)
+		}
+		if s.Authored != nil {
+			run("authored", s.Authored.Close)
 		}
 		closeSidecar := s.closeSidecar
 		if closeSidecar == nil {
@@ -981,60 +978,68 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 		s.installTelemetrySender(srv, teleStore, teleDir, cfg.Version)
 	}
 
-	// Side-stores. The HTTP path previously wired NONE of these; routing it
-	// through the shared constructor adds notes/memories/savings to it.
 	sideCfg := cfg.SideStores
-	// Every side store resolves its dir to <dir>/sidecar.sqlite and holds
-	// that handle open; record the files so Close can release them.
-	for _, dir := range []string{sideCfg.NotesDir, sideCfg.FeedbackDir} {
-		if dir != "" {
-			s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(dir))
-		}
-	}
-	srv.InitFeedback(sideCfg.FeedbackDir, sideCfg.FeedbackRepo)
-	srv.InitNotes(sideCfg.NotesDir, sideCfg.NotesRepo)
-	// Learned tool surface: re-promote tools this workspace promoted in
-	// prior sessions (demoting the ones that fell out of use). Runs after
-	// the NewServer register sweep, so the cold tools are already deferred.
-	srv.InitLearnedTools(sideCfg.NotesDir, sideCfg.NotesRepo)
-	// InitMemories opens a second store the SideStores dirs do not name: the
-	// user-level global memories, always mounted at platform.MemoriesDir()
-	// even when this stack configured no side-store dirs at all. Its sidecar
-	// handle is as durable as the others, so record it here or a stack whose
-	// SideStores are empty still leaves one file open at Close.
-	s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(platform.MemoriesDir()))
-	srv.InitMemories(sideCfg.NotesDir, sideCfg.NotesRepo)
-	srv.InitSuppressions(sideCfg.NotesDir, sideCfg.NotesRepo)
-	// The notebook keeps its sidecar below the repository-local .gortex
-	// directory, independently of the other side-store directories above.
-	if sideCfg.NotebookPath != "" {
-		s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(filepath.Join(sideCfg.NotebookPath, ".gortex")))
-	}
-	srv.InitNotebook(sideCfg.NotebookPath)
-	srv.InitCombo(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
-	srv.InitFrecency(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
-
-	// The savings ledger is machine-global: every entry point defaults to
-	// the same sidecar database the `gortex savings` CLI reads. Deriving
-	// it from a per-mode side-store dir would split the ledger between
-	// writer and reader — the failure mode the flat files had.
-	savingsPath := cfg.SavingsPath
-	if savingsPath == "" {
-		savingsPath = savings.DefaultDBPath()
-	}
-	if savingsStore, err := savings.Open(savingsPath); err == nil {
-		legacyJSON := cfg.SavingsLegacyJSON
-		if legacyJSON == "" {
-			legacyJSON = savings.DefaultPath()
-		}
-		if ierr := savingsStore.ImportLegacy(legacyJSON); ierr != nil {
-			logger.Warn("serverstack: legacy savings import failed", zap.Error(ierr))
-		}
-		srv.InitSavings(savingsStore, cfg.SavingsRepo)
-		s.sidecarPaths = append(s.sidecarPaths, savingsPath)
-		s.addCleanup("savings_flush", srv.FlushSavings)
+	if cfg.Lifecycle == LifecycleDaemon {
+		s.Authored = persistence.NewAuthoredService()
+		srv.InitFeedback(sideCfg.FeedbackDir, sideCfg.FeedbackRepo)
+		srv.InitAuthored(s.Authored, sideCfg.NotesDir, sideCfg.NotesRepo, sideCfg.NotebookPath)
+		srv.InitCombo(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
+		srv.InitFrecency(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
+		ledger := savings.NewWithRecords(s.Authored.Sidecar(savings.DefaultDBPath()))
+		srv.InitSavings(ledger, cfg.SavingsRepo)
+		s.savingsOwner = ledger
 	} else {
-		logger.Warn("serverstack: savings persistence disabled", zap.Error(err))
+		// Side-stores. The HTTP path previously wired NONE of these; routing it
+		// through the shared constructor adds notes/memories/savings to it.
+		// Every side store resolves its dir to <dir>/sidecar.sqlite and holds
+		// that handle open; record the files so Close can release them.
+		for _, dir := range []string{sideCfg.NotesDir, sideCfg.FeedbackDir} {
+			if dir != "" {
+				s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(dir))
+			}
+		}
+		srv.InitFeedback(sideCfg.FeedbackDir, sideCfg.FeedbackRepo)
+		srv.InitNotes(sideCfg.NotesDir, sideCfg.NotesRepo)
+		// Learned tool surface: re-promote tools this workspace promoted in
+		// prior sessions (demoting the ones that fell out of use). Runs after
+		// the NewServer register sweep, so the cold tools are already deferred.
+		srv.InitLearnedTools(sideCfg.NotesDir, sideCfg.NotesRepo)
+		// InitMemories opens a second store the SideStores dirs do not name: the
+		// user-level global memories, always mounted at platform.MemoriesDir()
+		// even when this stack configured no side-store dirs at all. Its sidecar
+		// handle is as durable as the others, so record it here or a stack whose
+		// SideStores are empty still leaves one file open at Close.
+		s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(platform.MemoriesDir()))
+		srv.InitMemories(sideCfg.NotesDir, sideCfg.NotesRepo)
+		srv.InitSuppressions(sideCfg.NotesDir, sideCfg.NotesRepo)
+		// The notebook keeps its sidecar below the repository-local .gortex
+		// directory, independently of the other side-store directories above.
+		if sideCfg.NotebookPath != "" {
+			s.sidecarPaths = append(s.sidecarPaths, persistence.DefaultSidecarPath(filepath.Join(sideCfg.NotebookPath, ".gortex")))
+		}
+		srv.InitNotebook(sideCfg.NotebookPath)
+		srv.InitCombo(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
+		srv.InitFrecency(sideCfg.FeedbackDir, sideCfg.FeedbackRepo, gortexmcp.ModeAI)
+
+		// The savings ledger is machine-global: every entry point defaults to
+		// the same sidecar database the `gortex savings` CLI reads. Deriving
+		// it from a per-mode side-store dir would split the ledger between
+		// writer and reader — the failure mode the flat files had.
+		savingsPath := savings.DefaultDBPath()
+		if savingsStore, err := savings.Open(savingsPath); err == nil {
+			legacyJSON := cfg.SavingsLegacyJSON
+			if legacyJSON == "" {
+				legacyJSON = savings.DefaultPath()
+			}
+			if ierr := savingsStore.ImportLegacy(legacyJSON); ierr != nil {
+				logger.Warn("serverstack: legacy savings import failed", zap.Error(ierr))
+			}
+			srv.InitSavings(savingsStore, cfg.SavingsRepo)
+			s.sidecarPaths = append(s.sidecarPaths, savingsPath)
+			s.addCleanup("savings_flush", srv.FlushSavings)
+		} else {
+			logger.Warn("serverstack: savings persistence disabled", zap.Error(err))
+		}
 	}
 
 	global := cfg.Global

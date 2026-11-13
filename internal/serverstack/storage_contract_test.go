@@ -77,7 +77,6 @@ func newContractStack(t *testing.T, backend string, f *storetest.FixtureF) *Shar
 		BackendPath:       filepath.Join(base, "store"),
 		Config:            conf,
 		Logger:            zap.NewNop(),
-		SavingsPath:       filepath.Join(base, "savings.sqlite"),
 		SavingsLegacyJSON: filepath.Join(base, "savings.json"),
 	})
 	if err != nil {

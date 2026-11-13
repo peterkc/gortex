@@ -44,7 +44,6 @@ func semanticOwnershipStack(t *testing.T) *SharedServer {
 		Version:           "test",
 		Embedder:          EmbedderRequest{FlagChanged: true, FlagEnabled: false},
 		SideStores:        SideStores{NotesDir: t.TempDir(), NotesRepo: "test"},
-		SavingsPath:       filepath.Join(t.TempDir(), "savings.sqlite"),
 		SavingsLegacyJSON: filepath.Join(t.TempDir(), "savings.json"),
 	})
 	require.NoError(t, err)

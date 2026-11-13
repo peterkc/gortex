@@ -31,6 +31,7 @@ import (
 	"github.com/zzet/gortex/internal/llm/registry"
 	"github.com/zzet/gortex/internal/llm/svc"
 	"github.com/zzet/gortex/internal/modelhint"
+	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/profiles"
 	"github.com/zzet/gortex/internal/query"
@@ -382,6 +383,7 @@ type Server struct {
 	// this analysis epoch. Failed/empty attempts never permanently suppress retry.
 	refsConfirmed sync.Map // symbolID → *referenceConfirmation
 	feedback      *feedbackManager
+	authoredOwner *persistence.AuthoredService // immutable daemon-owned record service; nil on legacy construction
 	notes         *notesManager
 	memories      *memoryManager
 	// promotedTools is the per-workspace learned tool surface: deferred
@@ -2881,9 +2883,8 @@ func (s *Server) tokenStatsFor(ctx context.Context) *tokenStats {
 
 // FlushSavings commits any buffered savings observations. The sidecar-backed
 // ledger coalesces observations into one transaction per flush window, so
-// this is the shutdown path's job: the daemon's teardown chain calls it
-// (serverstack registers it as a cleanup step) before the sidecar handle is
-// released, and without it the last window of accounting is lost. Reads of
+// explicit flushes drain that window. The daemon's teardown chain joins and
+// closes its ledger borrower before releasing the authored owner. Reads of
 // the ledger flush on their own, so no reader needs to call this first.
 func (s *Server) FlushSavings() error {
 	store := s.savingsStore()

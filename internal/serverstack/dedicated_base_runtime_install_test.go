@@ -58,7 +58,6 @@ func newPublisherStack(t *testing.T) (*SharedServer, func()) {
 		BackendPath:       filepath.Join(base, "store.sqlite"),
 		Config:            conf,
 		Logger:            zap.NewNop(),
-		SavingsPath:       filepath.Join(base, "savings.sqlite"),
 		SavingsLegacyJSON: filepath.Join(base, "savings.json"),
 	})
 	if err != nil {

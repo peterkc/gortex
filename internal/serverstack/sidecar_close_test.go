@@ -41,9 +41,7 @@ func TestCloseReleasesTheGlobalMemoriesSidecar(t *testing.T) {
 		BackendPath: filepath.Join(base, "store.sqlite"),
 		Config:      conf,
 		Logger:      zap.NewNop(),
-		// Pin the ledger to temp paths: with both empty the constructor
-		// reaches the machine-global savings sidecar.
-		SavingsPath:       filepath.Join(base, "savings.sqlite"),
+		// Sandbox isolates the DataDir ledger; keep the legacy source private too.
 		SavingsLegacyJSON: filepath.Join(base, "savings.json"),
 	})
 	if err != nil {

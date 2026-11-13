@@ -142,10 +142,9 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 			FlagURL:     daemonEmbeddingsURL,
 			FlagModel:   daemonEmbeddingsModel,
 		},
-		// Workspace-global side-store layout: notes/memories partition
-		// under the "daemon" key in the shared DataDir sidecar; the
-		// notebook lives in a cache dir (no single repo git tree to
-		// anchor to); feedback/combo/frecency stay ephemeral.
+		// One shared authored service owns the current SQLite files. Keep
+		// their existing partitions and paths until records/migration moves
+		// them centrally; feedback/combo/frecency stay ephemeral.
 		SideStores: serverstack.SideStores{
 			NotesDir:     platform.DataDir(),
 			NotesRepo:    "daemon",

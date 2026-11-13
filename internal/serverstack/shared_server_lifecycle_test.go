@@ -14,6 +14,7 @@ import (
 )
 
 func TestLifecycleSharedServerCloseRejectsExtractionAndMutations(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	repo := t.TempDir()
 	if err := os.WriteFile(filepath.Join(repo, "toy.go"), []byte("package toy\n\nfunc Toy() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -27,7 +28,6 @@ func TestLifecycleSharedServerCloseRejectsExtractionAndMutations(t *testing.T) {
 		Logger:            zap.NewNop(),
 		Version:           "test",
 		SideStores:        SideStores{NotesDir: t.TempDir(), NotesRepo: "test"},
-		SavingsPath:       filepath.Join(t.TempDir(), "sidecar.sqlite"),
 		SavingsLegacyJSON: filepath.Join(t.TempDir(), "savings.json"),
 	})
 	if err != nil {

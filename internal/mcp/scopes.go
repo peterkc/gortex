@@ -131,6 +131,11 @@ func (st *scopeStore) remove(name string) (bool, error) {
 // scopeStoreOrInit lazily constructs the per-server saved-scope store.
 func (s *Server) scopeStoreOrInit() *scopeStore {
 	s.scopesOnce.Do(func() {
+		if s.authoredOwner != nil {
+			path := persistence.DefaultSidecarPath(filepath.Dir(scopesFilePath()))
+			s.scopes = newScopeStoreFromRecords(s.authoredOwner.Sidecar(path))
+			return
+		}
 		s.scopes = newScopeStore(scopesFilePath())
 	})
 	return s.scopes

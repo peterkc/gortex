@@ -46,7 +46,6 @@ func TestSharedServerCloseReleasesNotebookSidecar(t *testing.T) {
 				Logger:            zap.NewNop(),
 				Embedder:          EmbedderRequest{FlagChanged: true, FlagEnabled: false},
 				SideStores:        SideStores{NotebookPath: notebookPath},
-				SavingsPath:       filepath.Join(base, "savings.sqlite"),
 				SavingsLegacyJSON: filepath.Join(base, "savings.json"),
 			})
 			if err != nil {
@@ -106,6 +105,7 @@ func TestSharedServerCloseReleasesNotebookSidecar(t *testing.T) {
 // MCP server / overlay manager are wired. This is the single-construction-
 // path validation.
 func TestNewSharedServer_Oneshot(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	repo := t.TempDir()
 	src := "package toy\n\nfunc Add(a, b int) int { return a + b }\nfunc Mul(a, b int) int { return a * b }\n"
 	if err := os.WriteFile(filepath.Join(repo, "toy.go"), []byte(src), 0o644); err != nil {
@@ -121,11 +121,7 @@ func TestNewSharedServer_Oneshot(t *testing.T) {
 		Logger:      zap.NewNop(),
 		Version:     "test",
 		SideStores:  SideStores{NotesDir: t.TempDir(), NotesRepo: "test"},
-		// Pin the savings ledger + legacy-import probe to temp paths:
-		// with both empty the constructor opens the REAL machine-global
-		// sidecar and imports (renaming!) the developer's real flat-file
-		// ledger — a unit test must never mutate ~/.gortex.
-		SavingsPath:       filepath.Join(t.TempDir(), "sidecar.sqlite"),
+		// XDG_DATA_HOME isolates the ledger; keep the legacy source private too.
 		SavingsLegacyJSON: filepath.Join(t.TempDir(), "savings.json"),
 	})
 	if err != nil {

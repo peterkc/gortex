@@ -302,8 +302,8 @@ func trackRepoCtxRuntimeFixture(tb testing.TB) (*SharedServer, *store_sqlite.Sto
 		Lifecycle: LifecycleDaemon, Backend: "sqlite", BackendPath: graphPath,
 		Index: root, Config: conf, Global: privateGlobal,
 		Logger: zap.NewNop(), Version: "isolated-track-split",
-		Embedder:    EmbedderRequest{FlagChanged: true, FlagEnabled: false},
-		SavingsPath: filepath.Join(root, "savings.sqlite"), SavingsLegacyJSON: filepath.Join(root, "savings.json"),
+		Embedder:          EmbedderRequest{FlagChanged: true, FlagEnabled: false},
+		SavingsLegacyJSON: filepath.Join(root, "savings.json"),
 	})
 	if err != nil {
 		tb.Fatal(err)
@@ -332,6 +332,11 @@ func trackRepoCtxRuntimeFixture(tb testing.TB) (*SharedServer, *store_sqlite.Sto
 	}
 	for _, path := range srv.sidecarPaths {
 		within(path)
+	}
+	if srv.Authored != nil {
+		for _, path := range srv.Authored.SidecarPaths() {
+			within(path)
+		}
 	}
 	if srv.LSPRouter != nil || srv.ResolverLSPRegistry != nil || srv.Indexer.SemanticManager() != nil {
 		tb.Fatal("disabled semantic providers were unexpectedly constructed")

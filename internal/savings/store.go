@@ -120,6 +120,7 @@ type Observation struct {
 type Store struct {
 	mu        sync.Mutex
 	closed    atomic.Bool
+	owner     *ledgerOwner // non-nil only for a service-borrowed ledger
 	sc        ledgerRecords
 	mem       File    // in-memory accumulation when sc == nil
 	memEvents []Event // in-memory event log when sc == nil
@@ -266,7 +267,11 @@ func Open(dbPath string) (*Store, error) {
 }
 
 func newStoreFromRecords(records ledgerRecords) *Store {
-	s := &Store{mem: emptyFile(), sc: records}
+	return newStore(records, nil)
+}
+
+func newStore(records ledgerRecords, owner *ledgerOwner) *Store {
+	s := &Store{mem: emptyFile(), sc: records, owner: owner}
 	s.flushEvery, s.flushEveryFromEnv = flushInterval()
 	s.flushMax = DefaultFlushMax
 	// Every sidecar-backed Store joins the registry for its shared handle,
@@ -449,6 +454,13 @@ func (s *Store) AddObservation(o Observation) {
 	if s == nil {
 		return
 	}
+	if s.owner != nil {
+		if !s.owner.begin() {
+			s.dropped.Add(1)
+			return
+		}
+		defer s.owner.users.Done()
+	}
 	if o.Saved < 0 {
 		o.Saved = 0
 	}
@@ -617,9 +629,14 @@ func (s *Store) ToolTotals(since time.Time) ([]ToolTotal, error) {
 // Open and exactly one Close, and must not be used after that Close.
 // Observations booked by a SQLite peer after Close hit a dead handle and are
 // counted in DroppedObservations; its existing shared-close policy is unchanged.
+// A service borrower instead joins its own accounting calls and timer, flushes
+// once, and leaves the shared database handle to the service owner.
 func (s *Store) Close() error {
 	if s == nil || s.sc == nil {
 		return nil
+	}
+	if s.owner != nil {
+		return s.closeBorrowed()
 	}
 	sc := s.sc
 	_, native := sc.(*persistence.AuthoredStore)
@@ -765,13 +782,19 @@ func (s *Store) commit(batch []persistence.SavingsEvent) error {
 
 // Flush commits everything buffered on THIS store, in one transaction. Safe
 // on nil and in-memory stores (nothing is ever buffered there). Called by the
-// timer and by the daemon's shutdown chain via Server.FlushSavings — the
-// daemon owns exactly one handle, so its own buffer is the whole window.
+// timer and by explicit flush requests. The daemon owns exactly one borrower;
+// its Close joins accounting and drains the whole buffer before service close.
 // Read paths and Close use flushShared instead, which additionally drains
 // every other Store on the same ledger handle.
 func (s *Store) Flush() error {
 	if s == nil || s.sc == nil {
 		return nil
+	}
+	if s.owner != nil {
+		if !s.owner.begin() {
+			return nil
+		}
+		defer s.owner.users.Done()
 	}
 	s.mu.Lock()
 	batch := s.takeLocked()
