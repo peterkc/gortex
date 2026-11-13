@@ -53,8 +53,10 @@ func TestAuthoredOwnerStackKeepsGraphAvailableAndReopensOnNextCall(t *testing.T)
 	require.Equal(t, "legacy source stays unchanged", string(contents))
 	paths, err := persistence.ResolveAuthoredPaths(data)
 	require.NoError(t, err)
-	_, err = os.Stat(paths.Root)
-	require.True(t, os.IsNotExist(err), "owner bridge wrote future DB/drop paths")
+	_, err = os.Stat(filepath.Join(paths.DB, "CURRENT"))
+	require.True(t, os.IsNotExist(err), "ownership activated the future record engine")
+	_, err = os.Stat(paths.DropNew)
+	require.True(t, os.IsNotExist(err), "owner bridge created a drop queue")
 	stack.addCleanup("authored-user", func() error { return records.UpsertNote("repo", persistence.NoteEntry{ID: "last"}) })
 	// An earlier-registered producer joins later in LIFO order. Its last
 	// accounting must reach the still-open ledger, not a closed borrower.

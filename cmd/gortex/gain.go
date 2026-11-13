@@ -10,10 +10,11 @@
 //     (your actual cumulative store + JSONL event log)
 //   - gain      — forward-looking: what gortex SAVES on a typical
 //     call (benchmark-derived, works on fresh installs
-//     with no history)
+//     with empty committed history)
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/zzet/gortex/internal/persistence"
+	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/savings"
 )
 
@@ -61,7 +63,7 @@ Flags:
   --since DURATION        history window (e.g. 24h, 7d; default 7d)
   --json                  emit machine-readable JSON
   --no-history            skip the cumulative-history section
-  --cache-dir DIR         override the ledger directory (its sidecar.sqlite)`,
+  --cache-dir DIR         select DIR/authored for a direct read-only report; refuse if held`,
 	RunE: runGain,
 }
 
@@ -72,7 +74,7 @@ func init() {
 	gainCmd.Flags().DurationVar(&gainSince, "since", 7*24*time.Hour, "history window for the cumulative-savings section (e.g. 24h, 7d)")
 	gainCmd.Flags().BoolVar(&gainJSON, "json", false, "emit machine-readable JSON")
 	gainCmd.Flags().BoolVar(&gainNoHistory, "no-history", false, "skip the cumulative-history section")
-	gainCmd.Flags().StringVar(&gainCacheDir, "cache-dir", "", "override the ledger directory (its sidecar.sqlite holds the savings ledger)")
+	gainCmd.Flags().StringVar(&gainCacheDir, "cache-dir", "", "select DIR/authored for a direct read-only report; refuse if held")
 	rootCmd.AddCommand(gainCmd)
 }
 
@@ -109,24 +111,20 @@ func runGain(cmd *cobra.Command, _ []string) error {
 	benchAge := benchSourceAge(benchPath, autoFound)
 
 	// 2. Optionally fold in cumulative-history snapshot.
-	var history *gainHistory
-	if !gainNoHistory {
-		h, herr := loadHistory(gainCacheDir, gainSince)
-		if herr != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "[gortex gain] history unavailable: %v\n", herr)
-		} else {
-			history = h
-		}
+	history, err := loadHistory(gainCacheDir, gainSince, gainNoHistory)
+	if err != nil {
+		return fmt.Errorf("[gortex gain] history unavailable: %w", err)
 	}
 
 	if gainJSON {
 		out := map[string]any{
 			"generated":        time.Now().UTC().Format(time.RFC3339),
+			"pending_drops":    history.PendingDrops,
 			"bench_source":     benchPath,
 			"bench_age_string": benchAge,
 			"projection":       buildUSDCardJSON(metrics, gainResponsesPerDay),
 		}
-		if history != nil {
+		if !gainNoHistory {
 			out["history"] = history.toJSON()
 		}
 		raw, err := json.MarshalIndent(out, "", "  ")
@@ -145,6 +143,7 @@ func runGain(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintln(w, "Gortex Token Gain")
 	fmt.Fprintln(w, "=================")
 	fmt.Fprintf(w, "Bench source:   %s\n", benchPath)
+	fmt.Fprintf(w, "Pending drops:  %d\n", history.PendingDrops)
 	if benchAge != "" {
 		fmt.Fprintf(w, "Bench age:      %s\n", benchAge)
 	}
@@ -162,7 +161,7 @@ func runGain(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(w, "Projected at %d responses/day:\n\n", gainResponsesPerDay)
 	renderGainProjection(w, metrics, gainResponsesPerDay, gainModel)
 
-	if history != nil && history.Calls > 0 {
+	if !gainNoHistory && (history.Calls > 0 || history.PendingDrops > 0) {
 		fmt.Fprintln(w)
 		renderGainHistory(w, history, gainModel)
 	}
@@ -303,17 +302,19 @@ func renderGainProjection(w interface{ Write([]byte) (int, error) }, rows []toke
 // constrained to the --since window. Zero-population when no calls
 // fell inside the window.
 type gainHistory struct {
-	Path     string
-	Since    time.Duration
-	Calls    int64
-	Saved    int64
-	Returned int64
-	Costs    map[string]float64
+	Path         string
+	Since        time.Duration
+	Calls        int64
+	Saved        int64
+	Returned     int64
+	PendingDrops int
+	Costs        map[string]float64
 }
 
 func (h *gainHistory) toJSON() map[string]any {
 	return map[string]any{
 		"path":             h.Path,
+		"pending_drops":    h.PendingDrops,
 		"since_seconds":    int64(h.Since.Seconds()),
 		"calls_counted":    h.Calls,
 		"tokens_saved":     h.Saved,
@@ -326,55 +327,28 @@ func (h *gainHistory) toJSON() map[string]any {
 // since-window via the event history. Returns an error only on hard
 // I/O failures; an empty ledger produces a populated gainHistory with
 // Calls=0 so the caller can decide whether to render.
-func loadHistory(cacheDir string, since time.Duration) (*gainHistory, error) {
-	path := savings.DefaultDBPath()
+func loadHistory(cacheDir string, since time.Duration, skipHistory bool) (*gainHistory, error) {
+	dataDir := platform.DataDir()
 	if cacheDir != "" {
-		path = persistence.DefaultSidecarPath(cacheDir)
+		dataDir = cacheDir
 	}
-	store, err := savings.Open(path)
+	paths, err := persistence.ResolveAuthoredPaths(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	// One-shot read: release the sidecar handle before returning. Leaving it
-	// open pins the sqlite file for the rest of the process, which on Windows
-	// makes the containing directory undeletable.
-	defer func() { _ = store.Close() }()
-	// Same rule as `gortex savings`: the legacy import only runs against
-	// the default location — a --cache-dir read must not rename files.
-	if cacheDir == "" {
-		_ = store.ImportLegacy(savings.DefaultPath())
-	}
-	snap, serr := store.Snapshot()
-	if serr != nil {
-		fmt.Fprintf(os.Stderr, "[gortex gain] savings totals read failed: %v\n", serr)
-	}
-
-	if since <= 0 {
-		// --since 0 → entire-history view; just use the cumulative
-		// totals. No event scan needed.
-		return &gainHistory{
-			Path:     path,
-			Since:    since,
-			Calls:    snap.Totals.CallsCounted,
-			Saved:    snap.Totals.TokensSaved,
-			Returned: snap.Totals.TokensReturned,
-			Costs:    savings.CostAvoidedAll(snap.Totals.TokensSaved),
-		}, nil
-	}
-
-	cutoff := time.Now().UTC().Add(-since)
-	events, err := store.EventsSince(cutoff)
+	raw, err := runAuthoredReport(context.Background(), dataDir, cacheDir != "", "gain", gainReportParams{Since: since, Now: time.Now().UTC(), SkipHistory: skipHistory})
 	if err != nil {
 		return nil, err
 	}
-	totals, _ := savings.AggregateByTool(events)
+	var report gainLedgerReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return nil, err
+	}
 	return &gainHistory{
-		Path:     path,
-		Since:    since,
-		Calls:    totals.CallsCounted,
-		Saved:    totals.TokensSaved,
-		Returned: totals.TokensReturned,
-		Costs:    savings.CostAvoidedAll(totals.TokensSaved),
+		Path: persistence.DefaultSidecarPath(paths.DataDir), Since: since,
+		Calls: report.Totals.CallsCounted, Saved: report.Totals.TokensSaved,
+		Returned: report.Totals.TokensReturned, PendingDrops: report.PendingDrops,
+		Costs: savings.CostAvoidedAll(report.Totals.TokensSaved),
 	}, nil
 }
 
@@ -382,6 +356,7 @@ func loadHistory(cacheDir string, since time.Duration) (*gainHistory, error) {
 // in the window, tokens saved, cost avoided at each priced model.
 func renderGainHistory(w interface{ Write([]byte) (int, error) }, h *gainHistory, headline string) {
 	fmt.Fprintf(w, "Your history (last %s):\n", humanDuration(h.Since))
+	fmt.Fprintf(w, "  Pending drops:  %d\n", h.PendingDrops)
 	fmt.Fprintf(w, "  Calls counted:  %d\n", h.Calls)
 	fmt.Fprintf(w, "  Tokens saved:   %s\n", humanInt(h.Saved))
 	if h.Returned > 0 {

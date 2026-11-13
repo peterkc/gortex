@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,14 +22,13 @@ import (
 	"github.com/zzet/gortex/internal/hooks"
 	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/platform"
-	"github.com/zzet/gortex/internal/savings"
 )
 
 // doctor_runtime.go is the half of `gortex doctor` that reads evidence rather
 // than configuration: did the hooks run, is the agent calling Gortex tools,
 // and what did the savings ledger record. Everything here is read-only and
-// degrades to "no data" — doctor has to work on exactly the broken machines
-// that make people run it.
+// retains read errors alongside the other diagnostics — doctor must work
+// on exactly the broken machines that make people run it.
 
 // errDoctorBlocker makes the command exit non-zero when a blocker is found.
 // SilenceUsage/SilenceErrors on the command keep cobra from printing it: the
@@ -123,11 +124,16 @@ func collectRuntime(home string, days int) doctorRuntime {
 		Since:    since,
 		Redacted: doctorRedact,
 		Hooks:    activity,
-		Savings:  collectSavings(since),
 	}
-	out.AccountingDrops, err = persistence.ReadAccountingQueueStatus(platform.DataDir())
-	if err != nil {
-		out.AccountingDropError = err.Error()
+	ledger, ledgerErr := loadDoctorLedger(since)
+	if ledgerErr == nil {
+		out.Savings, out.AccountingDrops = ledger.Savings, ledger.Queue
+	} else {
+		out.Savings.Error = ledgerErr.Error()
+		out.AccountingDrops, err = persistence.ReadAccountingQueueStatus(platform.DataDir())
+		if err != nil {
+			out.AccountingDropError = err.Error()
+		}
 	}
 	for _, probe := range doctorAgentProbes(home) {
 		out.Agents = append(out.Agents, probe.run(since, activity, now))
@@ -363,48 +369,14 @@ func buildAgentRuntime(in agentRuntimeInput, activity hooks.EffectivenessSummary
 	return out
 }
 
-func collectSavings(since time.Time) doctorSavings {
-	out := doctorSavings{}
-	store, err := savings.Open(savings.DefaultDBPath())
+func loadDoctorLedger(since time.Time) (doctorLedgerReport, error) {
+	raw, err := runAuthoredReport(context.Background(), platform.DataDir(), false, "doctor", doctorReportParams{Since: since})
 	if err != nil {
-		out.Error = err.Error()
-		return out
+		return doctorLedgerReport{}, err
 	}
-	defer store.Close()
-	out.Available = true
-
-	events, err := store.EventsSince(since)
-	if err != nil {
-		out.Error = err.Error()
-		return out
-	}
-	out.Events = len(events)
-	for _, e := range events {
-		out.Saved += e.Saved
-		out.Returned += e.Returned
-		if e.Client == "" {
-			out.NoClient++
-		}
-		if e.Model == "" {
-			out.NoModel++
-		}
-	}
-	if tools, err := store.ToolTotals(since); err == nil {
-		for _, t := range tools {
-			out.ByTool = append(out.ByTool, doctorDimTotal{Name: t.Tool, Calls: t.CallsCounted, Saved: t.TokensSaved})
-		}
-	}
-	if clients, err := store.ClientTotals(since); err == nil {
-		for _, c := range clients {
-			out.ByClient = append(out.ByClient, doctorDimTotal{Name: c.Name, Calls: c.CallsCounted, Saved: c.TokensSaved})
-		}
-	}
-	if models, err := store.ModelTotals(since); err == nil {
-		for _, m := range models {
-			out.ByModel = append(out.ByModel, doctorDimTotal{Name: m.Name, Calls: m.CallsCounted, Saved: m.TokensSaved})
-		}
-	}
-	return out
+	var report doctorLedgerReport
+	err = json.Unmarshal(raw, &report)
+	return report, err
 }
 
 // redactAdoption hashes the workspace identifiers so the report can be pasted

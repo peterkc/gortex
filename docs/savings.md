@@ -34,7 +34,7 @@ Replay has no second effect, including after file deletion, delayed republish or
 savings reset. Markers remain for the database lifetime. This intentionally adds
 one retained marker per imported write. The `new/` queue is uncapped and can grow
 while no daemon runs. Reports see committed data, so they can lag queued work.
-Doctor shows the pending count without importing it.
+All four reports show the pending count without importing it.
 
 Invalid, conflicting or torn files move by rename into unique `bad/` evidence.
 The importer does not follow symlinks or nested input and never retries `bad/`.
@@ -46,6 +46,30 @@ Queue or import failures remain visible without failing the accounted tool.
 Each drop uses the existing 64 MiB authored-file limit. One import cycle selects
 at most 64 files and 64 MiB of encoded input. These work bounds do not cap or
 silently discard pending files.
+
+## Read-only reports
+
+`gortex tools receipt`, `savings`, `gain` and `doctor` read committed authored
+records through one direct-or-socket route. When the daemon owns the canonical
+authored root, a report uses only a socket that confirms that same root.
+Otherwise it takes temporary exclusive ownership, opens data read-only, and
+closes the data handle before releasing ownership. Reports never start a daemon,
+create a missing store, import a legacy ledger or drain pending observations.
+Missing, held, corrupt and permission-denied stores remain visible errors.
+Doctor keeps its other diagnostics and marks unavailable authored data with its
+cause instead of reporting zero savings.
+
+All four reports show pending drops without parsing or importing them.
+Savings JSON and the receipt include `pending_drops`; gain includes it at the
+top level and in its history section. Doctor reports `accounting_drops.pending`
+and one quarantine diagnostic. `gain --no-history` skips history queries and
+rendering, but still checks report selection and shows pending drops.
+
+`savings --cache-dir DIR` and `gain --cache-dir DIR` select `DIR/authored` for
+a direct read-only report. If a daemon holds it, they refuse rather than using
+the default socket or changing the accounting write root. `savings --reset`
+requires the matching daemon service. Combining `--cache-dir` and `--reset`
+refuses before opening anything. Reset keeps lifetime drop replay markers.
 
 ### What the retrieval baseline deliberately does not claim
 
@@ -84,7 +108,7 @@ gortex savings --utc
 # Machine-readable output (mirrors the dashboard structure: buckets[].per_tool, cost_avoided_usd, etc.)
 gortex savings --json
 
-# Wipe cumulative totals and the event history
+# Ask the running daemon to wipe cumulative totals and event history
 gortex savings --reset
 
 # Override pricing (JSON array of {model, usd_per_m_input})

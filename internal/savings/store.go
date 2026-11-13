@@ -6,7 +6,8 @@
 // Storage: the daemon borrows its machine-global authored record service.
 // Non-daemon entry points use NewDropWriter, which publishes unsynced drops
 // under DataDir/authored for grouped daemon import. Open retains the explicit
-// SQLite adapter used by existing record/report callers during this bridge.
+// SQLite adapter used by existing record callers during this bridge. Authored
+// reports use CommittedReader, without a buffer, flush or legacy import.
 // Observations are buffered in memory and committed in batches (see
 // Store.AddObservation): one transaction per flush window, not one per tool
 // call. Explicit SQLite adapters retain WAL + busy-timeout semantics. The flat-file era (savings.json cumulative
@@ -37,11 +38,10 @@
 // ToolTotals, ModelTotals, ClientTotals) flushes first — and not only its own
 // buffer. Two Store values opened on the same path share ONE sidecar handle
 // (persistence.OpenSidecar caches by absolute path) but own SEPARATE buffers,
-// so a read flushes every live Store feeding that database, and Close does
-// the same before it releases the shared handle. `gortex gain`'s loadHistory
-// opens exactly such a second handle; without the cross-handle flush it read
-// a ledger whose live window was still sitting in another Store's memory, and
-// its Close then dropped that window with "database is closed".
+// so a Store read flushes every live Store feeding that database, and Close
+// does the same before releasing its shared handle. Reports instead use a
+// private read-only handle or query the daemon through CommittedReader: they
+// see committed data and never flush or close a writer's shared handle.
 // What the flush does not cover is a batch already detached and mid-COMMIT in
 // another goroutine: nothing is lost, but a concurrent reader can miss it for
 // the duration of that one transaction.

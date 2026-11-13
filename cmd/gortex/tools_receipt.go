@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -45,13 +46,6 @@ func init() {
 	toolsReceiptCmd.Flags().StringVar(&toolsReceiptFormat, "format", "yaml", "output format: yaml or json")
 	toolsReceiptCmd.Flags().DurationVar(&toolsReceiptSince, "since", time.Hour, "when GORTEX_SESSION_ID is unset, include CLI verbs run within this window")
 	toolsCmd.AddCommand(toolsReceiptCmd)
-}
-
-// receiptSidecarPath resolves the sidecar database the CLI-verb ledger is read
-// from for Part B. A package var so tests can redirect it away from the real
-// ~/.gortex. The daemon imports root.go's drops into this ledger.
-var receiptSidecarPath = func() string {
-	return persistence.DefaultSidecarPath(platform.DataDir())
 }
 
 // receiptNow is the clock the receipt uses to window CLIEventsSince. A package
@@ -127,6 +121,7 @@ type contextBudgetReceipt struct {
 	// steps derived from them. Always present (empty lists when nothing was
 	// recorded) so the receipt shape is stable. Note explains how to enable
 	// per-session capture when it is empty.
+	PendingDrops   int      `json:"pending_drops" yaml:"pending_drops"`
 	CLIVerbsUsed   []string `json:"cli_verbs_used" yaml:"cli_verbs_used"`
 	SafetyStepsRun []string `json:"safety_steps_run" yaml:"safety_steps_run"`
 	Note           string   `json:"note,omitempty" yaml:"note,omitempty"`
@@ -148,15 +143,18 @@ func runToolsReceipt(cmd *cobra.Command, _ []string) error {
 		abs = toolsIndex
 	}
 
-	receipt := buildContextBudgetReceipt(abs)
+	receipt, err := buildContextBudgetReceipt(abs)
+	if err != nil {
+		return err
+	}
 	return renderReceipt(cmd, receipt, toolsReceiptFormat)
 }
 
 // buildContextBudgetReceipt asks the daemon for its tool_profile and renders
 // the receipt. Any error reaching the daemon (no daemon running, repo not
 // tracked, or a tool failure) is treated as "no surface mounted" rather than a
-// hard failure — the receipt must be emittable even with nothing mounted.
-func buildContextBudgetReceipt(absRepo string) contextBudgetReceipt {
+// hard failure for the tool surface. The committed ledger still must be readable.
+func buildContextBudgetReceipt(absRepo string) (contextBudgetReceipt, error) {
 	var receipt contextBudgetReceipt
 	raw, err := toolsDaemonTool(toolsIndex, "tool_profile", map[string]any{})
 	if err != nil {
@@ -195,21 +193,21 @@ func buildContextBudgetReceipt(absRepo string) contextBudgetReceipt {
 		}
 	}
 
-	attachReceiptPartB(&receipt)
-	return receipt
+	if err := attachReceiptPartB(&receipt); err != nil {
+		return contextBudgetReceipt{}, err
+	}
+	return receipt, nil
 }
 
 // attachReceiptPartB fills cli_verbs_used / safety_steps_run from the
-// consent-free CLI-verb ledger. The read is best-effort: if the sidecar can't
-// be opened the two fields stay empty lists and Part A is emitted unchanged —
-// never a hard error.
+// consent-free CLI-verb ledger through the shared read-only report route.
+// Missing, held or unreadable data returns its cause, not empty success.
 //
 // Scope: with GORTEX_SESSION_ID set, exactly that session's verbs (the precise
 // per-session capture); otherwise the verbs run within the --since window
 // across all sessions. The verbs are de-duplicated in first-seen order;
 // safety_steps_run is derived from them through verbSafetyTool.
-func attachReceiptPartB(receipt *contextBudgetReceipt) {
-	// Empty (never nil) so both renderings show an explicit empty list.
+func attachReceiptPartB(receipt *contextBudgetReceipt) error {
 	receipt.CLIVerbsUsed = []string{}
 	receipt.SafetyStepsRun = []string{}
 
@@ -217,31 +215,20 @@ func attachReceiptPartB(receipt *contextBudgetReceipt) {
 	if sessionID == "" {
 		receipt.Note = "set GORTEX_SESSION_ID to capture this session's CLI verbs and safety steps"
 	}
-
-	native, err := persistence.OpenSidecar(receiptSidecarPath())
-	if err != nil || native == nil {
-		return
-	}
-	var sc cliEventReader = native
-	defer func() { _ = sc.Close() }()
-
-	var events []persistence.CLIEvent
-	if sessionID != "" {
-		events, err = sc.CLIEventsBySession(sessionID)
-	} else {
-		events, err = sc.CLIEventsSince(receiptNow().Add(-toolsReceiptSince))
-	}
+	raw, err := runAuthoredReport(context.Background(), platform.DataDir(), false, "receipt", receiptReportParams{SessionID: sessionID, Since: receiptNow().Add(-toolsReceiptSince)})
 	if err != nil {
-		return
+		return err
 	}
-
-	verbs := distinctVerbs(events)
-	if len(verbs) > 0 {
-		receipt.CLIVerbsUsed = verbs
+	var report receiptLedgerReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return err
 	}
-	if steps := safetyStepsForVerbs(verbs); len(steps) > 0 {
+	receipt.CLIVerbsUsed = report.Verbs
+	receipt.PendingDrops = report.PendingDrops
+	if steps := safetyStepsForVerbs(report.Verbs); len(steps) > 0 {
 		receipt.SafetyStepsRun = steps
 	}
+	return nil
 }
 
 // distinctVerbs returns the distinct verbs from the events in first-seen

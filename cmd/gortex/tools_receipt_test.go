@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/persistence"
+	"github.com/zzet/gortex/internal/platform"
 	"gopkg.in/yaml.v3"
 )
 
@@ -38,15 +38,14 @@ func newToolsReceiptTestCmd(t *testing.T) (*cobra.Command, *bytes.Buffer) {
 	toolsReceiptFormat = "yaml"
 	toolsReceiptSince = time.Hour
 
-	path := filepath.Join(t.TempDir(), "sidecar.sqlite")
-	origPath := receiptSidecarPath
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	owner := persistence.NewAuthoredService(platform.DataDir())
+	_, err := owner.Sidecar(persistence.DefaultSidecarPath(platform.DataDir())).CLIEventsSince(time.Time{})
+	require.NoError(t, err)
+	require.NoError(t, owner.Close())
 	origSession := receiptSessionID
-	receiptSidecarPath = func() string { return path }
 	receiptSessionID = func() string { return "" }
-	t.Cleanup(func() {
-		receiptSidecarPath = origPath
-		receiptSessionID = origSession
-	})
+	t.Cleanup(func() { receiptSessionID = origSession })
 
 	buf := &bytes.Buffer{}
 	cmd := &cobra.Command{Use: "receipt", RunE: runToolsReceipt}
@@ -190,7 +189,7 @@ func stubDaemonReachable(t *testing.T) {
 // sidecar, so Part B has something to read back.
 func seedCLIEvents(t *testing.T, sessionID string, verbs ...string) {
 	t.Helper()
-	sc, err := persistence.OpenSidecar(receiptSidecarPath())
+	sc, err := persistence.OpenSidecar(persistence.DefaultSidecarPath(platform.DataDir()))
 	require.NoError(t, err)
 	defer sc.Close()
 	base := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
@@ -253,7 +252,7 @@ func TestToolsReceipt_PartB_NoSession(t *testing.T) {
 
 // TestToolsReceipt_PartB_EmptyWhenNoEvents: with nothing recorded the two
 // fields are present as empty lists (never nil/omitted), and Part A still
-// renders. The redirected sidecar is created on read but holds no rows.
+// renders. The fixture seeds an empty committed sidecar; the report creates nothing.
 func TestToolsReceipt_PartB_EmptyWhenNoEvents(t *testing.T) {
 	stubDaemonReachable(t)
 	cmd, buf := newToolsReceiptTestCmd(t)

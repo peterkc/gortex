@@ -140,7 +140,8 @@ func TestFindLatestBenchTokens_MissingDirReturnsFalse(t *testing.T) {
 
 func TestLoadHistory_EmptyStore(t *testing.T) {
 	dir := t.TempDir()
-	h, err := loadHistory(dir, 24*time.Hour)
+	seedAuthoredReportRoot(t, dir)
+	h, err := loadHistory(dir, 24*time.Hour, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,13 +155,17 @@ func TestLoadHistory_SinceZeroUsesCumulative(t *testing.T) {
 	// since=0. The result must come from the cumulative snapshot, not
 	// an event scan.
 	dir := t.TempDir()
+	seedAuthoredReportRoot(t, dir)
 	store, err := savings.Open(persistence.DefaultSidecarPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	store.AddObservation(savings.Observation{Repo: "/r", Language: "go", Tool: "get_symbol_source", Returned: 50, Saved: 500})
-	h, err := loadHistory(dir, 0)
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	h, err := loadHistory(dir, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,14 +176,18 @@ func TestLoadHistory_SinceZeroUsesCumulative(t *testing.T) {
 
 func TestLoadHistory_WindowFiltersEvents(t *testing.T) {
 	dir := t.TempDir()
+	seedAuthoredReportRoot(t, dir)
 	store, err := savings.Open(persistence.DefaultSidecarPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	store.AddObservation(savings.Observation{Repo: "/r", Language: "go", Tool: "read_file", Returned: 10, Saved: 90})
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
 
-	h, err := loadHistory(dir, 24*time.Hour)
+	h, err := loadHistory(dir, 24*time.Hour, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,66 +259,55 @@ func TestGainCmd_Registered(t *testing.T) {
 	}
 }
 
-// --- the gain reader must see every live handle's buffered window ----------
-//
-// `gortex gain` opens a SECOND savings.Store on the ledger a writer in the
-// same process is already buffering into. The two handles share one sidecar
-// connection (persistence.OpenSidecar caches by path) but own separate
-// buffers, so a reader that flushed only its own buffer reported a ledger
-// that was still in the writer's memory — and its deferred Close then took
-// the shared connection away, turning the writer's next flush into
-// "database is closed" and DROPPING the window rather than delaying it.
-
-// A whole window of buffered observations must be visible to loadHistory,
-// not just the one the narrower regression tests book.
+// D25 reports read committed data only. Unlike Store's own reads, they do
+// not drain a live writer's buffer or close its shared legacy handle.
 func TestLoadHistory_SeesEveryBufferedObservation(t *testing.T) {
 	const observations = 12
 	dir := t.TempDir()
+	seedAuthoredReportRoot(t, dir)
 	writer, err := savings.Open(persistence.DefaultSidecarPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = writer.Close() })
 	for i := range observations {
-		writer.AddObservation(savings.Observation{
-			Repo: "/r", Language: "go", Tool: "search_symbols",
-			Returned: 10, Saved: int64(100 + i),
-		})
+		writer.AddObservation(savings.Observation{Repo: "/r", Language: "go", Tool: "search_symbols", Returned: 10, Saved: int64(100 + i)})
 	}
-	if got := writer.Pending(); got != observations {
-		t.Fatalf("precondition: want %d observations still buffered, got %d", observations, got)
-	}
-
 	var wantSaved int64
 	for i := range observations {
 		wantSaved += int64(100 + i)
 	}
-
-	h, err := loadHistory(dir, 0)
-	if err != nil {
+	for _, since := range []time.Duration{0, 24 * time.Hour} {
+		h, err := loadHistory(dir, since, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Calls != 0 || h.Saved != 0 {
+			t.Fatalf("report committed unflushed observations: %+v", h)
+		}
+		if writer.Pending() != observations {
+			t.Fatalf("report changed writer buffer: %d", writer.Pending())
+		}
+	}
+	if err := writer.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if h.Calls != observations || h.Saved != wantSaved {
-		t.Errorf("cumulative read must drain the writer's buffer: want Calls=%d Saved=%d, got %+v",
-			observations, wantSaved, h)
-	}
-
-	// The window reader (event scan) must agree with the cumulative one.
-	hw, err := loadHistory(dir, 24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hw.Calls != observations || hw.Saved != wantSaved {
-		t.Errorf("windowed read must see the same events: want Calls=%d Saved=%d, got %+v",
-			observations, wantSaved, hw)
+	for _, since := range []time.Duration{0, 24 * time.Hour} {
+		h, err := loadHistory(dir, since, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Calls != observations || h.Saved != wantSaved {
+			t.Fatalf("committed report: want Calls=%d Saved=%d, got %+v", observations, wantSaved, h)
+		}
 	}
 }
 
-// loadHistory's deferred Close must not strand the writer's buffer. The
-// observation booked between the two reads has to survive a reader that
-// releases the shared sidecar handle.
+// Closing a private read-only report must leave the legacy writer and its
+// pending window intact. A subsequent explicit Store read still flushes it.
 func TestLoadHistory_CloseDoesNotDropTheWritersWindow(t *testing.T) {
 	dir := t.TempDir()
+	seedAuthoredReportRoot(t, dir)
 	path := persistence.DefaultSidecarPath(dir)
 	writer, err := savings.Open(path)
 	if err != nil {
@@ -318,7 +316,7 @@ func TestLoadHistory_CloseDoesNotDropTheWritersWindow(t *testing.T) {
 	t.Cleanup(func() { _ = writer.Close() })
 
 	writer.AddObservation(savings.Observation{Repo: "/r", Language: "go", Tool: "read_file", Saved: 7})
-	if _, err := loadHistory(dir, 0); err != nil { // opens + closes its own handle
+	if _, err := loadHistory(dir, 0, false); err != nil { // opens + closes its own handle
 		t.Fatal(err)
 	}
 

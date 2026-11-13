@@ -10,7 +10,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/zzet/gortex/internal/daemon"
 	"github.com/zzet/gortex/internal/persistence"
+	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/progress"
 	"github.com/zzet/gortex/internal/savings"
 	"github.com/zzet/gortex/internal/tokens"
@@ -47,18 +49,16 @@ retrieval tool — explore, the search / relations / trace families,
 get_repo_outline, get_artifact and friends — books the set of files its
 page cites, each file credited at most once per session so a re-query
 never mints savings twice. The ledger lives in the machine-global sidecar
-database (~/.gortex/sidecar.sqlite); flat-file ledgers from older
-releases (savings.json / savings.jsonl under the cache dir) are imported
-once and renamed *.bak.
+database. Offline reports read committed data without importing pending drops
+or legacy ledgers. The pending-drop count shows observations waiting for the daemon.
 
 Percentages are computed over ALL recorded source fetches — including
 uncompressed read_file calls that returned the whole file and saved
 nothing — so the bars reflect how the agent actually reads, not just
 the best cases; per-tool rates live in --verbose.
 
-Override the ledger location with --cache-dir (reads that directory's
-sidecar.sqlite; the one-shot legacy import runs only against the
-default location), override pricing by exporting
+Select a read-only report with --cache-dir DIR (DIR/authored). It refuses
+if a daemon holds that root and never redirects accounting writers, override pricing by exporting
 GORTEX_MODEL_PRICING_JSON, and pass --verbose for a per-tool breakdown
 inside each bucket.`,
 	RunE: runSavings,
@@ -68,87 +68,55 @@ func init() {
 	savingsCmd.Flags().StringVar(&savingsModel, "model", "", "highlight one model in USD output (default: show all)")
 	savingsCmd.Flags().BoolVar(&savingsJSON, "json", false, "emit machine-readable JSON instead of the dashboard")
 	savingsCmd.Flags().BoolVar(&savingsReset, "reset", false, "wipe cumulative totals + event history and exit")
-	savingsCmd.Flags().StringVar(&savingsCacheDir, "cache-dir", "", "override the ledger directory (its sidecar.sqlite holds the savings ledger)")
+	savingsCmd.Flags().StringVar(&savingsCacheDir, "cache-dir", "", "select DIR/authored for a direct read-only report; refuse if held")
 	savingsCmd.Flags().BoolVarP(&savingsVerbose, "verbose", "v", false, "include per-tool breakdown for each bucket")
 	savingsCmd.Flags().IntVar(&savingsBarCells, "bar-width", 16, "number of cells in each bar (default 16, matching semble)")
 	savingsCmd.Flags().BoolVar(&savingsUTC, "utc", false, "bucket Today by UTC calendar (default: local time)")
 	rootCmd.AddCommand(savingsCmd)
 }
 
-func runSavings(_ *cobra.Command, _ []string) error {
-	dbPath := savings.DefaultDBPath()
+func runSavings(cmd *cobra.Command, _ []string) error {
+	if savingsReset && savingsCacheDir != "" {
+		return fmt.Errorf("--cache-dir is read-only report selection; --reset requires the default daemon service")
+	}
+	dataDir := platform.DataDir()
 	if savingsCacheDir != "" {
-		dbPath = persistence.DefaultSidecarPath(savingsCacheDir)
+		dataDir = savingsCacheDir
 	}
-
-	store, err := savings.Open(dbPath)
+	paths, err := persistence.ResolveAuthoredPaths(dataDir)
 	if err != nil {
-		return fmt.Errorf("open savings ledger: %w", err)
+		return err
 	}
-	// One-shot CLI read: release the sidecar handle on every exit path.
-	defer func() { _ = store.Close() }()
-	// Legacy flat-file import runs only against the default locations:
-	// pointing the dashboard at a directory with --cache-dir must never
-	// rename files there as a side effect of looking.
-	if savingsCacheDir == "" {
-		if ierr := store.ImportLegacy(savings.DefaultPath()); ierr != nil {
-			fmt.Fprintf(os.Stderr, "[gortex savings] legacy import failed: %v\n", ierr)
-		}
-	}
-
+	dbPath := persistence.DefaultSidecarPath(paths.DataDir)
 	if savingsReset {
-		if err := store.Reset(); err != nil {
+		if _, err := matchingAuthoredControl(cmd.Context(), paths.Root, daemon.ControlAuthoredReset, "", nil); err != nil {
 			return fmt.Errorf("reset: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "[gortex savings] reset cumulative totals + event history at %s\n", dbPath)
 		return nil
 	}
-
-	snap, serr := store.Snapshot()
-	if serr != nil {
-		// Surface it: an unreadable ledger must not masquerade as a
-		// fresh install's "nothing recorded yet" empty state.
-		fmt.Fprintf(os.Stderr, "[gortex savings] totals read failed: %v\n", serr)
+	now := time.Now()
+	raw, err := runAuthoredReport(cmd.Context(), dataDir, savingsCacheDir != "", "savings", savingsReportParams{Since: now.Add(-7 * 24 * time.Hour)})
+	if err != nil {
+		return fmt.Errorf("read savings report: %w", err)
 	}
-
+	var report savingsLedgerReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return err
+	}
 	loc := time.Local
 	if savingsUTC {
 		loc = time.UTC
 	}
-	now := time.Now()
-	events, err := store.EventsSince(now.Add(-7 * 24 * time.Hour))
-	if err != nil {
-		// Don't fail the whole command on event read errors — fall back
-		// to a dashboard with empty Today/7d buckets.
-		fmt.Fprintf(os.Stderr, "[gortex savings] event history read failed: %v\n", err)
-		events = nil
-	}
-	allPerTool, err := store.ToolTotals(time.Time{})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[gortex savings] per-tool aggregate failed: %v\n", err)
-	}
-	buckets := savings.BuildDashboard(events, snap.Totals, allPerTool, now, loc)
-
-	// Per-model / per-client breakdowns (all time). Only populated for
-	// calls whose model the host surfaced (model) or whose client the
-	// initialize handshake captured (client).
-	modelTotals, err := store.ModelTotals(time.Time{})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[gortex savings] per-model aggregate failed: %v\n", err)
-	}
-	clientTotals, err := store.ClientTotals(time.Time{})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[gortex savings] per-client aggregate failed: %v\n", err)
-	}
-
+	buckets := savings.BuildDashboard(report.Events, report.Snapshot.Totals, report.Tools, now, loc)
 	if savingsJSON {
-		return emitSavingsJSON(snap, buckets, modelTotals, clientTotals, dbPath)
+		return emitSavingsJSON(report.Snapshot, buckets, report.Models, report.Clients, dbPath, report.PendingDrops)
 	}
-	emitSavingsDashboard(snap, buckets, modelTotals, clientTotals, dbPath)
+	emitSavingsDashboard(report.Snapshot, buckets, report.Models, report.Clients, dbPath, report.PendingDrops)
 	return nil
 }
 
-func emitSavingsJSON(snap savings.File, buckets []savings.Bucket, modelTotals, clientTotals []savings.DimTotal, path string) error {
+func emitSavingsJSON(snap savings.File, buckets []savings.Bucket, modelTotals, clientTotals []savings.DimTotal, path string, pendingDrops int) error {
 	bucketJSON := make([]map[string]any, 0, len(buckets))
 	for _, b := range buckets {
 		entry := map[string]any{
@@ -176,6 +144,7 @@ func emitSavingsJSON(snap savings.File, buckets []savings.Bucket, modelTotals, c
 
 	out := map[string]any{
 		"path":             path,
+		"pending_drops":    pendingDrops,
 		"tokens_saved":     snap.Totals.TokensSaved,
 		"tokens_returned":  snap.Totals.TokensReturned,
 		"calls_counted":    snap.Totals.CallsCounted,
@@ -236,7 +205,7 @@ func emitSavingsJSON(snap savings.File, buckets []savings.Bucket, modelTotals, c
 // On a TTY we wrap the header in a styled banner + stat-strip card; on a
 // non-TTY (output piped into grep / a file) we preserve the bare text
 // header so script parsers keep matching.
-func emitSavingsDashboard(snap savings.File, buckets []savings.Bucket, modelTotals, clientTotals []savings.DimTotal, path string) {
+func emitSavingsDashboard(snap savings.File, buckets []savings.Bucket, modelTotals, clientTotals []savings.DimTotal, path string, pendingDrops int) {
 	tty := progress.IsTTY(os.Stdout) && !noProgress
 
 	if tty {
@@ -265,6 +234,8 @@ func emitSavingsDashboard(snap savings.File, buckets []savings.Bucket, modelTota
 			fmt.Printf("Last updated:   %s\n", snap.LastUpdated.Format("2006-01-02 15:04"))
 		}
 	}
+
+	fmt.Printf("Pending drops:  %d\n", pendingDrops)
 
 	costs := savings.CostAvoidedAll(snap.Totals.TokensSaved)
 	_, headlineModel := pickHeadlineCost(costs, savingsModel)
