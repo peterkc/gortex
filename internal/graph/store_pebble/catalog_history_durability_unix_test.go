@@ -43,9 +43,10 @@ func TestHistoryCommitRepairsDamagedExistingPage(t *testing.T) {
 				root = key
 			}
 			body := []byte{}
-			if damage == "torn" {
+			switch damage {
+			case "torn":
 				body = []byte(`{"format":`)
-			} else if damage == "mismatch" {
+			case "mismatch":
 				body = []byte(`{}`)
 			}
 			path := filepath.Join(c.root, "catalog", root+".history")
