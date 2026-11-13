@@ -50,6 +50,7 @@ func openCatalog(root string, opts catalogOptions) (*catalog, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, fail(ioFailure, "open", versionRef{}, err)
 	}
+
 	if err := supportedFilesystem(root); err != nil {
 		return nil, fail(unsupported, "open", versionRef{}, err)
 	}
