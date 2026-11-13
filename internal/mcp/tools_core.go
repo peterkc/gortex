@@ -653,6 +653,9 @@ func (s *Server) resolveRepoFilter(ctx context.Context, req mcp.CallToolRequest)
 	}
 	var scopeRepos map[string]bool
 	if scopeArg != "" && repo == "" && project == "" && ref == "" {
+		if err := s.ensureAuthoredScopeAvailable(); err != nil {
+			return nil, err
+		}
 		sc, ok := s.lookupScope(scopeArg)
 		if !ok {
 			return nil, fmt.Errorf("unknown scope %q — run list_scopes to see saved scopes, or create one with save_scope", scopeArg)

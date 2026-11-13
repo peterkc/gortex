@@ -2924,6 +2924,9 @@ func (s *Server) savingsStore() *savings.Store {
 // inclusion in graph_stats. Returns nil when persistence isn't wired so
 // single-shot CLI calls don't emit confusing empty totals.
 func (s *Server) cumulativeSavingsSnapshot() map[string]any {
+	if err := s.ensureAuthoredAvailable(); err != nil {
+		return map[string]any{"error": err.Error()}
+	}
 	if s.tokenStats == nil {
 		return nil
 	}
@@ -2935,8 +2938,13 @@ func (s *Server) cumulativeSavingsSnapshot() map[string]any {
 	}
 
 	snap, err := store.Snapshot()
-	if err != nil && s.logger != nil {
-		s.logger.Warn("cumulative savings snapshot failed", zap.Error(err))
+	if err != nil {
+		if s.authoredOwner != nil {
+			return map[string]any{"error": err.Error()}
+		}
+		if s.logger != nil {
+			s.logger.Warn("cumulative savings snapshot failed", zap.Error(err))
+		}
 	}
 	costs := savings.CostAvoidedAll(snap.Totals.TokensSaved)
 	out := map[string]any{
@@ -3654,6 +3662,7 @@ func (s *Server) prepareTool(tool *mcp.Tool, handler server.ToolHandlerFunc) ser
 	if guarded {
 		applyEffectAnnotation(tool)
 	}
+	handler = s.wrapAuthoredAvailability(tool.Name, handler)
 	// Capture the finished schema plus the unwrapped legacy implementation
 	// before lazy routing. Reused facade names receive a compatibility wrapper
 	// that keeps their old call shape outside facade-v1 sessions.

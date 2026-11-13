@@ -17,6 +17,7 @@ var ErrAuthoredServiceClosed = errors.New("persistence: authored service is clos
 type AuthoredService struct {
 	mu        sync.Mutex // admission and bindings only; never held across SQL
 	records   map[string]*AuthoredSidecar
+	unopened  int
 	users     sync.WaitGroup
 	closed    bool
 	closeOnce sync.Once
@@ -39,6 +40,7 @@ func (s *AuthoredService) Sidecar(path string) *AuthoredSidecar {
 	}
 	records := &AuthoredSidecar{owner: s, path: path}
 	s.records[path] = records
+	s.unopened++
 	return records
 }
 
@@ -53,6 +55,33 @@ func (s *AuthoredService) SidecarPaths() []string {
 	s.mu.Unlock()
 	sort.Strings(paths)
 	return paths
+}
+
+// EnsureAvailable tries each unopened binding once. Successful handles are
+// never reopened or replayed. The per-binding lock serializes concurrent opens.
+// A healthy service checks only admission state, without scans or SQL.
+func (s *AuthoredService) EnsureAvailable() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrAuthoredServiceClosed
+	}
+	if s.unopened == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	records := make([]*AuthoredSidecar, 0, len(s.records))
+	for _, record := range s.records {
+		records = append(records, record)
+	}
+	s.mu.Unlock()
+	sort.Slice(records, func(i, j int) bool { return records[i].path < records[j].path })
+	for _, record := range records {
+		if err := record.withSidecar(func(*SidecarStore) error { return nil }); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close stops admission, joins every borrowed call and closes the actual SQL
@@ -104,6 +133,11 @@ func (r *AuthoredSidecar) withSidecar(call func(*SidecarStore) error) error {
 	r.mu.Lock()
 	if r.store == nil {
 		r.store, r.openErr = r.owner.open(r.path)
+		if r.openErr == nil {
+			r.owner.mu.Lock()
+			r.owner.unopened--
+			r.owner.mu.Unlock()
+		}
 	}
 	store, err := r.store, r.openErr
 	r.mu.Unlock()

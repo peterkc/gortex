@@ -61,6 +61,9 @@ func (s *Server) resolveScopeForRequest(ctx context.Context, req mcp.CallToolReq
 
 	var scopeRepos map[string]bool
 	if scopeArg != "" && repo == "" && project == "" && ref == "" {
+		if err := s.ensureAuthoredScopeAvailable(); err != nil {
+			return ResolvedScope{}, err
+		}
 		sc, ok := s.lookupScope(scopeArg)
 		if !ok {
 			return ResolvedScope{}, fmt.Errorf("unknown scope %q — run list_scopes to see saved scopes, or create one with save_scope", scopeArg)

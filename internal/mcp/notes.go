@@ -34,6 +34,7 @@ type notesManager struct {
 	store   persistence.NoteStore
 	sidecar noteRecords
 	repoKey string
+	loadErr error // retained initial-load cause; daemon tools must recover before using the cache
 }
 
 // newNotesManager constructs a manager, lazily loading any existing
@@ -67,11 +68,31 @@ func newNotesManagerFromSidecar(sidecar *persistence.SidecarStore, repoKey, lega
 func newNotesManagerFromRecords(records noteRecords, repoKey string) *notesManager {
 	nm := &notesManager{repoKey: repoKey, sidecar: records}
 	if records != nil {
-		if rows, err := records.LoadNotesRows(repoKey); err == nil {
+		rows, err := records.LoadNotesRows(repoKey)
+		nm.loadErr = err
+		if err == nil {
 			nm.store.Entries = rows
 		}
 	}
 	return nm
+}
+
+// recoverInitialLoad publishes a complete cache only after a successful load.
+// Healthy caches are not read again on normal daemon calls.
+func (nm *notesManager) recoverInitialLoad() error {
+	if nm == nil {
+		return nil
+	}
+	nm.mu.Lock()
+	defer nm.mu.Unlock()
+	if nm.loadErr != nil {
+		rows, err := nm.sidecar.LoadNotesRows(nm.repoKey)
+		nm.loadErr = err
+		if err == nil {
+			nm.store.Entries = rows
+		}
+	}
+	return nm.loadErr
 }
 
 // NoteQueryFilter constrains a Query call. Zero-value fields disable

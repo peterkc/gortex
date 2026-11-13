@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -391,4 +392,37 @@ func TestAuthoredOwnerPermissionCauseMatchesSQLiteAndRecovers(t *testing.T) {
 	require.NoError(t, os.Chmod(parent, 0o700))
 	require.NoError(t, records.UpsertNote("repo", NoteEntry{ID: "after-permission"}))
 	require.Nil(t, records.OpenError())
+}
+
+func TestAuthoredServiceAvailabilityRetriesOnceAndReusesOpenHandle(t *testing.T) {
+	owner := NewAuthoredService()
+	t.Cleanup(func() { require.NoError(t, owner.Close()) })
+	cause := errors.New("initial authored open fault")
+	failed := true
+	opens := 0
+	owner.open = func(path string) (*SidecarStore, error) {
+		opens++
+		if failed {
+			return nil, cause
+		}
+		return OpenSidecar(path)
+	}
+	records := owner.Sidecar(filepath.Join(t.TempDir(), "sidecar.sqlite"))
+	_, err := records.LoadNotesRows("repo")
+	require.ErrorIs(t, err, cause)
+	require.Equal(t, 1, opens)
+	require.ErrorIs(t, owner.EnsureAvailable(), cause)
+	require.Equal(t, 2, opens, "one reopen attempt per next availability call")
+	require.ErrorIs(t, records.OpenError(), cause)
+	failed = false
+	require.NoError(t, owner.EnsureAvailable())
+	require.Equal(t, 3, opens)
+	require.NoError(t, records.OpenError())
+	require.Zero(t, owner.unopened)
+	for range 3 {
+		require.NoError(t, owner.EnsureAvailable())
+	}
+	require.Equal(t, 3, opens, "healthy calls reuse the opened handle")
+	require.NoError(t, owner.Close())
+	require.ErrorIs(t, owner.EnsureAvailable(), ErrAuthoredServiceClosed)
 }

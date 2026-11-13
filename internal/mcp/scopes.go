@@ -36,6 +36,7 @@ type scopeStore struct {
 	mu      sync.Mutex
 	sidecar scopeRecords
 	byName  map[string]SavedScope
+	loadErr error
 }
 
 // scopesFilePath returns the legacy on-disk location of the saved-scope
@@ -74,7 +75,9 @@ func newScopeStoreFromSidecar(sidecar *persistence.SidecarStore, legacyPath stri
 func newScopeStoreFromRecords(records scopeRecords) *scopeStore {
 	st := &scopeStore{sidecar: records, byName: map[string]SavedScope{}}
 	if records != nil {
-		if rows, err := records.LoadScopes(); err == nil {
+		rows, err := records.LoadScopes()
+		st.loadErr = err
+		if err == nil {
 			for _, r := range rows {
 				if r.Name != "" {
 					st.byName[r.Name] = SavedScope{Name: r.Name, Description: r.Description, Repos: r.Repos, Paths: r.Paths}
@@ -83,6 +86,25 @@ func newScopeStoreFromRecords(records scopeRecords) *scopeStore {
 		}
 	}
 	return st
+}
+
+func (st *scopeStore) recoverInitialLoad() error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.loadErr != nil {
+		rows, err := st.sidecar.LoadScopes()
+		st.loadErr = err
+		if err == nil {
+			byName := make(map[string]SavedScope, len(rows))
+			for _, r := range rows {
+				if r.Name != "" {
+					byName[r.Name] = SavedScope{Name: r.Name, Description: r.Description, Repos: r.Repos, Paths: r.Paths}
+				}
+			}
+			st.byName = byName
+		}
+	}
+	return st.loadErr
 }
 
 func (st *scopeStore) get(name string) (SavedScope, bool) {

@@ -45,6 +45,7 @@ type notebookManager struct {
 	mu      sync.Mutex
 	sidecar notebookRecords
 	repoKey string
+	loadErr error
 	// legacyDir is the historical <repoPath>/.gortex/notebook/ markdown
 	// directory, kept so the one-shot migration can find + rename old
 	// <id>.md files. Empty when uninitialised.

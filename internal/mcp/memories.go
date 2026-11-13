@@ -35,6 +35,7 @@ type memoryManager struct {
 	store   persistence.MemoryStore
 	sidecar memoryRecords
 	repoKey string
+	loadErr error // retained initial-load cause; daemon tools must recover before using the cache
 }
 
 // newMemoryManager constructs a manager, lazily loading any existing
@@ -68,11 +69,31 @@ func newMemoryManagerFromSidecar(sidecar *persistence.SidecarStore, repoKey, leg
 func newMemoryManagerFromRecords(records memoryRecords, repoKey string) *memoryManager {
 	mm := &memoryManager{repoKey: repoKey, sidecar: records}
 	if records != nil {
-		if rows, err := records.LoadMemoriesRows(repoKey); err == nil {
+		rows, err := records.LoadMemoriesRows(repoKey)
+		mm.loadErr = err
+		if err == nil {
 			mm.store.Entries = rows
 		}
 	}
 	return mm
+}
+
+// recoverInitialLoad publishes a complete cache only after a successful load.
+// Healthy caches are not read again on normal daemon calls.
+func (mm *memoryManager) recoverInitialLoad() error {
+	if mm == nil {
+		return nil
+	}
+	mm.mu.Lock()
+	defer mm.mu.Unlock()
+	if mm.loadErr != nil {
+		rows, err := mm.sidecar.LoadMemoriesRows(mm.repoKey)
+		mm.loadErr = err
+		if err == nil {
+			mm.store.Entries = rows
+		}
+	}
+	return mm.loadErr
 }
 
 // allEntries returns a snapshot copy of every stored memory entry, for callers
