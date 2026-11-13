@@ -166,8 +166,9 @@ func (s *SidecarStore) SavingsEventsSince(since time.Time) ([]SavingsEvent, erro
 		return nil, nil
 	}
 	rows, err := s.db.Query(
-		`SELECT ts, session_id, tool, repo, language, model, client, returned, saved
-		 FROM savings_events WHERE ts >= ? ORDER BY ts, id`,
+		`SELECT e.ts, e.session_id, e.tool, e.repo, e.language, e.model, e.client, e.returned, e.saved
+		 FROM savings_events e LEFT JOIN accounting_event_ids d ON d.kind = 'savings' AND d.event_id = e.id
+		 WHERE e.ts >= ? ORDER BY e.ts, COALESCE(d.write_id, ''), e.id`,
 		unixOrZero(since),
 	)
 	if err != nil {
@@ -377,6 +378,7 @@ func (s *SidecarStore) ResetSavings() error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, stmt := range []string{
+		`DELETE FROM accounting_event_ids WHERE kind = 'savings'`,
 		`DELETE FROM savings_events`,
 		`DELETE FROM savings_totals`,
 		`DELETE FROM savings_meta`,

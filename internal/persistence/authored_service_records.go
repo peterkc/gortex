@@ -253,7 +253,7 @@ func (r *AuthoredSidecar) SavingsTotals() (map[string]SavingsTotalsRow, time.Tim
 
 // ApplyAccounting is shared by the daemon ledger and the later drop importer.
 func (r *AuthoredSidecar) ApplyAccounting(batch AccountingBatch) error {
-	if len(batch.Savings)+len(batch.CLI) == 0 {
+	if len(batch.Savings)+len(batch.CLI)+len(batch.Drops) == 0 {
 		return nil
 	}
 	return r.withSidecar(func(s *SidecarStore) error { return s.ApplyAccounting(batch) })

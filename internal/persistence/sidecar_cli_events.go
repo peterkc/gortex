@@ -37,7 +37,7 @@ func (s *SidecarStore) CLIEventsSince(since time.Time) ([]CLIEvent, error) {
 		return nil, nil
 	}
 	rows, err := s.db.Query(
-		`SELECT ts, session_id, verb FROM cli_events WHERE ts >= ? ORDER BY ts, id`,
+		`SELECT e.ts, e.session_id, e.verb FROM cli_events e LEFT JOIN accounting_event_ids d ON d.kind = 'cli' AND d.event_id = e.id WHERE e.ts >= ? ORDER BY e.ts, COALESCE(d.write_id, ''), e.id`,
 		unixOrZero(since),
 	)
 	if err != nil {
@@ -65,7 +65,7 @@ func (s *SidecarStore) CLIEventsBySession(sessionID string) ([]CLIEvent, error) 
 		return nil, nil
 	}
 	rows, err := s.db.Query(
-		`SELECT ts, session_id, verb FROM cli_events WHERE session_id = ? ORDER BY ts, id`,
+		`SELECT e.ts, e.session_id, e.verb FROM cli_events e LEFT JOIN accounting_event_ids d ON d.kind = 'cli' AND d.event_id = e.id WHERE e.session_id = ? ORDER BY e.ts, COALESCE(d.write_id, ''), e.id`,
 		sessionID,
 	)
 	if err != nil {

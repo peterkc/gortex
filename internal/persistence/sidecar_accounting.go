@@ -1,15 +1,16 @@
 package persistence
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
 )
 
 // AccountingBatch carries the two existing event kinds through one apply path.
-// The drop step will add replay markers to this same transaction, not another
-// accounting implementation.
+// Imported drops carry replay markers through this same transaction.
 type AccountingBatch struct {
 	Savings []SavingsEvent
 	CLI     []CLIEvent
@@ -18,40 +19,84 @@ type AccountingBatch struct {
 
 // ApplyAccounting commits records and savings totals together. An empty batch
 // does no work; a failed batch has no partial effect.
-func (s *SidecarStore) ApplyAccounting(batch AccountingBatch) error {
-	if s == nil || len(batch.Savings)+len(batch.CLI) == 0 {
+func (s *SidecarStore) ApplyAccounting(batch AccountingBatch) (err error) {
+	if s == nil {
+		if len(batch.Drops) != 0 {
+			return errors.New("persistence: accounting import requires an authored store")
+		}
+		return nil
+	}
+	if len(batch.Savings)+len(batch.CLI)+len(batch.Drops) == 0 {
 		return nil
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	op := "persistence: savings tx"
-	if len(batch.Savings) == 0 {
+	if len(batch.Savings) == 0 && len(batch.Drops) == 0 {
 		op = "persistence: cli event"
 	}
-	tx, err := s.db.Begin()
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	defer conn.Close()
+	if len(batch.Drops) != 0 {
+		// PRAGMA synchronous is connection-local. Reserve this physical
+		// connection until FULL commit and restoration are both complete.
+		var previous int
+		if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&previous); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, "PRAGMA synchronous=FULL"); err != nil {
+			return err
+		}
+		defer func() {
+			if _, restoreErr := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA synchronous=%d", previous)); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("%w: restore accounting sync mode: %w", ErrAccountingCommitUncertain, restoreErr))
+			}
+		}()
+	}
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if len(batch.Savings) != 0 {
-		if err := addSavingsObservations(tx, batch.Savings); err != nil {
+	var order accountingOrder
+	if len(batch.Drops) != 0 {
+		batch, order, err = mergeAccountingDrops(tx, batch)
+		if err != nil {
 			return err
 		}
 	}
-	for _, event := range batch.CLI {
+	if len(batch.Savings) != 0 {
+		if err := addSavingsObservations(tx, batch.Savings, order.savings); err != nil {
+			return err
+		}
+	}
+	for n, event := range batch.CLI {
 		ts := event.TS
 		if ts.IsZero() {
 			ts = time.Now()
 		}
-		if _, err := tx.Exec(`INSERT INTO cli_events (ts, session_id, verb) VALUES (?,?,?)`, ts.UTC().UnixNano(), event.SessionID, event.Verb); err != nil {
+		result, err := tx.Exec(`INSERT INTO cli_events (ts, session_id, verb) VALUES (?,?,?)`, ts.UTC().UnixNano(), event.SessionID, event.Verb)
+		if err != nil {
 			return fmt.Errorf("persistence: cli event: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		if len(batch.Savings) == 0 {
-			return fmt.Errorf("%s: %w", op, err)
+		if order.cli != nil {
+			if err := recordAccountingOrder(tx, "cli", result, order.cli[n]); err != nil {
+				return err
+			}
 		}
-		return err
+	}
+	if commitErr := tx.Commit(); commitErr != nil {
+		if len(batch.Drops) != 0 {
+			return fmt.Errorf("%w: %w", ErrAccountingCommitUncertain, commitErr)
+		}
+		if len(batch.Savings) == 0 {
+			return fmt.Errorf("%s: %w", op, commitErr)
+		}
+		return commitErr
 	}
 	if len(batch.Savings) != 0 {
 		s.noteSavingsCommit()
@@ -59,7 +104,7 @@ func (s *SidecarStore) ApplyAccounting(batch AccountingBatch) error {
 	return nil
 }
 
-func addSavingsObservations(tx *sql.Tx, evs []SavingsEvent) error {
+func addSavingsObservations(tx *sql.Tx, evs []SavingsEvent, writeIDs []string) error {
 	insert, err := tx.Prepare(
 		`INSERT INTO savings_events (ts, session_id, tool, repo, language, model, client, returned, saved) VALUES (?,?,?,?,?,?,?,?,?)`,
 	)
@@ -81,7 +126,7 @@ func addSavingsObservations(tx *sql.Tx, evs []SavingsEvent) error {
 	}
 
 	var minTS, maxTS int64
-	for _, ev := range evs {
+	for n, ev := range evs {
 		ts := ev.TS
 		if ts.IsZero() {
 			ts = time.Now()
@@ -94,10 +139,16 @@ func addSavingsObservations(tx *sql.Tx, evs []SavingsEvent) error {
 			maxTS = tsN
 		}
 
-		if _, err := insert.Exec(
+		result, err := insert.Exec(
 			tsN, ev.SessionID, ev.Tool, ev.Repo, ev.Language, ev.Model, ev.Client, ev.Returned, ev.Saved,
-		); err != nil {
+		)
+		if err != nil {
 			return fmt.Errorf("persistence: savings event: %w", err)
+		}
+		if writeIDs != nil {
+			if err := recordAccountingOrder(tx, "savings", result, writeIDs[n]); err != nil {
+				return err
+			}
 		}
 
 		bump("", ev.Saved, ev.Returned)

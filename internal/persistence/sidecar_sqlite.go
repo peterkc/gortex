@@ -190,6 +190,20 @@ CREATE TABLE IF NOT EXISTS cli_events (
 CREATE INDEX IF NOT EXISTS idx_cli_events_ts      ON cli_events (ts);
 CREATE INDEX IF NOT EXISTS idx_cli_events_session ON cli_events (session_id, ts);
 
+-- Drop markers are retained for the DB lifetime, including after reset. This
+-- intentionally grows one marker per imported logical write.
+CREATE TABLE IF NOT EXISTS accounting_drops (
+    write_id TEXT NOT NULL PRIMARY KEY,
+    checksum TEXT NOT NULL
+) WITHOUT ROWID;
+-- Current-event ordering metadata is separate from lifetime replay markers.
+CREATE TABLE IF NOT EXISTS accounting_event_ids (
+    kind TEXT NOT NULL,
+    event_id INTEGER NOT NULL,
+    write_id TEXT NOT NULL,
+    PRIMARY KEY (kind, event_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS promoted_tools (
 	repo_key        TEXT NOT NULL,
 	tool            TEXT NOT NULL,
