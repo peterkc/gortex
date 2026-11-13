@@ -103,27 +103,7 @@ func (s *SidecarStore) AddSavingsObservation(ev SavingsEvent) error {
 //
 // An empty batch commits nothing (no transaction, no commit counted).
 func (s *SidecarStore) AddSavingsObservations(evs []SavingsEvent) error {
-	if s == nil || len(evs) == 0 {
-		return nil
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("persistence: savings tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := addSavingsObservations(tx, evs); err != nil {
-		return err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.noteSavingsCommit()
-	return nil
+	return s.ApplyAccounting(AccountingBatch{Savings: evs})
 }
 
 func upsertSavingsBucket(tx *sql.Tx, bucket string, saved, returned, calls int64) error {

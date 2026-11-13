@@ -12,9 +12,9 @@ import (
 // receipt can name the exact verbs (and the safety steps derived from them)
 // a single agent session drove through the CLI.
 //
-// Modeled on savings_events: a single INSERT per event (durable at the call,
-// nothing batched), and time- / session-queryable reads. The table is keyed
-// on session_id so the receipt can read back exactly one session's verbs.
+// Modeled on savings_events: one row per event, with time/session queries.
+// ApplyAccounting can group these rows with savings in one transaction. The
+// session_id lets a receipt read exactly one session's verbs.
 
 // CLIEvent is one recorded CLI-verb invocation.
 type CLIEvent struct {
@@ -27,22 +27,7 @@ type CLIEvent struct {
 // the call — a SIGKILLed process loses nothing. A zero ts is stamped with
 // the current time.
 func (s *SidecarStore) AddCLIEvent(ts time.Time, sessionID, verb string) error {
-	if s == nil {
-		return nil
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	if ts.IsZero() {
-		ts = time.Now()
-	}
-	if _, err := s.db.Exec(
-		`INSERT INTO cli_events (ts, session_id, verb) VALUES (?,?,?)`,
-		ts.UTC().UnixNano(), sessionID, verb,
-	); err != nil {
-		return fmt.Errorf("persistence: cli event: %w", err)
-	}
-	return nil
+	return s.ApplyAccounting(AccountingBatch{CLI: []CLIEvent{{TS: ts, SessionID: sessionID, Verb: verb}}})
 }
 
 // CLIEventsSince returns events with ts >= since, oldest first.

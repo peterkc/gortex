@@ -7,6 +7,57 @@ import (
 	"time"
 )
 
+// AccountingBatch carries the two existing event kinds through one apply path.
+// The drop step will add replay markers to this same transaction, not another
+// accounting implementation.
+type AccountingBatch struct {
+	Savings []SavingsEvent
+	CLI     []CLIEvent
+}
+
+// ApplyAccounting commits records and savings totals together. An empty batch
+// does no work; a failed batch has no partial effect.
+func (s *SidecarStore) ApplyAccounting(batch AccountingBatch) error {
+	if s == nil || len(batch.Savings)+len(batch.CLI) == 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	op := "persistence: savings tx"
+	if len(batch.Savings) == 0 {
+		op = "persistence: cli event"
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if len(batch.Savings) != 0 {
+		if err := addSavingsObservations(tx, batch.Savings); err != nil {
+			return err
+		}
+	}
+	for _, event := range batch.CLI {
+		ts := event.TS
+		if ts.IsZero() {
+			ts = time.Now()
+		}
+		if _, err := tx.Exec(`INSERT INTO cli_events (ts, session_id, verb) VALUES (?,?,?)`, ts.UTC().UnixNano(), event.SessionID, event.Verb); err != nil {
+			return fmt.Errorf("persistence: cli event: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		if len(batch.Savings) == 0 {
+			return fmt.Errorf("%s: %w", op, err)
+		}
+		return err
+	}
+	if len(batch.Savings) != 0 {
+		s.noteSavingsCommit()
+	}
+	return nil
+}
+
 func addSavingsObservations(tx *sql.Tx, evs []SavingsEvent) error {
 	insert, err := tx.Prepare(
 		`INSERT INTO savings_events (ts, session_id, tool, repo, language, model, client, returned, saved) VALUES (?,?,?,?,?,?,?,?,?)`,
