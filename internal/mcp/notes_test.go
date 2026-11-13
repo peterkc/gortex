@@ -479,6 +479,7 @@ func TestHandleDistillSession_FullCycle(t *testing.T) {
 // call.
 func TestNotes_RegisteredOnNewServer(t *testing.T) {
 	srv, _ := setupTestServer(t)
+	attachTestAuthoredOwner(t, srv)
 	_ = srv.InitNotes("", "")
 
 	// Round-trip a save → query → distill through the wired handlers
