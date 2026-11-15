@@ -25,8 +25,9 @@ import (
 //
 // Every map is keyed by a lifecycle state, so the key vocabulary is the
 // catalog's own and cannot grow with the workload. Counters carries the
-// view-lifecycle metric registry's non-zero series, which is where the rates
-// behind these levels live.
+// view-lifecycle metric registry's non-zero series and the installed idle
+// producer's explicit deferred zero, which is where the rates behind these
+// levels live.
 type ViewsHealth struct {
 	// Families is how many checkout families the catalog holds.
 	Families int `json:"families"`
@@ -87,22 +88,33 @@ type ViewsHealth struct {
 	// (checkout_deferred_retirement_backlog.go); nil when nothing is owed,
 	// parked or retiring.
 	RetirementBacklog *RetirementBacklog `json:"retirement_backlog,omitempty"`
+	// CleanupPending counts every unfinished journal row, not repositories.
+	CleanupPending int `json:"cleanup_pending,omitempty"`
 	// Counters is the view-lifecycle metric registry, flattened: series key to
-	// value, zero-valued series omitted.
+	// value. Zero-valued series are omitted except the registered idle
+	// producer's deferred count, whose presence reports availability.
 	Counters map[string]int64 `json:"counters,omitempty"`
 }
 
 // ViewsHealth counts what the view lifecycle currently holds.
 //
-// It is four catalog listings and a lease read — bounded by the number of
-// families, graphs and generations rather than by corpus size — so it is
+// It uses catalog listings and a lease read — bounded by families, graphs,
+// generations and cleanup entries rather than corpus size — so it is
 // cheap enough for a status payload. A listing that fails aborts the census
 // and surfaces the error rather than leaving that part at zero: in a census
 // a zero is a fact, so a partly-read one would report "no ref views exist"
 // where the truth is "the ref views could not be counted". The caller drops
 // the whole block on an error, which reads as "not available" instead.
 func (l *CheckoutLifecycle) ViewsHealth(ctx context.Context) (ViewsHealth, error) {
-	out := ViewsHealth{Counters: viewmetrics.Read().Flat()}
+	metrics := viewmetrics.Read()
+	out := ViewsHealth{Counters: metrics.Flat()}
+	// The daemon registers this exact series when its idle producer installs.
+	// Preserve an explicit zero from that same snapshot; an absent producer
+	// stays absent, and the generic flat registry keeps its sparse contract.
+	const idleDeferred = viewmetrics.ContractLinkedJobsTotal + "{policy=" + viewmetrics.ContractLinkedIdle + ",event=" + viewmetrics.ContractLinkedDeferred + "}"
+	if count, registered := metrics.Counters[idleDeferred]; registered {
+		out.Counters[idleDeferred] = count
+	}
 	if l == nil || l.catalog == nil {
 		return out, errNoCatalog
 	}
@@ -161,6 +173,10 @@ func (l *CheckoutLifecycle) ViewsHealth(ctx context.Context) (ViewsHealth, error
 	}
 	if backlog := l.retirementBacklogFrom(generations, time.Now()); !backlog.Empty() {
 		out.RetirementBacklog = &backlog
+	}
+	out.CleanupPending, err = l.repositoryCleanupPendingCount(ctx)
+	if err != nil {
+		return out, err
 	}
 	return out, nil
 }

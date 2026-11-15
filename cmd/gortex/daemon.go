@@ -409,6 +409,9 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 		retirementWorker = startDeferredRetirementWorker(
 			state.lifecycle.SweepDeferredRetirements, logger)
 		lifecycle := state.lifecycle
+		// Install the repository-release barrier before janitor or Seed replay.
+		// Its existing runtime remains owned and joined by the lifecycle.
+		lifecycle.EnableDeferredRepositoryCleanup()
 		// Stacks the startup correction will change are warmed after it,
 		// not before (their caches would be orphaned).
 		lifecycle.DeferPrewarmsUntilCorrected(warmupTask.ctx)
@@ -767,6 +770,9 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 			if ctx.Err() != nil {
 				return
 			}
+			if state.lifecycle != nil {
+				state.lifecycle.MarkRepositoryCleanupReady()
+			}
 			if deferredRetirements != nil {
 				deferredRetirements.MarkReady()
 			}
@@ -833,21 +839,7 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 			return
 		}
 		elapsed := time.Since(start)
-		controller.MarkEnriched(elapsed)
-		// The warmup tail is done, so the view builds that were competing with
-		// it are admitted. Every coordinator holding a cycle and every ref-view
-		// build parked on a claim starts here, without being asked again.
-		if ctx.Err() != nil {
-			return
-		}
-		viewBuilds.Open()
-		logger.Info("daemon: enrichment complete", zap.Duration("warmup", elapsed))
-		publishReadinessPhase(state, "enrichment_complete", true, map[string]any{
-			"enriched":       true,
-			"warmup_seconds": int64(elapsed.Seconds()),
-			"warmup_ms":      elapsed.Milliseconds(),
-		})
-		logWarmupSummary(logger, warmup, queryableElapsed, elapsed)
+		publishWarmupCompletion(ctx, state, controller, logger, viewBuilds, warmup, queryableElapsed, elapsed)
 		// Audit repo ownership once the graph has settled. Runs here, after
 		// every reconcile and derived pass, so it observes the state the
 		// daemon will actually serve rather than a mid-warmup transient.
@@ -885,6 +877,53 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 	// subsequently blocks. The usual execute error path remains unchanged.
 	exitGuard.setExitCode(serveErr)
 	return serveErr
+}
+
+// publishWarmupCompletion updates the controller and publishes the final warmup outcome.
+// A canceled ctx stops before view admission and publication, as on the
+// success path.
+func publishWarmupCompletion(ctx context.Context, state *daemonState, controller *realController, logger *zap.Logger, viewBuilds *indexer.ViewBuildGate, warmup *warmupTimings, queryable, elapsed time.Duration) {
+	if warmup.resolveErr != nil {
+		// Preserve MarkEnriched's usable-daemon fallback without claiming
+		// enrichment, even when the resolver skipped compute-ready.
+		controller.ready.Store(true)
+		if ctx.Err() != nil {
+			return
+		}
+		// The warmup tail has joined even on failure; release queued builds
+		// without claiming that enrichment completed successfully.
+		viewBuilds.Open()
+		logger.Warn("daemon: warmup incomplete", zap.Error(warmup.resolveErr), zap.Duration("warmup", elapsed))
+		publishReadinessPhase(state, "warmup_incomplete", true, map[string]any{
+			"enriched":       false,
+			"warmup_seconds": int64(elapsed.Seconds()),
+			"warmup_ms":      elapsed.Milliseconds(),
+			// Keep storage details in the daemon log, not the readiness channel.
+			"error": "warmup resolve failed; check the daemon log",
+		})
+		// This fallback serves requests even when compute-ready was skipped.
+		// Publish its readiness before allowing physical cleanup to start.
+		if ctx.Err() == nil && state.lifecycle != nil {
+			state.lifecycle.MarkRepositoryCleanupReady()
+		}
+		logWarmupSummary(logger, warmup, queryable, elapsed)
+		return
+	}
+	controller.MarkEnriched(elapsed)
+	// The warmup tail is done, so the view builds that were competing with
+	// it are admitted. Every coordinator holding a cycle and every ref-view
+	// build parked on a claim starts here, without being asked again.
+	if ctx.Err() != nil {
+		return
+	}
+	viewBuilds.Open()
+	logger.Info("daemon: enrichment complete", zap.Duration("warmup", elapsed))
+	publishReadinessPhase(state, "enrichment_complete", true, map[string]any{
+		"enriched":       true,
+		"warmup_seconds": int64(elapsed.Seconds()),
+		"warmup_ms":      elapsed.Milliseconds(),
+	})
+	logWarmupSummary(logger, warmup, queryable, elapsed)
 }
 
 // installDaemonTeardown wires one once-guarded teardown into both of the
@@ -2388,13 +2427,16 @@ func renderDaemonViews(w io.Writer, st daemon.StatusResponse) {
 	if v == nil {
 		return
 	}
-	if v.Families == 0 && v.Coordinators == 0 && v.Leases == 0 &&
+	if v.Families == 0 && v.Coordinators == 0 && v.Leases == 0 && v.CleanupPending == 0 &&
 		len(v.Counters) == 0 && len(v.CoordinatorStartFailures) == 0 && len(v.StorageFailures) == 0 {
 		return
 	}
 	fmt.Fprintln(w, "\nviews:")
 	fmt.Fprintf(w, "  families=%d  coordinators=%d  leases=%d\n",
 		v.Families, v.Coordinators, v.Leases)
+	if v.CleanupPending > 0 {
+		fmt.Fprintf(w, "  cleanup_pending=%d\n", v.CleanupPending)
+	}
 	for _, section := range []struct {
 		label  string
 		counts map[string]int
