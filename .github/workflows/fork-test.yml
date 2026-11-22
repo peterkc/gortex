@@ -1,0 +1,141 @@
+name: fork-test
+
+# Fork-only (peterkc/gortex), not for upstream. Push ci/<branch> = a head H
+# plus ONE commit that adds this workflow and .github/fork-test.txt, to run
+# go test on a chosen package list for H without a full CI run. H is this
+# commit's parent. The result counts only for H, and only when the top commit
+# changes nothing but these two files (the plan job checks that).
+#
+# .github/fork-test.txt, one directive per line ('#' starts a comment):
+#   pkg <pattern>   package pattern, for example ./internal/graph/...; one or more
+#   run <regex>     optional go test -run filter, no spaces (at most one)
+#   os <runner>     ubuntu-24.04 (default), macos-latest or windows-latest; repeatable
+#   race <bool>     true or false; default true; applies on Linux only, as in ci.yml
+on:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-test-${{ github.ref }}
+  cancel-in-progress: true
+
+# Same compiler flags as ci.yml.
+env:
+  CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+  CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.parse.outputs.head }}
+      os: ${{ steps.parse.outputs.os }}
+      pkgs: ${{ steps.parse.outputs.pkgs }}
+      run: ${{ steps.parse.outputs.run }}
+      race: ${{ steps.parse.outputs.race }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Check the top commit and read the package list
+        id: parse
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD^)"
+          extra="$(git diff --name-only HEAD^ HEAD | grep -vxF -e .github/workflows/fork-test.yml -e .github/fork-test.txt || true)"
+          if [[ -n "$extra" ]]; then
+            echo "::error::the top commit changes files other than the workflow and the list: $extra"
+            exit 1
+          fi
+          test -f .github/fork-test.txt || { echo "::error::.github/fork-test.txt is missing"; exit 1; }
+          pkgs=() oses=() run="" race=true nrun=0
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%%#*}"
+            read -r key value rest <<<"$line" || true
+            [[ -z "${key:-}" ]] && continue
+            if [[ -z "${value:-}" || -n "${rest:-}" ]]; then
+              echo "::error::bad line: $line"; exit 1
+            fi
+            case "$key" in
+              pkg)
+                [[ "$value" =~ ^\./[A-Za-z0-9_./-]*$ ]] || { echo "::error::bad package pattern: $value"; exit 1; }
+                pkgs+=("$value") ;;
+              run)
+                nrun=$((nrun + 1)); run="$value" ;;
+              os)
+                case "$value" in
+                  ubuntu-24.04|macos-latest|windows-latest) oses+=("$value") ;;
+                  *) echo "::error::unsupported runner: $value"; exit 1 ;;
+                esac ;;
+              race)
+                case "$value" in true|false) race="$value" ;; *) echo "::error::race must be true or false"; exit 1 ;; esac ;;
+              *) echo "::error::unknown directive: $key"; exit 1 ;;
+            esac
+          done < .github/fork-test.txt
+          (( ${#pkgs[@]} > 0 )) || { echo "::error::no pkg lines"; exit 1; }
+          (( nrun <= 1 )) || { echo "::error::more than one run line"; exit 1; }
+          (( ${#oses[@]} > 0 )) || oses=(ubuntu-24.04)
+          os_json="$(printf '%s\n' "${oses[@]}" | sort -u | jq -R . | jq -cs .)"
+          {
+            echo "head=$head"
+            echo "os=$os_json"
+            echo "pkgs=${pkgs[*]}"
+            echo "run=$run"
+            echo "race=$race"
+          } >> "$GITHUB_OUTPUT"
+          echo "Head under test (H): $head"
+          {
+            echo "### fork-test for H = \`$head\`"
+            echo
+            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on Linux: \`$race\`."
+            echo
+            echo "Packages: \`${pkgs[*]}\`"
+            if [[ -n "$run" ]]; then echo "Run filter: \`$run\`"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Check the head under test
+        shell: bash
+        env:
+          WANT: ${{ needs.plan.outputs.head }}
+        run: |
+          set -euo pipefail
+          got="$(git rev-parse HEAD^)"
+          [[ "$got" == "$WANT" ]] || { echo "::error::HEAD^ is $got, plan saw $WANT"; exit 1; }
+          echo "Head under test (H): $got"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: go test
+        shell: bash
+        env:
+          PKGS: ${{ needs.plan.outputs.pkgs }}
+          RUN: ${{ needs.plan.outputs.run }}
+          RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
+        run: |
+          set -euo pipefail
+          args=(-count=1 -timeout=40m)
+          if [[ "$RACE" == "true" ]]; then args+=(-race); fi
+          if [[ -n "$RUN" ]]; then args+=("-run=$RUN"); fi
+          read -r -a pkgs <<<"$PKGS"
+          echo "go test ${args[*]} ${pkgs[*]}"
+          go test "${args[@]}" "${pkgs[@]}"
