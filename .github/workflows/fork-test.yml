@@ -10,7 +10,8 @@ name: fork-test
 #   pkg <pattern>   package pattern, for example ./internal/graph/...; one or more
 #   run <regex>     optional go test -run filter, no spaces (at most one)
 #   os <runner>     ubuntu-24.04 (default), macos-latest or windows-latest; repeatable
-#   race <bool>     true or false; default true; applies on Linux only, as in ci.yml
+#   race <bool>     true or false; default true; applies on Linux only, with the
+#                   SQLite race exclusions of ci.yml
 on:
   push:
     branches: ['ci/**']
@@ -46,13 +47,20 @@ jobs:
         id: parse
         run: |
           set -euo pipefail
+          parents="$(git rev-list --parents -n 1 HEAD | wc -w)"
+          if [[ "$parents" -ne 2 ]]; then
+            echo "::error::the top commit must have exactly one parent (H)"; exit 1
+          fi
           head="$(git rev-parse HEAD^)"
-          extra="$(git diff --name-only HEAD^ HEAD | grep -vxF -e .github/workflows/fork-test.yml -e .github/fork-test.txt || true)"
+          changed="$(git diff --no-renames --name-only HEAD^ HEAD)"
+          extra="$(grep -vxF -e .github/workflows/fork-test.yml -e .github/fork-test.txt <<<"$changed" || true)"
           if [[ -n "$extra" ]]; then
             echo "::error::the top commit changes files other than the workflow and the list: $extra"
             exit 1
           fi
-          test -f .github/fork-test.txt || { echo "::error::.github/fork-test.txt is missing"; exit 1; }
+          if [[ ! -f .github/fork-test.txt || -L .github/fork-test.txt ]]; then
+            echo "::error::.github/fork-test.txt is missing or not a regular file"; exit 1
+          fi
           pkgs=() oses=() run="" race=true nrun=0
           while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%%#*}"
@@ -63,7 +71,7 @@ jobs:
             fi
             case "$key" in
               pkg)
-                [[ "$value" =~ ^\./[A-Za-z0-9_./-]*$ ]] || { echo "::error::bad package pattern: $value"; exit 1; }
+                [[ "$value" =~ ^\./[A-Za-z0-9_./-]*$ && "$value" != *.go ]] || { echo "::error::bad package pattern: $value"; exit 1; }
                 pkgs+=("$value") ;;
               run)
                 nrun=$((nrun + 1)); run="$value" ;;
@@ -80,7 +88,7 @@ jobs:
           (( ${#pkgs[@]} > 0 )) || { echo "::error::no pkg lines"; exit 1; }
           (( nrun <= 1 )) || { echo "::error::more than one run line"; exit 1; }
           (( ${#oses[@]} > 0 )) || oses=(ubuntu-24.04)
-          os_json="$(printf '%s\n' "${oses[@]}" | sort -u | jq -R . | jq -cs .)"
+          os_json="$(printf '%s\n' "${oses[@]}" | jq -cRn '[inputs] | unique')"
           {
             echo "head=$head"
             echo "os=$os_json"
@@ -108,18 +116,12 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.os) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
 
-      - name: Check the head under test
+      - name: Head under test
         shell: bash
         env:
-          WANT: ${{ needs.plan.outputs.head }}
-        run: |
-          set -euo pipefail
-          got="$(git rev-parse HEAD^)"
-          [[ "$got" == "$WANT" ]] || { echo "::error::HEAD^ is $got, plan saw $WANT"; exit 1; }
-          echo "Head under test (H): $got"
+          HEAD_UNDER_TEST: ${{ needs.plan.outputs.head }}
+        run: 'echo "Head under test (H): $HEAD_UNDER_TEST"'
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -133,9 +135,21 @@ jobs:
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
         run: |
           set -euo pipefail
-          args=(-count=1 -timeout=40m)
-          if [[ "$RACE" == "true" ]]; then args+=(-race); fi
-          if [[ -n "$RUN" ]]; then args+=("-run=$RUN"); fi
+          build=()
+          # The same SQLite exclusions as ci.yml and internal/citest raceFlags.
+          if [[ "$RACE" == "true" ]]; then
+            build+=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
+          fi
           read -r -a pkgs <<<"$PKGS"
+          # go test passes when -run matches nothing, so count the selected
+          # tests first and refuse an empty selection.
+          listed="$(go test "${build[@]}" -list "${RUN:-.}" "${pkgs[@]}")"
+          count="$(grep -cE '^(Test|Example|Fuzz)' <<<"$listed" || true)"
+          echo "Selected tests: $count"
+          if [[ "$count" -eq 0 ]]; then
+            echo "::error::the package list and run filter select no tests"; exit 1
+          fi
+          args=("${build[@]}" -count=1 -timeout=40m)
+          if [[ -n "$RUN" ]]; then args+=("-run=$RUN"); fi
           echo "go test ${args[*]} ${pkgs[*]}"
           go test "${args[@]}" "${pkgs[@]}"
