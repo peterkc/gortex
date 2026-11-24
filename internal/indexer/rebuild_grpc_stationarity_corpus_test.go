@@ -30,6 +30,7 @@ func TestRebuildT180GRPCStationarityCorpus(t *testing.T) {
 	if corpus == "" {
 		t.Skip("requires the private D18 corpus inputs")
 	}
+	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
 	var commit, manifestSum, configSum string
 	var exported int
 	switch corpus {
@@ -170,7 +171,7 @@ func TestRebuildT180GRPCStationarityCorpus(t *testing.T) {
 			if err := writeRebuildBuildRequest(t.Context(), lease, bound, cfg, inputs); err != nil {
 				return err
 			}
-			return buildRebuildStages(t.Context(), lease, logger, store_pebble.OpenBuild, store_pebble.RebuildLinkOptions{}, func(offer store_pebble.StageTables) error {
+			return buildRebuildStages(t.Context(), lease, logger, store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(offer store_pebble.StageTables) error {
 				stages = append(stages, offer.Witness.Stage)
 				return nil // private tables only; no serving head, ingest or ACK
 			})
