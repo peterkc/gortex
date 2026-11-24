@@ -366,6 +366,41 @@ func t182Arm(t *testing.T, root string, cfg config.IndexConfig, manifest map[str
 	return c
 }
 
+// Pinned T175 native receipt (Gortex P0, config SHA in the receipt is
+// over a recursively sorted JSON object, not Go's struct declaration order).
+const t182ExpectedIndexConfig = `{"AffectedByReresolveMax":0,"Content":{"IndexData":false,"MaxDataBytes":67108864,"MaxDocumentBytes":10485760,"MaxImageBytes":0},"Coverage":{"Clones":{"Enabled":null,"Threshold":0},"Codegen":{"Enabled":null,"Languages":null},"Concurrency":{"Enabled":null,"Languages":null},"Configs":{"Enabled":null,"Languages":null},"Constants":{"Enabled":null,"Languages":null},"CrossLanguage":{"Enabled":null,"Languages":null},"Fixtures":{"Enabled":null,"Languages":null},"Flags":{"Enabled":null,"Recognizers":null},"FunctionShape":{"Enabled":null,"Languages":null},"Licenses":{"Enabled":null,"Languages":null},"Modules":{"Enabled":null,"Languages":null},"Observability":{"Enabled":null,"Languages":null},"Ownership":{"Enabled":null,"Languages":null},"Pubsub":{"Enabled":null,"Languages":null},"SQL":{"Dialect":"","Enabled":null,"Migrations":{"Format":"","Paths":null},"ORM":{"Detect":null},"StringLiterals":{"Enabled":null,"MinConfidence":""}},"Todos":{"Enabled":null,"MaxText":0,"Tags":null},"TypeShape":{"Enabled":null,"Languages":null}},"CrashIsolation":false,"EventBus":null,"Exclude":["vendor/**","node_modules/**","**/*_test.go","dist/**","*.pb.go",".venv","venv","env",".pyenv",".git",".claude/worktrees/**","results/**"],"ExtractorPlugins":null,"FallbackChunkers":null,"Grammars":null,"HTTPClientAliases":null,"Include":null,"IndexGeneratedParsers":false,"IndexMinified":false,"IndexProse":true,"Languages":["go","typescript","python","rust","java"],"MaxExtractMillis":0,"MaxFileSize":0,"MaxParseBytesInFlight":536870912,"Merkle":false,"ScopedGlobalPasses":null,"SkipEmbed":null,"SkipSearch":null,"SkipUntrackedAssets":false,"SynthesizeExternalCalls":null,"SynthesizeSpeculativeDispatch":null,"Transforms":null,"Workers":8}`
+const t182ExpectedIndexConfigSHA = "5ca9b31599d9fd6c57eda2e93fc1ed69dff4a827392ee90049018bb8397b4a7a"
+
+func t182CheckIndexConfig(t *testing.T, raw []byte) string {
+	t.Helper()
+	var want, got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(t182ExpectedIndexConfig), &want))
+	require.NoError(t, json.Unmarshal(raw, &got))
+	canonical, err := json.Marshal(got)
+	require.NoError(t, err)
+	// Compare the complete typed JSON object before hashing; the diff names
+	// changed fields and includes both full public P0 config bodies.
+	require.Equal(t, want, got, "T175 expected JSON: %s\nActual JSON: %s", t182ExpectedIndexConfig, canonical)
+	digest := fmt.Sprintf("%x", sha256.Sum256(canonical))
+	require.Equal(t, t182ExpectedIndexConfigSHA, digest)
+	return digest
+}
+
+func TestT182IndexConfigPin(t *testing.T) {
+	var cfg config.IndexConfig
+	require.NoError(t, json.Unmarshal([]byte(t182ExpectedIndexConfig), &cfg))
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.Equal(t, "88b1dd7310aa380f38a57ce6584121b577630ec9d690f316f6d35ec2c5d4c3f9", fmt.Sprintf("%x", sha256.Sum256(raw)), "struct order differs from sorted map order")
+	require.Equal(t, t182ExpectedIndexConfigSHA, t182CheckIndexConfig(t, raw))
+	var changed map[string]any
+	require.NoError(t, json.Unmarshal(raw, &changed))
+	changed["Workers"] = float64(1)
+	mutated, err := json.Marshal(changed)
+	require.NoError(t, err)
+	require.NotEqual(t, t182ExpectedIndexConfigSHA, fmt.Sprintf("%x", sha256.Sum256(mutated)), "changed option must not match the pin")
+}
+
 func TestT182NativeSameFactsCorpus(t *testing.T) {
 	t.Setenv("GORTEX_SHADOW_MAX_FILES", "0")
 	t.Setenv("GORTEX_STREAMING_FLUSH", "0")
@@ -402,7 +437,7 @@ func TestT182NativeSameFactsCorpus(t *testing.T) {
 	require.Empty(t, cfg.Index.Transforms)
 	original, err := json.Marshal(cfg.Index)
 	require.NoError(t, err)
-	require.Equal(t, "5ca9b31599d9fd6c57eda2e93fc1ed69dff4a827392ee90049018bb8397b4a7a", fmt.Sprintf("%x", sha256.Sum256(original)))
+	originalConfigSHA := t182CheckIndexConfig(t, original)
 	cfg.Index.Workers = 1
 	cfg.Semantic.Enabled = false
 	p := t182Receipts{}
@@ -412,7 +447,7 @@ func TestT182NativeSameFactsCorpus(t *testing.T) {
 		counts := func(c t182Comparison) map[string]any {
 			return map[string]any{"counts": c.Counts, "nodes": c.NodeCount, "edges": c.EdgeCount, "file_meta": len(c.FileMeta), "contract_ids": len(c.Contracts), "receiver_methods": len(c.Receiver.Before.Methods), "receiver_fields": len(c.Receiver.Before.Fields), "receiver_writes": len(c.Receiver.Before.Writes), "receiver_calls": len(c.Receiver.Before.Calls), "receiver_direct": len(c.Receiver.Before.Direct), "receiver_before": len(c.Receiver.Before.Accesses), "receiver_after": len(c.Receiver.After), "actual_turn_completed": c.Receiver.Complete, "comparison_charge": c.ComparisonCharge, "wall_ns": c.Wall}
 		}
-		receipt := map[string]any{"status": status, "native_commit": rebuildProjectionNativeCommit, "input_commit": pin.commit, "manifest_sha256": pin.manifestSHA, "source_byte_root": pin.inputRoot, "admission_sha256": t182AdmissionSHA, "config": cfg.Index, "original_config_sha256": fmt.Sprintf("%x", sha256.Sum256(original)), "scope": "one deferred Python Imports old-key suppression; Go/JS/TS file-caller Imports and receiver actual-turn projection only, no B2 or AC-54 parity", "full": counts(full), "suppressed": counts(masked), "original_extractions": p.files, "raw_nodes": p.rawNodes, "raw_edges": p.rawEdges, "replayed": p.replayed, "receipt_limit": t182ReceiptLimit, "receipt_peak_charge": p.peak, "receipt_remaining_charge": p.bytes, "fresh_go_tree": p.fresh, "control_old": t182Pending, "control_bound": t182Bound}
+		receipt := map[string]any{"status": status, "native_commit": rebuildProjectionNativeCommit, "input_commit": pin.commit, "manifest_sha256": pin.manifestSHA, "source_byte_root": pin.inputRoot, "admission_sha256": t182AdmissionSHA, "config": cfg.Index, "original_config_sha256": originalConfigSHA, "original_config_struct_sha256": fmt.Sprintf("%x", sha256.Sum256(original)), "scope": "one deferred Python Imports old-key suppression; Go/JS/TS file-caller Imports and receiver actual-turn projection only, no B2 or AC-54 parity", "full": counts(full), "suppressed": counts(masked), "original_extractions": p.files, "raw_nodes": p.rawNodes, "raw_edges": p.rawEdges, "replayed": p.replayed, "receipt_limit": t182ReceiptLimit, "receipt_peak_charge": p.peak, "receipt_remaining_charge": p.bytes, "fresh_go_tree": p.fresh, "control_old": t182Pending, "control_bound": t182Bound}
 		// Public graph JSON omits Meta and numeric Confidence. Preserve them in
 		// the compact saved positive-control evidence as well as the in-process checks.
 		typed := func(e *graph.Edge) any {
