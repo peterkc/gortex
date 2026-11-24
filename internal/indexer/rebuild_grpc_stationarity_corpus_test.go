@@ -25,6 +25,41 @@ import (
 	"go.uber.org/zap"
 )
 
+// Pinned T175 native receipt (Gortex P0, config SHA in the receipt is
+// over a recursively sorted JSON object, not Go's struct declaration order).
+const t180ExpectedIndexConfig = `{"AffectedByReresolveMax":0,"Content":{"IndexData":false,"MaxDataBytes":67108864,"MaxDocumentBytes":10485760,"MaxImageBytes":0},"Coverage":{"Clones":{"Enabled":null,"Threshold":0},"Codegen":{"Enabled":null,"Languages":null},"Concurrency":{"Enabled":null,"Languages":null},"Configs":{"Enabled":null,"Languages":null},"Constants":{"Enabled":null,"Languages":null},"CrossLanguage":{"Enabled":null,"Languages":null},"Fixtures":{"Enabled":null,"Languages":null},"Flags":{"Enabled":null,"Recognizers":null},"FunctionShape":{"Enabled":null,"Languages":null},"Licenses":{"Enabled":null,"Languages":null},"Modules":{"Enabled":null,"Languages":null},"Observability":{"Enabled":null,"Languages":null},"Ownership":{"Enabled":null,"Languages":null},"Pubsub":{"Enabled":null,"Languages":null},"SQL":{"Dialect":"","Enabled":null,"Migrations":{"Format":"","Paths":null},"ORM":{"Detect":null},"StringLiterals":{"Enabled":null,"MinConfidence":""}},"Todos":{"Enabled":null,"MaxText":0,"Tags":null},"TypeShape":{"Enabled":null,"Languages":null}},"CrashIsolation":false,"EventBus":null,"Exclude":["vendor/**","node_modules/**","**/*_test.go","dist/**","*.pb.go",".venv","venv","env",".pyenv",".git",".claude/worktrees/**","results/**"],"ExtractorPlugins":null,"FallbackChunkers":null,"Grammars":null,"HTTPClientAliases":null,"Include":null,"IndexGeneratedParsers":false,"IndexMinified":false,"IndexProse":true,"Languages":["go","typescript","python","rust","java"],"MaxExtractMillis":0,"MaxFileSize":0,"MaxParseBytesInFlight":536870912,"Merkle":false,"ScopedGlobalPasses":null,"SkipEmbed":null,"SkipSearch":null,"SkipUntrackedAssets":false,"SynthesizeExternalCalls":null,"SynthesizeSpeculativeDispatch":null,"Transforms":null,"Workers":8}`
+const t180ExpectedIndexConfigSHA = "5ca9b31599d9fd6c57eda2e93fc1ed69dff4a827392ee90049018bb8397b4a7a"
+
+func t180CheckIndexConfig(t *testing.T, raw []byte) string {
+	t.Helper()
+	var want, got map[string]any
+	require.NoError(t, json.Unmarshal([]byte(t180ExpectedIndexConfig), &want))
+	require.NoError(t, json.Unmarshal(raw, &got))
+	canonical, err := json.Marshal(got)
+	require.NoError(t, err)
+	// Compare the complete typed JSON object before hashing; the diff names
+	// changed fields and includes both full public P0 config bodies.
+	require.Equal(t, want, got, "T175 expected JSON: %s\nActual JSON: %s", t180ExpectedIndexConfig, canonical)
+	digest := fmt.Sprintf("%x", sha256.Sum256(canonical))
+	require.Equal(t, t180ExpectedIndexConfigSHA, digest)
+	return digest
+}
+
+func TestT180IndexConfigPin(t *testing.T) {
+	var cfg config.IndexConfig
+	require.NoError(t, json.Unmarshal([]byte(t180ExpectedIndexConfig), &cfg))
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.Equal(t, "88b1dd7310aa380f38a57ce6584121b577630ec9d690f316f6d35ec2c5d4c3f9", fmt.Sprintf("%x", sha256.Sum256(raw)), "struct order differs from sorted map order")
+	require.Equal(t, t180ExpectedIndexConfigSHA, t180CheckIndexConfig(t, raw))
+	var changed map[string]any
+	require.NoError(t, json.Unmarshal(raw, &changed))
+	changed["Workers"] = float64(1)
+	mutated, err := json.Marshal(changed)
+	require.NoError(t, err)
+	require.NotEqual(t, t180ExpectedIndexConfigSHA, fmt.Sprintf("%x", sha256.Sum256(mutated)), "changed option must not match the pin")
+}
+
 func TestRebuildT180GRPCStationarityCorpus(t *testing.T) {
 	corpus := os.Getenv("T180_CORPUS")
 	if corpus == "" {
@@ -96,7 +131,7 @@ func TestRebuildT180GRPCStationarityCorpus(t *testing.T) {
 	}
 	req.Config, err = json.Marshal(cfg)
 	require.NoError(t, err)
-	require.Equal(t, "5ca9b31599d9fd6c57eda2e93fc1ed69dff4a827392ee90049018bb8397b4a7a", fmt.Sprintf("%x", sha256.Sum256(req.Config)))
+	indexConfigSHA := t180CheckIndexConfig(t, req.Config)
 	var stages []store_pebble.Stage
 	var observations []t180GRPCSample
 	var counts rebuildParsedCounts
@@ -192,6 +227,7 @@ func TestRebuildT180GRPCStationarityCorpus(t *testing.T) {
 	b, outErr := json.MarshalIndent(map[string]any{
 		"status": status, "error": failure, "corpus": corpus, "commit": commit,
 		"manifest_sha256": manifestSum, "config_sha256": configSum, "config": cfg,
+		"index_config_sha256": indexConfigSHA, "index_config_struct_sha256": fmt.Sprintf("%x", sha256.Sum256(req.Config)),
 		"native_trace_sha256":      "6ebb4eeb70cfbe74b4c0dc1f8f8d984c3bdd69fc1274b2e6c9632ec5b0958dcc",
 		"native_typed_rows_sha256": "80fd69fb3cedfbf23bda6573f1e2a87c342ca187c738d726547ca14b35acd5d8",
 		"b2_input_root":            fmt.Sprintf("%x", boundReq.Witness.Input), "frozen_inputs": fmt.Sprintf("%x", boundReq.Witness.FrozenInputs),
