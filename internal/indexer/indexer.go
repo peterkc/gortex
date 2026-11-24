@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -438,6 +439,19 @@ type Indexer struct {
 	// handle is disqualified, because nothing would then bound what the drain
 	// writes.
 	passCorpusFilter func(*graph.Graph) error
+
+	// Disposable rebuild evidence only. The byte hook wraps the real cold
+	// extraction before coverage, fingerprints, writers, or contracts touch it.
+	rebuildEvidenceByte         func(string, string, int64, []byte, func() (*parser.ExtractionResult, bool, error)) (*parser.ExtractionResult, bool, error)
+	rebuildEvidenceStream       func(string, walkedFile, [32]byte, func() (*parser.ExtractionResult, error)) (*parser.ExtractionResult, error)
+	rebuildEvidenceCorpusStream func(string, walkedFile, *os.File, func(io.ReaderAt) (*parser.ExtractionResult, error)) (*parser.ExtractionResult, error)
+	rebuildEvidenceCapability   func(graph.Store, bool) error
+	rebuildEvidencePrelink      func(*contracts.Registry) error
+	rebuildEvidenceResolved     func(*resolver.ResolveStats) error
+	rebuildEvidenceCensus       *rebuildEvidenceColdCensus
+
+	// Only the immediate per-file Graph AddBatch sites in the disposable cold arm.
+	rebuildEvidenceRecorder func(rebuildEvidenceRecorderInput, []*graph.Node, []*graph.Edge)
 
 	// embedChunkOpts tunes the AST sub-chunking applied while preparing a
 	// vector publication plan. The zero value makes the chunker fall back to
@@ -2808,6 +2822,21 @@ func (idx *Indexer) IndexCtx(ctx context.Context, root string) (*IndexResult, er
 	return result, err
 }
 
+// rebuildEvidenceColdCensus is only present in the disposable native overlay.
+// observe borrows the result within the worker; it must not retain parse facts.
+type rebuildEvidenceColdCensus struct {
+	observe func(walkedFile, string, string, string, *parser.ExtractionResult, bool, error)
+	finish  func([]walkedFile, []skippedFile, []skippedFile, []IndexError, int, bool, bool) error
+}
+
+// rebuildEvidenceRecorderInput separates literal walk identity from the native
+// slash/NFC/prefix key. Dispatch is "bytes" or "streaming" (extractor, not flush).
+// The recorder borrows the post-prefix rows synchronously; it must not mutate
+// or retain them. Multiple parse workers may observe concurrently.
+type rebuildEvidenceRecorderInput struct {
+	RawPath, GraphPath, Language, Dispatch string
+}
+
 // indexCtxRaw performs full-tree indexing while the caller holds the
 // repository mutation lane.
 func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *IndexResult, retErr error) {
@@ -3943,6 +3972,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 	// GORTEX_PARSER_ISOLATION is set.
 	var parsePool *crashpool.Pool
 	var quarantine *crashpool.Quarantine
+	fixtureReplay := idx.rebuildEvidenceByte != nil || idx.rebuildEvidenceStream != nil || idx.rebuildEvidenceCorpusStream != nil
+	if fixtureReplay && (workers != 1 || idx.crashIsolationEnabled() || idx.deferResolve.Load()) {
+		return nil, fmt.Errorf("rebuild evidence requires one in-process cold inline worker")
+	}
 	if idx.crashIsolationEnabled() {
 		quarantine = crashpool.LoadQuarantine(filepath.Join(absRoot, ".gortex", "parser-quarantine.json"))
 		if p, perr := idx.newParsePool(workers); perr != nil {
@@ -4092,6 +4125,24 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 	// times — once for the non-streaming path, repeatedly for the
 	// streaming-flush large-repo path where each call processes a
 	// bounded slice into a per-chunk in-memory shadow.
+	census := idx.rebuildEvidenceCensus
+	recorder := idx.rebuildEvidenceRecorder
+	if fixtureReplay {
+		_, nativeGraph := idx.graph.(*graph.Graph)
+		if !nativeGraph || shadowTaken || streamingParse || idx.contentSource() != nil ||
+			idx.contractCoreInputs != nil || idx.contentSearcher() != nil {
+			return nil, fmt.Errorf("rebuild evidence requires a direct native Graph and working-tree inputs")
+		}
+	}
+	if recorder != nil {
+		_, nativeGraph := idx.graph.(*graph.Graph)
+		if !nativeGraph || shadowTaken || streamingParse || parsePool != nil ||
+			idx.contractCoreInputs != nil || idx.contentSearcher() != nil {
+			// Do not mistake a shadow/drain, direct disk, batched content,
+			// subprocess, or journal writer for this native Graph arm.
+			recorder = nil
+		}
+	}
 	parseChunk := func(chunkFiles []walkedFile) {
 		sidecars := newParseSidecarBatch(idx)
 		contentBatch := newParseContentBatch(idx)
@@ -4152,7 +4203,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					streamable := idx.contentSource() == nil && idx.contractCoreInputs == nil
 					if walkExt, found := idx.registry.GetByLanguage(wf.lang); found && parsePool == nil && streamable {
 						if se, ok := walkExt.(parser.StreamingExtractor); ok {
-							result, serr := idx.extractStreaming(se, path, relPath)
+							result, serr := idx.extractStreaming(se, wf, relPath)
+							if census != nil {
+								census.observe(wf, relPath, wf.lang, "streaming", result, false, serr)
+							}
 							if serr != nil {
 								recordFileOutcome(path, serr)
 								errMu.Lock()
@@ -4186,6 +4240,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 								if !graphBatch.add(result.Nodes, result.Edges, func() {
 									recordStreamedMtime(durablePath, durableMtime)
 								}) {
+									if recorder != nil {
+										recorder(rebuildEvidenceRecorderInput{
+											RawPath: path, GraphPath: idx.prefixPath(relPath), Language: wf.lang, Dispatch: "streaming",
+										}, result.Nodes, result.Edges)
+									}
 									idx.graph.AddBatch(result.Nodes, result.Edges)
 									recordStreamedMtime(durablePath, durableMtime)
 								}
@@ -4203,6 +4262,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					src, err := readFile(wf)
 					atomic.AddInt64(&parseReadNS, int64(time.Since(readStart)))
 					if err != nil {
+						if census != nil {
+							census.observe(wf, relPath, "", "read_error", nil, false, err)
+						}
 						recordFileOutcome(path, err)
 						errMu.Lock()
 						errors = append(errors, IndexError{FilePath: path, Error: err.Error()})
@@ -4235,6 +4297,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 						}
 					}
 					if ext == nil {
+						if census != nil {
+							census.observe(wf, relPath, lang, "no_extractor", nil, false, nil)
+						}
 						parseLease.Release()
 						continue
 					}
@@ -4245,11 +4310,21 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					src = idx.transforms.run(relPath, src)
 
 					extractStart := time.Now()
-					result, skipped, err := idx.extractFileCtxWithRawLease(
-						ctx, nativeParseAdmission, parseLease,
-						parsePool, quarantine, path, relPath, lang, ext, src,
-					)
+					extract := func() (*parser.ExtractionResult, bool, error) {
+						return idx.extractFileCtxWithRawLease(ctx, nativeParseAdmission, parseLease,
+							parsePool, quarantine, path, relPath, lang, ext, src)
+					}
+					var result *parser.ExtractionResult
+					var skipped bool
+					if replay := idx.rebuildEvidenceByte; replay != nil {
+						result, skipped, err = replay(relPath, lang, wf.mtimeNano, src, extract)
+					} else {
+						result, skipped, err = extract()
+					}
 					atomic.AddInt64(&parseExtractNS, int64(time.Since(extractStart)))
+					if census != nil {
+						census.observe(wf, relPath, lang, "bytes", result, skipped, err)
+					}
 					omitSecondarySourceScans := extractionDispositionFor(result).omitSecondarySourceScans()
 					recordNativePressure := parsePool == nil && shouldRecordNativeParsePressure(result)
 					if recordNativePressure {
@@ -4379,6 +4454,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 						if !graphBatch.add(result.Nodes, result.Edges, func() {
 							recordStreamedMtime(durablePath, durableMtime)
 						}) {
+							if recorder != nil {
+								recorder(rebuildEvidenceRecorderInput{
+									RawPath: path, GraphPath: idx.prefixPath(relPath), Language: lang, Dispatch: "bytes",
+								}, result.Nodes, result.Edges)
+							}
 							idx.graph.AddBatch(result.Nodes, result.Edges)
 							recordStreamedMtime(durablePath, durableMtime)
 						}
@@ -4687,6 +4767,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		}
 	}
 
+	if fixtureReplay && len(errors) != 0 {
+		return nil, fmt.Errorf("rebuild evidence cold dispatch failed: %v", errors)
+	}
+
 	// Retain parse errors and record index metadata.
 	idx.parseErrorsMu.Lock()
 	idx.parseErrors = append([]IndexError(nil), errors...)
@@ -4704,6 +4788,16 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 
 	if coldManifests != nil {
 		coldManifests.registry = contractReg
+	}
+	if census != nil {
+		if err := census.finish(files, skippedBySize, skippedByContent, errors, workers, shadowTaken, streamingParse); err != nil {
+			return nil, err
+		}
+	}
+	if check := idx.rebuildEvidencePrelink; check != nil {
+		if err := check(contractReg); err != nil {
+			return nil, err
+		}
 	}
 	if idx.deferResolve.Load() {
 		// Multi-repo orchestrator runs these serially after wg.Wait()
@@ -4723,6 +4817,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		idx.populateCppIncludeDirs(true)
 		resolveStarted := time.Now()
 		resolveStats := idx.resolver.ResolveAll()
+		if check := idx.rebuildEvidenceResolved; check != nil {
+			return nil, check(resolveStats)
+		}
 		idx.logResolvePass(resolveStats, time.Since(resolveStarted))
 		// Lift the dataflow placeholders exactly where the per-save path
 		// does (right after resolution, before the derived passes), so a
@@ -4829,6 +4926,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			if ctrl := entrypoints.PropagateEntryPointsDownHierarchy(idx.graph); ctrl > 0 {
 				idx.logger.Info("entry-point hierarchy stamped", zap.Int("stamped", ctrl))
 			}
+			if observe := idx.rebuildEvidenceCapability; observe != nil {
+				if err := observe(idx.graph, true); err != nil {
+					return nil, err
+				}
+			}
 			re, ep, fa, err := synthesizeCapabilityEdges(idx.graph)
 			if err != nil {
 				return nil, err
@@ -4839,6 +4941,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					zap.Int("executes_process", ep),
 					zap.Int("accesses_field", fa),
 				)
+			}
+			if observe := idx.rebuildEvidenceCapability; observe != nil {
+				if err := observe(idx.graph, false); err != nil {
+					return nil, err
+				}
 			}
 			reporter.Report("clone detection pass", 0, 0)
 			cs, cloneBaseline := detectClonesAndEmitEdgesWithBaselineCtx(ctx, idx.graph, idx.repoPrefix, idx.cloneThreshold())

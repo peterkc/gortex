@@ -310,6 +310,14 @@ func recordFrontierIncomingAdmission(logger *zap.Logger, stats *ResolveStats, fr
 // Indexer.IndexFile) crash the daemon with "concurrent map writes"
 // in buildDirIndexes.
 type Resolver struct {
+	// RebuildProjectionEvidenceSkip is set only in the disposable native
+	// evidence export, before the resolver starts. It is never mutated in flight.
+	RebuildProjectionEvidenceSkip *graph.EdgeIdentity
+
+	// RebuildProjectionEvidenceClosure observes the cold/scoped guard closure
+	// in the disposable evidence export. Set it before resolution starts.
+	RebuildProjectionEvidenceClosure *RebuildProjectionClosureProbe
+
 	goPackageOwnership          GoPackageOwnershipLookup
 	goPackageOwnershipFactory   GoPackageOwnershipFactory
 	goPackageOwnershipInventory bool
@@ -1165,6 +1173,9 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 					for _, e := range slice {
 						if ctx.Err() != nil {
 							break
+						}
+						if skip := r.RebuildProjectionEvidenceSkip; skip != nil && graph.EdgeIdentityFor(e) == *skip {
+							continue
 						}
 						// Capture LSP eligibility + the pre-heuristic identifier
 						// BEFORE resolveEdge runs: e.To is still the `unresolved::`

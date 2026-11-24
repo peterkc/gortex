@@ -1,7 +1,9 @@
 package resolver
 
 import (
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -543,7 +545,7 @@ func (r *Resolver) buildImportClosureFiltered(repos map[string]struct{}) map[str
 		reexports = append(reexports, e)
 		collect(e)
 	}
-	return r.assembleImportClosure(closure, imports, reexports, ids, nil)
+	return r.assembleImportClosure(closure, imports, reexports, ids, nil, r.RebuildProjectionEvidenceClosure)
 }
 
 // importClosureSkipsTarget reports an import / re-export target that names no
@@ -710,7 +712,7 @@ func (r *Resolver) buildImportClosureForCallerFiles(files []string) map[string]m
 		}
 		frontier = nextFiles(hop)
 	}
-	return r.assembleImportClosure(closure, imports, reexports, ids, callers)
+	return r.assembleImportClosure(closure, imports, reexports, ids, callers, nil)
 }
 
 // assembleImportClosure folds import and re-export edges into closure (already
@@ -724,15 +726,31 @@ func (r *Resolver) assembleImportClosure(
 	imports, reexports []*graph.Edge,
 	ids map[string]struct{},
 	callers map[string]struct{},
+	probe *RebuildProjectionClosureProbe,
+) map[string]map[string]struct{} {
+	var placements map[string]graph.NodePlacement
+	if len(imports) > 0 {
+		idList := make([]string, 0, len(ids))
+		for id := range ids {
+			idList = append(idList, id)
+		}
+		placements = graph.NodePlacementsByIDs(r.graph, idList)
+	}
+	if probe != nil {
+		return probe.observe(closure, imports, reexports, placements, callers)
+	}
+	return assembleImportClosureFromPlacements(closure, imports, reexports, placements, callers)
+}
+
+func assembleImportClosureFromPlacements(
+	closure map[string]map[string]struct{},
+	imports, reexports []*graph.Edge,
+	placements map[string]graph.NodePlacement,
+	callers map[string]struct{},
 ) map[string]map[string]struct{} {
 	if len(imports) == 0 {
 		return closure
 	}
-	idList := make([]string, 0, len(ids))
-	for id := range ids {
-		idList = append(idList, id)
-	}
-	placements := graph.NodePlacementsByIDs(r.graph, idList)
 	add := func(file, dir string) {
 		if file == "" || dir == "" {
 			return
@@ -805,6 +823,67 @@ func (r *Resolver) assembleImportClosure(
 		}
 	}
 	return closure
+}
+
+// RebuildProjectionClosureProbe compares directory sets, not graph rows or
+// guard verdicts. Only the actual guard closure is returned to the resolver.
+// The disposable indexer evidence driver supplies both callbacks. They must
+// not mutate the graph or resolver.
+type RebuildProjectionClosureProbe struct {
+	// Hop borrows the actual Graph row after native scope and target skips.
+	// Placement is the native projection, not owner proof (zero if unavailable).
+	// Record unknown ownership explicitly and return proved=false to keep it.
+	Hop func(edge *graph.Edge, from, to graph.NodePlacement) (deferred, proved bool)
+	// Caller receives detached, sorted directory sets for each native entry.
+	// Join file to checked caller receipts; no suffix or edge-path ownership.
+	Caller func(file string, nativeDirs, withoutProvedDeferredDirs []string)
+}
+
+func (probe *RebuildProjectionClosureProbe) observe(
+	closure map[string]map[string]struct{},
+	imports, reexports []*graph.Edge,
+	placements map[string]graph.NodePlacement,
+	callers map[string]struct{},
+) map[string]map[string]struct{} {
+	withoutProvedDeferred := func(edges []*graph.Edge) []*graph.Edge {
+		var kept []*graph.Edge
+		for i, e := range edges {
+			deferred, proved := probe.Hop(e, placements[e.From], placements[e.To])
+			if deferred && proved {
+				if kept == nil {
+					kept = append(make([]*graph.Edge, 0, len(edges)-1), edges[:i]...)
+				}
+				continue
+			}
+			if kept != nil {
+				kept = append(kept, e)
+			}
+		}
+		if kept == nil {
+			return edges
+		}
+		return kept
+	}
+	keptImports := withoutProvedDeferred(imports)
+	keptReexports := withoutProvedDeferred(reexports)
+	var without map[string]map[string]struct{}
+	if len(keptImports) != len(imports) || len(keptReexports) != len(reexports) {
+		without = make(map[string]map[string]struct{}, len(closure))
+		for file, dirs := range closure {
+			without[file] = maps.Clone(dirs)
+		}
+	}
+	native := assembleImportClosureFromPlacements(closure, imports, reexports, placements, callers)
+	// Reuse the actual placement batch and seed sets, not another store scan.
+	if without != nil {
+		without = assembleImportClosureFromPlacements(without, keptImports, keptReexports, placements, callers)
+	} else {
+		without = native
+	}
+	for _, file := range slices.Sorted(maps.Keys(native)) {
+		probe.Caller(file, slices.Sorted(maps.Keys(native[file])), slices.Sorted(maps.Keys(without[file])))
+	}
+	return native
 }
 
 // reExportFreeExtensions are source extensions whose extractors never emit a
