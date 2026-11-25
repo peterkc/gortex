@@ -147,7 +147,7 @@ func resolveRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	if match != nil {
 		cross := repo != "" && match.RepoPrefix != "" && match.RepoPrefix != repo
 		if cross && candidateWorkspaceID(caller) != candidateWorkspaceID(match) {
-			return rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility")
+			return RebuildMainDiagnosticSemantic(rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility"))
 		}
 		edge.To = match.ID
 		if cross || preferLocal {

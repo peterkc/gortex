@@ -104,7 +104,7 @@ func resolveRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	}
 
 	refuse := func(reason string) error {
-		return fmt.Errorf("%w: %s for wildcard member %q in %q", errRebuildMainRule, reason, name, edge.FilePath)
+		return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: %s for wildcard member %q in %q", errRebuildMainRule, reason, name, edge.FilePath))
 	}
 	if phpTypedReceiverCaller(caller) && (phpEdgeMetaString(edge, "php_property_path") != "" || phpEdgeMetaString(edge, "receiver_fqn") != "") {
 		return refuse("PHP property or FQN receiver lookup")
@@ -159,6 +159,9 @@ func resolveRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			case reachMayNarrow && (all.all.method || all.all.locality):
 				return refuse("native page direct-import reachability")
 			case receiver != "" && raw.method && (!selected || f.providesFor == nil):
+				if selected {
+					return fmt.Errorf("%w: native first-use useClass bindings for wildcard member %q in %q", errRebuildMainRule, name, edge.FilePath)
+				}
 				return refuse("native first-use useClass bindings")
 			case selected && filtered.diMethod != "":
 				picked = true

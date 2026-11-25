@@ -98,11 +98,11 @@ func resolveRebuildType(ctx context.Context, f *rebuildLinkFrontier, edge *graph
 		target := graph.UnresolvedName(edge.To)
 		if !ownRepo || len(langs) != 0 || strings.HasPrefix(target, "extern::") ||
 			(identifierFromTarget(target) != short && edgeReceiverType(edge) != short) {
-			return fmt.Errorf("%w: PHP alias %q in %q needs page name scopes", store_pebble.ErrRebuildLink, short, repo)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: PHP alias %q in %q needs page name scopes", store_pebble.ErrRebuildLink, short, repo))
 		}
 	}
 	if choice.severalNS || (choice.oneNS != "" && choice.bestNS != choice.oneNS) {
-		return fmt.Errorf("%w: type %q in %q needs C# namespace visibility", store_pebble.ErrRebuildLink, name, edge.FilePath)
+		return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: type %q in %q needs C# namespace visibility", store_pebble.ErrRebuildLink, name, edge.FilePath))
 	}
 	edge.To = choice.id
 	return nil

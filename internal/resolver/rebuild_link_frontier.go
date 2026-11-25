@@ -11,6 +11,7 @@ import (
 )
 
 type rebuildLinkFrontier struct {
+	diagnostic                    *RebuildMainRefusalReport // disposable evidence branch only
 	view                          store_pebble.RebuildView
 	link                          *store_pebble.RebuildLink
 	opts                          store_pebble.RebuildLinkOptions

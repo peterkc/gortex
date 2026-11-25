@@ -1,0 +1,109 @@
+package resolver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+)
+
+// Disposable evidence branch only. The report describes the original pending
+// traversal with refused rows left unresolved, not the result of a repaired
+// main resolver. It cannot certify a relations stage or any subsequent tail.
+const (
+	rebuildDiagnosticRows  = 16 << 10
+	rebuildDiagnosticBytes = 16 << 20
+)
+
+type RebuildMainRefusalReport struct {
+	Complete  bool                 `json:"complete"`
+	Visited   uint64               `json:"visited"`   // all original rows delivered to the selector
+	Selected  uint64               `json:"selected"`  // exact selector output
+	Processed uint64               `json:"processed"` // selected rows reached by the reducer
+	Moved     uint64               `json:"moved"`     // successful page move requests committed
+	Refusals  []RebuildMainRefusal `json:"refusals"`
+	bytes     int
+}
+
+type RebuildMainRefusal struct {
+	Family string             `json:"family"`
+	Key    graph.EdgeIdentity `json:"key"`
+	Error  string             `json:"error"`
+}
+
+// Only a direct marker produced at an audited semantic leaf is recoverable.
+// An error returned through a view, candidate stream or errors.Join is NOT
+// the marker, even if it wraps one: these boundaries may have failed or reaped
+// resources. Keep the original error text and identity on the normal path.
+type rebuildMainDiagnosticSemantic struct{ error }
+
+func (e *rebuildMainDiagnosticSemantic) Unwrap() error { return e.error }
+
+func RebuildMainDiagnosticSemantic(err error) error {
+	return &rebuildMainDiagnosticSemantic{err}
+}
+
+func (r *RebuildMainRefusalReport) reject(family string, edge *graph.Edge, err error) error {
+	if r == nil {
+		return err
+	}
+	if _, ok := err.(*rebuildMainDiagnosticSemantic); !ok {
+		return err
+	}
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		if _, joined := cause.(interface{ Unwrap() []error }); joined {
+			return err
+		}
+	}
+	key := graph.EdgeIdentityFor(edge)
+	message := err.Error()
+	for _, text := range [...]string{family, key.From, key.To, string(key.Kind), key.FilePath, message} {
+		if !utf8.ValidString(text) {
+			return errors.New("main diagnostic refusal identity is not valid UTF-8")
+		}
+	}
+	// Cap the record before encoding as well as the aggregate actual JSON
+	// bytes. The row byte bound of the pending pager remains unchanged.
+	if len(r.Refusals) == rebuildDiagnosticRows || len(family)+len(key.From)+len(key.To)+len(key.Kind)+len(key.FilePath)+len(message) > rebuildDiagnosticBytes-r.bytes {
+		return fmt.Errorf("%w: main diagnostic refusal report overflow", store_pebble.ErrRebuildLinkInputSize)
+	}
+	row := RebuildMainRefusal{Family: family, Key: key, Error: message}
+	data, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	if len(data)+1 > rebuildDiagnosticBytes-r.bytes {
+		return fmt.Errorf("%w: main diagnostic refusal report overflow", store_pebble.ErrRebuildLinkInputSize)
+	}
+	row.Key.From, row.Key.To, row.Key.FilePath = strings.Clone(key.From), strings.Clone(key.To), strings.Clone(key.FilePath)
+	row.Key.Kind = graph.EdgeKind(strings.Clone(string(key.Kind)))
+	r.bytes += len(data) + 1 // include delimiter
+	r.Refusals = append(r.Refusals, row)
+	return nil
+}
+
+// RunRebuildMainRefusalDiagnostic uses the canonical page visitor and reducer.
+// It never applies the deferred source repoints, guard or main tails, even on
+// a clean sweep. A hard error (including cleanup) leaves Complete false.
+func RunRebuildMainRefusalDiagnostic(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions, in RebuildMainInputs, report *RebuildMainRefusalReport) error {
+	if report == nil || in.SelectCallers == nil {
+		return errors.New("main diagnostic requires a report and receipt selector")
+	}
+	*report = RebuildMainRefusalReport{}
+	if err := runRebuildMainWithReport(ctx, build, opts, !in.SkipPlaceholderSources, in, report); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if report.Processed != report.Selected || report.Selected > report.Visited || report.Moved+uint64(len(report.Refusals)) > report.Processed {
+		return errors.New("main diagnostic traversal counts disagree")
+	}
+	report.Complete = true
+	return nil
+}

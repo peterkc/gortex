@@ -60,7 +60,7 @@ func resolveRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		callerFile := jsTSImportCallerFile(edge)
 		if module, _ := splitImportSpecSymbol(spec); module != "" && isJSTSPath(callerFile) {
 			if !strings.HasPrefix(module, "./") && !strings.HasPrefix(module, "../") {
-				return rebuildImportNeeds(edge, spec, "TS path-alias/baseUrl result (before npm rewrite)")
+				return RebuildMainDiagnosticSemantic(rebuildImportNeeds(edge, spec, "TS path-alias/baseUrl result (before npm rewrite)"))
 			}
 			// Native relative expansion never calls the alias callback. Reuse
 			// its exact file and binding probes against the typed working rows.
@@ -84,7 +84,7 @@ func resolveRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 					return rebuildImportNeeds(edge, spec, "stable relative target")
 				}
 				if rebuildImportNeedsGoOwnership(source, n) {
-					return rebuildImportNeeds(edge, spec, "Go package ownership")
+					return RebuildMainDiagnosticSemantic(rebuildImportNeeds(edge, spec, "Go package ownership"))
 				}
 				bind(n.ID, n.RepoPrefix)
 				return nil
@@ -96,14 +96,14 @@ func resolveRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		if spec != "" && !strings.HasPrefix(spec, ".") && !strings.HasPrefix(spec, "/") {
 			switch path.Ext(edge.FilePath) {
 			case ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs":
-				return rebuildImportNeeds(edge, spec, "npm alias/workspace/exports rewrite result")
+				return RebuildMainDiagnosticSemantic(rebuildImportNeeds(edge, spec, "npm alias/workspace/exports rewrite result"))
 			}
 		}
 	}
 	if fqn := phpEdgeMetaString(edge, "fqn"); fqn != "" && !strings.HasSuffix(fqn, `\`) {
 		// A point/live name lookup cannot replace the cold page's merged
 		// repository + language groups, including their checked negatives.
-		return rebuildImportNeeds(edge, spec, "native PHP FQN warm candidate group")
+		return RebuildMainDiagnosticSemantic(rebuildImportNeeds(edge, spec, "native PHP FQN warm candidate group"))
 	}
 
 	if spec == "" {
@@ -136,7 +136,11 @@ func resolveRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		if source != nil && source.Language == "go" {
 			return rebuildImportNeeds(edge, spec, "native file-directory buckets with Go package ownership and workspace membership")
 		}
-		return rebuildImportNeeds(edge, spec, "native file-directory buckets and workspace membership")
+		err := rebuildImportNeeds(edge, spec, "native file-directory buckets and workspace membership")
+		if source != nil && source.Language != "" && f.imports.dependencyContractsReady {
+			return RebuildMainDiagnosticSemantic(err)
+		}
+		return err
 	}
 
 	id, err := lookupRebuildDepModule(ctx, f.view, repo, spec)
