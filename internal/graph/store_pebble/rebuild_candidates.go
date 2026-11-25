@@ -16,11 +16,13 @@ import (
 // ResultBytes counts serialized keys and values. SpillBytes counts on-disk
 // bytes of overflow runs, not the final run written to drain the buffer.
 type CandidatePageStats struct {
-	ResultRows  int
-	ResultBytes int
-	SpillRows   int
-	SpillRuns   int
-	SpillBytes  int64
+	ResultRows    int
+	ResultBytes   int
+	SpillRows     int
+	SpillRuns     int
+	SpillBytes    int64
+	OrderSSTs     int
+	OrderSSTBytes int64
 }
 
 // SelectCandidatePage visits one coordinator-owned page in request-position
@@ -181,5 +183,16 @@ func (p *candidatePageOrder) finish(ctx context.Context, visit func(int, *graph.
 		}
 		return visit(int(binary.BigEndian.Uint32(r.key)), n)
 	})
-	return p.stats, err
+	if err != nil {
+		return p.stats, err
+	}
+	p.stats.OrderSSTs, p.stats.OrderSSTBytes = len(p.runs.paths), p.stats.SpillBytes
+	for _, path := range p.runs.paths[p.stats.SpillRuns:] {
+		info, err := os.Stat(path)
+		if err != nil {
+			return CandidatePageStats{}, err
+		}
+		p.stats.OrderSSTBytes += info.Size()
+	}
+	return p.stats, nil
 }

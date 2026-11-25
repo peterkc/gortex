@@ -53,6 +53,8 @@ type RebuildLink struct {
 	requestsSent   atomic.Uint64
 	framesSent     atomic.Uint64
 	roundTrips     atomic.Uint64
+	childSSTs      atomic.Uint64 // disposable diagnostic, successfully validated replies
+	childSSTBytes  atomic.Uint64
 }
 
 // LinkRequestProgress counts candidate page calls, immutable requests fully
@@ -67,6 +69,11 @@ type LinkRequestProgress struct {
 
 func (s *RebuildLink) RequestProgress() LinkRequestProgress {
 	return LinkRequestProgress{CandidateCalls: s.candidateCalls.Load(), RequestsSent: s.requestsSent.Load(), FramesSent: s.framesSent.Load(), RoundTrips: s.roundTrips.Load()}
+}
+
+// CandidateSSTProgress counts validated child result tables, including small final drains.
+func (s *RebuildLink) CandidateSSTProgress() (count, bytes uint64) {
+	return s.childSSTs.Load(), s.childSSTBytes.Load()
 }
 
 type linkWorker struct {
@@ -324,6 +331,12 @@ func (s *RebuildLink) SelectPage(ctx context.Context, requests []LinkRequest, vi
 	}
 	for _, reply := range replies {
 		if reply.path != "" {
+			info, err := os.Stat(reply.path)
+			if err != nil {
+				return stats, err
+			}
+			s.childSSTs.Add(1)
+			s.childSSTBytes.Add(uint64(info.Size()))
 			if err := os.Remove(reply.path); err != nil {
 				return stats, err
 			}
