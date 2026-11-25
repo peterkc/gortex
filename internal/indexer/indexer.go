@@ -669,6 +669,8 @@ type Indexer struct {
 	// absent file produces empty rules and a no-op pass.
 	codeownersOnce  sync.Once
 	codeownersRules []codeowners.Rule
+	// Disposable T192 evidence only, not a serving or production hook.
+	rebuildT192Capability func(graph.Store, bool) error
 	// Set only after a fresh rebuild indexer installs both frozen parse inputs.
 	frozenRebuildParsePolicy atomic.Pointer[rebuildParsePolicy]
 
@@ -4827,6 +4829,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			if ctrl := entrypoints.PropagateEntryPointsDownHierarchy(idx.graph); ctrl > 0 {
 				idx.logger.Info("entry-point hierarchy stamped", zap.Int("stamped", ctrl))
 			}
+			if observe := idx.rebuildT192Capability; observe != nil {
+				if err := observe(idx.graph, true); err != nil {
+					return nil, err
+				}
+			}
 			re, ep, fa, err := synthesizeCapabilityEdges(idx.graph)
 			if err != nil {
 				return nil, err
@@ -4837,6 +4844,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					zap.Int("executes_process", ep),
 					zap.Int("accesses_field", fa),
 				)
+			}
+			if observe := idx.rebuildT192Capability; observe != nil {
+				if err := observe(idx.graph, false); err != nil {
+					return nil, err
+				}
 			}
 			reporter.Report("clone detection pass", 0, 0)
 			cs, cloneBaseline := detectClonesAndEmitEdgesWithBaselineCtx(ctx, idx.graph, idx.repoPrefix, idx.cloneThreshold())

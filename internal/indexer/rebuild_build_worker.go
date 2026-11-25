@@ -24,6 +24,9 @@ import (
 
 const rebuildStageAck byte = 1
 
+// Disposable T192 evidence only. Observes actual private capability cuts.
+var rebuildT192CapabilityProbe func(store_pebble.RebuildView, bool) error
+
 // runRebuildBuild starts a worker in the owner's prepared input lease. The
 // process never outlives this call. The caller pins the directory owning
 // the published witness for the duration of the run. publish can refuse any stage.
@@ -381,8 +384,18 @@ func buildRebuildStages(
 	if err := runRebuildTestSymbols(ctx, private, receipts); err != nil {
 		return err
 	}
+	if observe := rebuildT192CapabilityProbe; observe != nil {
+		if err := observe(private.RebuildView(), true); err != nil {
+			return err
+		}
+	}
 	if err := runRebuildDirectCapabilities(ctx, private, receipts); err != nil {
 		return err
+	}
+	if observe := rebuildT192CapabilityProbe; observe != nil {
+		if err := observe(private.RebuildView(), false); err != nil {
+			return err
+		}
 	}
 	if exactCheckout {
 		namespace, err := openRebuildResolverNamespace(ctx, lease, rebuildDigest(req.Witness.FrozenInputs))
