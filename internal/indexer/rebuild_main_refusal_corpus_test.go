@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,7 +13,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
@@ -52,14 +55,27 @@ func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 	}
 	out := os.Getenv("T202_CENSUS_OUT")
 	require.True(t, filepath.IsAbs(out) && filepath.Clean(out) == out, "invalid output path %q", out)
-	// Reserve the result before doing expensive work. Never replace an earlier run.
-	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
+	// Reserve the output once. Later checkpoints replace only this run's
+	// private file, never a prior run. Persist an incomplete envelope before
+	// doing any expensive work, including freezing the corpus.
+	require.NoError(t, r.reserveCheckpoint(out))
+	var checkpointErr error
+	r.Report.Checkpoint = func(*resolver.RebuildMainRefusalReport) error {
+		checkpointErr = r.writeCheckpoint(out)
+		return checkpointErr
+	}
+	deadline, ok := t.Deadline()
+	require.True(t, ok, "the corpus diagnostic requires a hard test timeout")
+	// Leave time for cooperative cancellation, child reap and the terminal
+	// checkpoint before the unchanged outer Go test alarm.
+	ctx, cancel := context.WithDeadline(t.Context(), deadline.Add(-30*time.Second))
+	defer cancel()
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
-	runErr := r.run(t, os.Getenv("T202_CHECKOUT"), os.Getenv("T202_MANIFEST"))
+	runErr := r.run(ctx, t, os.Getenv("T202_CHECKOUT"), os.Getenv("T202_MANIFEST"))
 	if runErr == nil {
 		p := &r.Report
-		if !p.Complete || p.Selected > p.Visited || p.Processed != p.Selected || p.Moved > p.Processed || uint64(len(p.Refusals)) > p.Processed-p.Moved || r.StageOffers != 0 {
+		if !p.Complete || p.TotalPending == nil || *p.TotalPending != p.Visited || p.Selected > p.Visited || p.Processed != p.Selected || p.Moved > p.Processed || uint64(len(p.Refusals)) > p.Processed-p.Moved ||
+			p.CandidateRequestsSent > p.CandidateRequestsSubmitted || p.ChildFramesSent != p.ChildRoundTrips || r.StageOffers != 0 {
 			runErr = errors.New("incomplete sweep or inconsistent diagnostic counts")
 		}
 	}
@@ -73,19 +89,91 @@ func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 	} else {
 		r.Status = "complete"
 	}
-	// The resolver caps retained encoded refusal rows at 16 MiB. Include its whole
-	// report even on hard failure, then check the actual compact JSON envelope.
-	data, err := json.Marshal(r)
-	if err == nil && len(data) >= 32<<20 {
-		err = fmt.Errorf("T202 output size %d exceeds bound", len(data))
+	// Even cancellation uses the uncanceled synchronous writer. A failed
+	// checkpoint is a hard stop, not a reason to retry a failed writer.
+	if checkpointErr == nil {
+		checkpointErr = r.writeCheckpoint(out)
 	}
-	if err == nil {
-		_, err = f.Write(data)
-	}
-	require.NoError(t, errors.Join(err, f.Close(), runErr))
+	require.NoError(t, errors.Join(checkpointErr, runErr))
 }
 
-func (r *t202Result) run(t *testing.T, root, manifest string) (result error) {
+func (r *t202Result) reserveCheckpoint(out string) error {
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return r.writeCheckpoint(out)
+}
+
+func (r *t202Result) writeCheckpoint(out string) (err error) {
+	// Preserve every retained refusal, including on hard failure. Replace
+	// the previous checkpoint only after a complete bounded write and sync.
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if len(data) >= 32<<20 {
+		return fmt.Errorf("T202 output size %d exceeds bound", len(data))
+	}
+	f, err := os.CreateTemp(filepath.Dir(out), ".t202-checkpoint-")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			if cleanup := os.Remove(f.Name()); cleanup != nil && !errors.Is(cleanup, os.ErrNotExist) {
+				err = errors.Join(err, cleanup)
+			}
+		}
+	}()
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), out)
+}
+
+func TestRebuildT203Checkpoint(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "census.json")
+	r := t202Result{Corpus: "test", Status: "incomplete"}
+	require.NoError(t, r.reserveCheckpoint(out))
+	initial, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.ErrorIs(t, r.reserveCheckpoint(out), os.ErrExist)
+	unchanged, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.Equal(t, initial, unchanged)
+
+	r.Report.Visited, r.Report.Selected, r.Report.Processed = 8, 2, 1
+	r.Report.Refusals = []resolver.RebuildMainRefusal{{Family: "test", Key: graph.EdgeIdentity{From: "a", To: "unresolved::X", Kind: graph.EdgeCalls, FilePath: "a.go", Line: 5}, Error: "refused"}}
+	require.NoError(t, r.writeCheckpoint(out))
+	partial, err := os.ReadFile(out)
+	require.NoError(t, err)
+	var saved t202Result
+	require.NoError(t, json.Unmarshal(partial, &saved))
+	require.Equal(t, r, saved)
+	mode, err := os.Stat(out)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), mode.Mode().Perm())
+
+	r.Error = strings.Repeat("x", 32<<20)
+	require.ErrorContains(t, r.writeCheckpoint(out), "exceeds bound")
+	after, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.Equal(t, partial, after, "oversized write cannot destroy the prior incomplete report")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+func (r *t202Result) run(ctx context.Context, t *testing.T, root, manifest string) (result error) {
 	if r.Corpus != "gortex" {
 		return fmt.Errorf("unknown corpus %q", r.Corpus)
 	}
@@ -114,7 +202,7 @@ func (r *t202Result) run(t *testing.T, root, manifest string) (result error) {
 	if r.Commit != "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69" || r.Exported != 8117 || len(pin.Files) != r.Exported {
 		return errors.New("P0 manifest identity or file count differs")
 	}
-	if err := t202CheckCorpusTree(root, pin.Files); err != nil {
+	if err := t202CheckCorpusTree(ctx, root, pin.Files); err != nil {
 		return err
 	}
 	path := filepath.Join(root, ".gortex.yaml")
@@ -181,21 +269,21 @@ func (r *t202Result) run(t *testing.T, root, manifest string) (result error) {
 		return errors.New("T175 effective index config differs")
 	}
 	gate := idx.newContentAdmissionGate()
-	return withRebuildCheckoutBuildInputs(t.Context(), t.TempDir(), src, req, idx.excludeMatcher(), true,
+	return withRebuildCheckoutBuildInputs(ctx, t.TempDir(), src, req, idx.excludeMatcher(), true,
 		func(key string, mode fs.FileMode, member rebuildGitMember, raw *int64, emit func(rebuildSidecarRow) error) (rebuildCheckoutLeaf, error) {
-			return idx.freezeRebuildCheckoutLeaf(t.Context(), src.FrozenRoot(), key, mode, member, gate, int64(req.Bounds.FileBytes), raw, emit)
+			return idx.freezeRebuildCheckoutLeaf(ctx, src.FrozenRoot(), key, mode, member, gate, int64(req.Bounds.FileBytes), raw, emit)
 		}, func(epoch rebuildCheckoutInputs, raw *int64, emit func(rebuildSidecarRow) error) (string, error) {
-			return captureRebuildCheckoutFacts(t.Context(), src, epoch, true, cfg.Coverage.IsEnabled("modules"), raw, emit)
+			return captureRebuildCheckoutFacts(ctx, src, epoch, true, cfg.Coverage.IsEnabled("modules"), raw, emit)
 		}, func(lease string, bound rebuildBuildRequest, inputs []rebuildInput) error {
 			r.FrozenInputs = fmt.Sprintf("%x", bound.Witness.FrozenInputs)
 			r.InputRoot = fmt.Sprintf("%x", bound.Witness.Input)
 			r.Recipe = fmt.Sprintf("%x", bound.Witness.Recipe)
 			r.ProvidersOff = bound.ProvidersOff
-			if err := writeRebuildBuildRequest(t.Context(), lease, bound, cfg, inputs); err != nil {
+			if err := writeRebuildBuildRequest(ctx, lease, bound, cfg, inputs); err != nil {
 				return err
 			}
 
-			return buildRebuildStagesWithDiagnostic(t.Context(), lease, logger, store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(offer store_pebble.StageTables) error {
+			return buildRebuildStagesWithDiagnostic(ctx, lease, logger, store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(offer store_pebble.StageTables) error {
 				r.StageOffers++
 				return fmt.Errorf("T202 offered %v", offer.Witness.Stage)
 			}, &r.Report, r.checkCensus)
@@ -216,7 +304,7 @@ func (r *t202Result) checkCensus(c *rebuildExtractorCensus) error {
 	return nil
 }
 
-func t202CheckCorpusTree(root string, files map[string]string) error {
+func t202CheckCorpusTree(ctx context.Context, root string, files map[string]string) error {
 	dirs := map[string]bool{".": true}
 	for rel := range files {
 		if !fs.ValidPath(rel) || rel == "." {
@@ -229,6 +317,9 @@ func t202CheckCorpusTree(root string, files map[string]string) error {
 	seen := 0
 	err := filepath.WalkDir(root, func(p string, item fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(root, p)

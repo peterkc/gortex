@@ -59,6 +59,14 @@ func (f *rebuildLinkFrontier) reachableDirectories(ctx context.Context, file str
 // candidates streams one bounded request page. Visits are tentative until it
 // returns nil. The reducer must propagate errors and not retain the frontier.
 func (f *rebuildLinkFrontier) candidates(ctx context.Context, requests []store_pebble.LinkRequest, visit func(int, *graph.Node) error) (store_pebble.CandidatePageStats, error) {
+	if r := f.diagnostic; r != nil {
+		r.CandidateCalls++
+		r.CandidateRequestsSubmitted += uint64(len(requests))
+		defer func() {
+			p := f.link.RequestProgress()
+			r.CandidateRequestsSent, r.ChildFramesSent, r.ChildRoundTrips = p.RequestsSent, p.FramesSent, p.RoundTrips
+		}()
+	}
 	return f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
 }
 

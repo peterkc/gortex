@@ -1,6 +1,8 @@
 package resolver
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +37,7 @@ func TestRebuildMainRefusalDiagnosticPages(t *testing.T) {
 	build.AddBatch([]*graph.Node{node("a", "a"), node("z", "z"), node("definition", "Run")}, edges)
 	want := rebuildFnPointerSaved(t, build)
 	pages := 0
+	seen := make(map[graph.EdgeIdentity]bool)
 	selector := func(page []*graph.Edge) ([]*graph.Edge, error) {
 		pages++
 		if pages == 1 {
@@ -53,20 +56,64 @@ func TestRebuildMainRefusalDiagnosticPages(t *testing.T) {
 		}
 		var selected []*graph.Edge
 		for _, e := range page {
+			key := graph.EdgeIdentityFor(e)
+			require.False(t, seen[key], "original row replayed: %v", key)
+			seen[key] = true
 			if e.From != "middle" {
 				selected = append(selected, e)
 			}
 		}
 		return selected, nil
 	}
+	var firstRefusal, final RebuildMainRefusalReport
 	var report RebuildMainRefusalReport
+	report.Checkpoint = func(p *RebuildMainRefusalReport) error {
+		// Capture actual serialized snapshots, not the mutable report pointer.
+		if len(p.Refusals) == 1 && firstRefusal.Refusals == nil {
+			raw, err := json.Marshal(p)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &firstRefusal))
+		}
+		if p.Complete {
+			raw, err := json.Marshal(p)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &final))
+		}
+		return nil
+	}
 	in := RebuildMainInputs{SelectCallers: selector, CheckGoExtern: func(path string) error {
 		require.Equal(t, "pkg", path)
 		return markedExtern
 	}}
 	require.NoError(t, RunRebuildMainRefusalDiagnostic(ctx, build, opts, in, &report))
 	require.True(t, report.Complete)
+	require.Len(t, seen, len(edges))
+	for _, e := range edges {
+		require.True(t, seen[graph.EdgeIdentityFor(e)], "original row missed: %v", graph.EdgeIdentityFor(e))
+	}
 	require.EqualValues(t, resolvePendingPageRows+2, report.Visited)
+	require.NotNil(t, report.TotalPending)
+	require.Equal(t, report.Visited, *report.TotalPending)
+	require.False(t, firstRefusal.Complete)
+	require.Nil(t, firstRefusal.TotalPending)
+	require.EqualValues(t, resolvePendingPageRows, firstRefusal.Visited)
+	require.EqualValues(t, 2, firstRefusal.Selected)
+	require.EqualValues(t, 2, firstRefusal.Processed)
+	require.Zero(t, firstRefusal.Moved, "first page has not committed yet")
+	require.EqualValues(t, 1, firstRefusal.CandidateCalls)
+	require.EqualValues(t, 1, firstRefusal.CandidateRequestsSubmitted)
+	require.EqualValues(t, 1, firstRefusal.CandidateRequestsSent)
+	require.EqualValues(t, 1, firstRefusal.ChildFramesSent)
+	require.EqualValues(t, 1, firstRefusal.ChildRoundTrips)
+	require.Equal(t, graph.EdgeIdentityFor(badFirst), firstRefusal.Refusals[0].Key)
+	require.True(t, final.Complete)
+	require.EqualValues(t, 2, final.CandidateCalls)
+	require.EqualValues(t, 2, final.CandidateRequestsSubmitted)
+	require.EqualValues(t, 2, final.CandidateRequestsSent)
+	require.EqualValues(t, 2, final.ChildFramesSent)
+	require.EqualValues(t, 2, final.ChildRoundTrips)
+	require.GreaterOrEqual(t, final.ElapsedMillis, firstRefusal.ElapsedMillis)
+	require.Equal(t, report.Refusals, final.Refusals)
 	require.EqualValues(t, 4, report.Selected)
 	require.EqualValues(t, 4, report.Processed)
 	require.EqualValues(t, 2, report.Moved)
@@ -81,6 +128,72 @@ func TestRebuildMainRefusalDiagnosticPages(t *testing.T) {
 	rebuildFnPointerSortRows(want)
 	require.Equal(t, want, rebuildFnPointerSaved(t, build))
 	checkFrontierScratch(t, opts.ScratchParent)
+}
+
+func TestRebuildMainRefusalDiagnosticProgressStops(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		writeErr error
+	}{
+		{name: "canceled"},
+		{name: "checkpoint_error", writeErr: io.ErrShortWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, build, opts := frontierFixture(t, 1, 0)
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			bad := &graph.Edge{From: "a", To: "unresolved::unknown::X", Kind: graph.EdgeCalls, FilePath: "a.go"}
+			later := &graph.Edge{From: "z", To: "unresolved::Run", Kind: graph.EdgeCalls, FilePath: "z.go"}
+			build.AddBatch([]*graph.Node{{ID: "a", Language: "go", FilePath: "a.go"}}, []*graph.Edge{bad, later})
+			want := rebuildFnPointerSaved(t, build)
+			var checkpoints []RebuildMainRefusalReport
+			report := RebuildMainRefusalReport{Checkpoint: func(p *RebuildMainRefusalReport) error {
+				require.False(t, p.Complete)
+				raw, err := json.Marshal(p)
+				require.NoError(t, err)
+				var snapshot RebuildMainRefusalReport
+				require.NoError(t, json.Unmarshal(raw, &snapshot))
+				checkpoints = append(checkpoints, snapshot)
+				if len(p.Refusals) == 1 {
+					if tc.writeErr != nil {
+						return tc.writeErr
+					}
+					cancel()
+				}
+				return nil
+			}}
+			in := RebuildMainInputs{SelectCallers: func(page []*graph.Edge) ([]*graph.Edge, error) { return page, nil }}
+			err := RunRebuildMainRefusalDiagnostic(ctx, build, opts, in, &report)
+			wantErr := tc.writeErr
+			if wantErr == nil {
+				wantErr = context.Canceled
+			}
+			require.ErrorIs(t, err, wantErr)
+			require.False(t, report.Complete)
+			last := checkpoints[len(checkpoints)-1]
+			require.False(t, last.Complete)
+			require.Nil(t, last.TotalPending)
+			require.EqualValues(t, 2, last.Visited)
+			require.EqualValues(t, 2, last.Selected)
+			require.EqualValues(t, 1, last.Processed)
+			require.Zero(t, last.Moved)
+			require.Len(t, last.Refusals, 1)
+			require.Equal(t, graph.EdgeIdentityFor(bad), last.Refusals[0].Key)
+			refusalCheckpoints := 0
+			for _, p := range checkpoints {
+				if len(p.Refusals) != 0 {
+					refusalCheckpoints++
+				}
+			}
+			if tc.writeErr != nil {
+				require.Equal(t, 1, refusalCheckpoints, "failed checkpoint not retried")
+			} else {
+				require.Equal(t, 2, refusalCheckpoints, "cancellation still attempts final checkpoint")
+			}
+			require.Equal(t, want, rebuildFnPointerSaved(t, build))
+			checkFrontierScratch(t, opts.ScratchParent)
+		})
+	}
 }
 
 func TestRebuildMainRefusalDiagnosticHardStops(t *testing.T) {

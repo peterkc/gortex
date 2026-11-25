@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -21,13 +22,43 @@ const (
 )
 
 type RebuildMainRefusalReport struct {
-	Complete  bool                 `json:"complete"`
-	Visited   uint64               `json:"visited"`   // all original rows delivered to the selector
-	Selected  uint64               `json:"selected"`  // exact selector output
-	Processed uint64               `json:"processed"` // selected rows reached by the reducer
-	Moved     uint64               `json:"moved"`     // successful page move requests committed
-	Refusals  []RebuildMainRefusal `json:"refusals"`
-	bytes     int
+	Complete                   bool                 `json:"complete"`
+	Visited                    uint64               `json:"visited"`   // all original rows delivered to the selector
+	Selected                   uint64               `json:"selected"`  // exact selector output
+	Processed                  uint64               `json:"processed"` // selected rows reached by the reducer
+	Moved                      uint64               `json:"moved"`     // successful page move requests committed
+	Refusals                   []RebuildMainRefusal `json:"refusals"`
+	TotalPending               *uint64              `json:"total_pending"` // null until the original traversal completes
+	CandidateCalls             uint64               `json:"candidate_calls"`
+	CandidateRequestsSubmitted uint64               `json:"candidate_requests_submitted"` // includes live lookups
+	CandidateRequestsSent      uint64               `json:"candidate_requests_sent"`      // immutable requests fully written to a child
+	ChildFramesSent            uint64               `json:"child_frames_sent"`
+	ChildRoundTrips            uint64               `json:"child_round_trips"` // valid replies consumed by the coordinator
+	ElapsedMillis              int64                `json:"main_elapsed_ms"`
+
+	// Checkpoint may synchronously persist the borrowed report. Do not retain
+	// or modify it. An error stops the sweep; no later checkpoint retries it.
+	Checkpoint              func(*RebuildMainRefusalReport) error `json:"-"`
+	bytes                   int
+	started, lastCheckpoint time.Time
+	checkpointErr           error
+}
+
+func (r *RebuildMainRefusalReport) checkpoint(force bool) error {
+	if r.checkpointErr != nil {
+		return r.checkpointErr
+	}
+	if r.Checkpoint == nil {
+		return nil
+	}
+	now := time.Now()
+	if !force && now.Sub(r.lastCheckpoint) < 10*time.Second {
+		return nil
+	}
+	r.ElapsedMillis = now.Sub(r.started).Milliseconds()
+	r.checkpointErr = r.Checkpoint(r)
+	r.lastCheckpoint = time.Now()
+	return r.checkpointErr
 }
 
 type RebuildMainRefusal struct {
@@ -84,17 +115,30 @@ func (r *RebuildMainRefusalReport) reject(family string, edge *graph.Edge, err e
 	row.Key.Kind = graph.EdgeKind(strings.Clone(string(key.Kind)))
 	r.bytes += len(data) + 1 // include delimiter
 	r.Refusals = append(r.Refusals, row)
-	return nil
+	return r.checkpoint(len(r.Refusals) == 1)
 }
 
 // RunRebuildMainRefusalDiagnostic uses the canonical page visitor and reducer.
 // It never applies the deferred source repoints, guard or main tails, even on
 // a clean sweep. A hard error (including cleanup) leaves Complete false.
-func RunRebuildMainRefusalDiagnostic(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions, in RebuildMainInputs, report *RebuildMainRefusalReport) error {
+func RunRebuildMainRefusalDiagnostic(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions, in RebuildMainInputs, report *RebuildMainRefusalReport) (err error) {
 	if report == nil || in.SelectCallers == nil {
 		return errors.New("main diagnostic requires a report and receipt selector")
 	}
-	*report = RebuildMainRefusalReport{}
+	*report = RebuildMainRefusalReport{Checkpoint: report.Checkpoint, started: time.Now()}
+	defer func() {
+		report.ElapsedMillis = time.Since(report.started).Milliseconds()
+		if report.checkpointErr != nil { // the failed writer already stopped the sweep
+			return
+		}
+		if checkpointErr := report.checkpoint(true); checkpointErr != nil {
+			report.Complete = false
+			err = errors.Join(err, checkpointErr)
+		}
+	}()
+	if err := report.checkpoint(true); err != nil {
+		return err
+	}
 	if err := runRebuildMainWithReport(ctx, build, opts, !in.SkipPlaceholderSources, in, report); err != nil {
 		return err
 	}
@@ -104,6 +148,10 @@ func RunRebuildMainRefusalDiagnostic(ctx context.Context, build *store_pebble.Bu
 	if report.Processed != report.Selected || report.Selected > report.Visited || report.Moved+uint64(len(report.Refusals)) > report.Processed {
 		return errors.New("main diagnostic traversal counts disagree")
 	}
+	// The filtered snapshot has no stored exact pending count. The single
+	// original sweep is the count; don't enumerate every edge a second time.
+	total := report.Visited
+	report.TotalPending = &total
 	report.Complete = true
 	return nil
 }

@@ -90,6 +90,9 @@ func runRebuildMainWithReport(ctx context.Context, build *store_pebble.BuildStor
 	selectCallers := func(page []*graph.Edge) ([]*graph.Edge, error) {
 		if diagnostic != nil {
 			diagnostic.Visited += uint64(len(page))
+			if err := diagnostic.checkpoint(!hadPending); err != nil {
+				return nil, err
+			}
 		}
 		// Prove the projection stable across native and private page order
 		// before any main move. Only the first original wildcard needs the
@@ -119,6 +122,9 @@ func runRebuildMainWithReport(ctx context.Context, build *store_pebble.BuildStor
 		selected, err := in.SelectCallers(page)
 		if diagnostic != nil && err == nil {
 			diagnostic.Selected += uint64(len(selected))
+			if err := diagnostic.checkpoint(diagnostic.Visited == uint64(len(page))); err != nil {
+				return nil, err
+			}
 		}
 		return selected, err
 	}
@@ -201,6 +207,9 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 			return nil, err
 		}
 		if f.diagnostic != nil {
+			if err := f.diagnostic.checkpoint(false); err != nil {
+				return nil, err
+			}
 			f.diagnostic.Processed++
 		}
 		if resolutionExempt(edge) {
