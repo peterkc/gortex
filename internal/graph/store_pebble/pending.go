@@ -68,6 +68,9 @@ func pendingVisit(ctx context.Context, db interface {
 			return err
 		}
 		if err := visit(row{it.Key(), v}); err != nil {
+			if err == errRebuildDiagnosticPrefixStop {
+				return errors.Join(ctx.Err(), it.Error())
+			}
 			return err
 		}
 	}

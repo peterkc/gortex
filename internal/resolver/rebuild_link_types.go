@@ -106,11 +106,11 @@ func (q *rebuildTypeQuery) finish(edge *graph.Edge) error {
 		target := graph.UnresolvedName(edge.To)
 		if !q.ownScope || strings.HasPrefix(target, "extern::") ||
 			(identifierFromTarget(target) != q.short && edgeReceiverType(edge) != q.short) {
-			return fmt.Errorf("%w: PHP alias %q in %q needs page name scopes", store_pebble.ErrRebuildLink, q.short, q.request.RepoPrefix)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: PHP alias %q in %q needs page name scopes", store_pebble.ErrRebuildLink, q.short, q.request.RepoPrefix))
 		}
 	}
 	if q.choice.severalNS || (q.choice.oneNS != "" && q.choice.bestNS != q.choice.oneNS) {
-		return fmt.Errorf("%w: type %q in %q needs C# namespace visibility", store_pebble.ErrRebuildLink, q.name, edge.FilePath)
+		return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: type %q in %q needs C# namespace visibility", store_pebble.ErrRebuildLink, q.name, edge.FilePath))
 	}
 	edge.To = q.choice.id
 	return nil
@@ -176,6 +176,10 @@ func resolveRebuildTypePage(ctx context.Context, f *rebuildLinkFrontier, page []
 	}
 	if len(requests) == 0 {
 		return queries, nil
+	}
+	if r := f.diagnostic; r != nil {
+		r.TypePrimaryCalls++
+		r.TypePrimaryPositions += uint64(len(requests))
 	}
 	summaryBytes := 0
 	_, err := f.candidates(ctx, requests, func(pos int, n *graph.Node) error {

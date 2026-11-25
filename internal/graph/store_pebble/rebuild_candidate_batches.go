@@ -12,8 +12,9 @@ import (
 // includes the 12 bytes of the child result key plus the native sort tuple,
 // so the same bound also covers both child and merged result caps.
 type CandidateBatchCharge struct {
-	Rows, Bytes int
-	Oversize    bool
+	Rows, Bytes                    int
+	Oversize                       bool
+	AdmissionReads, AdmissionBytes uint64
 }
 
 func (v RebuildView) ChargeCandidateRequest(ctx context.Context, req LinkRequest) (charge CandidateBatchCharge, err error) {
@@ -47,11 +48,11 @@ func (v RebuildView) ChargeCandidateRequest(ctx context.Context, req LinkRequest
 		// The scratch index tuple is (name, repository, language, ID).
 		// Do not read other repos just to discard them from the size.
 		prefix := keyStrings([]byte{familyName, nameRebuildScoped}, req.Key, req.RepoPrefix)
-		err = v.visitCandidatePrefix(ctx, nameRebuildScoped, prefix, nil, visit)
+		err = v.visitCandidatePrefixObserved(ctx, nameRebuildScoped, prefix, nil, visit, &charge)
 	} else if req.Kind == LinkName {
-		err = v.VisitNameCandidates(ctx, req.Key, nil, visit)
+		err = v.visitCandidatePrefixObserved(ctx, nameRebuildScoped, keyStrings([]byte{familyName, nameRebuildScoped}, req.Key), nil, visit, &charge)
 	} else {
-		err = v.VisitQualNameCandidates(ctx, req.Key, visit)
+		err = v.visitCandidatePrefixObserved(ctx, nameQualified, keyStrings([]byte{familyName, nameQualified}, req.Key), nil, visit, &charge)
 	}
 	return charge, err
 }

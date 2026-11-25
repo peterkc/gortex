@@ -16,11 +16,13 @@ import (
 // ResultBytes counts serialized keys and values. SpillBytes counts on-disk
 // bytes of overflow runs, not the final run written to drain the buffer.
 type CandidatePageStats struct {
-	ResultRows  int
-	ResultBytes int
-	SpillRows   int
-	SpillRuns   int
-	SpillBytes  int64
+	ResultRows    int
+	ResultBytes   int
+	SpillRows     int
+	SpillRuns     int
+	SpillBytes    int64
+	OrderSSTs     int
+	OrderSSTBytes int64
 }
 
 // SelectCandidatePage visits one coordinator-owned page in request-position
@@ -31,7 +33,18 @@ type CandidatePageStats struct {
 // The coordinator calls this serially and keeps requests and the working view
 // unchanged until it returns. Visits are tentative: stage decisions only and
 // apply nothing unless the call returns nil. Any error fails and reaps the pass.
-func (s *RebuildLink) SelectCandidatePage(ctx context.Context, view RebuildView, requests []LinkRequest, spillBytes int, visit func(int, *graph.Node) error) (stats CandidatePageStats, err error) {
+func (s *RebuildLink) SelectCandidatePage(ctx context.Context, view RebuildView, requests []LinkRequest, spillBytes int, visit func(int, *graph.Node) error) (CandidatePageStats, error) {
+	return s.SelectCandidatePageObserved(ctx, view, requests, spillBytes, visit, nil)
+}
+
+// Disposable C-rule shadow: count complete encoded candidate stream charges,
+// not payloads. Frame interval is zero unless one actual child is exclusive.
+type CandidatePageObservation struct {
+	PositionBytes []uint64
+	FrameNS       int64
+}
+
+func (s *RebuildLink) SelectCandidatePageObserved(ctx context.Context, view RebuildView, requests []LinkRequest, spillBytes int, visit func(int, *graph.Node) error, obs *CandidatePageObservation) (stats CandidatePageStats, err error) {
 	s.candidateCalls.Add(1)
 	pageCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -71,16 +84,23 @@ func (s *RebuildLink) SelectCandidatePage(ctx context.Context, view RebuildView,
 	if err != nil {
 		return stats, err
 	}
-	page := candidatePageOrder{runs: sortedRuns{
+	if obs != nil {
+		obs.PositionBytes = make([]uint64, len(requests))
+	}
+	page := candidatePageOrder{obs: obs, runs: sortedRuns{
 		dir: dir, name: "order", limit: spillBytes,
 		options: headOptions(), format: sstable.TableFormatPebblev4,
 	}}
 	if len(immutable) > 0 {
-		if _, err := s.SelectPage(pageCtx, immutable, func(i int, n *graph.Node) error {
+		child, err := s.SelectPage(pageCtx, immutable, func(i int, n *graph.Node) error {
 			pos := positions[i]
 			return page.add(requests[pos], pos, n)
-		}); err != nil {
+		})
+		if err != nil {
 			return stats, err
+		}
+		if obs != nil {
+			obs.FrameNS = child.frameNS
 		}
 	}
 	for pos, req := range requests {
@@ -138,6 +158,7 @@ func candidateOrderKey(req LinkRequest, pos int, n *graph.Node, ordinal uint64) 
 }
 
 type candidatePageOrder struct {
+	obs   *CandidatePageObservation
 	runs  sortedRuns
 	stats CandidatePageStats
 }
@@ -163,6 +184,9 @@ func (p *candidatePageOrder) add(req LinkRequest, pos int, n *graph.Node) error 
 	}
 	p.stats.ResultRows++
 	p.stats.ResultBytes += size
+	if p.obs != nil {
+		p.obs.PositionBytes[pos] += uint64(len(value) + 16)
+	} // encoded node + record framing/overhead
 	return nil
 }
 
@@ -185,5 +209,16 @@ func (p *candidatePageOrder) finish(ctx context.Context, visit func(int, *graph.
 		}
 		return visit(int(binary.BigEndian.Uint32(r.key)), n)
 	})
-	return p.stats, err
+	if err != nil {
+		return p.stats, err
+	}
+	p.stats.OrderSSTs, p.stats.OrderSSTBytes = len(p.runs.paths), p.stats.SpillBytes
+	for _, path := range p.runs.paths[p.stats.SpillRuns:] {
+		info, err := os.Stat(path)
+		if err != nil {
+			return CandidatePageStats{}, err
+		}
+		p.stats.OrderSSTBytes += info.Size()
+	}
+	return p.stats, nil
 }

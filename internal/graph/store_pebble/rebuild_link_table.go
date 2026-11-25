@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2/sstable"
 	"github.com/cockroachdb/pebble/v2/vfs"
@@ -174,6 +175,8 @@ type LinkPageStats struct {
 	ResultBytes int
 	SpillRows   int
 	SpillBytes  int
+	readyAt     time.Time // coordinator-only, not serialized
+	frameNS     int64     // exclusive one-partition dispatch-to-ready interval
 }
 
 type linkResultWriter struct {

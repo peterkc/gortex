@@ -15,6 +15,12 @@ import (
 func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDigest,
 	build *store_pebble.BuildStore, census *rebuildExtractorCensus, opts store_pebble.RebuildLinkOptions, skipPlaceholderSources bool,
 ) error {
+	return runRebuildFrozenMainWithReport(ctx, lease, digest, build, census, opts, skipPlaceholderSources, nil)
+}
+
+func runRebuildFrozenMainWithReport(ctx context.Context, lease string, digest rebuildDigest,
+	build *store_pebble.BuildStore, census *rebuildExtractorCensus, opts store_pebble.RebuildLinkOptions, skipPlaceholderSources bool, report *resolver.RebuildMainRefusalReport,
+) error {
 	var goFacts rebuildGoManifests
 	var aliases rebuildTSAliasConfigs
 	loadConfigs := func() error {
@@ -87,7 +93,7 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 	var workspaceMembers map[string]struct{} // nil until one checked lookup builds the membership index
 	view := build.RebuildView()
 	opts.ScratchParent = lease
-	return resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
+	inputs := resolver.RebuildMainInputs{
 		SelectCallers:            census.selectPendingCallers,
 		DependencyContractsReady: dependencyContractsReady,
 		SkipPlaceholderSources:   skipPlaceholderSources,
@@ -176,5 +182,9 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 			}
 			return rebuildGoOwnership(candidate, hasGoFile, rawPath, manifest)
 		},
-	})
+	}
+	if report != nil {
+		return resolver.RunRebuildMainRefusalDiagnostic(ctx, build, opts, inputs, report)
+	}
+	return resolver.RunRebuildMain(ctx, build, opts, inputs)
 }

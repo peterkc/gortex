@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"time"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
 type rebuildLinkFrontier struct {
+	diagnostic                    *RebuildMainRefusalReport // disposable evidence branch only
+	candidateFamily               string
+	candidatePositionFamilies     []string
 	view                          store_pebble.RebuildView
 	link                          *store_pebble.RebuildLink
 	opts                          store_pebble.RebuildLinkOptions
@@ -57,8 +61,57 @@ func (f *rebuildLinkFrontier) reachableDirectories(ctx context.Context, file str
 
 // candidates streams one bounded request page. Visits are tentative until it
 // returns nil. The reducer must propagate errors and not retain the frontier.
-func (f *rebuildLinkFrontier) candidates(ctx context.Context, requests []store_pebble.LinkRequest, visit func(int, *graph.Node) error) (store_pebble.CandidatePageStats, error) {
-	return f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
+func (f *rebuildLinkFrontier) candidates(ctx context.Context, requests []store_pebble.LinkRequest, visit func(int, *graph.Node) error) (stats store_pebble.CandidatePageStats, err error) {
+	r := f.diagnostic
+	if r == nil {
+		return f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
+	}
+	var keys []string
+	var allHit bool
+	var observed *store_pebble.CandidatePageObservation
+	if r.C != nil {
+		keys, allHit, err = r.C.begin(requests)
+		if err != nil {
+			return stats, err
+		}
+		observed = &store_pebble.CandidatePageObservation{}
+	}
+	before := f.link.RequestProgress()
+	family := r.Families[f.candidateFamily]
+	family.Calls++
+	family.Positions += uint64(len(requests))
+	for i, req := range requests {
+		if diagnosticLive(req) {
+			family.LivePositions++
+		}
+		name := f.candidateFamily
+		if len(f.candidatePositionFamilies) == len(requests) {
+			name = f.candidatePositionFamilies[i]
+		}
+		r.PositionFamilies[name]++
+	}
+	r.CandidateCalls++
+	r.CandidateRequestsSubmitted += uint64(len(requests))
+	started := time.Now()
+	stats, err = f.link.SelectCandidatePageObserved(ctx, f.view, requests, f.opts.SpillBytes, visit, observed)
+	r.CandidateElapsedNS += time.Since(started).Nanoseconds()
+	p := f.link.RequestProgress()
+	r.CandidateRequestsSent, r.ChildFramesSent, r.ChildRoundTrips = p.RequestsSent, p.FramesSent, p.RoundTrips
+	r.ChildSSTs, r.ChildSSTBytes = f.link.CandidateSSTProgress()
+	family.Frames += p.FramesSent - before.FramesSent
+	family.Replies += p.RoundTrips - before.RoundTrips
+	r.Families[f.candidateFamily] = family
+	if err == nil {
+		if len(requests) != 0 {
+			r.CandidateDirs++
+			r.OrderSSTs += uint64(stats.OrderSSTs)
+			r.OrderSSTBytes += uint64(stats.OrderSSTBytes)
+		}
+		if observed != nil {
+			r.C.finish(requests, keys, allHit, *observed)
+		}
+	}
+	return stats, err
 }
 
 // importDirectories borrows the census for the rest of the serial frontier.
@@ -98,7 +151,13 @@ func (f *rebuildLinkFrontier) importDirectories(ctx context.Context) (*store_peb
 func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
 	selectCallers func([]*graph.Edge) ([]*graph.Edge, error), reduce func(*rebuildLinkFrontier, []*graph.Edge) error,
 ) (err error) {
-	f := rebuildLinkFrontier{view: build.RebuildView(), opts: opts}
+	return runRebuildLinkFrontierWithReport(ctx, build, opts, selectCallers, reduce, nil)
+}
+
+func runRebuildLinkFrontierWithReport(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
+	selectCallers func([]*graph.Edge) ([]*graph.Edge, error), reduce func(*rebuildLinkFrontier, []*graph.Edge) error, diagnostic *RebuildMainRefusalReport,
+) (err error) {
+	f := rebuildLinkFrontier{view: build.RebuildView(), opts: opts, diagnostic: diagnostic}
 	defer func() {
 		if f.closeImportDirs != nil {
 			err = errors.Join(err, f.closeImportDirs())
@@ -107,11 +166,14 @@ func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore,
 			err = errors.Join(err, f.link.Close())
 		}
 	}()
-	return f.view.VisitLinkPendingPages(ctx, resolvePendingPageRows, resolvePendingPageBytes, func(page []*graph.Edge) error {
+	return f.view.VisitLinkPendingPagesUntil(ctx, resolvePendingPageRows, resolvePendingPageBytes, func(page []*graph.Edge) error {
 		if selectCallers != nil {
 			selected, err := selectCallers(page)
-			if err != nil || len(selected) == 0 {
+			if err != nil {
 				return err
+			}
+			if len(selected) == 0 {
+				return diagnostic.pageApplied()
 			}
 			page = selected
 		}
@@ -128,6 +190,9 @@ func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore,
 		// A subsequent page must read imports changed by the previous apply.
 		f.pageReach = nil
 		f.pageReachDirs, f.pageReachBytes = 0, 0
-		return reduce(&f, page)
-	})
+		if err := reduce(&f, page); err != nil {
+			return err
+		}
+		return diagnostic.pageApplied()
+	}, func() bool { return diagnostic.prefixReached() })
 }

@@ -64,6 +64,12 @@ func TestRebuildCandidatePageOrder(t *testing.T) {
 			if err != nil || stats.ResultRows != wantRows || stats.ResultBytes <= 0 || stats.SpillRuns != 0 || stats.SpillRows != 0 || stats.SpillBytes != 0 {
 				t.Fatalf("saved candidate page counts %+v: %v", stats, err)
 			}
+			// Three live positions do not cross IPC; the other eight are
+			// immutable, including misses and duplicate positions. These
+			// names span both slots when there are two children.
+			if got := pass.RequestProgress(); got != (LinkRequestProgress{CandidateCalls: 1, RequestsSent: 8, FramesSent: uint64(children), RoundTrips: uint64(children)}) {
+				t.Fatalf("child request progress %+v", got)
+			}
 			for i := range want {
 				if len(got[i]) != len(want[i]) {
 					t.Errorf("position %d: got %d rows; want %d", i, len(got[i]), len(want[i]))
