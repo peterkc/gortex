@@ -2,15 +2,20 @@ package resolver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
+	"time"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
 type rebuildLinkFrontier struct {
+	diagnostic                    *RebuildMainRefusalReport // disposable evidence branch only
+	candidateFamily               string
+	candidatePositionFamilies     []string
 	view                          store_pebble.RebuildView
 	link                          *store_pebble.RebuildLink
 	opts                          store_pebble.RebuildLinkOptions
@@ -58,7 +63,30 @@ func (f *rebuildLinkFrontier) reachableDirectories(ctx context.Context, file str
 // candidates streams one bounded request page. Visits are tentative until it
 // returns nil. The reducer must propagate errors and not retain the frontier.
 func (f *rebuildLinkFrontier) candidates(ctx context.Context, requests []store_pebble.LinkRequest, visit func(int, *graph.Node) error) (store_pebble.CandidatePageStats, error) {
-	return f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
+	r := f.diagnostic
+	if r == nil {
+		return f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
+	}
+	family := r.Families[f.candidateFamily]
+	family.Calls++
+	family.Positions += uint64(len(requests))
+	for i, req := range requests {
+		if req.Kind == store_pebble.LinkName && req.AllRepos {
+			family.LivePositions++
+		}
+		name := f.candidateFamily
+		if len(f.candidatePositionFamilies) == len(requests) {
+			name = f.candidatePositionFamilies[i]
+		}
+		r.PositionFamilies[name]++
+	}
+	r.Families[f.candidateFamily] = family
+	r.CandidateCalls++
+	r.CandidateRequestsSubmitted += uint64(len(requests))
+	started := time.Now()
+	stats, err := f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
+	r.CandidateElapsedNS += time.Since(started).Nanoseconds()
+	return stats, err
 }
 
 // importDirectories borrows the census for the rest of the serial frontier.
@@ -98,21 +126,59 @@ func (f *rebuildLinkFrontier) importDirectories(ctx context.Context) (*store_peb
 func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
 	selectCallers func([]*graph.Edge) ([]*graph.Edge, error), reduce func(*rebuildLinkFrontier, []*graph.Edge) error,
 ) (err error) {
-	f := rebuildLinkFrontier{view: build.RebuildView().WithCallerPageCache(), opts: opts}
+	return runRebuildLinkFrontierWithReport(ctx, build, opts, selectCallers, reduce, nil)
+}
+
+func runRebuildLinkFrontierWithReport(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
+	selectCallers func([]*graph.Edge) ([]*graph.Edge, error), reduce func(*rebuildLinkFrontier, []*graph.Edge) error, diagnostic *RebuildMainRefusalReport,
+) (err error) {
+	f := rebuildLinkFrontier{view: build.RebuildView().WithCallerPageCache(), opts: opts, diagnostic: diagnostic}
+	if diagnostic != nil {
+		f.view = f.view.WithDiagnosticCallerStats(diagnostic.OtherWork)
+	}
 	defer func() {
 		if f.closeImportDirs != nil {
 			err = errors.Join(err, f.closeImportDirs())
 		}
 		if f.link != nil {
+			if diagnostic != nil {
+				var e error
+				err = errors.Join(err, f.link.CheckDiagnosticScratch(false))
+				if diagnostic.CandidateCalls != f.link.RequestProgress().CandidateCalls {
+					err = errors.Join(err, errors.New("diagnostic candidate calls differ from product progress"))
+				}
+				diagnostic.V3BeforeClose, e = json.Marshal(f.link.V3Stats())
+				err = errors.Join(err, e)
+			}
 			err = errors.Join(err, f.link.Close())
+			if diagnostic != nil {
+				var e error
+				err = errors.Join(err, f.link.CheckDiagnosticScratch(true))
+				diagnostic.V3AfterClose, e = json.Marshal(f.link.V3Stats())
+				err = errors.Join(err, e)
+			}
 		}
 		err = errors.Join(err, f.view.ResetCallerPage())
 	}()
+	pageApplied := func() error {
+		if diagnostic != nil {
+			var stats *store_pebble.V3CandidateStats
+			if f.link != nil {
+				stats = f.link.V3Stats()
+			}
+			diagnostic.recordPageTiming(stats)
+		}
+		return diagnostic.pageApplied()
+	}
 	return f.view.VisitLinkPendingPages(ctx, resolvePendingPageRows, resolvePendingPageBytes, func(page []*graph.Edge) error {
 		if selectCallers != nil {
 			selected, err := selectCallers(page)
-			if err != nil || len(selected) == 0 {
+			if err != nil {
 				return err
+			}
+			if len(selected) == 0 {
+				diagnostic.sampleTraceMemory()
+				return pageApplied()
 			}
 			page = selected
 		}
@@ -124,15 +190,28 @@ func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore,
 				return err
 			}
 			f.link = link
+			diagnostic.sampleTraceMemory()
+			if diagnostic != nil {
+				if err := link.CheckDiagnosticScratch(false); err != nil {
+					return err
+				}
+			}
 		}
-		// All main resolutions in a page see the committed pre-page graph.
-		// A subsequent page must read imports changed by the previous apply.
 		f.pageReach = nil
 		f.pageReachDirs, f.pageReachBytes = 0, 0
 		if err := reduce(&f, page); err != nil {
 			return err
 		}
+		diagnostic.sampleTraceMemory()
 		f.link.ResetCandidatePage()
-		return f.view.ResetCallerPage()
+		if err := f.view.ResetCallerPage(); err != nil {
+			return err
+		}
+		if diagnostic != nil {
+			if err := f.link.CheckDiagnosticScratch(false); err != nil {
+				return err
+			}
+		}
+		return pageApplied()
 	})
 }

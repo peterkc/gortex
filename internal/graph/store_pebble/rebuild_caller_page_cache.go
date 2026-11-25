@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
@@ -28,7 +29,27 @@ type rebuildCallerCacheEntry struct {
 	fingerprint [32]byte
 }
 
+type RebuildCallerPageStats struct {
+	CallerReads         uint64 `json:"caller_reads"`
+	CallerLogicalBytes  uint64 `json:"caller_logical_bytes"`
+	CallerPhysicalReads uint64 `json:"caller_physical_reads"`
+	CallerPhysicalBytes uint64 `json:"caller_physical_bytes"`
+	CallerElapsedNS     int64  `json:"caller_elapsed_ns"`
+	ImportScans         uint64 `json:"import_scans"`
+	ImportLogicalRows   uint64 `json:"import_logical_rows"`
+	ImportLogicalBytes  uint64 `json:"import_logical_bytes"`
+	ImportPhysicalRows  uint64 `json:"import_physical_rows"`
+	ImportPhysicalBytes uint64 `json:"import_physical_bytes"`
+	ImportElapsedNS     int64  `json:"import_elapsed_ns"`
+	FullHits            uint64 `json:"full_hits"`
+	LightHits           uint64 `json:"light_hits"`
+	Bypassed            uint64 `json:"bypassed"`
+	PeakRetainedBytes   int64  `json:"peak_retained_bytes"`
+	PeakEntries         int    `json:"peak_entries"`
+}
+
 type rebuildCallerPageCache struct {
+	stats    *RebuildCallerPageStats
 	entries  map[rebuildCallerCacheKey]rebuildCallerCacheEntry
 	retained int64
 }
@@ -38,6 +59,11 @@ type rebuildCallerPageCache struct {
 // views remain uncached, and live candidates never read from this cache.
 func (v RebuildView) WithCallerPageCache() RebuildView {
 	v.callerPage = &rebuildCallerPageCache{}
+	return v
+}
+
+func (v RebuildView) WithDiagnosticCallerStats(stats *RebuildCallerPageStats) RebuildView {
+	v.callerPage.stats = stats
 	return v
 }
 
@@ -75,9 +101,19 @@ func (c *rebuildCallerPageCache) read(snap *pebble.Snapshot, id string, key []by
 		if light {
 			return chargeValue(n)
 		}
+		if c.stats != nil {
+			c.stats.CallerLogicalBytes += uint64(n)
+		}
 		return nil
 	}
 	if hit {
+		if c.stats != nil {
+			if light {
+				c.stats.LightHits++
+			} else {
+				c.stats.FullHits++
+			}
+		}
 		if err := applyCharge(entry.rawBytes); err != nil {
 			return nil, err
 		}
@@ -90,8 +126,24 @@ func (c *rebuildCallerPageCache) read(snap *pebble.Snapshot, id string, key []by
 		}
 		return entry.node, nil
 	}
+	if c.stats != nil {
+		if light {
+			c.stats.ImportPhysicalRows++
+			c.stats.ImportPhysicalBytes += uint64(len(key))
+		} else {
+			c.stats.CallerPhysicalReads++
+			c.stats.CallerPhysicalBytes += uint64(len(key))
+		}
+	}
 	node, err := pendingGet(snap, key, func(raw []byte) (*graph.Node, error) {
 		entry.rawBytes = len(raw)
+		if c.stats != nil {
+			if light {
+				c.stats.ImportPhysicalBytes += uint64(len(raw))
+			} else {
+				c.stats.CallerPhysicalBytes += uint64(len(raw))
+			}
+		}
 		if err := applyCharge(len(raw)); err != nil {
 			return nil, err
 		}
@@ -113,10 +165,16 @@ func (c *rebuildCallerPageCache) read(snap *pebble.Snapshot, id string, key []by
 		size += 2048 // first map allocation and growth slack
 	}
 	if len(c.entries) >= rebuildCallerCacheEntries || size > rebuildCallerCacheBytes-c.retained {
+		if c.stats != nil {
+			c.stats.Bypassed++
+		}
 		return node, nil
 	}
 	charge := v3NodeCharge(node)
 	if charge > rebuildCallerCacheBytes-c.retained-size {
+		if c.stats != nil {
+			c.stats.Bypassed++
+		}
 		// Also bypass values for which the charge walk cannot prove a bound.
 		return node, nil
 	}
@@ -136,5 +194,15 @@ func (c *rebuildCallerPageCache) read(snap *pebble.Snapshot, id string, key []by
 	cacheKey.id = strings.Clone(cacheKey.id)
 	c.entries[cacheKey] = entry
 	c.retained += size
+	if c.stats != nil {
+		c.stats.PeakRetainedBytes = max(c.stats.PeakRetainedBytes, c.retained)
+		c.stats.PeakEntries = max(c.stats.PeakEntries, len(c.entries))
+	}
 	return node, nil
+}
+
+func (c *rebuildCallerPageCache) startCaller() func() {
+	c.stats.CallerReads++
+	start := time.Now()
+	return func() { c.stats.CallerElapsedNS += time.Since(start).Nanoseconds() }
 }
