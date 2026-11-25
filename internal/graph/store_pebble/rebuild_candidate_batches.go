@@ -15,8 +15,9 @@ import (
 // includes the 12 bytes of the child result key plus the native sort tuple,
 // so the same bound also covers both child and merged result caps.
 type CandidateBatchCharge struct {
-	Rows, Bytes int
-	Oversize    bool
+	Rows, Bytes                    int
+	Oversize                       bool
+	AdmissionReads, AdmissionBytes uint64
 }
 
 // Both immutable table construction and live sorting encode the decoded
@@ -63,6 +64,8 @@ func (v RebuildView) ChargeCandidateRequest(ctx context.Context, req LinkRequest
 		prefix = appendKeyString(prefix, req.RepoPrefix)
 	}
 	err = v.visit(ctx, prefix, func(_ *pebble.Snapshot, r row) error {
+		charge.AdmissionReads++ // compact index item only, no node point read
+		charge.AdmissionBytes += uint64(len(r.key) + len(r.value))
 		repo, lang, id, encoded, err := readRebuildCandidateIndex(column, r.key, r.value)
 		if err != nil {
 			return err

@@ -142,7 +142,7 @@ func readLinkReply(body []byte) (LinkPageStats, error) {
 		return LinkPageStats{}, errors.New("invalid link reply status")
 	}
 	d := recordCursor{buf: body[1:]}
-	s := LinkPageStats{d.integer(), d.integer(), d.integer(), d.integer(), d.integer()}
+	s := LinkPageStats{ScannedRows: d.integer(), ResultRows: d.integer(), ResultBytes: d.integer(), SpillRows: d.integer(), SpillBytes: d.integer()}
 	if err := d.finish(); err != nil {
 		return LinkPageStats{}, err
 	}

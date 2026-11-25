@@ -126,7 +126,7 @@ func rebuildVueTemplateImport(ctx context.Context, f *rebuildLinkFrontier, edge 
 		if spec != "" && !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
 			// The native expander can bind even bare packages via paths or
 			// baseUrl. A missing file is not a negative alias receipt.
-			return "", false, fmt.Errorf("%w: Vue template import %q in %q needs frozen path-alias evidence", errRebuildMainRule, path, edge.FilePath)
+			return "", false, RebuildMainDiagnosticSemantic(fmt.Errorf("%w: Vue template import %q in %q needs frozen path-alias evidence", errRebuildMainRule, path, edge.FilePath))
 		}
 		file = resolveJSTSImportTarget(func(id string) *graph.Node {
 			if err != nil {

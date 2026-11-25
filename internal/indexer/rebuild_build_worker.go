@@ -262,6 +262,15 @@ func buildRebuildStages(
 	ctx context.Context, lease string, logger *zap.Logger,
 	openBuild func(string, store_pebble.Profile) (*store_pebble.BuildStore, error),
 	link store_pebble.RebuildLinkOptions, send func(store_pebble.StageTables) error,
+) error {
+	return buildRebuildStagesWithDiagnostic(ctx, lease, logger, openBuild, link, send, nil, nil)
+}
+
+func buildRebuildStagesWithDiagnostic(
+	ctx context.Context, lease string, logger *zap.Logger,
+	openBuild func(string, store_pebble.Profile) (*store_pebble.BuildStore, error),
+	link store_pebble.RebuildLinkOptions, send func(store_pebble.StageTables) error,
+	report *resolver.RebuildMainRefusalReport, checkCensus func(*rebuildExtractorCensus) error,
 ) (err error) {
 	req, inputs, err := readRebuildBuildRequest(ctx, lease)
 	if err != nil {
@@ -327,7 +336,7 @@ func buildRebuildStages(
 	req.Bounds.Dir = lease
 	job := rebuildFileStages{
 		workDir: lease, incarnation: req.Incarnation, inputs: inputs, recipes: req.Recipes, bounds: req.Bounds,
-		witness: req.Witness, classifications: classifications,
+		witness: req.Witness, classifications: classifications, suppressOffers: report != nil,
 	}
 	store := rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit}
 	counts, err := idx.buildRebuildFileStages(ctx, src, store, private, job, send)
@@ -345,6 +354,15 @@ func buildRebuildStages(
 	}
 	if err != nil {
 		return err
+	}
+	if report != nil {
+		if checkCensus != nil {
+			if err := checkCensus(counts.census); err != nil {
+				return err
+			}
+		}
+		// The disposable sweep ends at main, including when every row was processed.
+		return runRebuildFrozenMainWithReport(ctx, lease, rebuildDigest(req.Witness.FrozenInputs), private, counts.census, link, req.SkipPlaceholderSources, report)
 	}
 	if err := runRebuildFrozenMain(ctx, lease, rebuildDigest(req.Witness.FrozenInputs), private, counts.census, link, req.SkipPlaceholderSources); err != nil {
 		return err

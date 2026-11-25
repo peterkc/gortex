@@ -122,7 +122,7 @@ func TestRebuildCandidateChargeCanonicalSize(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := view.ChargeCandidateRequest(ctx, req)
-		if err != nil || got != old {
+		if err != nil || got.Rows != old.Rows || got.Bytes != old.Bytes || got.Oversize != old.Oversize {
 			t.Fatalf("request %+v: got %+v old %+v err %v", req, got, old, err)
 		}
 		return got

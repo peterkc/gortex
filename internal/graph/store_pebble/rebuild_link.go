@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2/sstable"
 	"github.com/zzet/gortex/internal/graph"
@@ -53,6 +54,8 @@ type RebuildLink struct {
 	requestsSent   atomic.Uint64
 	framesSent     atomic.Uint64
 	roundTrips     atomic.Uint64
+	childSSTs      atomic.Uint64 // disposable diagnostic, successfully validated replies
+	childSSTBytes  atomic.Uint64
 }
 
 // LinkRequestProgress counts candidate page calls, immutable requests fully
@@ -67,6 +70,11 @@ type LinkRequestProgress struct {
 
 func (s *RebuildLink) RequestProgress() LinkRequestProgress {
 	return LinkRequestProgress{CandidateCalls: s.candidateCalls.Load(), RequestsSent: s.requestsSent.Load(), FramesSent: s.framesSent.Load(), RoundTrips: s.roundTrips.Load()}
+}
+
+// CandidateSSTProgress counts validated child result tables, including small final drains.
+func (s *RebuildLink) CandidateSSTProgress() (count, bytes uint64) {
+	return s.childSSTs.Load(), s.childSSTBytes.Load()
 }
 
 type linkWorker struct {
@@ -199,6 +207,9 @@ func (w *linkWorker) readReplies() error {
 		if err != nil {
 			return fmt.Errorf("link reply %d: %w", id, err)
 		}
+		if id != 0 {
+			stats.readyAt = time.Now()
+		}
 		ch <- stats
 	}
 }
@@ -310,6 +321,7 @@ func (s *RebuildLink) SelectPage(ctx context.Context, requests []LinkRequest, vi
 		stats.ResultBytes += reply.stats.ResultBytes
 		stats.SpillRows += reply.stats.SpillRows
 		stats.SpillBytes += reply.stats.SpillBytes
+		stats.frameNS += reply.stats.frameNS
 	}
 	if stats.ResultRows > linkResultRows || stats.ResultBytes > linkResultBytes {
 		return stats, errors.New("merged candidate page exceeds row or byte bound")
@@ -324,6 +336,12 @@ func (s *RebuildLink) SelectPage(ctx context.Context, requests []LinkRequest, vi
 	}
 	for _, reply := range replies {
 		if reply.path != "" {
+			info, err := os.Stat(reply.path)
+			if err != nil {
+				return stats, err
+			}
+			s.childSSTs.Add(1)
+			s.childSSTBytes.Add(uint64(info.Size()))
 			if err := os.Remove(reply.path); err != nil {
 				return stats, err
 			}
@@ -368,9 +386,13 @@ func (s *RebuildLink) requestPage(parts []int, pages [linkPartitionLimit][]byte)
 	var files [linkPartitionLimit]linkReplyFile
 	var waits [linkPartitionLimit]<-chan LinkPageStats
 	var ids [linkPartitionLimit]uint64
+	var started [linkPartitionLimit]time.Time
 	for part, page := range pages[:s.parts] {
 		if len(page) == 0 {
 			continue
+		}
+		if s.parts == 1 {
+			started[part] = time.Now()
 		}
 		id, ch, err := s.workers[part].send(s.ctx, page)
 		if err != nil {
@@ -389,6 +411,9 @@ func (s *RebuildLink) requestPage(parts []int, pages [linkPartitionLimit][]byte)
 			return files, context.Cause(s.ctx)
 		case stats := <-ch:
 			s.roundTrips.Add(1)
+			if !started[part].IsZero() && !stats.readyAt.IsZero() {
+				stats.frameNS = stats.readyAt.Sub(started[part]).Nanoseconds()
+			}
 			files[part].stats = stats
 			if stats.ResultRows != 0 {
 				files[part].path = linkReplyPath(s.workers[part].path, ids[part])

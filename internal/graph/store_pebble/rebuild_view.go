@@ -182,6 +182,15 @@ func (v RebuildView) VisitEdges(ctx context.Context, yield func(*graph.Edge) err
 // The bounds charge complete encoded keys and values and the decoded edge
 // count, not RSS. Unlike SQLite's pager, an oversized single row is refused.
 func (v RebuildView) VisitLinkPendingPages(ctx context.Context, maxRows, maxBytes int, yield func([]*graph.Edge) error) error {
+	return v.VisitLinkPendingPagesUntil(ctx, maxRows, maxBytes, yield, nil)
+}
+
+// Disposable diagnostic only: stop AFTER an original-page visitor succeeds.
+// Consume the private stop marker before iterator/snapshot cleanup so no
+// underlying I/O, cancellation, or mutation error is suppressed.
+var errRebuildDiagnosticPrefixStop = errors.New("main diagnostic prefix complete")
+
+func (v RebuildView) VisitLinkPendingPagesUntil(ctx context.Context, maxRows, maxBytes int, yield func([]*graph.Edge) error, stopAfterPage func() bool) error {
 	if maxRows < 1 || maxRows > rebuildLinkPendingRows || maxBytes < 1 || maxBytes > 16<<20 || yield == nil {
 		return fmt.Errorf("%w: invalid pending edge page limits or visitor", ErrRebuildView)
 	}
@@ -194,7 +203,13 @@ func (v RebuildView) VisitLinkPendingPages(ctx context.Context, maxRows, maxByte
 		clear(page)
 		page = page[:0]
 		size = 0
-		return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if stopAfterPage != nil && stopAfterPage() {
+			return errRebuildDiagnosticPrefixStop
+		}
+		return nil
 	}
 	prefix := []byte{familyEdge, edgeOut}
 	if err := v.visit(ctx, prefix, func(_ *pebble.Snapshot, r row) error {
@@ -236,7 +251,11 @@ func (v RebuildView) VisitLinkPendingPages(ctx context.Context, maxRows, maxByte
 	if len(page) == 0 {
 		return nil
 	}
-	if err := errors.Join(drain(), v.mutationError()); err != nil {
+	lastErr := drain()
+	if lastErr == errRebuildDiagnosticPrefixStop {
+		lastErr = nil
+	}
+	if err := errors.Join(lastErr, ctx.Err(), v.mutationError()); err != nil {
 		return fmt.Errorf("%w: %w", ErrRebuildView, err)
 	}
 	return nil
