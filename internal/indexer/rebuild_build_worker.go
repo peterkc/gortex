@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,9 @@ import (
 )
 
 const rebuildStageAck byte = 1
+
+// Disposable T180 observation only. Set before the private worker starts.
+var rebuildT180GRPCProbe func(string, *store_pebble.BuildStore, rebuildParsedCounts, iter.Seq2[store_pebble.ParseFacts, error]) error
 
 // runRebuildBuild starts a worker in the owner's prepared input lease. The
 // process never outlives this call. The caller pins the directory owning
@@ -346,12 +350,22 @@ func buildRebuildStages(
 	if err != nil {
 		return err
 	}
+	receipts := idx.rebuildDataflowReceipts(ctx, job, store, counts.census)
+	if probe := rebuildT180GRPCProbe; probe != nil {
+		if err := probe("file_graph", private, counts, receipts); err != nil {
+			return err
+		}
+	}
 	if err := runRebuildFrozenMain(ctx, lease, rebuildDigest(req.Witness.FrozenInputs), private, counts.census, link, req.SkipPlaceholderSources); err != nil {
 		return err
 	}
+	if probe := rebuildT180GRPCProbe; probe != nil {
+		if err := probe("main", private, counts, receipts); err != nil {
+			return err
+		}
+	}
 	// Deferred file imports stay off. Like native cold materialization,
 	// this pass is independent of whether main had a pending frontier.
-	receipts := idx.rebuildDataflowReceipts(ctx, job, store, counts.census)
 	if err := runRebuildArgOf(ctx, private, receipts); err != nil {
 		return err
 	}
@@ -408,6 +422,11 @@ func buildRebuildStages(
 			zap.Uint64("claim_scratch_bytes", stats.Signatures.Claims.ScratchBytes),
 			zap.Uint64("claim_observed_pending_flush_bytes", stats.Signatures.Claims.SpillBytes),
 			zap.Uint64("claim_peak_row_bytes", stats.Signatures.Claims.PeakRowBytes))
+	}
+	if probe := rebuildT180GRPCProbe; probe != nil {
+		if err := probe("private_tail", private, counts, receipts); err != nil {
+			return err
+		}
 	}
 	// The supported tails only changed private scratch. Relation projection
 	// and its remaining tails, derived and search stages are incomplete.
