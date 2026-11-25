@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
+
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 )
@@ -36,4 +38,46 @@ func TestRebuildProductDiagnosticCacheAndScratch(t *testing.T) {
 	require.Zero(t, after.Cache.Retained)
 	require.Positive(t, after.Cache.FinalDrained)
 	require.Equal(t, before.Cache.Evictions, after.Cache.Evictions)
+}
+
+func TestRebuildProductDiagnosticAdmissionCounters(t *testing.T) {
+	build := newBuild(t, FullProfile)
+	nodes := []*graph.Node{{ID: "a", Name: "A", RepoPrefix: "r", Language: "go"}, {ID: "b", Name: "A", RepoPrefix: "r", Language: "python"}}
+	build.AddBatch(nodes, nil)
+	plain := build.RebuildView()
+	stats := &RebuildCallerPageStats{}
+	view := plain.WithCallerPageCache().WithDiagnosticCallerStats(stats)
+	p, ctx := startLinkFixture(t, plain, nodes)
+	defer func() { require.NoError(t, p.Close()) }()
+	scoped := LinkRequest{Kind: LinkName, Key: "A", RepoPrefix: "r", Languages: []string{"go"}}
+	live := LinkRequest{Kind: LinkName, Key: "A", AllRepos: true, Languages: []string{"go"}}
+	check := func(req LinkRequest) {
+		t.Helper()
+		want, err := plain.ChargeCandidateRequest(ctx, req)
+		require.NoError(t, err)
+		got, err := p.ChargeCandidateRequest(ctx, view, req)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	bytesFor := func(prefix []byte) uint64 {
+		t.Helper()
+		var n uint64
+		require.NoError(t, plain.visit(ctx, prefix, func(_ *pebble.Snapshot, r row) error { n += uint64(len(r.key) + len(r.value)); return nil }))
+		return n
+	}
+	check(scoped)
+	require.Zero(t, stats.AdmissionReads)
+	require.Zero(t, stats.AdmissionBytes)
+	bytes := bytesFor(keyStrings([]byte{familyName, nameRebuildScoped}, "A"))
+	require.Positive(t, bytes)
+	check(live)
+	require.EqualValues(t, 2, stats.AdmissionReads)
+	require.Equal(t, bytes, stats.AdmissionBytes) // count filtered-out python row too
+	changed := *nodes[0]
+	changed.Name = "Changed"
+	build.AddNode(&changed)
+	bytes += bytesFor(keyStrings([]byte{familyName, nameRebuildScoped}, "A", "r"))
+	check(scoped)
+	require.EqualValues(t, 3, stats.AdmissionReads)
+	require.Equal(t, bytes, stats.AdmissionBytes)
 }

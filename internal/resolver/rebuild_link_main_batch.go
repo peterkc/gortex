@@ -130,8 +130,8 @@ func prepareRebuildMainBatch(ctx context.Context, f *rebuildLinkFrontier, page [
 				p.charge, err = f.link.ChargeCandidateRequest(ctx, f.view, p.query.request)
 				if r := f.diagnostic; r != nil {
 					r.AdmissionCalls++
-					r.AdmissionReads += p.charge.AdmissionReads
-					r.AdmissionBytes += p.charge.AdmissionBytes
+					r.AdmissionReads = r.OtherWork.AdmissionReads
+					r.AdmissionBytes = r.OtherWork.AdmissionBytes
 					r.AdmissionElapsedNS += time.Since(started).Nanoseconds()
 				}
 				if err != nil {

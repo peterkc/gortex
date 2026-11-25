@@ -30,6 +30,9 @@ type rebuildCallerCacheEntry struct {
 }
 
 type RebuildCallerPageStats struct {
+	// Working-index admission work only; a hit in the ordered summary has no index read.
+	AdmissionReads      uint64 `json:"-"`
+	AdmissionBytes      uint64 `json:"-"`
 	CallerReads         uint64 `json:"caller_reads"`
 	CallerLogicalBytes  uint64 `json:"caller_logical_bytes"`
 	CallerPhysicalReads uint64 `json:"caller_physical_reads"`
