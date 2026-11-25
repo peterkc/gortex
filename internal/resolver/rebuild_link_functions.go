@@ -21,7 +21,7 @@ func resolveRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 		if edge.Kind != graph.EdgeReads || edge.Origin != graph.OriginSpeculative ||
 			edge.Meta["via"] != valueRefCandidateVia || !isDistinctiveValueName(name) ||
 			strings.ContainsAny(name, `.\:`) || target != "valueref::"+name {
-			return fmt.Errorf("%w: non-bare call %q in %q", errRebuildMainRule, target, edge.FilePath)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: non-bare call %q in %q", errRebuildMainRule, target, edge.FilePath))
 		}
 		valueRef = true
 	}
@@ -60,7 +60,7 @@ func resolveRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 			return err
 		}
 		if matched {
-			return fmt.Errorf("%w: non-bare value-ref candidate %q in %q", errRebuildMainRule, target, edge.FilePath)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: non-bare value-ref candidate %q in %q", errRebuildMainRule, target, edge.FilePath))
 		}
 		return nil
 	}
@@ -118,7 +118,7 @@ func resolveRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 		var missing string
 		pick, missing = scope.pick()
 		if missing != "" {
-			return fmt.Errorf("%w: %s for %q in %q", errRebuildMainRule, missing, target, e.FilePath)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: %s for %q in %q", errRebuildMainRule, missing, target, e.FilePath))
 		}
 	}
 	tag := ""
@@ -126,7 +126,7 @@ func resolveRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 		e.Origin, e.Confidence, tag = graph.OriginASTResolved, 0.92, "scope"
 	} else {
 		if member && lang == "csharp" && extension {
-			return fmt.Errorf("%w: C# extension evidence for %q in %q", errRebuildMainRule, target, e.FilePath)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: C# extension evidence for %q in %q", errRebuildMainRule, target, e.FilePath))
 		}
 		if resolution == "extension_method" {
 			e.Meta = maps.Clone(e.Meta)
@@ -151,9 +151,9 @@ func resolveRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 		case !member && strings.HasSuffix(e.FilePath, ".cs"):
 			// Native reads (and caches) visibility even before checking
 			// whether any surviving candidate is using-static importable.
-			return fmt.Errorf("%w: C# first-use visibility for %q in %q", errRebuildMainRule, target, e.FilePath)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: C# first-use visibility for %q in %q", errRebuildMainRule, target, e.FilePath))
 		case choices.importable && !choices.localShadow:
-			return fmt.Errorf("%w: JS/TS import closure for %q in %q", errRebuildMainRule, target, e.FilePath)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: JS/TS import closure for %q in %q", errRebuildMainRule, target, e.FilePath))
 		case choices.dir.id != "":
 			pick = choices.dir
 			if choices.dirCount == 1 && e.Kind == graph.EdgeCalls && e.Origin == "" {
