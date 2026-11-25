@@ -205,6 +205,16 @@ func runRebuildLinkFrontierWithReport(ctx context.Context, build *store_pebble.B
 			err = errors.Join(err, resetErr)
 		}
 	}()
+	pageApplied := func() error {
+		if diagnostic != nil && diagnostic.FullTrace {
+			var stats *store_pebble.V3CandidateStats
+			if f.link != nil {
+				stats = f.link.V3Stats()
+			}
+			diagnostic.recordPageTiming(stats)
+		}
+		return diagnostic.pageApplied()
+	}
 	return f.view.VisitLinkPendingPagesUntil(ctx, resolvePendingPageRows, resolvePendingPageBytes, func(page []*graph.Edge) error {
 		if selectCallers != nil {
 			selected, err := selectCallers(page)
@@ -212,7 +222,7 @@ func runRebuildLinkFrontierWithReport(ctx context.Context, build *store_pebble.B
 				return err
 			}
 			if len(selected) == 0 {
-				return diagnostic.pageApplied()
+				return pageApplied()
 			}
 			page = selected
 		}
@@ -243,8 +253,8 @@ func runRebuildLinkFrontierWithReport(ctx context.Context, build *store_pebble.B
 			resetErr = errors.Join(resetErr, f.link.V3ResetPage())
 		}
 		if resetErr != nil {
-			return errors.Join(resetErr, diagnostic.pageApplied())
+			return errors.Join(resetErr, pageApplied())
 		}
-		return diagnostic.pageApplied()
+		return pageApplied()
 	}, func() bool { return diagnostic.prefixReached() })
 }

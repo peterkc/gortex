@@ -67,7 +67,8 @@ func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 	case "prefix":
 		r.Report.PrefixPages = 100
 	case "full":
-		r.Report.ShadowC = true
+		r.Report.ShadowC = r.Report.TraceArm == ""
+		r.Report.FullTrace = r.Report.TraceArm != ""
 		r.Report.MilestoneAt = 100
 		r.Report.MilestoneCheck = verifyP0Page100
 	default:
@@ -75,6 +76,14 @@ func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 	}
 	link := rebuildTestLinkOptions(t)
 	require.NoError(t, r.configureTrace(&link, os.Getenv("T202_TRACE_REFERENCE")))
+	fullReference := os.Getenv("T202_FULL_REFERENCE")
+	if r.Report.FullTrace {
+		var err error
+		r.Report.ExpectedRefusals, err = loadT202FullRefusals(fullReference)
+		require.NoError(t, err)
+	} else {
+		require.Empty(t, fullReference, "full reference requires full v3 mode")
+	}
 	r.Report.Checkpoint = func(*resolver.RebuildMainRefusalReport) error {
 		checkpointErr = r.writeCheckpoint(out)
 		return checkpointErr
@@ -89,11 +98,14 @@ func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 	runErr := r.run(ctx, t, os.Getenv("T202_CHECKOUT"), os.Getenv("T202_MANIFEST"), link)
 	if runErr == nil {
 		p := &r.Report
+		if p.FullTrace {
+			runErr = verifyT202V3Full(p)
+		}
 		if (p.PrefixPages == 100 && (!p.PrefixSuccess || p.Complete || p.TotalPending != nil || p.PagesApplied != 100)) ||
 			(p.PrefixPages == 0 && (!p.Complete || p.PrefixSuccess || p.TotalPending == nil || *p.TotalPending != p.Visited)) || p.Selected > p.Visited || p.Processed != p.Selected || p.Moved > p.Processed || uint64(len(p.Refusals)) > p.Processed-p.Moved ||
 			p.CandidateRequestsSent > p.CandidateRequestsSubmitted || p.ChildFramesSent != p.ChildRoundTrips ||
 			p.TypePrimaryCalls > p.CandidateCalls || p.TypePrimaryPositions > p.CandidateRequestsSubmitted || r.StageOffers != 0 {
-			runErr = errors.New("incomplete sweep or inconsistent diagnostic counts")
+			runErr = errors.Join(runErr, errors.New("incomplete sweep or inconsistent diagnostic counts"))
 		}
 	}
 	if runErr != nil {
@@ -141,7 +153,11 @@ func (r *t202Result) configureTrace(link *store_pebble.RebuildLinkOptions, refer
 		}
 		return nil
 	}
-	if r.Report.PrefixPages != 100 {
+	if r.Report.FullTrace {
+		if r.Report.PrefixPages != 0 || r.Report.TraceArm != "512-off" || r.Report.ShadowC {
+			return errors.New("full v3 diagnostic requires only 512-off and no C shadow")
+		}
+	} else if r.Report.PrefixPages != 100 {
 		return errors.New("T202_V3_ARM requires prefix mode")
 	}
 	switch r.Report.TraceArm {
@@ -219,6 +235,48 @@ func loadT202TraceReference(path string) ([]string, error) {
 		}
 	}
 	return digests, nil
+}
+
+// Full evidence was captured by the verified H98 diagnostic. Compare every
+// refusal object in order; no JSON-byte normalization changes its semantics.
+func loadT202FullRefusals(path string) ([]resolver.RebuildMainRefusal, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errors.New("invalid T202_FULL_REFERENCE path")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 32<<20))
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != "a79b4537fae33657c1af1f54a8eb14b7d3291d23b6b2fadf9a483732edf9f25d" {
+		return nil, errors.New("T202 full H98 receipt hash differs")
+	}
+	var receipt t202Result
+	if err = json.Unmarshal(raw, &receipt); err != nil {
+		return nil, err
+	}
+	if receipt.Status != "complete" || receipt.Error != "" || receipt.Report.TotalPending == nil || *receipt.Report.TotalPending != 802667 || !receipt.Report.Complete {
+		return nil, errors.New("T202 full H98 receipt incomplete")
+	}
+	if err := verifyT202V3Full(&receipt.Report); err != nil {
+		return nil, err
+	}
+	return receipt.Report.Refusals, nil
+}
+func verifyT202V3Full(p *resolver.RebuildMainRefusalReport) error {
+	if p.PagesApplied != 392 || p.Visited != 802667 || p.Selected != 799511 || p.Processed != 799511 || p.Moved != 486552 || len(p.Refusals) != 10666 || p.CandidateRequestsSubmitted != 801826 ||
+		p.OriginalSHA != "957f4ea54a739a2ef8ca094c41300a68045a23fe4eb4c08f7a4c16fb6795f3c1" || p.SelectedSHA != "0b23705fd3fafb959306a71f5d3e40f69a4810d2120586af1aa9b1386005273b" || p.EffectsSHA != "981e558326284d0764099a8dc7d3292930fdf93bd39f24e2e23b3f857deb25fd" {
+		return errors.New("T202 full main counts or digests differ from H98")
+	}
+	for _, r := range p.Refusals {
+		if r.Family != "wildcard_member" {
+			return errors.New("T202 full refusal family differs")
+		}
+	}
+	return nil
 }
 
 func TestRebuildT202V3TraceReference(t *testing.T) {
@@ -565,4 +623,30 @@ func TestRebuildT202LocalReplacementMarker(t *testing.T) {
 	_, err = rebuildGoManifests{}.lookup("go.mod")
 	require.ErrorIs(t, err, errRebuildGoEvidence)
 	require.NotEqual(t, reflect.TypeOf(resolver.RebuildMainDiagnosticSemantic(errRebuildGoEvidence)), reflect.TypeOf(err))
+}
+
+func TestRebuildT202V3FullConfiguration(t *testing.T) {
+	digests := make([]string, 100)
+	for i := range digests {
+		digests[i] = fmt.Sprintf("%064x", i)
+	}
+	raw, err := json.Marshal(digests)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "trace.json")
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	for _, arm := range []string{"512-off", "512-on", "32", "reference"} {
+		r := t202Result{Report: resolver.RebuildMainRefusalReport{FullTrace: true, TraceArm: arm}}
+		var opts store_pebble.RebuildLinkOptions
+		err := r.configureTrace(&opts, path)
+		if arm == "512-off" {
+			require.NoError(t, err)
+			require.EqualValues(t, 512<<20, opts.V3Budget)
+			require.False(t, opts.V3LiveReuse)
+			require.Equal(t, digests, r.Report.TraceExpected)
+		} else {
+			require.ErrorContains(t, err, "full v3 diagnostic requires")
+		}
+	}
+	_, err = loadT202FullRefusals(path)
+	require.ErrorContains(t, err, "receipt hash differs")
 }

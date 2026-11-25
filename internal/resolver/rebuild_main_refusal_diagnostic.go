@@ -57,21 +57,26 @@ type RebuildMainRefusalReport struct {
 	MilestoneAt                             uint64                                  `json:"-"`
 	MilestoneCheck                          func(*RebuildMainPrefixMilestone) error `json:"-"`
 	PrefixMilestone                         *RebuildMainPrefixMilestone             `json:"prefix_milestone,omitempty"`
-	TraceArm                                string                                  `json:"trace_arm,omitempty"`
-	TraceExpected                           []string                                `json:"-"`
-	PageTraceSHA256                         []string                                `json:"page_trace_sha256,omitempty"`
-	TraceMismatch                           *RebuildTraceMismatch                   `json:"trace_mismatch,omitempty"`
-	PartialPageTraceSHA256                  string                                  `json:"partial_page_trace_sha256,omitempty"`
-	V3BeforeClose                           json.RawMessage                         `json:"v3_before_close,omitempty"`
-	V3AfterClose                            json.RawMessage                         `json:"v3_after_close,omitempty"`
-	OtherWork                               *store_pebble.RebuildCallerPageStats    `json:"caller_import_work,omitempty"`
-	ApplyCalls                              uint64                                  `json:"apply_calls,omitempty"`
-	ApplyRows                               uint64                                  `json:"apply_rows,omitempty"`
-	ApplyElapsedNS                          int64                                   `json:"apply_elapsed_ns,omitempty"`
-	PeakSampledHeapBytes                    uint64                                  `json:"peak_sampled_heap_bytes,omitempty"`
-	PeakRSSBytes                            uint64                                  `json:"peak_rss_bytes,omitempty"`
-	PeakReducerCandidateSlotBytes           int64                                   `json:"peak_reducer_candidate_slot_bytes,omitempty"`
-	UnchargeableReducerSlots                uint64                                  `json:"unchargeable_reducer_slot_assignments,omitempty"`
+	FullTrace                               bool                                    `json:"-"`
+	ExpectedRefusals                        []RebuildMainRefusal                    `json:"-"`
+	RefusalMismatch                         *RebuildMainRefusalMismatch             `json:"refusal_mismatch,omitempty"`
+	PageTimings                             []RebuildMainPageTiming                 `json:"page_timings,omitempty"`
+	lastTiming                              RebuildMainPageTiming
+	TraceArm                                string                               `json:"trace_arm,omitempty"`
+	TraceExpected                           []string                             `json:"-"`
+	PageTraceSHA256                         []string                             `json:"page_trace_sha256,omitempty"`
+	TraceMismatch                           *RebuildTraceMismatch                `json:"trace_mismatch,omitempty"`
+	PartialPageTraceSHA256                  string                               `json:"partial_page_trace_sha256,omitempty"`
+	V3BeforeClose                           json.RawMessage                      `json:"v3_before_close,omitempty"`
+	V3AfterClose                            json.RawMessage                      `json:"v3_after_close,omitempty"`
+	OtherWork                               *store_pebble.RebuildCallerPageStats `json:"caller_import_work,omitempty"`
+	ApplyCalls                              uint64                               `json:"apply_calls,omitempty"`
+	ApplyRows                               uint64                               `json:"apply_rows,omitempty"`
+	ApplyElapsedNS                          int64                                `json:"apply_elapsed_ns,omitempty"`
+	PeakSampledHeapBytes                    uint64                               `json:"peak_sampled_heap_bytes,omitempty"`
+	PeakRSSBytes                            uint64                               `json:"peak_rss_bytes,omitempty"`
+	PeakReducerCandidateSlotBytes           int64                                `json:"peak_reducer_candidate_slot_bytes,omitempty"`
+	UnchargeableReducerSlots                uint64                               `json:"unchargeable_reducer_slot_assignments,omitempty"`
 	heldCandidateBytes                      int64
 	trace                                   *diagnosticPageTrace
 	C                                       *RebuildCandidateShadow                `json:"c_shadow,omitempty"`
@@ -283,6 +288,17 @@ func (r *RebuildMainRefusalReport) reject(family string, edge *graph.Edge, err e
 	row.Key.Kind = graph.EdgeKind(strings.Clone(string(key.Kind)))
 	r.bytes += len(data) + 1 // include delimiter
 	r.Refusals = append(r.Refusals, row)
+	if r.FullTrace {
+		i := len(r.Refusals) - 1
+		if i >= len(r.ExpectedRefusals) || r.ExpectedRefusals[i] != row {
+			mismatch := &RebuildMainRefusalMismatch{Ordinal: i + 1, Actual: &row}
+			if i < len(r.ExpectedRefusals) {
+				mismatch.Expected = &r.ExpectedRefusals[i]
+			}
+			r.RefusalMismatch = mismatch
+			return errors.Join(fmt.Errorf("full v3 refusal differs at ordinal %d", i+1), r.checkpoint(true))
+		}
+	}
 	return r.checkpoint(len(r.Refusals) == 1)
 }
 
@@ -302,7 +318,7 @@ func RunRebuildMainRefusalDiagnostic(ctx context.Context, build *store_pebble.Bu
 	if report == nil || in.SelectCallers == nil {
 		return errors.New("main diagnostic requires a report and receipt selector")
 	}
-	*report = RebuildMainRefusalReport{Checkpoint: report.Checkpoint, PrefixPages: report.PrefixPages, ShadowC: report.ShadowC, MilestoneAt: report.MilestoneAt, MilestoneCheck: report.MilestoneCheck, TraceArm: report.TraceArm, TraceExpected: report.TraceExpected, started: time.Now(),
+	*report = RebuildMainRefusalReport{Checkpoint: report.Checkpoint, PrefixPages: report.PrefixPages, ShadowC: report.ShadowC, MilestoneAt: report.MilestoneAt, MilestoneCheck: report.MilestoneCheck, TraceArm: report.TraceArm, TraceExpected: report.TraceExpected, FullTrace: report.FullTrace, ExpectedRefusals: report.ExpectedRefusals, started: time.Now(),
 		originalHash: sha256.New(), selectedHash: sha256.New(), effectsHash: sha256.New(), Families: make(map[string]RebuildCandidateFamilyStats), PositionFamilies: make(map[string]uint64)}
 	if report.TraceArm != "" {
 		report.OtherWork = &store_pebble.RebuildCallerPageStats{}
@@ -310,6 +326,8 @@ func RunRebuildMainRefusalDiagnostic(ctx context.Context, build *store_pebble.Bu
 	}
 	if report.ShadowC {
 		report.C = &RebuildCandidateShadow{}
+	}
+	if report.ShadowC || report.FullTrace {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 75*time.Minute)
 		defer cancel()
@@ -354,6 +372,19 @@ func RunRebuildMainRefusalDiagnostic(ctx context.Context, build *store_pebble.Bu
 	}
 	if report.MilestoneAt != 0 && report.PrefixMilestone == nil {
 		return errors.New("main diagnostic did not reach required original-page milestone")
+	}
+	if report.FullTrace {
+		if len(report.PageTraceSHA256) != len(report.TraceExpected) || uint64(len(report.PageTimings)) != report.PagesApplied {
+			return errors.New("full v3 trace or timing page count differs")
+		}
+		if len(report.Refusals) != len(report.ExpectedRefusals) {
+			i := len(report.Refusals)
+			report.RefusalMismatch = &RebuildMainRefusalMismatch{Ordinal: i + 1}
+			if i < len(report.ExpectedRefusals) {
+				report.RefusalMismatch.Expected = &report.ExpectedRefusals[i]
+			}
+			return fmt.Errorf("full v3 refusal count differs: got %d want %d", i, len(report.ExpectedRefusals))
+		}
 	}
 	// The filtered snapshot has no stored exact pending count. The single
 	// original sweep is the count; don't enumerate every edge a second time.

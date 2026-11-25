@@ -178,3 +178,32 @@ func TestRebuildV3PageTraceFrontier(t *testing.T) {
 	require.Len(t, mismatch.PageTraceSHA256, 1)
 	require.Equal(t, &RebuildTraceMismatch{Page: 1, Expected: wrong[0], Actual: reference.PageTraceSHA256[0]}, mismatch.TraceMismatch)
 }
+
+func TestRebuildV3FullTraceAndRefusals(t *testing.T) {
+	expected := newDiagnosticPageTrace(1).digest()
+	r := &RebuildMainRefusalReport{TraceArm: "512-off", FullTrace: true, MilestoneAt: 1, TraceExpected: []string{expected}, started: time.Now(), OtherWork: &store_pebble.RebuildCallerPageStats{}, originalHash: sha256.New(), selectedHash: sha256.New(), effectsHash: sha256.New()}
+	r.recordPageTiming(&store_pebble.V3CandidateStats{FileBuildNS: 1, StageNS: 2})
+	require.NoError(t, r.pageApplied())
+	require.Equal(t, []string{expected}, r.PageTraceSHA256)
+	require.NotNil(t, r.PrefixMilestone)
+	require.Nil(t, r.pageTrace(), "stop hashing after compared prefix")
+	r.recordPageTiming(&store_pebble.V3CandidateStats{FileBuildNS: 1, StageNS: 5})
+	require.NoError(t, r.pageApplied())
+	require.Len(t, r.PageTraceSHA256, 1)
+	require.Len(t, r.PageTimings, 2)
+	require.EqualValues(t, 1, r.PageTimings[0].FileBuildNS)
+	require.Zero(t, r.PageTimings[1].FileBuildNS)
+	require.EqualValues(t, 3, r.PageTimings[1].StageNS)
+	edge := &graph.Edge{From: "a", To: "b", Kind: graph.EdgeCalls, FilePath: "x.go", Line: 1}
+	reason := RebuildMainDiagnosticSemantic(errors.New("fixture refusal"))
+	want := RebuildMainRefusal{Family: "wildcard_member", Key: graph.EdgeIdentityFor(edge), Error: reason.Error()}
+	r.ExpectedRefusals = []RebuildMainRefusal{want, want}
+	require.NoError(t, r.reject("wildcard_member", edge, reason))
+	changed := *edge
+	changed.To = "c"
+	require.ErrorContains(t, r.reject("wildcard_member", &changed, reason), "ordinal 2")
+	require.NotNil(t, r.RefusalMismatch)
+	require.Equal(t, 2, r.RefusalMismatch.Ordinal)
+	require.Equal(t, &want, r.RefusalMismatch.Expected)
+	require.Equal(t, "c", r.RefusalMismatch.Actual.Key.To)
+}
