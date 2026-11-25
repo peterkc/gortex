@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
@@ -28,7 +29,8 @@ const rebuildLinkPendingRows = 2048
 // Visits are tentative until the call returns nil. Callbacks may read or write
 // the working store. The owner must join all calls before closing the store.
 type RebuildView struct {
-	build *BuildStore
+	build      *BuildStore
+	callerPage *rebuildCallerPageCache // disposable diagnostic frontier only
 }
 
 // RebuildView returns the typed read surface without changing graph.Store reads.
@@ -37,8 +39,19 @@ func (b *BuildStore) RebuildView() RebuildView { return RebuildView{build: b} }
 // Node returns the saved node by exact ID, or (nil, nil) for a genuine miss.
 func (v RebuildView) Node(ctx context.Context, id string) (*graph.Node, error) {
 	var n *graph.Node
+	if v.callerPage != nil {
+		defer v.callerPage.startCaller()()
+	}
 	err := v.read(ctx, func(snap *pebble.Snapshot) error {
-		node, err := pendingGet(snap, pendingNodeKey(id), decodeNode)
+		key := pendingNodeKey(id)
+		var node *graph.Node
+		var err error
+		if v.callerPage != nil {
+			v.callerPage.stats.CallerLogicalBytes += uint64(len(key))
+			node, err = v.callerPage.read(snap, id, key, false, nil)
+		} else {
+			node, err = pendingGet(snap, key, decodeNode)
+		}
 		if err != nil {
 			return err
 		}
@@ -81,6 +94,13 @@ const (
 // external, missing and pathless targets have an empty targetFile.
 // The caller must discard tentative results on any error.
 func (v RebuildView) VisitFileImportTargets(ctx context.Context, file string, yield func(targetID, targetFile string) error) error {
+	var stats *RebuildCallerPageStats
+	if v.callerPage != nil {
+		stats = v.callerPage.stats
+		stats.ImportScans++
+		start := time.Now()
+		defer func() { stats.ImportElapsedNS += time.Since(start).Nanoseconds() }()
+	}
 	if file == "" || yield == nil {
 		return fmt.Errorf("%w: file imports require a file and visitor", ErrRebuildView)
 	}
@@ -94,6 +114,9 @@ func (v RebuildView) VisitFileImportTargets(ctx context.Context, file string, yi
 				return fmt.Errorf("%w: file import read bytes", ErrRebuildLinkInputSize)
 			}
 			remaining -= size
+			if stats != nil {
+				stats.ImportLogicalBytes += uint64(size)
+			}
 			return nil
 		}
 		chargeRow := func(key, value []byte) error {
@@ -101,6 +124,9 @@ func (v RebuildView) VisitFileImportTargets(ctx context.Context, file string, yi
 				return fmt.Errorf("%w: file import read rows", ErrRebuildLinkInputSize)
 			}
 			rows++
+			if stats != nil {
+				stats.ImportLogicalRows++
+			}
 			return chargeBytes(len(key) + len(value))
 		}
 		readNode := func(id string) (*graph.Node, error) {
@@ -108,19 +134,32 @@ func (v RebuildView) VisitFileImportTargets(ctx context.Context, file string, yi
 			if err := chargeRow(key, nil); err != nil {
 				return nil, err
 			}
-			n, err := pendingGet(snap, key, func(raw []byte) (*graph.Node, error) {
-				if err := chargeBytes(len(raw)); err != nil {
-					return nil, err
-				}
-				return decodeNodeLight(raw)
-			})
+			var n *graph.Node
+			var err error
+			if v.callerPage != nil {
+				n, err = v.callerPage.read(snap, id, key, true, chargeBytes)
+			} else {
+				n, err = pendingGet(snap, key, func(raw []byte) (*graph.Node, error) {
+					if err := chargeBytes(len(raw)); err != nil {
+						return nil, err
+					}
+					return decodeNodeLight(raw)
+				})
+			}
 			if err == nil && n != nil && n.ID != id {
 				return nil, invalid("working import node ID does not match key")
 			}
 			return n, err
 		}
+		chargeScanRow := func(r row) error {
+			if stats != nil {
+				stats.ImportPhysicalRows++
+				stats.ImportPhysicalBytes += uint64(len(r.key) + len(r.value))
+			}
+			return chargeRow(r.key, r.value)
+		}
 		return pendingVisit(ctx, snap, keyStrings([]byte{familyFile}, file), func(r row) error {
-			if err := chargeRow(r.key, r.value); err != nil {
+			if err := chargeScanRow(r); err != nil {
 				return err
 			}
 			id := string(r.value)
@@ -135,7 +174,7 @@ func (v RebuildView) VisitFileImportTargets(ctx context.Context, file string, yi
 				return invalid("working import source does not own indexed file")
 			}
 			return pendingVisit(ctx, snap, guardOutgoing(id, graph.EdgeImports), func(r row) error {
-				if err := chargeRow(r.key, r.value); err != nil {
+				if err := chargeScanRow(r); err != nil {
 					return err
 				}
 				e, err := guardLightEdge(r)

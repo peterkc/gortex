@@ -1,12 +1,14 @@
 package indexer
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -50,6 +52,7 @@ type t202Result struct {
 
 func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 	r := t202Result{Corpus: os.Getenv("T202_CORPUS"), Status: "incomplete"}
+	r.Report.TraceArm = os.Getenv("T202_V3_ARM")
 	if r.Corpus == "" {
 		t.Skip("requires the private D18 corpus inputs")
 	}
@@ -70,6 +73,8 @@ func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 	default:
 		t.Fatal("T202_MODE must be prefix or full")
 	}
+	link := rebuildTestLinkOptions(t)
+	require.NoError(t, r.configureTrace(&link, os.Getenv("T202_TRACE_REFERENCE")))
 	r.Report.Checkpoint = func(*resolver.RebuildMainRefusalReport) error {
 		checkpointErr = r.writeCheckpoint(out)
 		return checkpointErr
@@ -81,7 +86,7 @@ func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 	ctx, cancel := context.WithDeadline(t.Context(), deadline.Add(-30*time.Second))
 	defer cancel()
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
-	runErr := r.run(ctx, t, os.Getenv("T202_CHECKOUT"), os.Getenv("T202_MANIFEST"))
+	runErr := r.run(ctx, t, os.Getenv("T202_CHECKOUT"), os.Getenv("T202_MANIFEST"), link)
 	if runErr == nil {
 		p := &r.Report
 		if (p.PrefixPages == 100 && (!p.PrefixSuccess || p.Complete || p.TotalPending != nil || p.PagesApplied != 100)) ||
@@ -115,12 +120,149 @@ func TestRebuildT202MainRefusalCorpus(t *testing.T) {
 
 // H96 equal-prefix receipt: complete original page100, not a row ordinal.
 func verifyP0Page100(p *resolver.RebuildMainPrefixMilestone) error {
+	return verifyP0Page100Counts(p, true)
+}
+
+func verifyP0Page100Counts(p *resolver.RebuildMainPrefixMilestone, verifySent bool) error {
 	if p.PagesApplied != 100 || p.Visited != 204800 || p.Selected != 201829 || p.Processed != 201829 || p.Moved != 121003 || p.RefusalCount != 0 ||
 		p.OriginalSHA != "95141eea8dcbe7b2599bf1239668f68659e570ad9fe10b1bafc5e25f71894f41" || p.SelectedSHA != "be70dc8be15857b4b736bf5d0d5b95f2e4b6c99368932dcda84769733677f6fb" || p.EffectsSHA != "13a01891bd8f085097c48cbe05f56a7a96d160ff75659617d2704770b0c39d83" || p.RefusalsSHA != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ||
-		p.CandidateRequestsSubmitted != 202624 || p.CandidateRequestsSent != 178040 || p.ChildFramesSent != p.ChildRoundTrips {
+		p.CandidateRequestsSubmitted != 202624 || (verifySent && p.CandidateRequestsSent != 178040) || p.ChildFramesSent != p.ChildRoundTrips {
 		return errors.New("page-100 milestone differs from H96 equal prefix")
 	}
 	return nil
+}
+
+// The unset arm keeps the H98 diagnostic unchanged. The reference run is
+// H98 with tracing and measurement only; every v3 arm also caches raw callers.
+func (r *t202Result) configureTrace(link *store_pebble.RebuildLinkOptions, reference string) error {
+	if r.Report.TraceArm == "" {
+		if reference != "" {
+			return errors.New("T202_TRACE_REFERENCE requires T202_V3_ARM")
+		}
+		return nil
+	}
+	if r.Report.PrefixPages != 100 {
+		return errors.New("T202_V3_ARM requires prefix mode")
+	}
+	switch r.Report.TraceArm {
+	case "reference":
+		if reference != "" {
+			return errors.New("reference arm must not load another trace")
+		}
+	case "512-off":
+		link.V3Budget = 512 << 20
+	case "512-on":
+		link.V3Budget, link.V3LiveReuse = 512<<20, true
+	case "32":
+		link.V3Budget, link.V3LiveReuse = 32<<20, true
+	default:
+		return fmt.Errorf("unknown T202_V3_ARM %q", r.Report.TraceArm)
+	}
+	if link.V3Budget != 0 {
+		digests, err := loadT202TraceReference(reference)
+		if err != nil {
+			return err
+		}
+		r.Report.TraceExpected = digests
+	}
+	r.Report.MilestoneAt = 100
+	r.Report.MilestoneCheck = func(p *resolver.RebuildMainPrefixMilestone) error {
+		return verifyP0Page100Counts(p, link.V3Budget == 0)
+	}
+	return nil
+}
+
+func loadT202TraceReference(path string) ([]string, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, fmt.Errorf("invalid T202_TRACE_REFERENCE path %q", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 32<<20))
+	if err := errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	if len(raw) >= 32<<20 {
+		return nil, errors.New("oversized T202 trace reference")
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return nil, errors.New("empty T202 trace reference")
+	}
+	var digests []string
+	if raw[0] == '[' {
+		if err := json.Unmarshal(raw, &digests); err != nil {
+			return nil, err
+		}
+	} else {
+		var receipt t202Result
+		if err := json.Unmarshal(raw, &receipt); err != nil {
+			return nil, err
+		}
+		p := &receipt.Report
+		if receipt.Status != "prefix-success" || receipt.Error != "" || !p.PrefixSuccess || p.Complete || p.TraceArm != "reference" || p.PagesApplied != 100 || p.PartialPageTraceSHA256 != "" || p.TraceMismatch != nil || p.PrefixMilestone == nil {
+			return nil, errors.New("T202 reference receipt is not a completed reference prefix")
+		}
+		if err := verifyP0Page100(p.PrefixMilestone); err != nil {
+			return nil, err
+		}
+		digests = p.PageTraceSHA256
+	}
+	if len(digests) != 100 {
+		return nil, fmt.Errorf("T202 trace reference page count %d, want 100", len(digests))
+	}
+	for i, digest := range digests {
+		if _, err := hex.DecodeString(digest); err != nil || len(digest) != 64 || strings.ToLower(digest) != digest {
+			return nil, fmt.Errorf("invalid T202 trace SHA256 at original page %d", i+1)
+		}
+	}
+	return digests, nil
+}
+
+func TestRebuildT202V3TraceReference(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reference.json")
+	digests := make([]string, 100)
+	for i := range digests {
+		digests[i] = fmt.Sprintf("%064x", i+1)
+	}
+	write := func(value any) {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+	write(digests)
+	for _, tc := range []struct {
+		arm    string
+		budget int64
+		reuse  bool
+	}{{"512-off", 512 << 20, false}, {"512-on", 512 << 20, true}, {"32", 32 << 20, true}} {
+		r := t202Result{Report: resolver.RebuildMainRefusalReport{PrefixPages: 100, TraceArm: tc.arm}}
+		var opts store_pebble.RebuildLinkOptions
+		require.NoError(t, r.configureTrace(&opts, path))
+		require.Equal(t, tc.budget, opts.V3Budget)
+		require.Equal(t, tc.reuse, opts.V3LiveReuse)
+		require.Equal(t, digests, r.Report.TraceExpected)
+	}
+	var opts store_pebble.RebuildLinkOptions
+	r := t202Result{Report: resolver.RebuildMainRefusalReport{PrefixPages: 100, TraceArm: "reference"}}
+	require.NoError(t, r.configureTrace(&opts, ""))
+	require.Zero(t, opts.V3Budget)
+	require.Error(t, r.configureTrace(&opts, path))
+	_, err := loadT202TraceReference("relative.json")
+	require.Error(t, err)
+	write(digests[:99])
+	_, err = loadT202TraceReference(path)
+	require.ErrorContains(t, err, "page count")
+	digests[0] = "bad hash"
+	write(digests)
+	_, err = loadT202TraceReference(path)
+	require.ErrorContains(t, err, "original page 1")
+	write(t202Result{Status: "incomplete"})
+	_, err = loadT202TraceReference(path)
+	require.ErrorContains(t, err, "not a completed reference prefix")
 }
 
 func (r *t202Result) reserveCheckpoint(out string) error {
@@ -199,7 +341,7 @@ func TestRebuildT203Checkpoint(t *testing.T) {
 	require.Len(t, entries, 1)
 }
 
-func (r *t202Result) run(ctx context.Context, t *testing.T, root, manifest string) (result error) {
+func (r *t202Result) run(ctx context.Context, t *testing.T, root, manifest string, link store_pebble.RebuildLinkOptions) (result error) {
 	if r.Corpus != "gortex" {
 		return fmt.Errorf("unknown corpus %q", r.Corpus)
 	}
@@ -314,7 +456,7 @@ func (r *t202Result) run(ctx context.Context, t *testing.T, root, manifest strin
 				return err
 			}
 
-			return buildRebuildStagesWithDiagnostic(ctx, lease, logger, store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(offer store_pebble.StageTables) error {
+			return buildRebuildStagesWithDiagnostic(ctx, lease, logger, store_pebble.OpenBuild, link, func(offer store_pebble.StageTables) error {
 				r.StageOffers++
 				return fmt.Errorf("T202 offered %v", offer.Witness.Stage)
 			}, &r.Report, r.checkCensus)

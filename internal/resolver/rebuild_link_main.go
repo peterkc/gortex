@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -141,7 +142,17 @@ func runRebuildMainWithReport(ctx context.Context, build *store_pebble.BuildStor
 		if err != nil || len(moves) == 0 {
 			return err
 		}
-		if err := build.ApplyLinkReindexes(ctx, moves); err != nil {
+		var applyStarted time.Time
+		if diagnostic != nil && diagnostic.TraceArm != "" {
+			applyStarted = time.Now()
+		}
+		err = build.ApplyLinkReindexes(ctx, moves)
+		if !applyStarted.IsZero() {
+			diagnostic.ApplyCalls++
+			diagnostic.ApplyRows += uint64(len(moves))
+			diagnostic.ApplyElapsedNS += time.Since(applyStarted).Nanoseconds()
+		}
+		if err != nil {
 			return err
 		}
 		if diagnostic != nil {

@@ -133,14 +133,15 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 		switch {
 		case preciseHit:
-			precise = n
+			f.retainCandidate(&precise, n)
 		case cross && preferLocal:
-			foreignFallback = n
+			f.retainCandidate(&foreignFallback, n)
 		default:
-			match = n
+			f.retainCandidate(&match, n)
 		}
 		return nil
 	}, finish: func() error {
+		defer f.releaseCandidateSlots(&precise, &match, &foreignFallback)
 		if precise != nil {
 			// The native binder clones only when it can stamp go_import. A
 			// preexisting malformed spec can still carry terminal/restub keys.
@@ -151,7 +152,7 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			return nil
 		}
 		if match == nil {
-			match = foreignFallback
+			f.retainCandidate(&match, foreignFallback)
 		}
 		if match != nil {
 			cross := repo != "" && match.RepoPrefix != "" && match.RepoPrefix != repo
@@ -192,7 +193,8 @@ func rebuildPythonExternMatch(ctx context.Context, f *rebuildLinkFrontier, langu
 			}
 			switch {
 			case match == nil || match.RepoPrefix != repo && n.RepoPrefix == repo:
-				match, ambiguous = n, false
+				f.retainCandidate(&match, n)
+				ambiguous = false
 			case (match.RepoPrefix == repo) == (n.RepoPrefix == repo):
 				ambiguous = true
 			}
@@ -200,8 +202,10 @@ func rebuildPythonExternMatch(ctx context.Context, f *rebuildLinkFrontier, langu
 		}); err != nil {
 			return nil, err
 		}
-		if match != nil && !ambiguous {
-			return match, nil
+		winner := match
+		f.releaseCandidateSlots(&match)
+		if winner != nil && !ambiguous {
+			return winner, nil
 		}
 	}
 	return nil, nil

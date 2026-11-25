@@ -228,18 +228,19 @@ func prepareRebuildImportQualName(f *rebuildLinkFrontier, edge *graph.Edge, sour
 			}
 			if n.RepoPrefix == repo {
 				if sameRepo == nil || n.ID < sameRepo.ID {
-					sameRepo = n
+					f.retainCandidate(&sameRepo, n)
 				}
 				if candidateWorkspaceID(n) == workspace && (sameWorkspace == nil || n.ID < sameWorkspace.ID) {
-					sameWorkspace = n
+					f.retainCandidate(&sameWorkspace, n)
 				}
 			} else if foreign == nil {
-				foreign = n
+				f.retainCandidate(&foreign, n)
 			} else {
 				ambiguousForeign = true
 			}
 			return nil
 		}, func() (*graph.Node, bool) {
+			defer f.releaseCandidateSlots(&sameWorkspace, &sameRepo, &foreign)
 			switch {
 			case sameWorkspace != nil:
 				return sameWorkspace, false

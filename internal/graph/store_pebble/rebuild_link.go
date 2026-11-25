@@ -35,20 +35,26 @@ type RebuildLinkOptions struct {
 	ScratchParent string
 	Partitions    int
 	SpillBytes    int
-	reverse       bool // tests launch in the other slot order without changing key ownership
+	reverse       bool  // tests launch in the other slot order without changing key ownership
+	V3Budget      int64 // disposable only, zero retains H98
+	V3LiveReuse   bool
+	V3View        RebuildView // carry exact raw working index size flags into the file
 }
 
 // RebuildLink owns one immutable candidate pass and its exiting child processes.
 // Concurrent callers may select from that snapshot until Close or failure.
 type RebuildLink struct {
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	dir     string
-	parts   int
-	workers [linkPartitionLimit]*linkWorker
-	active  chan struct{}
-	done    chan struct{}
-	cleanup error // read only after done closes
+	ctx            context.Context
+	cancel         context.CancelCauseFunc
+	dir            string
+	parts          int
+	workers        [linkPartitionLimit]*linkWorker
+	active         chan struct{}
+	done           chan struct{}
+	cleanup        error             // read only after done closes
+	v3             *v3Reader         // serial coordinator-only diagnostic
+	referenceStats *V3CandidateStats // only populated for the traced reference
+	fileBuildNS    int64
 
 	candidateCalls atomic.Uint64
 	requestsSent   atomic.Uint64
@@ -100,7 +106,7 @@ type linkWorker struct {
 // The result owns a fresh directory inside an existing private build lease.
 // ctx owns the whole pass; the caller must Close it once finished.
 func StartRebuildLink(ctx context.Context, opts RebuildLinkOptions, source func(yield func(*graph.Node) error) error) (*RebuildLink, error) {
-	if opts.Partitions < 1 || opts.Partitions > linkPartitionLimit || opts.SpillBytes < 1 || opts.SpillBytes > linkResultBytes ||
+	if opts.V3Budget < 0 || opts.Partitions < 1 || opts.Partitions > linkPartitionLimit || opts.SpillBytes < 1 || opts.SpillBytes > linkResultBytes ||
 		!filepath.IsAbs(opts.Binary) || !filepath.IsAbs(opts.ScratchParent) || source == nil {
 		return nil, fmt.Errorf("%w: invalid command, scratch lease, source or limits", ErrRebuildLink)
 	}
@@ -113,10 +119,25 @@ func StartRebuildLink(ctx context.Context, opts RebuildLinkOptions, source func(
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	s := &RebuildLink{ctx: ctx, cancel: cancel, dir: dir, parts: opts.Partitions, active: make(chan struct{}, linkInFlight), done: make(chan struct{})}
-	err = s.start(opts, source)
+	buildStarted := time.Now()
+	if opts.V3Budget > 0 {
+		s.v3, err = openV3Reader(ctx, dir, opts, source)
+		if err != nil {
+			err = fmt.Errorf("write candidate partitions: %w", err)
+		}
+	} else {
+		err = s.start(opts, source)
+	}
+	s.fileBuildNS = time.Since(buildStarted).Nanoseconds()
 	go s.reap()
 	if err != nil {
 		return nil, s.fail(err)
+	}
+	if s.v3 != nil {
+		if err := context.Cause(ctx); err != nil {
+			return nil, s.fail(err)
+		}
+		return s, nil
 	}
 	for _, worker := range s.workers[:s.parts] {
 		select {
@@ -246,7 +267,10 @@ func (s *RebuildLink) reap() {
 	for range cap(s.active) {
 		s.active <- struct{}{}
 	}
-	s.cleanup = os.RemoveAll(s.dir)
+	if s.v3 != nil {
+		s.cleanup = s.v3.close()
+	}
+	s.cleanup = errors.Join(s.cleanup, os.RemoveAll(s.dir))
 	close(s.done)
 }
 

@@ -127,7 +127,7 @@ func prepareRebuildMainBatch(ctx context.Context, f *rebuildLinkFrontier, page [
 			p = prepareRebuildMainQuery(ctx, f, page[i], target, family, i)
 			if p.err == nil && p.query.request.Key != "" {
 				started := time.Now()
-				p.charge, err = f.view.ChargeCandidateRequest(ctx, p.query.request)
+				p.charge, err = f.link.ChargeCandidateRequest(ctx, f.view, p.query.request)
 				if r := f.diagnostic; r != nil {
 					r.AdmissionCalls++
 					r.AdmissionReads += p.charge.AdmissionReads

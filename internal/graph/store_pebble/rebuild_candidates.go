@@ -2,11 +2,13 @@ package store_pebble
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2/sstable"
 	"github.com/zzet/gortex/internal/graph"
@@ -42,6 +44,7 @@ func (s *RebuildLink) SelectCandidatePage(ctx context.Context, view RebuildView,
 type CandidatePageObservation struct {
 	PositionBytes []uint64
 	FrameNS       int64
+	Trace         func(position, ordinal int, payload [32]byte) // delivered H98 order-value bytes
 }
 
 func (s *RebuildLink) SelectCandidatePageObserved(ctx context.Context, view RebuildView, requests []LinkRequest, spillBytes int, visit func(int, *graph.Node) error, obs *CandidatePageObservation) (stats CandidatePageStats, err error) {
@@ -78,6 +81,24 @@ func (s *RebuildLink) SelectCandidatePageObserved(ctx context.Context, view Rebu
 	if len(immutable) != len(requests) && view.build == nil {
 		return stats, errors.New("live candidate page requires a working view")
 	}
+	if s.v3 != nil {
+		select {
+		case <-pageCtx.Done():
+			return stats, context.Cause(pageCtx)
+		case s.active <- struct{}{}:
+		}
+		defer func() { <-s.active }()
+		return s.v3.selectPage(pageCtx, view, requests, s.parts, spillBytes, visit, obs)
+	}
+	var ref *V3CandidateStats
+	var begin time.Time
+	if obs != nil && obs.Trace != nil {
+		if s.referenceStats == nil {
+			s.referenceStats = &V3CandidateStats{FileBuildNS: s.fileBuildNS, PairsByFamily: map[string]uint64{}, Kinds: map[string]uint64{}}
+		}
+		ref = s.referenceStats
+		begin = time.Now()
+	}
 	// SelectPage can reap its own directory before returning an error.
 	// Page runs have an independent lifetime under the same private lease.
 	dir, err = os.MkdirTemp(filepath.Dir(s.dir), "candidate-page-")
@@ -92,6 +113,7 @@ func (s *RebuildLink) SelectCandidatePageObserved(ctx context.Context, view Rebu
 		options: headOptions(), format: sstable.TableFormatPebblev4,
 	}}
 	if len(immutable) > 0 {
+		started := time.Now()
 		child, err := s.SelectPage(pageCtx, immutable, func(i int, n *graph.Node) error {
 			pos := positions[i]
 			return page.add(requests[pos], pos, n)
@@ -99,10 +121,14 @@ func (s *RebuildLink) SelectCandidatePageObserved(ctx context.Context, view Rebu
 		if err != nil {
 			return stats, err
 		}
+		if ref != nil {
+			ref.ImmutableNS += time.Since(started).Nanoseconds()
+		}
 		if obs != nil {
 			obs.FrameNS = child.frameNS
 		}
 	}
+	liveStarted := time.Now()
 	for pos, req := range requests {
 		if !liveCandidateRequest(req) {
 			continue
@@ -113,7 +139,33 @@ func (s *RebuildLink) SelectCandidatePageObserved(ctx context.Context, view Rebu
 			return stats, err
 		}
 	}
-	return page.finish(pageCtx, visit)
+	if ref == nil {
+		return page.finish(pageCtx, visit)
+	}
+	ref.LiveNS += time.Since(liveStarted).Nanoseconds()
+	ref.StageNS += time.Since(begin).Nanoseconds()
+	counts := make([]int, len(requests))
+	started := time.Now()
+	stats, err = page.finish(pageCtx, func(pos int, n *graph.Node) error { counts[pos]++; ref.Kinds[string(n.Kind)]++; return visit(pos, n) })
+	ref.VisitNS += time.Since(started).Nanoseconds()
+	for i, n := range counts {
+		req := requests[i]
+		family := "Q"
+		if liveCandidateRequest(req) {
+			family = "live"
+		} else if req.Kind == LinkName {
+			family = "A"
+			if len(req.Languages) == 0 {
+				family = "B"
+			}
+		}
+		ref.PairsByFamily[family] += uint64(n)
+		if n == 0 {
+			ref.Misses++
+		}
+		ref.top(req, n)
+	}
+	return stats, err
 }
 
 func liveCandidateRequest(req LinkRequest) bool { return req.Kind == LinkName && req.AllRepos }
@@ -202,12 +254,21 @@ func (p *candidatePageOrder) finish(ctx context.Context, visit func(int, *graph.
 		}
 		p.stats.SpillBytes += info.Size()
 	}
+	last, ordinal := -1, 0
 	err := p.runs.merge(ctx, func(r row) error {
 		n, err := decodeNode(r.value)
 		if err != nil {
 			return err
 		}
-		return visit(int(binary.BigEndian.Uint32(r.key)), n)
+		pos := int(binary.BigEndian.Uint32(r.key))
+		if pos != last {
+			last, ordinal = pos, 0
+		}
+		if p.obs != nil && p.obs.Trace != nil {
+			p.obs.Trace(pos, ordinal, sha256.Sum256(r.value))
+		}
+		ordinal++
+		return visit(pos, n)
 	})
 	if err != nil {
 		return p.stats, err

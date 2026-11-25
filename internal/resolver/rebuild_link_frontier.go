@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -76,6 +77,14 @@ func (f *rebuildLinkFrontier) candidates(ctx context.Context, requests []store_p
 		}
 		observed = &store_pebble.CandidatePageObservation{}
 	}
+	trace := r.pageTrace()
+	if trace != nil {
+		trace.start(requests)
+		if observed == nil {
+			observed = &store_pebble.CandidatePageObservation{}
+		}
+		observed.Trace = trace.visit
+	}
 	before := f.link.RequestProgress()
 	family := r.Families[f.candidateFamily]
 	family.Calls++
@@ -95,6 +104,9 @@ func (f *rebuildLinkFrontier) candidates(ctx context.Context, requests []store_p
 	started := time.Now()
 	stats, err = f.link.SelectCandidatePageObserved(ctx, f.view, requests, f.opts.SpillBytes, visit, observed)
 	r.CandidateElapsedNS += time.Since(started).Nanoseconds()
+	if trace != nil {
+		trace.end(err)
+	}
 	p := f.link.RequestProgress()
 	r.CandidateRequestsSent, r.ChildFramesSent, r.ChildRoundTrips = p.RequestsSent, p.FramesSent, p.RoundTrips
 	r.ChildSSTs, r.ChildSSTBytes = f.link.CandidateSSTProgress()
@@ -103,11 +115,13 @@ func (f *rebuildLinkFrontier) candidates(ctx context.Context, requests []store_p
 	r.Families[f.candidateFamily] = family
 	if err == nil {
 		if len(requests) != 0 {
-			r.CandidateDirs++
+			if f.opts.V3Budget == 0 {
+				r.CandidateDirs++
+			}
 			r.OrderSSTs += uint64(stats.OrderSSTs)
 			r.OrderSSTBytes += uint64(stats.OrderSSTBytes)
 		}
-		if observed != nil {
+		if r.C != nil {
 			r.C.finish(requests, keys, allHit, *observed)
 		}
 	}
@@ -157,13 +171,38 @@ func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore,
 func runRebuildLinkFrontierWithReport(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
 	selectCallers func([]*graph.Edge) ([]*graph.Edge, error), reduce func(*rebuildLinkFrontier, []*graph.Edge) error, diagnostic *RebuildMainRefusalReport,
 ) (err error) {
+	if opts.V3Budget != 0 {
+		opts.V3View = build.RebuildView() // uncached raw admission index source
+	}
 	f := rebuildLinkFrontier{view: build.RebuildView(), opts: opts, diagnostic: diagnostic}
+	if diagnostic != nil && diagnostic.OtherWork != nil {
+		f.view = f.view.WithDiagnosticCallerCache(diagnostic.OtherWork, opts.V3Budget != 0)
+	}
 	defer func() {
 		if f.closeImportDirs != nil {
 			err = errors.Join(err, f.closeImportDirs())
 		}
 		if f.link != nil {
+			snapshot := func() (json.RawMessage, error) {
+				if opts.V3Budget == 0 {
+					return json.Marshal(f.link.V3ReferenceStats())
+				}
+				return json.Marshal(f.link.V3Stats())
+			}
+			if diagnostic != nil && (opts.V3Budget != 0 || diagnostic.TraceArm == "reference") {
+				var marshalErr error
+				diagnostic.V3BeforeClose, marshalErr = snapshot()
+				err = errors.Join(err, marshalErr)
+			}
 			err = errors.Join(err, f.link.Close())
+			if diagnostic != nil && (opts.V3Budget != 0 || diagnostic.TraceArm == "reference") {
+				var marshalErr error
+				diagnostic.V3AfterClose, marshalErr = snapshot()
+				err = errors.Join(err, marshalErr)
+			}
+		}
+		if resetErr := f.view.ResetDiagnosticCallerPage(); resetErr != nil {
+			err = errors.Join(err, resetErr)
 		}
 	}()
 	return f.view.VisitLinkPendingPagesUntil(ctx, resolvePendingPageRows, resolvePendingPageBytes, func(page []*graph.Edge) error {
@@ -192,6 +231,19 @@ func runRebuildLinkFrontierWithReport(ctx context.Context, build *store_pebble.B
 		f.pageReachDirs, f.pageReachBytes = 0, 0
 		if err := reduce(&f, page); err != nil {
 			return err
+		}
+		diagnostic.sampleTraceMemory()
+		resetErr := f.view.ResetDiagnosticCallerPage()
+		if diagnostic != nil {
+			diagnostic.heldCandidateBytes = 0 // the complete reducer page is gone
+		}
+		if opts.V3Budget != 0 {
+			f.pageReach = nil
+			f.pageReachDirs, f.pageReachBytes = 0, 0
+			resetErr = errors.Join(resetErr, f.link.V3ResetPage())
+		}
+		if resetErr != nil {
+			return errors.Join(resetErr, diagnostic.pageApplied())
 		}
 		return diagnostic.pageApplied()
 	}, func() bool { return diagnostic.prefixReached() })
