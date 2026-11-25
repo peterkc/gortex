@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/contracts"
+	"github.com/zzet/gortex/internal/fixtures"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
@@ -38,7 +39,8 @@ var t182Bound = graph.EdgeIdentity{From: t182Path, To: "bench/fixtures/di/fastap
 type t182Comparison struct {
 	FileMeta             map[string]graph.FileMetaRow
 	Contracts            map[string][]contracts.Contract
-	Imports              map[string][]graph.Edge // actual native per-caller adjacency order
+	Imports              map[string][]graph.Edge   // actual native per-caller adjacency order
+	CallerKinds          map[string]graph.NodeKind // includes admitted callers with no Imports
 	Receiver             rebuildEvidenceReceiver
 	Pending, Bound       *graph.Edge
 	RawPending           *graph.Edge
@@ -140,16 +142,37 @@ func t182Prelink(g *graph.Graph, reg *contracts.Registry, c *t182Comparison) err
 	return c.charge(c.RawPending)
 }
 
-func t182ReadImports(g *graph.Graph, c *t182Comparison, inputs map[string]t182Input) error {
+func t182ReadImports(g *graph.Graph, c *t182Comparison, inputs map[string]t182Input, classifyFixtures bool) error {
 	c.Imports = make(map[string][]graph.Edge)
-	n := 0
-	for path, in := range inputs {
+	c.CallerKinds = make(map[string]graph.NodeKind)
+	n, fixtureCount := 0, 0
+	for _, path := range slices.Sorted(maps.Keys(inputs)) {
+		in := inputs[path]
 		if in.lang != "go" && in.lang != "typescript" && in.lang != "javascript" {
 			continue
 		}
+		// Fixture classification changes the file kind in place. The caller
+		// ID, path and every outgoing Imports row remain in the selection.
+		want := graph.KindFile
+		if classifyFixtures && fixtures.IsFixturePath(path) {
+			want = graph.KindFixture
+		}
 		node := g.GetNode(path)
-		if node == nil || node.Kind != graph.KindFile || node.FilePath != path {
-			return fmt.Errorf("selected file caller missing: %s", path)
+		if node == nil {
+			return fmt.Errorf("selected file caller absent: %s (expected %s)", path, want)
+		}
+		if node.ID != path || node.FilePath != path || node.Kind != want || (want == graph.KindFixture && node.Meta["fixture"] != true) {
+			return fmt.Errorf("selected file caller identity differs: %s expected kind=%s; got id=%q path=%q kind=%s fixture=%v", path, want, node.ID, node.FilePath, node.Kind, node.Meta["fixture"])
+		}
+		if err := c.charge(path); err != nil {
+			return err
+		}
+		if err := c.charge(node.Kind); err != nil {
+			return err
+		}
+		c.CallerKinds[path] = node.Kind
+		if want == graph.KindFixture {
+			fixtureCount++
 		}
 		seen := make(map[graph.EdgeIdentity]bool)
 		for _, e := range g.GetOutEdges(path) {
@@ -177,6 +200,8 @@ func t182ReadImports(g *graph.Graph, c *t182Comparison, inputs map[string]t182In
 	}
 	c.Counts["selected_import_rows"] = n
 	c.Counts["selected_import_callers"] = len(c.Imports)
+	c.Counts["selected_admitted_callers"] = len(c.CallerKinds)
+	c.Counts["selected_fixture_callers"] = fixtureCount
 	if n == 0 {
 		return fmt.Errorf("empty selected imports")
 	}
@@ -348,7 +373,9 @@ func t182Arm(t *testing.T, root string, cfg config.IndexConfig, manifest map[str
 	require.Same(t, g, idx.graph)
 	require.True(t, c.Receiver.Complete, "must observe native actual capability turn")
 	require.NoError(t, p.checkPrevious())
-	require.NoError(t, t182ReadImports(g, &c, inputs))
+	require.NoError(t, t182ReadImports(g, &c, inputs, cfg.Coverage.IsEnabled("fixtures")))
+	require.Len(t, c.CallerKinds, 2955, "all T165 admitted Go/JS/TS callers, including no-Imports callers")
+	require.Equal(t, 13, c.Counts["selected_fixture_callers"], "all T165 testdata Go/JS/TS callers")
 	c.Pending, err = t182Find(g, t182Pending)
 	require.NoError(t, err)
 	c.Bound, err = t182Find(g, t182Bound)
@@ -399,6 +426,46 @@ func TestT182IndexConfigPin(t *testing.T) {
 	mutated, err := json.Marshal(changed)
 	require.NoError(t, err)
 	require.NotEqual(t, t182ExpectedIndexConfigSHA, fmt.Sprintf("%x", sha256.Sum256(mutated)), "changed option must not match the pin")
+}
+
+func TestT182SelectedFixtureImports(t *testing.T) {
+	t.Setenv("GORTEX_SHADOW_MAX_FILES", "0")
+	t.Setenv("GORTEX_STREAMING_FLUSH", "0")
+	t.Setenv("GORTEX_PARSER_ISOLATION", "0")
+	const fixture, ordinary = "testdata/p.go", "p.go"
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "testdata"), 0700))
+	writeFile(t, filepath.Join(root, fixture), "package p\nimport \"sync\"\nvar mutex sync.Mutex\n")
+	writeFile(t, filepath.Join(root, ordinary), "package p\nfunc ordinary() {}\n")
+	g := graph.New()
+	registry := parser.NewRegistry()
+	languages.RegisterAll(registry)
+	cfg := config.Default().Index
+	cfg.Workers = 1
+	require.True(t, cfg.Coverage.IsEnabled("fixtures"))
+	idx := New(g, registry, cfg, zap.NewNop())
+	t.Cleanup(idx.Close)
+	result, err := idx.IndexCtx(t.Context(), root)
+	require.NoError(t, err)
+	require.Empty(t, result.FailedFiles)
+	inputs := map[string]t182Input{fixture: {path: fixture, lang: "go"}, ordinary: {path: ordinary, lang: "go"}}
+	c := t182Comparison{Counts: make(map[string]int)}
+	require.NoError(t, t182ReadImports(g, &c, inputs, true))
+	require.Equal(t, map[string]graph.NodeKind{fixture: graph.KindFixture, ordinary: graph.KindFile}, c.CallerKinds)
+	require.Len(t, c.Imports[fixture], 1)
+	require.Equal(t, fixture, c.Imports[fixture][0].From)
+	require.Equal(t, fixture, c.Imports[fixture][0].FilePath)
+	require.Equal(t, 2, c.Imports[fixture][0].Line)
+	require.Empty(t, c.Imports[ordinary])
+	require.Equal(t, 2, c.Counts["selected_admitted_callers"])
+	require.Equal(t, 1, c.Counts["selected_fixture_callers"])
+	require.Equal(t, 1, c.Counts["selected_import_callers"])
+
+	// No post-hoc dropping if a selected caller is absent or has the wrong kind.
+	bad := t182Comparison{Counts: make(map[string]int)}
+	require.ErrorContains(t, t182ReadImports(g, &bad, inputs, false), "selected file caller identity differs")
+	inputs["missing.go"] = t182Input{path: "missing.go", lang: "go"}
+	require.ErrorContains(t, t182ReadImports(g, &bad, inputs, true), "selected file caller absent: missing.go")
 }
 
 func TestT182NativeSameFactsCorpus(t *testing.T) {
@@ -493,7 +560,7 @@ func TestT182NativeSameFactsCorpus(t *testing.T) {
 	for _, q := range []struct {
 		name string
 		a, b any
-	}{{"prelink FileMeta", full.FileMeta, masked.FileMeta}, {"whole typed prelink Contracts by ID", full.Contracts, masked.Contracts}, {"whole selected Imports in caller order", full.Imports, masked.Imports}, {"receiver actual input/output", full.Receiver, masked.Receiver}, {"deferred before-value", full.RawPending, masked.RawPending}} {
+	}{{"prelink FileMeta", full.FileMeta, masked.FileMeta}, {"whole typed prelink Contracts by ID", full.Contracts, masked.Contracts}, {"all selected caller identities and kinds", full.CallerKinds, masked.CallerKinds}, {"whole selected Imports in caller order", full.Imports, masked.Imports}, {"receiver actual input/output", full.Receiver, masked.Receiver}, {"deferred before-value", full.RawPending, masked.RawPending}} {
 		require.True(t, reflect.DeepEqual(q.a, q.b), "T182 full/suppressed differ: %s", q.name)
 	}
 	require.Equal(t, full.RawPending, masked.Pending)
