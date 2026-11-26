@@ -30,14 +30,14 @@ func resolveRebuildJSTSImport(edge *graph.Edge, source *graph.Node, spec string,
 	case "go":
 		// Native can enter the point tier by path but gate the target by
 		// the source node's Go language. This slice cannot apply that gate.
-		return nil, "", rebuildImportNeeds(edge, spec, "Go package ownership for TS/JS point probes")
+		return nil, "", RebuildMainDiagnosticSemantic(rebuildImportNeeds(edge, spec, "Go package ownership for TS/JS point probes"))
 	case "javascript", "typescript":
 	default:
 		return nil, spec, nil
 	}
 	switch jsTSExt(caller) {
 	case ".vue", ".svelte", ".astro":
-		return nil, "", rebuildImportNeeds(edge, spec, "selected TS/JS caller (not an SFC host)")
+		return nil, "", RebuildMainDiagnosticSemantic(rebuildImportNeeds(edge, spec, "selected TS/JS caller (not an SFC host)"))
 	}
 
 	var inputErr error

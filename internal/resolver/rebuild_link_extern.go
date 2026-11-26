@@ -141,6 +141,7 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 		return nil
 	}, finish: func() error {
+
 		if precise != nil {
 			// The native binder clones only when it can stamp go_import. A
 			// preexisting malformed spec can still carry terminal/restub keys.
@@ -156,7 +157,7 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		if match != nil {
 			cross := repo != "" && match.RepoPrefix != "" && match.RepoPrefix != repo
 			if cross && candidateWorkspaceID(caller) != candidateWorkspaceID(match) {
-				return rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility")
+				return RebuildMainDiagnosticSemantic(rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility"))
 			}
 			edge.To = match.ID
 			if cross || preferLocal {
@@ -192,7 +193,8 @@ func rebuildPythonExternMatch(ctx context.Context, f *rebuildLinkFrontier, langu
 			}
 			switch {
 			case match == nil || match.RepoPrefix != repo && n.RepoPrefix == repo:
-				match, ambiguous = n, false
+				match = n
+				ambiguous = false
 			case (match.RepoPrefix == repo) == (n.RepoPrefix == repo):
 				ambiguous = true
 			}

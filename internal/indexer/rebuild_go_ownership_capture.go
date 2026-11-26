@@ -351,7 +351,7 @@ func (row rebuildGoManifest) rootReplaceBlocked(importPath string) (bool, error)
 		}
 	}
 	if match.Local {
-		return false, fmt.Errorf("%w: local Go replacement for %q needs a canonical directory and tracked-root membership", errRebuildGoEvidence, match.Module)
+		return false, resolver.RebuildMainDiagnosticSemantic(fmt.Errorf("%w: local Go replacement for %q needs a canonical directory and tracked-root membership", errRebuildGoEvidence, match.Module))
 	}
 	return match.Module != "", nil
 }
