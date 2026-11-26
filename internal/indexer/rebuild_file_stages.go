@@ -21,12 +21,13 @@ import (
 // rebuildFileStages carries the enumerator's frozen inputs into the worker.
 // The process owns workDir and never opens a serving head.
 type rebuildFileStages struct {
-	workDir     string
-	incarnation string
-	inputs      []rebuildInput
-	recipes     map[string]rebuildDigest
-	bounds      rebuildTransformBounds
-	witness     store_pebble.Witness
+	workDir        string
+	incarnation    string
+	inputs         []rebuildInput
+	recipes        map[string]rebuildDigest
+	bounds         rebuildTransformBounds
+	suppressOffers bool // prepare private tables but never call send in the disposable diagnostic
+	witness        store_pebble.Witness
 
 	classifications map[string]rebuildClassificationFact // from the verified sidecar only
 }
@@ -158,8 +159,10 @@ func (idx *Indexer) buildRebuildFileStages(
 	if err != nil {
 		return counts, err
 	}
-	if err := send(manifest); err != nil {
-		return counts, err
+	if !job.suppressOffers {
+		if err := send(manifest); err != nil {
+			return counts, err
+		}
 	}
 	// Do not retain receipt payloads or read the source again. Each key below
 	// borrows the path from the admitted inputs bounded by rebuildRequestBytes.
@@ -245,8 +248,10 @@ func (idx *Indexer) buildRebuildFileStages(
 	if err != nil {
 		return counts, err
 	}
-	if err := send(fileGraph); err != nil {
-		return counts, err
+	if !job.suppressOffers {
+		if err := send(fileGraph); err != nil {
+			return counts, err
+		}
 	}
 	counts.census = &census
 	return counts, nil

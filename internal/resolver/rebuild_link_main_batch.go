@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -125,7 +126,14 @@ func prepareRebuildMainBatch(ctx context.Context, f *rebuildLinkFrontier, page [
 		} else {
 			p = prepareRebuildMainQuery(ctx, f, page[i], target, family, i)
 			if p.err == nil && p.query.request.Key != "" {
+				started := time.Now()
 				p.charge, err = f.link.ChargeCandidateRequest(ctx, f.view, p.query.request)
+				if r := f.diagnostic; r != nil {
+					r.AdmissionCalls++
+					r.AdmissionReads = r.OtherWork.AdmissionReads
+					r.AdmissionBytes = r.OtherWork.AdmissionBytes
+					r.AdmissionElapsedNS += time.Since(started).Nanoseconds()
+				}
 				if err != nil {
 					return nil, 0, nil, err
 				}
@@ -161,11 +169,21 @@ func prepareRebuildMainBatch(ctx context.Context, f *rebuildLinkFrontier, page [
 		} // scalar-admissible or genuine scalar refusal
 	}
 	if len(requests) > 0 {
+		f.candidateFamily = batch[positions[0]].family
+		for _, pos := range positions {
+			family := batch[pos].family
+			f.candidatePositionFamilies = append(f.candidatePositionFamilies, family)
+			if family != f.candidateFamily {
+				f.candidateFamily = "mixed"
+			}
+		}
 		if _, err := f.candidates(ctx, requests, func(pos int, n *graph.Node) error {
 			return batch[positions[pos]].query.consider(n)
 		}); err != nil {
+			f.candidatePositionFamilies = nil
 			return nil, 0, nil, err
 		}
+		f.candidatePositionFamilies = nil
 	}
 	return batch, next, carry, nil
 }
