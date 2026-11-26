@@ -57,7 +57,8 @@ jobs:
         run: |
           set -euo pipefail
           go mod tidy
-          if ! git diff --exit-code --stat go.mod go.sum; then
+          # Print the full diff, so a failure names the lines tidy changes.
+          if ! git diff --exit-code go.mod go.sum; then
             echo "FATAL: go.mod/go.sum are not tidy — run \`go mod tidy\` and commit the result" >&2
             exit 1
           fi
