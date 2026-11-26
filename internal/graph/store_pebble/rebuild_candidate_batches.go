@@ -63,6 +63,10 @@ func (v RebuildView) ChargeCandidateRequest(ctx context.Context, req LinkRequest
 		prefix = appendKeyString(prefix, req.RepoPrefix)
 	}
 	err = v.visit(ctx, prefix, func(_ *pebble.Snapshot, r row) error {
+		if v.callerPage != nil && v.callerPage.stats != nil {
+			v.callerPage.stats.AdmissionReads++
+			v.callerPage.stats.AdmissionBytes += uint64(len(r.key) + len(r.value))
+		}
 		repo, lang, id, encoded, err := readRebuildCandidateIndex(column, r.key, r.value)
 		if err != nil {
 			return err

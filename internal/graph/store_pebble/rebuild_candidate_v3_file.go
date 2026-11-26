@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
+	"unsafe"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/sstable"
@@ -496,7 +498,7 @@ func (v *v3Reader) walk(ctx context.Context, req LinkRequest, fn func(v3CachedRo
 			}
 			p, err := v.cache.get(start, id, func(reserve func(int, bool) error) (*v3Piece, error) {
 				return v.loadPiece(ctx, string(prefix), start, id, reserve)
-			})
+			}, &v.stats.Cache)
 			if err != nil {
 				return err
 			}
@@ -549,6 +551,7 @@ func (v *v3Reader) requestSummary(ctx context.Context, req LinkRequest) (sum v3S
 }
 
 func openV3Reader(ctx context.Context, dir string, view RebuildView, budget int64, source func(func(*graph.Node) error) error) (*v3Reader, error) {
+	started := time.Now()
 	pieces, err := buildV3File(ctx, dir, view, source)
 	if err != nil {
 		return nil, err
@@ -558,6 +561,13 @@ func openV3Reader(ctx context.Context, dir string, view RebuildView, budget int6
 		return nil, err
 	}
 	v := &v3Reader{table: table, cache: newV3Cache(budget, pieces), buildView: view.build}
+	v.stats.Budget = budget
+	v.stats.FileBuildNS = time.Since(started).Nanoseconds()
+	v.stats.Cache.FixedBytes = v3Alloc(int64(unsafe.Sizeof(*v.cache)))
+	v.stats.Cache.IndexBytes = v.cache.indexBytes
+	v.stats.Cache.IndexSlots = len(v.cache.index)
+	v.stats.Cache.PieceCount = pieces
+	v.stats.Cache.PeakRetained = v.cache.diagnosticRetained()
 	if view.build != nil {
 		view.build.mu.Lock()
 		v.buildEpoch = view.build.v3NodeWrites

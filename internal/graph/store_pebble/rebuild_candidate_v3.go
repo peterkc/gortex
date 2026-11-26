@@ -7,12 +7,14 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2/sstable"
 	"github.com/zzet/gortex/internal/graph"
 )
 
 type v3Reader struct {
+	stats      V3CandidateStats
 	mu         sync.Mutex // serial cache and summary access
 	summaries  map[string]v3Summary
 	buildEpoch uint64
@@ -29,7 +31,7 @@ func (v *v3Reader) close() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.summaries = nil
-	return errors.Join(v.cache.close(), v.table.Close())
+	return errors.Join(v.cache.close(&v.stats.Cache), v.table.Close())
 }
 
 // ResetCandidatePage drops page-local summaries. The immutable decoded cache
@@ -120,6 +122,8 @@ type v3StageRow struct {
 }
 
 func (v *v3Reader) checkImmutable(ctx context.Context, req LinkRequest, sum v3Summary, c *v3Checks) error {
+	started := time.Now()
+	defer func() { v.stats.ImmutableNS += time.Since(started).Nanoseconds() }()
 	// With globally admissible row/byte totals, the only reason to replay
 	// source order is an unsized/failed codec or the ambiguous run boundary.
 	replay := c.exact || sum.unsized || sum.maxOrder > linkRecordBytes || sum.rows > linkResultRows-c.stats.ResultRows || sum.orderBytes > linkResultBytes-c.stats.ResultBytes
@@ -161,6 +165,8 @@ func (v *v3Reader) checkImmutable(ctx context.Context, req LinkRequest, sum v3Su
 // only within the original logical result cap. The wildcard reorder happens
 // after all immutable and live checks succeed, never before a refusal.
 func (v *v3Reader) checkLive(ctx context.Context, view RebuildView, req LinkRequest, c *v3Checks) ([]v3LiveRow, error) {
+	started := time.Now()
+	defer func() { v.stats.LiveNS += time.Since(started).Nanoseconds() }()
 	var rows []v3LiveRow
 	err := view.VisitNameCandidates(ctx, req.Key, req.Languages, func(n *graph.Node) error {
 		raw, err := encodeNode(n)
@@ -199,6 +205,7 @@ func (v *v3Reader) visitLive(ctx context.Context, req LinkRequest, rows []v3Live
 func (v *v3Reader) selectPage(ctx context.Context, view RebuildView, requests []LinkRequest, spill int, visit func(int, *graph.Node) error) (CandidatePageStats, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	stageStart := time.Now()
 	sums := make([]v3Summary, len(requests))
 	totalRows, totalBytes := 0, 0
 	// Stage 2: the original one-partition result limits apply to all
@@ -244,15 +251,23 @@ func (v *v3Reader) selectPage(ctx context.Context, view RebuildView, requests []
 	if err := checks.finish(); err != nil {
 		return CandidatePageStats{}, err
 	}
+	v.stats.StageNS += time.Since(stageStart).Nanoseconds()
 	// Stage 5: all checks succeeded before the first visitor. File order is
 	// native order, including duplicate positions and checked misses.
 	for pos, req := range requests {
+		var reducerNS int64
+		ordinal := uint64(0)
 		emit := func(n *graph.Node) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return visit(pos, n)
+			ordinal++
+			started := time.Now()
+			err := visit(pos, n)
+			reducerNS += time.Since(started).Nanoseconds()
+			return err
 		}
+		started := time.Now()
 		var err error
 		if liveCandidateRequest(req) {
 			err = v.visitLive(ctx, req, lives[pos], emit)
@@ -263,6 +278,17 @@ func (v *v3Reader) selectPage(ctx context.Context, view RebuildView, requests []
 				}
 				return emit(r.node)
 			})
+		}
+		elapsed := time.Since(started).Nanoseconds()
+		v.stats.VisitNS += reducerNS
+		if liveCandidateRequest(req) {
+			v.stats.LiveNS += elapsed - reducerNS
+		} else {
+			v.stats.ImmutableNS += elapsed - reducerNS
+		}
+		v.stats.Pairs += ordinal
+		if ordinal == 0 {
+			v.stats.Misses++
 		}
 		if err != nil {
 			return CandidatePageStats{}, err

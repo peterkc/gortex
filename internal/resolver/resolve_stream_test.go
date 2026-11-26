@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
 type cancelingUnresolvedPager struct {
@@ -98,6 +99,8 @@ func TestResolveGuardSpoolHonorsInlineByteLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer spool.close()
+	var work store_pebble.RebuildGuardDiagnostic
+	spool.diagnostic = &work
 
 	record := resolveGuardRecord{Payload: persistedEdgeSpoolSnapshot{Meta: make([]byte, 32<<10)}}
 	recordBytes := resolveGuardRecordSize(record)
@@ -120,6 +123,9 @@ func TestResolveGuardSpoolHonorsInlineByteLimit(t *testing.T) {
 	}
 	if spool.file == nil {
 		t.Fatal("guard spool did not spill after crossing the inline byte limit")
+	}
+	if work.SpoolSpill.Calls != 1 || work.SpoolAppend.Calls != uint64(inlineRecords+1) {
+		t.Fatalf("native spill spans: %+v", work)
 	}
 }
 
