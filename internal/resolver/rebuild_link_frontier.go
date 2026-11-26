@@ -2,15 +2,20 @@ package resolver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
+	"time"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
 type rebuildLinkFrontier struct {
+	diagnostic                    *RebuildMainRefusalReport // disposable evidence branch only
+	candidateFamily               string
+	candidatePositionFamilies     []string
 	view                          store_pebble.RebuildView
 	link                          *store_pebble.RebuildLink
 	opts                          store_pebble.RebuildLinkOptions
@@ -58,7 +63,30 @@ func (f *rebuildLinkFrontier) reachableDirectories(ctx context.Context, file str
 // candidates streams one bounded request page. Visits are tentative until it
 // returns nil. The reducer must propagate errors and not retain the frontier.
 func (f *rebuildLinkFrontier) candidates(ctx context.Context, requests []store_pebble.LinkRequest, visit func(int, *graph.Node) error) (store_pebble.CandidatePageStats, error) {
-	return f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
+	r := f.diagnostic
+	if r == nil {
+		return f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
+	}
+	family := r.Families[f.candidateFamily]
+	family.Calls++
+	family.Positions += uint64(len(requests))
+	for i, req := range requests {
+		if req.Kind == store_pebble.LinkName && req.AllRepos {
+			family.LivePositions++
+		}
+		name := f.candidateFamily
+		if len(f.candidatePositionFamilies) == len(requests) {
+			name = f.candidatePositionFamilies[i]
+		}
+		r.PositionFamilies[name]++
+	}
+	r.Families[f.candidateFamily] = family
+	r.CandidateCalls++
+	r.CandidateRequestsSubmitted += uint64(len(requests))
+	started := time.Now()
+	stats, err := f.link.SelectCandidatePage(ctx, f.view, requests, f.opts.SpillBytes, visit)
+	r.CandidateElapsedNS += time.Since(started).Nanoseconds()
+	return stats, err
 }
 
 // importDirectories borrows the census for the rest of the serial frontier.
@@ -98,21 +126,81 @@ func (f *rebuildLinkFrontier) importDirectories(ctx context.Context) (*store_peb
 func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
 	selectCallers func([]*graph.Edge) ([]*graph.Edge, error), reduce func(*rebuildLinkFrontier, []*graph.Edge) error,
 ) (err error) {
-	f := rebuildLinkFrontier{view: build.RebuildView().WithCallerPageCache(), opts: opts}
+	return runRebuildLinkFrontierWithReport(ctx, build, opts, selectCallers, reduce, nil)
+}
+
+func runRebuildLinkFrontierWithReport(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
+	selectCallers func([]*graph.Edge) ([]*graph.Edge, error), reduce func(*rebuildLinkFrontier, []*graph.Edge) error, diagnostic *RebuildMainRefusalReport,
+) (err error) {
+	f := rebuildLinkFrontier{view: build.RebuildView().WithCallerPageCache(), opts: opts, diagnostic: diagnostic}
+	scratchCheck := func(closed bool) error {
+		started := time.Now()
+		defer func() { diagnostic.Extra.ScratchCheckNS += time.Since(started).Nanoseconds() }()
+		return f.link.CheckDiagnosticScratch(closed)
+	}
+	callerReset := func() error {
+		if diagnostic != nil {
+			started := time.Now()
+			defer func() { diagnostic.Extra.CallerResetNS += time.Since(started).Nanoseconds() }()
+		}
+		return f.view.ResetCallerPage()
+	}
+	if diagnostic != nil {
+		f.view = f.view.WithDiagnosticCallerStats(diagnostic.OtherWork)
+	}
 	defer func() {
 		if f.closeImportDirs != nil {
 			err = errors.Join(err, f.closeImportDirs())
 		}
 		if f.link != nil {
+			if diagnostic != nil {
+				var e error
+				err = errors.Join(err, scratchCheck(false))
+				if diagnostic.CandidateCalls != f.link.RequestProgress().CandidateCalls {
+					err = errors.Join(err, errors.New("diagnostic candidate calls differ from product progress"))
+				}
+				diagnostic.V3BeforeClose, e = json.Marshal(f.link.V3Stats())
+				err = errors.Join(err, e)
+			}
 			err = errors.Join(err, f.link.Close())
+			if diagnostic != nil {
+				var e error
+				err = errors.Join(err, scratchCheck(true))
+				diagnostic.V3AfterClose, e = json.Marshal(f.link.V3Stats())
+				err = errors.Join(err, e)
+			}
 		}
-		err = errors.Join(err, f.view.ResetCallerPage())
+		err = errors.Join(err, callerReset())
 	}()
-	return f.view.VisitLinkPendingPages(ctx, resolvePendingPageRows, resolvePendingPageBytes, func(page []*graph.Edge) error {
+	pageApplied := func() error {
+		if diagnostic != nil {
+			var stats *store_pebble.V3CandidateStats
+			if f.link != nil {
+				stats = f.link.V3Stats()
+			}
+			if err := diagnostic.recordPageTiming(stats); err != nil {
+				return err
+			}
+		}
+		return diagnostic.pageApplied()
+	}
+	var pagerStarted time.Time
+	if diagnostic != nil {
+		pagerStarted = time.Now()
+	}
+	err = f.view.VisitLinkPendingPages(ctx, resolvePendingPageRows, resolvePendingPageBytes, func(page []*graph.Edge) error {
+		if diagnostic != nil {
+			diagnostic.Extra.PagerNS += time.Since(pagerStarted).Nanoseconds()
+			defer func() { pagerStarted = time.Now() }()
+		}
 		if selectCallers != nil {
 			selected, err := selectCallers(page)
-			if err != nil || len(selected) == 0 {
+			if err != nil {
 				return err
+			}
+			if len(selected) == 0 {
+				diagnostic.sampleTraceMemory()
+				return pageApplied()
 			}
 			page = selected
 		}
@@ -124,14 +212,38 @@ func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore,
 				return err
 			}
 			f.link = link
+			diagnostic.sampleTraceMemory()
+			if diagnostic != nil {
+				if err := scratchCheck(false); err != nil {
+					return err
+				}
+			}
 		}
 		if err := reduce(&f, page); err != nil {
 			return err
 		}
-		// Release precommit import facts before scanning the next original page.
 		f.pageReach = nil
 		f.pageReachDirs, f.pageReachBytes = 0, 0
-		f.link.ResetCandidatePage()
-		return f.view.ResetCallerPage()
+		diagnostic.sampleTraceMemory()
+		if diagnostic != nil {
+			started := time.Now()
+			f.link.ResetCandidatePage()
+			diagnostic.Extra.CandidateResetNS += time.Since(started).Nanoseconds()
+		} else {
+			f.link.ResetCandidatePage()
+		}
+		if err := callerReset(); err != nil {
+			return err
+		}
+		if diagnostic != nil {
+			if err := scratchCheck(false); err != nil {
+				return err
+			}
+		}
+		return pageApplied()
 	})
+	if diagnostic != nil {
+		diagnostic.Extra.PagerNS += time.Since(pagerStarted).Nanoseconds()
+	}
+	return err
 }
