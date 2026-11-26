@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
+	"unsafe"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/sstable"
@@ -120,7 +122,7 @@ func v3LogicalOrderKeyBytes(key, prefix []byte) int {
 	return 12 + extra
 }
 
-func buildV3File(ctx context.Context, dir string, view RebuildView, source func(func(*graph.Node) error) error) (pieces uint64, chargeErrors bool, err error) {
+func buildV3File(ctx context.Context, dir string, view RebuildView, source func(func(*graph.Node) error) error, flagStats *V3ChargeFlagStats) (pieces uint64, chargeErrors bool, err error) {
 	runsDir := filepath.Join(dir, "v3-runs")
 	if err = os.Mkdir(runsDir, 0700); err != nil {
 		return 0, false, err
@@ -321,7 +323,7 @@ func buildV3File(ctx context.Context, dir string, view RebuildView, source func(
 		return 0, false, err
 	}
 	if snap != nil {
-		chargeErrors, err = v3WriteChargeErrors(ctx, snap, table)
+		chargeErrors, err = v3WriteChargeErrors(ctx, snap, table, flagStats)
 		if err != nil {
 			return 0, false, err
 		}
@@ -333,10 +335,17 @@ func buildV3File(ctx context.Context, dir string, view RebuildView, source func(
 // invalid entry or an index row not represented by a node can invalidate a
 // request's charge even when that row is absent from its candidate summary.
 // Write only affected scopes, in key order, after the ordinary summaries.
-func v3WriteChargeErrors(ctx context.Context, snap *pebble.Snapshot, table *sstable.Writer) (found bool, err error) {
+func v3WriteChargeErrors(ctx context.Context, snap *pebble.Snapshot, table *sstable.Writer, stat *V3ChargeFlagStats) (found bool, err error) {
+	started := time.Now()
+	defer func() { stat.ElapsedNS += time.Since(started).Nanoseconds() }()
 	for _, column := range []byte{nameQualified, nameRebuildScoped} {
 		var last []byte
 		if err := pendingVisit(ctx, snap, []byte{familyName, column}, func(r row) error {
+			if column == nameQualified {
+				stat.QualifiedEntries++
+			} else {
+				stat.ScopedEntries++
+			}
 			name, rest, err := readKeyString(r.key[2:])
 			if err != nil {
 				return nil // no valid request prefix can reach this key
@@ -354,6 +363,7 @@ func v3WriteChargeErrors(ctx context.Context, snap *pebble.Snapshot, table *ssta
 			}
 			_, _, id, _, entryErr := readRebuildCandidateIndex(column, r.key, r.value)
 			if entryErr == nil {
+				stat.NodeGets++
 				matches, err := pendingGet(snap, pendingNodeKey(id), func(raw []byte) (bool, error) {
 					n, err := decodeNodeLight(raw)
 					return err == nil && n.ID == id && bytes.Equal(r.key, rebuildCandidateKey(column, n)), nil
@@ -367,6 +377,7 @@ func v3WriteChargeErrors(ctx context.Context, snap *pebble.Snapshot, table *ssta
 			}
 			last = scope
 			found = true
+			stat.FlaggedScopes++
 			return table.Set(scope, (v3Summary{unsized: true}).value())
 		}); err != nil {
 			return found, err
@@ -550,7 +561,7 @@ func (v *v3Reader) walk(ctx context.Context, req LinkRequest, fn func(v3CachedRo
 			}
 			p, err := v.cache.get(start, id, func(reserve func(int, bool) error) (*v3Piece, error) {
 				return v.loadPiece(ctx, string(prefix), start, id, reserve)
-			})
+			}, &v.stats.Cache)
 			if err != nil {
 				return err
 			}
@@ -603,7 +614,9 @@ func (v *v3Reader) requestSummary(ctx context.Context, req LinkRequest) (sum v3S
 }
 
 func openV3Reader(ctx context.Context, dir string, view RebuildView, budget int64, source func(func(*graph.Node) error) error) (*v3Reader, error) {
-	pieces, chargeErrors, err := buildV3File(ctx, dir, view, source)
+	started := time.Now()
+	var flagStats V3ChargeFlagStats
+	pieces, chargeErrors, err := buildV3File(ctx, dir, view, source, &flagStats)
 	if err != nil {
 		return nil, err
 	}
@@ -612,6 +625,14 @@ func openV3Reader(ctx context.Context, dir string, view RebuildView, budget int6
 		return nil, err
 	}
 	v := &v3Reader{table: table, cache: newV3Cache(budget, pieces), buildView: view.build, chargeErrors: chargeErrors}
+	v.stats.Budget = budget
+	v.stats.FileBuildNS = time.Since(started).Nanoseconds()
+	v.stats.FlagScan = flagStats
+	v.stats.Cache.FixedBytes = v3Alloc(int64(unsafe.Sizeof(*v.cache)))
+	v.stats.Cache.IndexBytes = v.cache.indexBytes
+	v.stats.Cache.IndexSlots = len(v.cache.index)
+	v.stats.Cache.PieceCount = pieces
+	v.stats.Cache.PeakRetained = v.cache.diagnosticRetained()
 	if view.build != nil {
 		view.build.mu.Lock()
 		v.buildEpoch = view.build.v3NodeWrites

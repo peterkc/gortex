@@ -39,6 +39,9 @@ func newRebuildCrossPackageGuard(scratchParent string, spillAt int) *rebuildCros
 // job pointers. The native spool compares their intended payloads
 // against the final live payload; rereading winners here would erase that test.
 func (g *rebuildCrossPackageGuard) Append(ctx context.Context, batch []graph.EdgeReindex) error {
+	if g.spool.diagnostic != nil {
+		defer g.spool.diagnostic.GuardAppend.End(g.spool.diagnostic.GuardAppend.Begin())
+	}
 	if g.sealed || g.spillAt < 1 {
 		return rebuildGuardError(errors.New("append outside the guard capture phase"))
 	}

@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/zzet/gortex/internal/contracts"
@@ -832,18 +833,21 @@ func (c *v3Cache) releaseBorrowed() error {
 	return e.verify()
 }
 
-func (c *v3Cache) drop(gen int) error {
+func (c *v3Cache) drop(gen int, stats ...*V3CacheStats) error {
 	var err error
 	g := &c.gens[gen]
 	for e := g.head; e != nil; e = g.head {
 		err = errors.Join(err, e.verify())
 		g.remove(e)
+		if len(stats) > 0 {
+			stats[0].Evictions++
+		}
 		c.index[e.id%uint64(len(c.index))] = nil
 	}
 	return err
 }
 
-func (c *v3Cache) get(key string, pieceID uint64, load func(reserve func(encoded int, unbounded bool) error) (*v3Piece, error)) (*v3Piece, error) {
+func (c *v3Cache) get(key string, pieceID uint64, load func(reserve func(encoded int, unbounded bool) error) (*v3Piece, error), stats ...*V3CacheStats) (*v3Piece, error) {
 	if c.closed || pieceID >= c.pieceCount {
 		return nil, errors.New("v3 cache closed or piece ID out of range")
 	}
@@ -861,7 +865,19 @@ func (c *v3Cache) get(key string, pieceID uint64, load func(reserve func(encoded
 			c.gens[entry.gen].remove(entry)
 			c.gens[c.current].insert(entry, c.current)
 		}
+		if len(stats) > 0 {
+			stats[0].Hits++
+		}
 		return entry.piece, nil
+	}
+	var stat *V3CacheStats
+	if len(stats) > 0 {
+		stat = stats[0]
+		stat.Loads++
+	}
+	started := time.Now()
+	if stat != nil {
+		defer func() { stat.LoadNS += time.Since(started).Nanoseconds() }()
 	}
 	var reserved int64
 	var pieceBytes int
@@ -875,6 +891,15 @@ func (c *v3Cache) get(key string, pieceID uint64, load func(reserve func(encoded
 		called = true
 		reserved = v3ReserveBytes(encoded)
 		pieceBytes, unbounded = encoded, exceptional
+		if stat != nil {
+			stat.LoadBytes += int64(encoded)
+			stat.PeakReserve = max(stat.PeakReserve, reserved)
+			if unbounded {
+				stat.UnboundedLoads++
+				stat.UnboundedBytes += int64(encoded)
+				stat.UnboundedPeakReserve = max(stat.UnboundedPeakReserve, reserved)
+			}
+		}
 		if reserved == math.MaxInt64 {
 			reserveErr = errors.New("v3 cache reserve overflow")
 			return reserveErr
@@ -908,27 +933,37 @@ func (c *v3Cache) get(key string, pieceID uint64, load func(reserve func(encoded
 	if len(c.index) == 0 || c.slot(pieceID) != nil || unbounded || deferred || rowBytes > v3PieceBytes || entry.charge > c.half {
 		// No additional candidate size refusal. Same decoded reader, one
 		// borrowed piece, verified even though it never enters a generation.
+		if stat != nil {
+			stat.UnretainedLoads++
+		}
 		c.borrowed = entry
 		return piece, nil
 	}
 	if entry.charge > c.half-c.gens[c.current].charge {
 		old := 1 - c.current
-		if err := c.drop(old); err != nil {
+		if err := c.drop(old, stats...); err != nil {
 			return nil, err
 		}
 		c.current = old
 	}
 	c.gens[c.current].insert(entry, c.current)
 	c.index[pieceID%uint64(len(c.index))] = entry
+	if stat != nil {
+		stat.PeakRetained = max(stat.PeakRetained, c.diagnosticRetained())
+	}
 	return piece, nil
 }
 
-func (c *v3Cache) close() error {
+func (c *v3Cache) close(stats ...*V3CacheStats) error {
 	if c.closed {
 		return nil
 	}
 	c.closed = true
-	err := errors.Join(c.releaseBorrowed(), c.drop(0), c.drop(1))
+	var final V3CacheStats
+	err := errors.Join(c.releaseBorrowed(), c.drop(0, &final), c.drop(1, &final))
+	if len(stats) > 0 {
+		stats[0].FinalDrained = final.Evictions
+	}
 	c.index = nil
 	c.indexBytes = 0
 	return err
