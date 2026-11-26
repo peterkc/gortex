@@ -29,7 +29,7 @@ func openPending(dir string, onBackgroundError func(error)) (*pebble.DB, error) 
 
 func pendingOptions(onBackgroundError func(error)) *pebble.Options {
 	options := &pebble.Options{
-		CacheSize:  buildBlockCacheBytes,
+		CacheSize:  256 << 20,
 		DisableWAL: true, ErrorIfExists: true, MemTableSize: 4 << 20,
 		MemTableStopWritesThreshold: 2,
 	}
