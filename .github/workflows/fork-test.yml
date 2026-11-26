@@ -9,20 +9,31 @@ name: fork-test
 # .github/fork-test.txt, one directive per line ('#' starts a comment):
 #   pkg <pattern> [<regex>]
 #                   package pattern, for example ./internal/graph/...; one or more,
-#                   each pattern once. The optional regex is this package's own
+#                   each pattern once. The optional regex is this pattern's own
 #                   go test -run filter (no spaces) and replaces the run line for
-#                   it; ^$ makes the package compile-only.
+#                   it; ^$ runs no test functions for it. Overlapping patterns
+#                   (./x/... and ./x/y, or ./x and ./x/) are not detected: such a
+#                   package runs once in each group that matches it.
 #   run <regex>     optional go test -run filter for packages without their own
 #                   regex, no spaces (at most one)
 #   compile-only <bool>
-#                   true or false; default false. When true, every package only
-#                   compiles (go test -run '^$') and an empty selection passes;
-#                   no run line or package regex is allowed with it.
+#                   true or false; default false. When true, every package runs
+#                   with go test -run '^$': it compiles and links, init and
+#                   TestMain still run, no test function runs, and an empty
+#                   selection passes. No run line or package regex is allowed
+#                   with it.
 #   os <runner>     ubuntu-24.04 (default), macos-latest or windows-latest; repeatable
 #   race <bool>     true or false; default true; applies on Linux only, with the
 #                   SQLite race exclusions of ci.yml
-# Packages that share a filter run in one go test call; each filter is one call.
-# Without compile-only, the run fails when all filters together select no test.
+# Packages that share a filter form a group: one go test -list call and one
+# go test call each, groups one after another in the same job. Without
+# compile-only, the run fails when all groups together select no test, or when
+# there is more than one group and one group's filter (other than ^$ or no
+# filter) selects no test. A group whose -list or
+# go test fails does not stop later groups; the step fails at the end. The
+# job's 45 minute limit covers all groups together, while each go test call
+# keeps -timeout=40m, so a hang in a later group can end at the job limit
+# without Go's timeout dump.
 on:
   push:
     branches: ['ci/**']
@@ -73,7 +84,7 @@ jobs:
             echo "::error::.github/fork-test.txt is missing or not a regular file"; exit 1
           fi
           declare -A seen=()
-          pkgs=() own=() regex=() oses=() run="" race=true nrun=0 compile=false
+          pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false
           while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%%#*}"
             read -r key value extra rest <<<"$line" || true
@@ -87,8 +98,8 @@ jobs:
                 [[ -z "${seen[$value]:-}" ]] || { echo "::error::package pattern listed twice: $value"; exit 1; }
                 seen[$value]=1
                 pkgs+=("$value")
-                if [[ -n "${extra:-}" ]]; then own+=(1); else own+=(0); fi
-                regex+=("${extra:-}") ;;
+                regex+=("${extra:-}")
+                [[ -z "${extra:-}" ]] || hasregex=true ;;
               run)
                 nrun=$((nrun + 1)); run="$value" ;;
               compile-only)
@@ -106,7 +117,7 @@ jobs:
           (( ${#pkgs[@]} > 0 )) || { echo "::error::no pkg lines"; exit 1; }
           (( nrun <= 1 )) || { echo "::error::more than one run line"; exit 1; }
           if [[ "$compile" == true ]]; then
-            if (( nrun > 0 )) || [[ " ${own[*]} " == *" 1 "* ]]; then
+            if (( nrun > 0 )) || [[ "$hasregex" == true ]]; then
               echo "::error::compile-only true cannot be combined with a run line or package regex"; exit 1
             fi
           fi
@@ -115,9 +126,7 @@ jobs:
           # One group per distinct filter, in first-appearance order.
           groups="$(
             for i in "${!pkgs[@]}"; do
-              if [[ "${own[$i]}" == 1 ]]; then r="${regex[$i]}"
-              elif [[ "$compile" == true ]]; then r='^$'
-              else r="$run"; fi
+              if [[ "$compile" == true ]]; then r='^$'; else r="${regex[$i]:-$run}"; fi
               printf '%s\t%s\n' "$r" "${pkgs[$i]}"
             done | jq -cRn '[inputs | split("\t") | {run: .[0], pkg: .[1]}]
               | reduce .[] as $e ([];
@@ -175,26 +184,40 @@ jobs:
           if [[ "$RACE" == "true" ]]; then
             build+=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
           fi
-          ngroups="$(jq length <<<"$GROUPS_JSON")"
+          # jq.exe on Windows writes CRLF; strip CR from every jq output.
+          jqr() { jq -r "$@" <<<"$GROUPS_JSON" | tr -d '\r'; }
+          ngroups="$(jqr length)"
           # go test passes when -run matches nothing, so count the selected
           # tests first and refuse an empty selection unless compile-only.
-          total=0
+          total=0 failed=0 emptyown=0 listok=()
           for ((i = 0; i < ngroups; i++)); do
-            run="$(jq -r ".[$i].run" <<<"$GROUPS_JSON")"
-            mapfile -t pkgs < <(jq -r ".[$i].pkgs[]" <<<"$GROUPS_JSON")
-            listed="$(go test "${build[@]}" -list "${run:-.}" "${pkgs[@]}")"
+            run="$(jqr ".[$i].run")"
+            mapfile -t pkgs < <(jqr ".[$i].pkgs[]")
+            if ! listed="$(go test "${build[@]}" -list "${run:-.}" "${pkgs[@]}")"; then
+              echo "::error::group $((i + 1)): go test -list failed (no test runs for this group): ${pkgs[*]}"
+              failed=1 listok+=(0); continue
+            fi
+            listok+=(1)
             n="$(grep -cE '^(Test|Example|Fuzz)' <<<"$listed" || true)"
             echo "Group $((i + 1)): run filter '${run:-(all tests)}', ${n} selected, packages ${pkgs[*]}"
             total=$((total + n))
+            if [[ "$COMPILE_ONLY" != "true" && "$n" -eq 0 && -n "$run" && "$run" != '^$' ]]; then
+              emptyown=1
+            fi
           done
           echo "Selected tests: $total"
-          if [[ "$total" -eq 0 && "$COMPILE_ONLY" != "true" ]]; then
-            echo "::error::the package list and run filter select no tests"; exit 1
+          if [[ "$COMPILE_ONLY" != "true" && "$failed" -eq 0 ]]; then
+            if [[ "$total" -eq 0 ]]; then
+              echo "::error::the package list and run filter select no tests"; exit 1
+            fi
+            if (( ngroups > 1 && emptyown )); then
+              echo "::error::a group's run filter selects no tests (see the Group lines)"; exit 1
+            fi
           fi
-          failed=0
           for ((i = 0; i < ngroups; i++)); do
-            run="$(jq -r ".[$i].run" <<<"$GROUPS_JSON")"
-            mapfile -t pkgs < <(jq -r ".[$i].pkgs[]" <<<"$GROUPS_JSON")
+            [[ "${listok[$i]}" == 1 ]] || continue
+            run="$(jqr ".[$i].run")"
+            mapfile -t pkgs < <(jqr ".[$i].pkgs[]")
             args=("${build[@]}" -count=1 -timeout=40m)
             if [[ -n "$run" ]]; then args+=("-run=$run"); fi
             echo "go test ${args[*]} ${pkgs[*]}"
