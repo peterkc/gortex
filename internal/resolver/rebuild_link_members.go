@@ -123,7 +123,7 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 
 		refuse := func(reason string) error {
-			return fmt.Errorf("%w: %s for wildcard member %q in %q", errRebuildMainRule, reason, name, edge.FilePath)
+			return RebuildMainDiagnosticSemantic(fmt.Errorf("%w: %s for wildcard member %q in %q", errRebuildMainRule, reason, name, edge.FilePath))
 		}
 		if phpCaller && (phpEdgeMetaString(edge, "php_property_path") != "" || phpEdgeMetaString(edge, "receiver_fqn") != "") {
 			return refuse("PHP property or FQN receiver lookup")

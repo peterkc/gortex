@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"go.uber.org/zap"
 )
 
@@ -41,6 +42,7 @@ type resolveGuardSpool struct {
 	encoder       *gob.Encoder
 	decoder       *gob.Decoder
 	count         int
+	diagnostic    *store_pebble.RebuildGuardDiagnostic
 }
 
 // A resolveGuardRecord occupies 280 bytes on 64-bit Go before the bytes
@@ -100,6 +102,9 @@ func resolveGuardRecordSize(record resolveGuardRecord) int {
 }
 
 func (s *resolveGuardSpool) append(record resolveGuardRecord) error {
+	if s.diagnostic != nil {
+		defer s.diagnostic.SpoolAppend.End(s.diagnostic.SpoolAppend.Begin())
+	}
 	recordBytes := resolveGuardRecordSize(record)
 	if s.file == nil && len(s.records) < resolvePendingPageRows && s.bytes+recordBytes <= resolveSpoolInlineBytes {
 		s.records = append(s.records, record)
@@ -120,6 +125,9 @@ func (s *resolveGuardSpool) append(record resolveGuardRecord) error {
 }
 
 func (s *resolveGuardSpool) spill() error {
+	if s.diagnostic != nil {
+		defer s.diagnostic.SpoolSpill.End(s.diagnostic.SpoolSpill.Begin())
+	}
 	file, err := os.CreateTemp(s.scratchParent, "gortex-resolve-guard-*")
 	if err != nil {
 		return err

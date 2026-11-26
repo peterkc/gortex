@@ -35,12 +35,13 @@ type RebuildPlaceholderStats struct {
 // RebuildPlaceholderSources owns one private pending range. The coordinator
 // holds at most one handle per build and serializes calls and graph writes.
 type RebuildPlaceholderSources struct {
-	build     *BuildStore
-	spillAt   int
-	unflushed int
-	stats     RebuildPlaceholderStats
-	sites     map[string]struct{} // unclaimed exact census site keys
-	applied   bool
+	build      *BuildStore
+	spillAt    int
+	unflushed  int
+	stats      RebuildPlaceholderStats
+	sites      map[string]struct{} // unclaimed exact census site keys
+	applied    bool
+	diagnostic *RebuildGuardDiagnostic
 }
 
 // CapturePlaceholderSources captures the light census AFTER the first
@@ -48,10 +49,17 @@ type RebuildPlaceholderSources struct {
 // same batch and each subsequent commit. Do not capture for an empty pass.
 // This is the enabled cold path; the caller owns configuration policy.
 func (b *BuildStore) CapturePlaceholderSources(ctx context.Context, spillAt int) (*RebuildPlaceholderSources, error) {
+	return b.CapturePlaceholderSourcesWithDiagnostic(ctx, spillAt, nil)
+}
+
+func (b *BuildStore) CapturePlaceholderSourcesWithDiagnostic(ctx context.Context, spillAt int, diagnostic *RebuildGuardDiagnostic) (*RebuildPlaceholderSources, error) {
+	if diagnostic != nil {
+		defer diagnostic.Capture.End(diagnostic.Capture.Begin())
+	}
 	if spillAt < 1 {
 		return nil, fmt.Errorf("%w: invalid spill threshold", ErrRebuildPlaceholderSources)
 	}
-	p := &RebuildPlaceholderSources{build: b, spillAt: spillAt, sites: make(map[string]struct{})}
+	p := &RebuildPlaceholderSources{build: b, spillAt: spillAt, sites: make(map[string]struct{}), diagnostic: diagnostic}
 	prefix := []byte{familyEdge, edgeOut}
 	err := b.RebuildView().visit(ctx, prefix, func(_ *pebble.Snapshot, r row) error {
 		e, err := decodeEdgeLight(r.value)
@@ -82,6 +90,9 @@ func placeholderSite(from, file string, line int) []byte {
 // Record stages the native first claimant in commit order without changing
 // graph rows. One site's fanout streams in complete pending identity order.
 func (p *RebuildPlaceholderSources) Record(ctx context.Context, batch []graph.EdgeReindex) error {
+	if p.diagnostic != nil {
+		defer p.diagnostic.Record.End(p.diagnostic.Record.Begin())
+	}
 	if p.build == nil || p.applied {
 		return fmt.Errorf("%w: record outside main pass", ErrRebuildPlaceholderSources)
 	}
@@ -107,6 +118,9 @@ func (p *RebuildPlaceholderSources) Record(ctx context.Context, batch []graph.Ed
 // claim records the first repoint of this exact site in the saved census.
 // The caller holds the build's write lock.
 func (p *RebuildPlaceholderSources) claim(ctx context.Context, rp graph.PlaceholderRepoint) error {
+	if p.diagnostic != nil {
+		defer p.diagnostic.Claim.End(p.diagnostic.Claim.Begin())
+	}
 	if rp.NewFrom == rp.OldFrom || rp.OldFrom == "" || rp.NewFrom == "" {
 		return nil
 	}
@@ -117,15 +131,33 @@ func (p *RebuildPlaceholderSources) claim(ctx context.Context, rp graph.Placehol
 		return ctx.Err()
 	}
 	before := p.stats.Claimed
-	if err := pendingVisit(ctx, p.build.pending, site, func(r row) error {
+	var started RebuildGuardSpanStart
+	if p.diagnostic != nil {
+		started = p.diagnostic.ClaimVisit.Begin()
+	}
+	err := pendingVisit(ctx, p.build.pending, site, func(r row) error {
+		if p.diagnostic != nil {
+			p.diagnostic.ClaimRows++
+		}
 		key := binary.BigEndian.AppendUint64(bytes.Clone(placeholderMoves), uint64(p.stats.Claimed))
 		p.stats.Claimed++
 		return p.put(append(key, r.key[len(site):]...), []byte(rp.NewFrom))
-	}); err != nil {
+	})
+	if p.diagnostic != nil {
+		p.diagnostic.ClaimVisit.End(started)
+	}
+	if err != nil {
 		return err
 	}
 	if p.stats.Claimed > before {
-		if err := p.build.pending.DeleteRange(site, prefixEnd(site), pebble.NoSync); err != nil {
+		if p.diagnostic != nil {
+			started = p.diagnostic.DeleteRange.Begin()
+		}
+		err := p.build.pending.DeleteRange(site, prefixEnd(site), pebble.NoSync)
+		if p.diagnostic != nil {
+			p.diagnostic.DeleteRange.End(started)
+		}
+		if err != nil {
 			return err
 		}
 		delete(p.sites, string(site))
@@ -134,6 +166,9 @@ func (p *RebuildPlaceholderSources) claim(ctx context.Context, rp graph.Placehol
 }
 
 func (p *RebuildPlaceholderSources) link(ri graph.EdgeReindex) error {
+	if p.diagnostic != nil {
+		defer p.diagnostic.Link.End(p.diagnostic.Link.Begin())
+	}
 	e := ri.Edge
 	if e == nil || !graph.PlaceholderSourceKind(e.Kind) || !strings.Contains(e.From, graph.UnresolvedMarker) || ri.OldTo == "" {
 		return nil
@@ -253,6 +288,9 @@ func (p *RebuildPlaceholderSources) Apply(ctx context.Context) (RebuildPlacehold
 }
 
 func (p *RebuildPlaceholderSources) put(key, value []byte) error {
+	if p.diagnostic != nil {
+		defer p.diagnostic.Put.End(p.diagnostic.Put.Begin())
+	}
 	db := p.build.pending
 	if err := db.Set(key, value, pebble.NoSync); err != nil {
 		return err
@@ -262,7 +300,15 @@ func (p *RebuildPlaceholderSources) put(key, value []byte) error {
 		return nil
 	}
 	before := db.Metrics().Levels[0].TableBytesFlushed
-	if err := db.Flush(); err != nil {
+	var started RebuildGuardSpanStart
+	if p.diagnostic != nil {
+		started = p.diagnostic.Flush.Begin()
+	}
+	err := db.Flush()
+	if p.diagnostic != nil {
+		p.diagnostic.Flush.End(started)
+	}
+	if err != nil {
 		return err
 	}
 	p.stats.SpillBytes += db.Metrics().Levels[0].TableBytesFlushed - before
