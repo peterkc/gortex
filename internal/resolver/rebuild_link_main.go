@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -60,6 +61,12 @@ func RunRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 // retry queue, and later attribution passes are not yet dispatched.
 func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
 	reconcileSources bool, in RebuildMainInputs,
+) error {
+	return runRebuildMainWithReport(ctx, build, opts, reconcileSources, in, nil)
+}
+
+func runRebuildMainWithReport(ctx context.Context, build *store_pebble.BuildStore, opts store_pebble.RebuildLinkOptions,
+	reconcileSources bool, in RebuildMainInputs, diagnostic *RebuildMainRefusalReport,
 ) (err error) {
 	imports := rebuildMainImportInputs{
 		jsts:                     rebuildJSTSImportInputs{pathAlias: in.PathAlias, rewriteNpm: in.RewriteNpm},
@@ -70,6 +77,11 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 		dependencyContractsReady: in.DependencyContractsReady,
 	}
 	guard := newRebuildCrossPackageGuard(opts.ScratchParent, opts.SpillBytes)
+	var guardWork *store_pebble.RebuildGuardDiagnostic
+	if diagnostic != nil && diagnostic.TraceArm != "" {
+		guardWork = &diagnostic.guardPage
+		guard.spool.diagnostic = guardWork
+	}
 	var placeholder *store_pebble.RebuildPlaceholderSources
 	defer func() {
 		err = errors.Join(err, guard.Close())
@@ -82,11 +94,30 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 	var providesFor map[string]map[string]struct{}
 	view := build.RebuildView()
 	selectCallers := func(page []*graph.Edge) ([]*graph.Edge, error) {
+		if diagnostic != nil {
+			started := time.Now()
+			prior := diagnostic.Extra
+			defer func() {
+				diagnostic.Extra.SelectorNS += time.Since(started).Nanoseconds() - (diagnostic.Extra.DigestNS - prior.DigestNS) - (diagnostic.Extra.CheckpointNS - prior.CheckpointNS)
+			}()
+		}
+		if diagnostic != nil {
+			diagnostic.Visited += uint64(len(page))
+			if err := diagnostic.recordRows(diagnostic.originalHash, page); err != nil {
+				return nil, err
+			}
+			if err := diagnostic.checkpoint(!hadPending); err != nil {
+				return nil, err
+			}
+		}
 		// Prove the projection stable across native and private page order
 		// before any main move. Only the first original wildcard needs the
 		// proof or the census, including pages receipt selection empties.
 		if !hadPending {
 			providesProof = checkRebuildProvidesStationarity(ctx, view)
+			if diagnostic != nil && providesProof != nil {
+				return nil, providesProof // stationarity is never a row skip
+			}
 		}
 		if providesFor == nil && pendingNeedsProvidesIndex(page) {
 			if providesProof != nil {
@@ -104,23 +135,52 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 		if in.SelectCallers == nil {
 			return page, nil
 		}
-		return in.SelectCallers(page)
+		selected, err := in.SelectCallers(page)
+		if diagnostic != nil && err == nil {
+			diagnostic.Selected += uint64(len(selected))
+			if err := diagnostic.recordRows(diagnostic.selectedHash, selected); err != nil {
+				return nil, err
+			}
+			if err := diagnostic.checkpoint(diagnostic.Visited == uint64(len(page))); err != nil {
+				return nil, err
+			}
+		}
+		return selected, err
 	}
-	err = runRebuildLinkFrontier(ctx, build, opts, selectCallers, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
+	err = runRebuildLinkFrontierWithReport(ctx, build, opts, selectCallers, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
 		f.imports = imports
 		f.providesFor = providesFor
 		moves, err := reduceRebuildMainPage(ctx, f, page)
 		if err != nil || len(moves) == 0 {
 			return err
 		}
-		if err := build.ApplyLinkReindexes(ctx, moves); err != nil {
+		var applyStarted time.Time
+		if diagnostic != nil && diagnostic.TraceArm != "" {
+			applyStarted = time.Now()
+		}
+		err = build.ApplyLinkReindexes(ctx, moves)
+		if !applyStarted.IsZero() {
+			diagnostic.ApplyCalls++
+			diagnostic.ApplyRows += uint64(len(moves))
+			diagnostic.ApplyElapsedNS += time.Since(applyStarted).Nanoseconds()
+		}
+		if err != nil {
 			return err
+		}
+		if diagnostic != nil {
+			if err := diagnostic.recordMoves(moves); err != nil {
+				return err
+			}
+		}
+		if diagnostic != nil {
+			started := time.Now()
+			defer func() { diagnostic.Extra.GuardPlaceholderNS += time.Since(started).Nanoseconds() }()
 		}
 		if reconcileSources {
 			// Native's lazy census sees the first successful commit, including
 			// any kind promotion. It must not be refreshed between pages.
 			if placeholder == nil {
-				placeholder, err = build.CapturePlaceholderSources(ctx, opts.SpillBytes)
+				placeholder, err = build.CapturePlaceholderSourcesWithDiagnostic(ctx, opts.SpillBytes, guardWork)
 				if err != nil {
 					return err
 				}
@@ -130,9 +190,21 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 			}
 		}
 		return guard.Append(ctx, moves)
-	})
+	}, diagnostic)
 	if err != nil {
 		return err
+	}
+	if diagnostic != nil {
+		// Read all scratch rows after the main frontier and before Close.
+		// The diagnostic still never calls placeholder Apply or any tail.
+		if placeholder != nil && diagnostic.TraceArm != "" {
+			snapshot, err := placeholder.DiagnosticPlaceholder(ctx)
+			if err != nil {
+				return err
+			}
+			diagnostic.Placeholder = &snapshot
+		}
+		return nil
 	}
 	if placeholder != nil {
 		if _, err := placeholder.Apply(ctx); err != nil {
@@ -211,6 +283,12 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if f.diagnostic != nil {
+			if err := f.diagnostic.checkpoint(false); err != nil {
+				return nil, err
+			}
+			f.diagnostic.Processed++
+		}
 		if resolutionExempt(edge) {
 			continue
 		}
@@ -226,37 +304,61 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 			p := batch[0]
 			batch[0] = rebuildMainPrepared{}
 			batch = batch[1:]
+			f.candidateFamily = p.family
+			refusalFamily := p.family
+			if p.family == "member" {
+				refusalFamily = "wildcard_member"
+			}
 			if p.err != nil {
-				return nil, p.err
+				if err := f.diagnostic.reject(refusalFamily, edge, p.err); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			if err := p.query.finishRow(); err != nil {
-				return nil, err
+				if err := f.diagnostic.reject(refusalFamily, edge, err); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			updates[i] = p.edge
 			continue
 		}
-		primaryType, _ := rebuildMainTypePrimary(edge, target)
+		primaryType, allowFunction := rebuildMainTypePrimary(edge, target)
 		switch {
 		case edge.Kind == graph.EdgeCalls && phpEdgeMetaString(edge, "eloquent_model") != "":
 			// The declared-static branch precedes even the tail-owned stubs.
-			return nil, fmt.Errorf("%w: PHP declared static", errRebuildMainRule)
+			err := RebuildMainDiagnosticSemantic(fmt.Errorf("%w: PHP declared static", errRebuildMainRule))
+			if err := f.diagnostic.reject("php_declared_static", edge, err); err != nil {
+				return nil, err
+			}
+			continue
 		case strings.HasPrefix(target, "grpc::"), strings.HasPrefix(target, "pyrel::"):
 			continue
 		case strings.HasPrefix(target, "import::"):
+			f.candidateFamily = "import"
 			e := *edge
 			if err := resolveRebuildImport(ctx, f, &e, strings.TrimPrefix(target, "import::")); err != nil {
-				return nil, err
+				if err := f.diagnostic.reject("import", edge, err); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			updates[i] = &e
 		case strings.HasPrefix(target, "extern::"):
+			f.candidateFamily = "extern"
 			e := *edge
 			if err := resolveRebuildExtern(ctx, f, &e, strings.TrimPrefix(target, "extern::")); err != nil {
-				return nil, err
+				if err := f.diagnostic.reject("extern", edge, err); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			updates[i] = &e
 		case primaryType:
-			// Warm at first use, as the old reducer did; all other type
-			// primary requests read the same immutable pre-page snapshot.
+			f.candidateFamily = "type"
+			// Same H94 first-use batch and per-row finish; preparation /
+			// transport errors remain hard and never become row skips.
 			if typeQueries == nil {
 				var err error
 				typeQueries, err = resolveRebuildTypePage(ctx, f, page)
@@ -266,13 +368,24 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 			}
 			e := *edge
 			if err := typeQueries[i].finish(&e); err != nil {
-				return nil, err
+				family := "hierarchy_type"
+				if allowFunction {
+					family = "type_or_function"
+				}
+				if err := f.diagnostic.reject(family, edge, err); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			updates[i] = &e
 		case strings.HasPrefix(target, "*."):
+			f.candidateFamily = "member"
 			e := *edge
 			if err := resolveRebuildMember(ctx, f, &e, strings.TrimPrefix(target, "*.")); err != nil {
-				return nil, err
+				if err := f.diagnostic.reject("wildcard_member", edge, err); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			updates[i] = &e
 		case edge.Kind == graph.EdgeProvides || edge.Kind == graph.EdgeConsumes:
@@ -292,24 +405,33 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 			tokens = append(tokens, tokenSite{index: i})
 		case edge.Kind == graph.EdgeRendersChild ||
 			(edge.Kind == graph.EdgeReferences && strings.HasSuffix(edge.FilePath, ".vue") && edge.Meta["template"] == true):
+			f.candidateFamily = "vue"
 			e := *edge
 			if err := resolveRebuildVue(ctx, f, &e, target); err != nil {
-				return nil, err
+				if err := f.diagnostic.reject("vue", edge, err); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			updates[i] = &e
 		default:
+			f.candidateFamily = "function"
 			rustPath, _ := edge.Meta["rust_path"].(string)
 			if strings.Contains(rustPath, "::") {
 				continue // native leaves this call for the Rust scope pass
 			}
 			e := *edge
 			if err := resolveRebuildFunction(ctx, f, &e, target); err != nil {
-				return nil, err
+				if err := f.diagnostic.reject("function", edge, err); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			updates[i] = &e
 		}
 	}
 	if len(requests) > 0 {
+		f.candidateFamily = "token"
 		if _, err := f.candidates(ctx, requests, func(i int, n *graph.Node) error {
 			site := &tokens[i]
 			if site.sameDir {
