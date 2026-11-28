@@ -212,6 +212,8 @@ func TestRebuildCheckoutSizeSkippedRootLocks(t *testing.T) {
 	require.NoError(t, os.Symlink(lock, filepath.Join(root, "package.json")))
 	cfg := config.Default().Index
 	cfg.MaxFileSize = 128
+	on := true
+	cfg.Coverage.Modules.Enabled = &on
 	reg := parser.NewRegistry()
 	languages.RegisterAll(reg)
 	idx := New(graph.New(), reg, cfg, zap.NewNop())
@@ -285,6 +287,35 @@ func TestRebuildCheckoutSizeSkippedRootLocks(t *testing.T) {
 	require.Nil(t, input)
 	require.Nil(t, observation.Info())
 	require.EqualValues(t, sniffPrefixBytes-1, left)
+
+	// The same named size skip is admissible without module capture, and
+	// consumes no prefix bytes. Turning the module setting back on charges
+	// one prefix exactly once, without adding a parse input.
+	off := false
+	idx.config.Coverage.Modules.Enabled = &off
+	var emitted []rebuildSidecarRow
+	emit := func(row rebuildSidecarRow) error {
+		emitted = append(emitted, row)
+		return row.check()
+	}
+	input, observation, err = idx.freezeRebuildRegularLeaf(ctx, src.FrozenRoot(), lock, 0, rebuildGitTracked, nil, 128, &left, emit)
+	require.NoError(t, err)
+	require.Nil(t, input)
+	require.Nil(t, observation.Info())
+	require.EqualValues(t, sniffPrefixBytes-1, left)
+	require.Len(t, emitted, 1)
+	require.True(t, emitted[0].Classification.sizeSkipped())
+	idx.config.Coverage.Modules.Enabled = &on
+	left = sniffPrefixBytes
+	emitted = nil
+	input, observation, err = idx.freezeRebuildRegularLeaf(ctx, src.FrozenRoot(), lock, 0, rebuildGitTracked, nil, 128, &left, emit)
+	require.NoError(t, err)
+	require.Nil(t, input)
+	require.NotNil(t, observation.Info())
+	require.True(t, observation.moduleLockOnly)
+	require.Zero(t, left)
+	require.Len(t, emitted, 1)
+	require.True(t, emitted[0].Classification.sizeSkipped())
 
 	// The private observation is not a generic authority for skipped files.
 	raw = rebuildCppRawLimit

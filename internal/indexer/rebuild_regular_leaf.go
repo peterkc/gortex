@@ -68,7 +68,7 @@ func (idx *Indexer) freezeRebuildRegularLeaf(ctx context.Context, root *os.Root,
 		// an independently consulted root module lock.
 		if lang == "" {
 			nonparse = rebuildNonparseObservation{FrozenRootPath: obs, prefixDigest: row.Classification.PrefixDigest}
-		} else if isRebuildModuleLock(key) {
+		} else if isRebuildModuleLock(key) && idx.config.Coverage.IsEnabled("modules") {
 			if named {
 				need := min(size, sniffPrefixBytes)
 				if need > *raw {
