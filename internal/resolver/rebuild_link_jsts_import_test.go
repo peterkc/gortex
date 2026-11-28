@@ -106,16 +106,16 @@ func TestRebuildJSTSImportNativeOrder(t *testing.T) {
 				return rows[id], nil
 			}
 			in := rebuildJSTSImportInputs{
-				pathAlias: func(file, module string) (string, error) {
+				pathAlias: func(file, module string) (string, string, error) {
 					require.Equal(t, caller, file)
 					calls = append(calls, "alias:"+module)
-					return tt.alias[module], nil
+					return tt.alias[module], "", nil
 				},
-				rewriteNpm: func(file, raw string) (string, error) {
+				rewriteNpm: func(file, raw string) (string, string, error) {
 					require.Equal(t, tt.file, file)
 					require.Equal(t, tt.spec, raw)
 					calls = append(calls, "npm:"+raw)
-					return tt.rewrite, nil
+					return tt.rewrite, "", nil
 				},
 			}
 			if tt.wantCalls == nil {
@@ -142,10 +142,10 @@ func TestRebuildJSTSImportRefusesInputs(t *testing.T) {
 
 	t.Run("AliasBeforeNpm", func(t *testing.T) {
 		in := rebuildJSTSImportInputs{
-			pathAlias: func(_, _ string) (string, error) { return "repo/app/winner", unknown },
-			rewriteNpm: func(_, _ string) (string, error) {
+			pathAlias: func(_, _ string) (string, string, error) { return "repo/app/winner", "", unknown },
+			rewriteNpm: func(_, _ string) (string, string, error) {
 				t.Fatal("npm consulted after unknown TS alias")
-				return "./winner", nil
+				return "./winner", "", nil
 			},
 		}
 		got, spec, err := resolveRebuildJSTSImport(&edge, &source, "pkg", nil, in)
@@ -155,8 +155,8 @@ func TestRebuildJSTSImportRefusesInputs(t *testing.T) {
 	})
 	t.Run("NpmBeforeSecondProbe", func(t *testing.T) {
 		in := rebuildJSTSImportInputs{
-			pathAlias:  func(_, _ string) (string, error) { return "", nil },
-			rewriteNpm: func(_, _ string) (string, error) { return "./winner", dangling },
+			pathAlias:  func(_, _ string) (string, string, error) { return "", "", nil },
+			rewriteNpm: func(_, _ string) (string, string, error) { return "./winner", "", dangling },
 		}
 		got, spec, err := resolveRebuildJSTSImport(&edge, &source, "pkg", nil, in)
 		require.ErrorIs(t, err, dangling)
@@ -165,13 +165,13 @@ func TestRebuildJSTSImportRefusesInputs(t *testing.T) {
 	})
 	t.Run("SecondAlias", func(t *testing.T) {
 		in := rebuildJSTSImportInputs{
-			pathAlias: func(_, module string) (string, error) {
+			pathAlias: func(_, module string) (string, string, error) {
 				if module == "pkg" {
-					return "", nil
+					return "", "", nil
 				}
-				return "repo/app/winner", unknown
+				return "repo/app/winner", "", unknown
 			},
-			rewriteNpm: func(_, _ string) (string, error) { return "real", nil },
+			rewriteNpm: func(_, _ string) (string, string, error) { return "real", "", nil },
 		}
 		got, spec, err := resolveRebuildJSTSImport(&edge, &source, "pkg", nil, in)
 		require.ErrorIs(t, err, unknown)
@@ -195,8 +195,8 @@ func TestRebuildJSTSImportRefusesInputs(t *testing.T) {
 	})
 	t.Run("SecondGraphError", func(t *testing.T) {
 		in := rebuildJSTSImportInputs{
-			pathAlias:  func(_, _ string) (string, error) { return "", nil },
-			rewriteNpm: func(_, _ string) (string, error) { return "./winner.js", nil },
+			pathAlias:  func(_, _ string) (string, string, error) { return "", "", nil },
+			rewriteNpm: func(_, _ string) (string, string, error) { return "./winner.js", "", nil },
 		}
 		node := func(id string) (*graph.Node, error) {
 			require.Equal(t, "repo/app/winner.js", id)
@@ -227,7 +227,7 @@ func TestRebuildJSTSImportRefusesInputs(t *testing.T) {
 		require.Nil(t, got)
 		require.Empty(t, spec)
 
-		in.pathAlias = func(_, _ string) (string, error) { return "", nil }
+		in.pathAlias = func(_, _ string) (string, string, error) { return "", "", nil }
 		got, spec, err = resolveRebuildJSTSImport(&edge, &source, "pkg", nil, in)
 		require.ErrorIs(t, err, errRebuildMainRule)
 		require.ErrorContains(t, err, "checked npm alias/workspace/exports rewrite result")
@@ -266,4 +266,19 @@ func TestRebuildJSTSImportNoEffect(t *testing.T) {
 		require.Nil(t, got)
 		require.Equal(t, tt.spec, spec)
 	}
+}
+
+func TestRebuildJSTSSelectedNpmFile(t *testing.T) {
+	const file = "packages/lib/index.ts"
+	var ids []string
+	got, err := RebuildJSTSSelectedFile("app/main.ts", "../packages/lib::Export", "npm-candidate", func(id string) (*graph.Node, error) {
+		ids = append(ids, id)
+		if id == file {
+			return &graph.Node{ID: file, FilePath: file, Kind: graph.KindFile}, nil
+		}
+		return nil, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, file, got)
+	require.Equal(t, file, ids[len(ids)-1])
 }

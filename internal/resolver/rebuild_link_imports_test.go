@@ -184,9 +184,9 @@ func TestRebuildImportWithCheckedJSTSInputs(t *testing.T) {
 	ctx, b, opts := frontierFixture(t, 0)
 	b.AddBatch(nodes, edges)
 	require.NoError(t, runRebuildMain(ctx, b, opts, false, RebuildMainInputs{
-		PathAlias: func(file, module string) (string, error) { return pathAlias(file, module), nil },
-		RewriteNpm: func(file, spec string) (string, error) {
-			return rewrite(file, spec), nil
+		PathAlias: func(file, module string) (string, string, error) { return pathAlias(file, module), "", nil },
+		RewriteNpm: func(file, spec string) (string, string, error) {
+			return rewrite(file, spec), "", nil
 		},
 	}))
 	require.Equal(t, want, rebuildFnPointerSaved(t, b))
@@ -505,7 +505,7 @@ func TestRebuildImportFileDirectoryBareJSTS(t *testing.T) {
 			}))
 			ctx, b, opts := frontierFixture(t, 0)
 			b.AddBatch(nodes, []*graph.Edge{edge})
-			noRewrite := func(_, _ string) (string, error) { return "", nil }
+			noRewrite := func(_, _ string) (string, string, error) { return "", "", nil }
 			in := RebuildMainInputs{PathAlias: noRewrite, RewriteNpm: noRewrite, DependencyContractsReady: tc.ready}
 			if tc.proof {
 				in.ExternalNpmDependency = func(file, module string) (bool, error) { return declaresExternal(file, module), nil }
@@ -674,8 +674,8 @@ func TestRebuildImportRewrittenPackagePrefix(t *testing.T) {
 	ctx, b, opts := frontierFixture(t, 0)
 	b.AddBatch(nodes, edges)
 	in := RebuildMainInputs{
-		PathAlias:                func(_, _ string) (string, error) { return "", nil },
-		RewriteNpm:               func(file, spec string) (string, error) { return rewrite(file, spec), nil },
+		PathAlias:                func(_, _ string) (string, string, error) { return "", "", nil },
+		RewriteNpm:               func(file, spec string) (string, string, error) { return rewrite(file, spec), "", nil },
 		ExternalNpmDependency:    func(_, _ string) (bool, error) { return false, nil },
 		DependencyContractsReady: true,
 	}
@@ -743,8 +743,8 @@ func TestRebuildImportTerminalRewriteSeals(t *testing.T) {
 				base, err := b.RetainFileGraph(ctx, graphStage)
 				require.NoError(t, err)
 				in := RebuildMainInputs{
-					PathAlias:                func(_, _ string) (string, error) { return "", nil },
-					RewriteNpm:               func(path, spec string) (string, error) { return rewrite(path, spec), nil },
+					PathAlias:                func(_, _ string) (string, string, error) { return "", "", nil },
+					RewriteNpm:               func(path, spec string) (string, string, error) { return rewrite(path, spec), "", nil },
 					ExternalNpmDependency:    func(_, _ string) (bool, error) { return false, nil },
 					DependencyContractsReady: true,
 				}
@@ -791,7 +791,7 @@ func TestRebuildImportPostDirectoryRefusals(t *testing.T) {
 				rebuildImportTestNode("repo/found.ts", "repo", "", "", "typescript", graph.KindFile),
 				rebuildImportTestNode("dep::example.test/sdk", "repo", "", "dep::example.test/sdk", "contract", graph.KindContract),
 			}, before)
-			noRewrite := func(_, _ string) (string, error) { return "", nil }
+			noRewrite := func(_, _ string) (string, string, error) { return "", "", nil }
 			err := runRebuildMain(ctx, b, opts, false, RebuildMainInputs{
 				PathAlias: noRewrite, RewriteNpm: noRewrite,
 				ExternalNpmDependency:    func(_, _ string) (bool, error) { return false, nil },
@@ -801,6 +801,120 @@ func TestRebuildImportPostDirectoryRefusals(t *testing.T) {
 			require.ErrorContains(t, err, tc.reason)
 			require.Equal(t, before, rebuildFnPointerSaved(t, b))
 			checkFrontierScratch(t, opts.ScratchParent)
+		})
+	}
+}
+
+func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
+	const caller = "app/main.ts"
+	const unrelated = "other.ts"
+	for _, tc := range []struct {
+		name, spec, alias, npm, target, cause string
+		pointHeld                             bool
+	}{
+		{name: "alias to npm point", spec: "pkg", npm: "./target", target: "app/target.ts", cause: "ts-alias"},
+		{name: "alias to directory", spec: "pkg", alias: "held/pkg.vue", target: "lib/pkg/index.ts", cause: "ts-alias", pointHeld: true},
+		{name: "relative to qualified name", spec: "./missing.vue", target: "lib/answer.ts", cause: "held-endpoint", pointHeld: true},
+		{name: "npm to directory", spec: "pkg", npm: "real", target: "lib/real/index.ts", cause: "npm-candidate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			b, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "build"), store_pebble.FullProfile)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, b.Close()) })
+			opts := store_pebble.RebuildLinkOptions{ScratchParent: t.TempDir(), SpillBytes: 1 << 20}
+			const incarnation = "0198abcd-0123-7abc-8def-0123456789ab"
+			var files []store_pebble.ManifestFile
+			var edges []*graph.Edge
+			for _, file := range []string{caller, tc.target, unrelated} {
+				n := rebuildImportTestNode(file, "", "", "", "typescript", graph.KindFile)
+				if tc.name == "relative to qualified name" && file == tc.target {
+					n.QualName = tc.spec
+				}
+				facts := store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: "typescript", Nodes: []*graph.Node{n}}
+				if file == caller {
+					for _, line := range []int{1, 2} {
+						edges = append(edges, rebuildImportTestEdge(file, file, tc.spec, line))
+					}
+					facts.Edges = edges
+				}
+				require.NoError(t, b.AddParsedFile("", facts))
+				files = append(files, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: "typescript"})
+			}
+			manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), files, store_pebble.Witness{
+				Stage: store_pebble.StageManifest, Profile: store_pebble.FullProfile, Input: store_pebble.HeadDigest{1}, Recipe: store_pebble.HeadDigest{2},
+			}, incarnation)
+			require.NoError(t, err)
+			head, err := store_pebble.OpenHead(filepath.Join(t.TempDir(), "head"), incarnation, store_pebble.FullProfile)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, head.Close()) })
+			_, err = head.PublishStage(ctx, manifest)
+			require.NoError(t, err)
+			graphStage, err := b.PrepareFileGraph(ctx, t.TempDir(), manifest.Witness, incarnation)
+			require.NoError(t, err)
+			base, err := b.RetainFileGraph(ctx, graphStage)
+			require.NoError(t, err)
+			_, err = head.PublishStage(ctx, graphStage)
+			require.NoError(t, err)
+			require.NoError(t, b.IsolateRebuildLinks(ctx))
+			in := RebuildMainInputs{
+				PathAlias: func(_, module string) (string, string, error) {
+					if module == tc.spec && tc.cause == "ts-alias" {
+						if !tc.pointHeld {
+							return tc.alias, "vue", nil
+						}
+						return tc.alias, "", nil
+					}
+					return "", "", nil
+				},
+				RewriteNpm: func(_, raw string) (string, string, error) {
+					if tc.cause == "npm-candidate" {
+						return tc.npm, "vue", nil
+					}
+					return tc.npm, "", nil
+				},
+				HeldImportPoint: func(id string, file bool) (string, error) {
+					if tc.pointHeld && file && (id == tc.alias || id == "app/missing.vue") {
+						return "vue", nil
+					}
+					return "", nil
+				},
+				MarkImportIsolation: func(recordingFile, event, targetFile, held, cause string) error {
+					require.Equal(t, caller, recordingFile)
+					require.Equal(t, tc.target, targetFile)
+					for _, file := range []string{recordingFile, targetFile} {
+						scope := store_pebble.RebuildIsolationAffectedScope{FilePath: file, SupportedLanguage: "typescript", DeferredLanguage: held, Cause: cause}
+						for range 2 { // replaying the same site must not inflate the count
+							if err := b.MarkRebuildIsolationAffected(ctx, scope, event); err != nil {
+								return err
+							}
+						}
+					}
+					return nil
+				},
+				ExternalNpmDependency:    func(_, _ string) (bool, error) { return false, nil },
+				DependencyContractsReady: true,
+			}
+			require.NoError(t, runRebuildMain(ctx, b, opts, false, in))
+			for _, raw := range edges {
+				got := rebuildFnPointerSavedAt(t, rebuildFnPointerSaved(t, b), graph.EdgeImports, caller, raw.Line)
+				require.NotNil(t, got)
+				require.Equal(t, tc.target, got.To)
+			}
+			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
+			require.NoError(t, b.CheckRebuildIsolationCoverage([]string{"vue"}))
+			relations, err := b.PrepareRelations(ctx, t.TempDir(), base, nil)
+			require.NoError(t, err)
+			_, err = head.PublishStage(ctx, relations)
+			require.NoError(t, err)
+			snap := head.OpenSnapshot()
+			defer func() { require.NoError(t, snap.Close()) }()
+			for _, file := range []string{caller, tc.target} {
+				var missing *store_pebble.ErrLinksNotAvailable
+				require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{file}), &missing)
+				require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: file, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: tc.cause, Count: 2}}, missing.Affected)
+			}
+			require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{unrelated}))
 		})
 	}
 }

@@ -89,11 +89,7 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 	var heldImportPoint func(string, bool) (string, error)
 	if rebuildHasHeldInput(census, classifications) {
 		heldImportPoint = func(id string, file bool) (string, error) {
-			language, kind, err := view.RebuildHeldImportPoint(ctx, id)
-			if file && kind != graph.KindFile {
-				return "", err
-			}
-			return language, err
+			return rebuildHeldImportPoint(ctx, view, id, file)
 		}
 	}
 	opts.ScratchParent = lease
@@ -103,34 +99,34 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 		DependencyContractsReady: dependencyContractsReady,
 		SkipPlaceholderSources:   skipPlaceholderSources,
 		HeldImportPoint:          heldImportPoint,
-		MarkImportIsolation: func(caller, spec, targetFile, deferred, cause string) error {
-			return markRebuildImportIsolation(ctx, build, census, caller, spec, targetFile, deferred, cause)
+		MarkImportIsolation: func(caller, event, targetFile, deferred, cause string) error {
+			return markRebuildImportIsolation(ctx, build, census, classifications, caller, event, targetFile, deferred, cause)
 		},
-		PathAlias: func(file, spec string) (string, error) {
+		PathAlias: func(file, spec string) (string, string, error) {
 			caller, err := rawPath(file)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 			if err := loadConfigs(); err != nil {
-				return "", err
+				return "", "", err
 			}
 			if err := loadNamespace(); err != nil {
-				return "", err
+				return "", "", err
 			}
-			return resolveRebuildAffectedCandidate(ctx, build, ns, census, classifications, caller, spec, "ts-alias", func(probe func(string) (bool, error)) (string, error) {
+			return resolveRebuildObservedCandidate(ns, census, classifications, func(probe func(string) (bool, error)) (string, error) {
 				stem, err := aliases.resolve(probe, caller, spec)
 				return string(stem), err
 			})
 		},
-		RewriteNpm: func(file, spec string) (string, error) {
+		RewriteNpm: func(file, spec string) (string, string, error) {
 			caller, err := rawPath(file)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 			if err := loadNpm(); err != nil {
-				return "", err
+				return "", "", err
 			}
-			return npm.rewriteAffected(build, census, classifications, caller, spec)
+			return resolveRebuildObservedCandidate(ns, census, classifications, npm.affectedRewrite(caller, spec))
 		},
 		ExternalNpmDependency: func(file, spec string) (bool, error) {
 			caller, err := rawPath(file)
@@ -191,4 +187,12 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 			return rebuildGoOwnership(candidate, hasGoFile, rawPath, manifest)
 		},
 	})
+}
+
+func rebuildHeldImportPoint(ctx context.Context, view store_pebble.RebuildView, id string, file bool) (string, error) {
+	language, kind, err := view.RebuildHeldImportPoint(ctx, id)
+	if file && kind != graph.KindFile {
+		return "", err
+	}
+	return language, err
 }

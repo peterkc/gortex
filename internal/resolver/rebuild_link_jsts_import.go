@@ -11,10 +11,10 @@ import (
 // pathAlias receives the module alone and returns a repo-prefixed graph stem.
 // rewriteNpm receives and returns the raw import payload.
 type rebuildJSTSImportInputs struct {
-	pathAlias     func(caller, module string) (string, error)
-	rewriteNpm    func(caller, raw string) (string, error)
-	heldPoint     func(id string, file bool) (string, error)
-	markIsolation func(caller, spec, targetFile, deferred, cause string) error
+	pathAlias  func(caller, module string) (string, string, error)
+	rewriteNpm func(caller, raw string) (string, string, error)
+	heldPoint  func(id string, file bool) (string, error)
+	observe    func(deferred, cause string)
 }
 
 // RebuildJSTSSelectedFile finds the native point-tier file for a selected
@@ -70,15 +70,14 @@ func resolveRebuildJSTSImport(edge *graph.Edge, source *graph.Node, spec string,
 	var target *graph.Node
 	var heldLanguage string
 	module, symbol := splitImportSpecSymbol(spec)
-	cause, event := "ts-alias", module
+	cause := "ts-alias"
 	if strings.HasPrefix(module, "./") || strings.HasPrefix(module, "../") {
-		cause, event = "held-endpoint", spec
+		cause = "held-endpoint"
 	}
-	mark := func(targetFile string) error {
-		if heldLanguage == "" || in.markIsolation == nil {
-			return nil
+	observe := func(language, cause string) {
+		if language != "" && in.observe != nil {
+			in.observe(language, cause)
 		}
-		return in.markIsolation(caller, event, targetFile, heldLanguage, cause)
 	}
 	getNode := func(id string) *graph.Node {
 		if inputErr != nil {
@@ -113,8 +112,9 @@ func resolveRebuildJSTSImport(edge *graph.Edge, source *graph.Node, spec string,
 			inputErr = rebuildImportNeeds(edge, spec, "checked TS path-alias/baseUrl result")
 			return ""
 		}
-		var stem string
-		stem, inputErr = in.pathAlias(caller, module)
+		var stem, held string
+		stem, held, inputErr = in.pathAlias(caller, module)
+		observe(held, "ts-alias")
 		if inputErr != nil {
 			return ""
 		}
@@ -124,11 +124,9 @@ func resolveRebuildJSTSImport(edge *graph.Edge, source *graph.Node, spec string,
 	if inputErr != nil {
 		return nil, "", inputErr
 	}
+	observe(heldLanguage, cause)
 	if id != "" {
-		return target, spec, mark(target.FilePath)
-	}
-	if err := mark(""); err != nil {
-		return nil, "", err
+		return target, spec, nil
 	}
 
 	// Native npm's cold indexer uses the raw FilePath (no From fallback),
@@ -145,8 +143,9 @@ func resolveRebuildJSTSImport(edge *graph.Edge, source *graph.Node, spec string,
 		return nil, "", rebuildImportNeeds(edge, spec, "checked npm alias/workspace/exports rewrite result")
 	}
 	effective, rewritten := rewriteNpmAliasImport(func(caller, raw string) string {
-		var value string
-		value, inputErr = in.rewriteNpm(caller, raw)
+		var value, held string
+		value, held, inputErr = in.rewriteNpm(caller, raw)
+		observe(held, "npm-candidate")
 		return value
 	}, edge.FilePath, spec)
 	if inputErr != nil {
@@ -157,13 +156,14 @@ func resolveRebuildJSTSImport(edge *graph.Edge, source *graph.Node, spec string,
 	}
 	heldLanguage = ""
 	_, symbol = splitImportSpecSymbol(effective)
-	cause, event = "npm-candidate", spec
+	cause = "npm-candidate"
 	id = resolveJSTSImportTarget(getNode, alias, caller, effective)
 	if inputErr != nil {
 		return nil, "", inputErr
 	}
+	observe(heldLanguage, cause)
 	if id == "" {
-		return nil, effective, mark("")
+		return nil, effective, nil
 	}
-	return target, effective, mark(target.FilePath)
+	return target, effective, nil
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 	"github.com/zzet/gortex/internal/parser/tsalias"
+	"github.com/zzet/gortex/internal/resolver"
 	"go.uber.org/zap"
 )
 
@@ -210,4 +211,84 @@ func TestRebuildFrozenLinkCandidatePresence(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
+	ctx := t.Context()
+	const caller = "caller.ts"
+	const target = "target.ts"
+	const held = "target.js"
+	const unrelated = "unrelated.ts"
+	build, _ := openRebuildTestFileStore(t)
+	var manifestFiles []store_pebble.ManifestFile
+	for _, file := range []string{caller, target, held, unrelated} {
+		language := "typescript"
+		if file == held {
+			language = "vue"
+		}
+		manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: language})
+		if file == target {
+			require.NoError(t, build.AddRebuildSelectedSkip(&graph.Node{ID: file, FilePath: file, Kind: graph.KindFile, Language: language}))
+			continue
+		}
+		n := &graph.Node{ID: file, FilePath: file, Kind: graph.KindFile, Language: language}
+		facts := store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: language, Nodes: []*graph.Node{n}}
+		if file == caller {
+			facts.Edges = []*graph.Edge{{From: caller, To: "unresolved::import::./target.js", Kind: graph.EdgeImports, FilePath: caller, Line: 1}}
+		}
+		if file == held {
+			facts.Nodes = append(facts.Nodes, &graph.Node{ID: "nonfile.ts", Name: "Nonfile", FilePath: held, Kind: graph.KindFunction, Language: "vue"})
+			facts.File.NodeCount++
+			require.NoError(t, build.AddRebuildDeferredFile("", facts, func(string) (bool, error) { return true, nil }))
+		} else {
+			require.NoError(t, build.AddParsedFile("", facts))
+		}
+	}
+	manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), manifestFiles, store_pebble.Witness{
+		Stage: store_pebble.StageManifest, Profile: store_pebble.FullProfile, Input: store_pebble.HeadDigest{1}, Recipe: store_pebble.HeadDigest{2},
+	}, rebuildTestIncarnation)
+	require.NoError(t, err)
+	head, err := store_pebble.OpenHead(filepath.Join(t.TempDir(), "head"), rebuildTestIncarnation, store_pebble.FullProfile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, head.Close()) })
+	_, err = head.PublishStage(ctx, manifest)
+	require.NoError(t, err)
+	files, err := build.PrepareFileGraph(ctx, t.TempDir(), manifest.Witness, rebuildTestIncarnation)
+	require.NoError(t, err)
+	base, err := build.RetainFileGraph(ctx, files)
+	require.NoError(t, err)
+	_, err = head.PublishStage(ctx, files)
+	require.NoError(t, err)
+	require.NoError(t, build.IsolateRebuildLinks(ctx))
+	view := build.RebuildView()
+	lang, err := rebuildHeldImportPoint(ctx, view, "nonfile.ts", true)
+	require.NoError(t, err)
+	require.Empty(t, lang, "a held non-file must not satisfy a file probe")
+	lang, err = rebuildHeldImportPoint(ctx, view, "nonfile.ts", false)
+	require.NoError(t, err)
+	require.Equal(t, "vue", lang)
+	census := &rebuildExtractorCensus{byPath: map[string]string{caller: "typescript", unrelated: "typescript"}}
+	classifications := map[string]rebuildClassificationFact{target: {Language: "typescript", Size: 513, MaxFileSize: 512}}
+	require.True(t, classifications[target].sizeSkipped())
+	require.NoError(t, resolver.RunRebuildMain(ctx, build, rebuildTestLinkOptions(t), resolver.RebuildMainInputs{
+		SelectCallers: func(page []*graph.Edge) ([]*graph.Edge, error) { return page, nil },
+		HeldImportPoint: func(id string, file bool) (string, error) {
+			return rebuildHeldImportPoint(ctx, view, id, file)
+		},
+		MarkImportIsolation: func(caller, event, file, deferred, cause string) error {
+			return markRebuildImportIsolation(ctx, build, census, classifications, caller, event, file, deferred, cause)
+		},
+	}))
+	require.NoError(t, build.RestoreRebuildDeclarations(ctx))
+	require.NoError(t, build.CheckRebuildIsolationCoverage([]string{"vue"}))
+	relations, err := build.PrepareRelations(ctx, t.TempDir(), base, nil)
+	require.NoError(t, err)
+	_, err = head.PublishStage(ctx, relations)
+	require.NoError(t, err)
+	snap := head.OpenSnapshot()
+	defer func() { require.NoError(t, snap.Close()) }()
+	var missing *store_pebble.ErrLinksNotAvailable
+	require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{target}), &missing)
+	require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: target, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1}}, missing.Affected)
+	require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{unrelated}))
 }

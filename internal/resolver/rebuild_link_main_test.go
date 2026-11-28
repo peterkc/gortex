@@ -147,14 +147,14 @@ func TestRunRebuildMainSelectsCallers(t *testing.T) {
 			require.Equal(t, []*graph.Edge{deferred, selected}, page)
 			return page[1:], nil
 		},
-		PathAlias: func(file, _ string) (string, error) {
+		PathAlias: func(file, _ string) (string, string, error) {
 			require.Equal(t, caller, file)
-			return "", nil
+			return "", "", nil
 		},
-		RewriteNpm: func(file, spec string) (string, error) {
+		RewriteNpm: func(file, spec string) (string, string, error) {
 			require.Equal(t, caller, file)
 			require.Equal(t, "package::Item", spec)
-			return "rewritten::Item", nil
+			return "rewritten::Item", "", nil
 		},
 	}))
 	// The link still finds a deferred-language node in the frozen candidate

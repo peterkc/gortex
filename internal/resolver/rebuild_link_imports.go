@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -12,6 +13,7 @@ import (
 
 type rebuildMainImportInputs struct {
 	jsts                     rebuildJSTSImportInputs
+	markImportIsolation      func(caller, event, targetFile, deferred, cause string) error
 	goOwnership              func(GoImportCandidate) (GoPackageOwnershipResult, error)
 	checkGoExtern            func(string) error
 	workspaceMembership      func(string) (string, error)
@@ -42,24 +44,54 @@ func prepareRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	if source != nil {
 		repo = source.RepoPrefix
 	}
-	bind := func(id, targetRepo string) {
+	// Keep the held observations on this query, including across the npm,
+	// name, directory and dependency tiers. They cannot vote in any tier.
+	type observation struct{ language, cause string }
+	var observations []observation
+	var event string
+	jsts := f.imports.jsts
+	jsts.observe = func(language, cause string) {
+		item := observation{language, cause}
+		if language != "" && !slices.Contains(observations, item) {
+			if len(observations) == 0 {
+				event = fmt.Sprintf("%q/%q/%q/%q/%d", edge.From, edge.Kind, edge.To, edge.FilePath, edge.Line)
+			}
+			observations = append(observations, item)
+		}
+	}
+	caller := jsTSImportCallerFile(edge)
+	mark := func(targetFile string) error {
+		if f.imports.markImportIsolation == nil {
+			return nil
+		}
+		for _, item := range observations {
+			if err := f.imports.markImportIsolation(caller, event, targetFile, item.language, item.cause); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	bind := func(id, targetRepo, targetFile string) error {
+		if err := mark(targetFile); err != nil {
+			return err
+		}
 		edge.To = id
 		if repo != "" && targetRepo != "" && targetRepo != repo {
 			edge.CrossRepo = true
 		}
+		return nil
 	}
 
 	npmAliased := false
 	if source != nil && (source.Language == "typescript" || source.Language == "javascript") {
 		target, effective, err := resolveRebuildJSTSImport(edge, source, spec, func(id string) (*graph.Node, error) {
 			return f.view.Node(ctx, id)
-		}, f.imports.jsts)
+		}, jsts)
 		if err != nil {
 			return rebuildMainQuery{}, err
 		}
 		if target != nil {
-			bind(target.ID, target.RepoPrefix)
-			return rebuildMainQuery{}, nil
+			return rebuildMainQuery{}, bind(target.ID, target.RepoPrefix, target.FilePath)
 		}
 		// The checked point tier changes the effective spec only on a real npm rewrite.
 		npmAliased = effective != spec
@@ -99,19 +131,10 @@ func prepareRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				if rebuildImportNeedsGoOwnership(source, n) {
 					return rebuildMainQuery{}, rebuildImportNeeds(edge, spec, "Go package ownership")
 				}
-				if heldLanguage != "" && f.imports.jsts.markIsolation != nil {
-					if err := f.imports.jsts.markIsolation(callerFile, spec, n.FilePath, heldLanguage, "held-endpoint"); err != nil {
-						return rebuildMainQuery{}, err
-					}
-				}
-				bind(n.ID, n.RepoPrefix)
-				return rebuildMainQuery{}, nil
+				jsts.observe(heldLanguage, "held-endpoint")
+				return rebuildMainQuery{}, bind(n.ID, n.RepoPrefix, n.FilePath)
 			}
-			if heldLanguage != "" && f.imports.jsts.markIsolation != nil {
-				if err := f.imports.jsts.markIsolation(callerFile, spec, "", heldLanguage, "held-endpoint"); err != nil {
-					return rebuildMainQuery{}, err
-				}
-			}
+			jsts.observe(heldLanguage, "held-endpoint")
 		}
 		// Unlike the JS/TS point probe, the cold indexer's npm callback uses
 		// the literal Edge.FilePath and case-sensitive source extensions, with
@@ -139,8 +162,7 @@ func prepareRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	return rebuildMainQuery{request: req, consider: consider, charge: rebuildMainCallerCharge(source), finish: func() error {
 		node, ambiguous := winner()
 		if node != nil {
-			bind(node.ID, node.RepoPrefix)
-			return nil
+			return bind(node.ID, node.RepoPrefix, node.FilePath)
 		}
 		// Source authority is required for this tier. Do not expand the
 		// projected pass to deferred languages or to a missing source.
@@ -152,8 +174,7 @@ func prepareRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				return err
 			}
 			if file.ID != "" {
-				bind(file.ID, file.RepoPrefix)
-				return nil
+				return bind(file.ID, file.RepoPrefix, file.FilePath)
 			}
 		}
 		// A directory miss or bypass doesn't prove the downstream tiers.
@@ -169,6 +190,21 @@ func prepareRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			return err
 		}
 		if id != "" {
+			// Dependency contracts can have no recording file. Only read the
+			// bound row for attribution when a held observation exists.
+			var file string
+			if len(observations) != 0 {
+				n, err := f.view.Node(ctx, id)
+				if err != nil {
+					return err
+				}
+				if n != nil {
+					file = n.FilePath
+				}
+			}
+			if err := mark(file); err != nil {
+				return err
+			}
 			edge.To = id
 			return nil
 		}
@@ -179,18 +215,20 @@ func prepareRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 					return err
 				}
 				if node != nil {
-					bind(node.ID, node.RepoPrefix)
-					return nil
+					return bind(node.ID, node.RepoPrefix, node.FilePath)
 				}
 				ambiguous = ambiguous || retryAmbiguous
 			}
 		}
 		if ambiguous {
-			return nil // leave the original import pending for the cross-repo pass
+			return mark("") // leave the original import pending for the cross-repo pass
 		}
 		id, ok := store_pebble.RebuildExternalImportTarget(spec)
 		if !ok {
 			return rebuildImportNeeds(edge, spec, "valid native external target")
+		}
+		if err := mark(""); err != nil {
+			return err
 		}
 		edge.To = id
 		f.noteExternalTarget(edge, spec)

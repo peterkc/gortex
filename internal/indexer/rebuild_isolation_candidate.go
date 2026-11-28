@@ -17,17 +17,11 @@ func resolveRebuildAffectedCandidate(ctx context.Context, build *store_pebble.Bu
 	ns *rebuildResolverNamespace, census *rebuildExtractorCensus, classifications map[string]rebuildClassificationFact,
 	caller, spec, cause string, resolve func(func(string) (bool, error)) (string, error),
 ) (string, error) {
-	var deferred string
-	probe := rebuildObservedCandidateProbe(ns, census, classifications, func(language string) {
-		if deferred == "" {
-			deferred = language
-		}
-	})
-	selected, err := resolve(probe)
+	selected, deferred, err := resolveRebuildObservedCandidate(ns, census, classifications, resolve)
 	if err != nil || deferred == "" || build == nil {
 		return selected, err
 	}
-	if err := markRebuildImportIsolation(ctx, build, census, caller, spec, "", deferred, cause); err != nil {
+	if err := markRebuildImportIsolation(ctx, build, census, classifications, caller, spec, "", deferred, cause); err != nil {
 		return "", err
 	}
 	if selected != "" {
@@ -38,7 +32,7 @@ func resolveRebuildAffectedCandidate(ctx context.Context, build *store_pebble.Bu
 			return "", err
 		}
 		if file != "" {
-			if err := markRebuildImportIsolation(ctx, build, census, caller, spec, file, deferred, cause); err != nil {
+			if err := markRebuildImportIsolation(ctx, build, census, classifications, caller, spec, file, deferred, cause); err != nil {
 				return "", err
 			}
 		}
@@ -46,7 +40,23 @@ func resolveRebuildAffectedCandidate(ctx context.Context, build *store_pebble.Bu
 	return selected, nil
 }
 
+// resolveRebuildObservedCandidate returns the first suppressed namespace
+// positive without changing the selected answer or binding a target.
+func resolveRebuildObservedCandidate(ns *rebuildResolverNamespace, census *rebuildExtractorCensus,
+	classifications map[string]rebuildClassificationFact, resolve func(func(string) (bool, error)) (string, error),
+) (string, string, error) {
+	var deferred string
+	probe := rebuildObservedCandidateProbe(ns, census, classifications, func(language string) {
+		if deferred == "" {
+			deferred = language
+		}
+	})
+	selected, err := resolve(probe)
+	return selected, deferred, err
+}
+
 func markRebuildImportIsolation(ctx context.Context, build *store_pebble.BuildStore, census *rebuildExtractorCensus,
+	classifications map[string]rebuildClassificationFact,
 	caller, spec, targetFile, deferred, cause string,
 ) error {
 	file := pathkey.Normalize(caller)
@@ -63,10 +73,7 @@ func markRebuildImportIsolation(ctx context.Context, build *store_pebble.BuildSt
 		return err
 	}
 	if targetFile != "" && targetFile != file {
-		targetLanguage := census.byPath[targetFile]
-		if targetLanguage == "" {
-			targetLanguage = census.byPath[census.originByGraphPath[targetFile]]
-		}
+		targetLanguage := rebuildImportFileLanguage(census, classifications, targetFile)
 		if rebuildLinkedExtractor(targetLanguage) {
 			return build.MarkRebuildIsolationAffected(ctx, store_pebble.RebuildIsolationAffectedScope{
 				FilePath: targetFile, SupportedLanguage: targetLanguage, DeferredLanguage: deferred, Cause: cause,
@@ -74,6 +81,25 @@ func markRebuildImportIsolation(ctx context.Context, build *store_pebble.BuildSt
 		}
 	}
 	return nil
+}
+
+// Use checked skip attribution when the live file has no receipt.
+func rebuildImportFileLanguage(census *rebuildExtractorCensus, classifications map[string]rebuildClassificationFact, file string) string {
+	if language := census.byPath[file]; language != "" {
+		return language
+	}
+	raw := census.originByGraphPath[file]
+	if language := census.byPath[raw]; language != "" {
+		return language
+	}
+	fact, ok := classifications[raw]
+	if !ok {
+		fact = classifications[file]
+	}
+	if fact.sizeSkipped() || fact.ContentSkipReason != "" {
+		return fact.Language
+	}
+	return ""
 }
 
 func rebuildHasHeldInput(census *rebuildExtractorCensus, classifications map[string]rebuildClassificationFact) bool {

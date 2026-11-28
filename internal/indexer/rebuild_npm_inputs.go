@@ -86,15 +86,18 @@ func rebuildExternalNpmRewrite(ctx context.Context, lease string, digest rebuild
 func (x *rebuildNpmLookup) rewriteAffected(build *store_pebble.BuildStore, census *rebuildExtractorCensus,
 	classifications map[string]rebuildClassificationFact, caller, spec string,
 ) (string, error) {
-	return resolveRebuildAffectedCandidate(x.ctx, build, x.in.namespace, census, classifications, caller, spec, "npm-candidate",
-		func(probe func(string) (bool, error)) (string, error) {
-			// Only the serial checked candidate probe changes. The native
-			// manifest/workspace cache is independent and reused by both answers.
-			prior := x.in.isFile
-			x.in.isFile = func(_ context.Context, key string) (bool, error) { return probe(key) }
-			defer func() { x.in.isFile = prior }()
-			return x.rewrite(caller, spec)
-		})
+	return resolveRebuildAffectedCandidate(x.ctx, build, x.in.namespace, census, classifications, caller, spec, "npm-candidate", x.affectedRewrite(caller, spec))
+}
+
+func (x *rebuildNpmLookup) affectedRewrite(caller, spec string) func(func(string) (bool, error)) (string, error) {
+	return func(probe func(string) (bool, error)) (string, error) {
+		// Only the serial checked candidate probe changes. The native
+		// manifest/workspace cache is independent of point suppression.
+		prior := x.in.isFile
+		x.in.isFile = func(_ context.Context, key string) (bool, error) { return probe(key) }
+		defer func() { x.in.isFile = prior }()
+		return x.rewrite(caller, spec)
+	}
 }
 
 func (x *rebuildNpmLookup) rewrite(caller, spec string) (string, error) {
