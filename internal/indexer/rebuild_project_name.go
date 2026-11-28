@@ -106,6 +106,19 @@ func readCheckedRebuildRootManifest(ctx context.Context, src *source.FilesystemS
 		return nil, nil
 	}
 	if kind == rebuildNamespaceRegular && claimed == nil {
+		if obs, ok := epoch.rootLockObservations[name]; ok && isRebuildModuleLock(name) {
+			m, err := readRebuildConfigObservation(ctx, obs.FrozenRootPath, min(limit, rebuildCppEntryLimit))
+			if errors.Is(err, source.ErrRegularFileTooLarge) {
+				err = errors.Join(errRebuildCppCaptureLimit, err)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if rebuildDigest(blake3.Sum256(m.data[:min(len(m.data), sniffPrefixBytes)])) != obs.prefixDigest {
+				return nil, fmt.Errorf("%w: root lock %q prefix changed", ErrBuildInputChanged, name)
+			}
+			return m, nil
+		}
 		if obs, ok := epoch.configObservations[name]; ok {
 			capErr := errRebuildCppCaptureLimit
 			if name == "go.mod" {

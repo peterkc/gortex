@@ -24,19 +24,20 @@ var errRebuildIgnorePolicy = errors.New("unproved frozen checkout ignore policy"
 // identities to the same parse input root. It belongs to the owner only.
 // A leaf may be resolver input without appearing in the parse manifest.
 type rebuildCheckoutInputs struct {
-	namespace          *rebuildResolverNamespace
-	admitted           map[string]*rebuildInput
-	files              []rebuildInput
-	configObservations map[string]source.FrozenRootPath
-	manifestTargets    map[string]rebuildManifestTarget
-	digest             store_pebble.HeadDigest
+	namespace            *rebuildResolverNamespace
+	admitted             map[string]*rebuildInput
+	files                []rebuildInput
+	configObservations   map[string]source.FrozenRootPath
+	rootLockObservations map[string]rebuildNonparseObservation
+	manifestTargets      map[string]rebuildManifestTarget
+	digest               store_pebble.HeadDigest
 }
 
 type rebuildCheckoutLeaf struct {
 	input    *rebuildInput
 	parse    bool
-	typeOnly bool                       // exact regular-name evidence; no identity for reading bytes
-	nonparse rebuildNonparseObservation // owner-only; no authority from parser skips
+	typeOnly bool                       // exact regular-name evidence; no parse or full content identity
+	nonparse rebuildNonparseObservation // owner-only; parser skips can authorize only root lock reads
 }
 
 type rebuildCheckoutFreeze func(string, fs.FileMode, rebuildGitMember, *int64, func(rebuildSidecarRow) error) (rebuildCheckoutLeaf, error)
@@ -65,6 +66,16 @@ func freezeRebuildCheckoutInputs(ctx context.Context, root *os.Root, flat *exclu
 			if obs := leaf.nonparse; obs.Info() != nil {
 				if obs.Path() != key || !obs.Info().Mode().IsRegular() || obs.prefixDigest == (rebuildDigest{}) {
 					return false, fmt.Errorf("%w: invalid nonparse observation for %q", ErrBuildInputChanged, key)
+				}
+				if obs.moduleLockOnly {
+					if !isRebuildModuleLock(key) {
+						return false, fmt.Errorf("%w: invalid root lock observation for %q", ErrBuildInputChanged, key)
+					}
+					if out.rootLockObservations == nil {
+						out.rootLockObservations = make(map[string]rebuildNonparseObservation)
+					}
+					out.rootLockObservations[key] = obs
+					return true, nil // not authority for a root link target or another config reader
 				}
 				if isRebuildResolverConfig(key) {
 					if out.configObservations == nil {

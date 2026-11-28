@@ -195,6 +195,113 @@ func TestFreezeRebuildCheckoutRootManifestLinks(t *testing.T) {
 	require.Nil(t, m)
 }
 
+func TestRebuildCheckoutSizeSkippedRootLocks(t *testing.T) {
+	ctx := t.Context()
+	root, src := rebuildInputFixture(t)
+	const lock = "package-lock.json"
+	const pnpm = "pnpm-lock.yaml"
+	const nested = "nested/package-lock.json"
+	const configPath = "tsconfig.json"
+	jsonBody := `{"lockfileVersion":2,"packages":{}}` + strings.Repeat(" ", 600)
+	yamlBody := "packages:\n  /fixture@1.0.0:\n" + strings.Repeat("#", 600)
+	for key, body := range map[string]string{lock: jsonBody, pnpm: yamlBody, nested: jsonBody, configPath: jsonBody} {
+		writeRebuildTSAliasFixtureFile(t, root, key, body)
+	}
+	// A root link would normally be allowed to read a separately checked
+	// nonparse target. A parser-size-skipped lock grants only module authority.
+	require.NoError(t, os.Symlink(lock, filepath.Join(root, "package.json")))
+	cfg := config.Default().Index
+	cfg.MaxFileSize = 128
+	reg := parser.NewRegistry()
+	languages.RegisterAll(reg)
+	idx := New(graph.New(), reg, cfg, zap.NewNop())
+	t.Cleanup(idx.Close)
+	classifications := make(map[string]rebuildClassificationFact)
+	raw := int64(rebuildCppRawLimit)
+	epoch, err := freezeRebuildCheckoutInputs(ctx, src.FrozenRoot(), nil, nil, &raw,
+		func(key string, mode fs.FileMode, member rebuildGitMember, raw *int64, emit func(rebuildSidecarRow) error) (rebuildCheckoutLeaf, error) {
+			return idx.freezeRebuildCheckoutLeaf(ctx, src.FrozenRoot(), key, mode, member, nil, 128, raw, emit)
+		}, func(row rebuildSidecarRow) error {
+			if row.Classification != nil {
+				classifications[string(row.Path)] = *row.Classification
+			}
+			return row.check()
+		})
+	require.NoError(t, err)
+	require.Empty(t, epoch.files, "size skips are not parse inputs")
+	require.Len(t, epoch.admitted, 1, "only the root package.json link has a content identity")
+	require.Len(t, epoch.rootLockObservations, 2)
+	require.Empty(t, epoch.configObservations)
+	require.Empty(t, epoch.manifestTargets)
+	for _, key := range []string{lock, pnpm, nested, configPath} {
+		require.True(t, classifications[key].sizeSkipped(), key)
+		kind, err := epoch.namespace.lookup(key)
+		require.NoError(t, err)
+		require.Equal(t, rebuildNamespaceRegular, kind)
+		require.NotContains(t, epoch.admitted, key)
+	}
+	for key, body := range map[string]string{lock: jsonBody, pnpm: yamlBody} {
+		obs := epoch.rootLockObservations[key]
+		require.NotNil(t, obs.Info())
+		require.Equal(t, rebuildDigest(blake3.Sum256([]byte(body[:sniffPrefixBytes]))), obs.prefixDigest)
+		m, err := readCheckedRebuildRootManifest(ctx, src, epoch, key, int64(len(body)))
+		require.NoError(t, err)
+		require.NotNil(t, m)
+		require.Equal(t, body, string(m.data))
+		require.Equal(t, &rebuildInput{Path: key, Language: "manifest", Kind: merkle.RegularFile,
+			Size: int64(len(body)), Content: blake3.Sum256([]byte(body))}, &m.target)
+		m, err = readCheckedRebuildRootManifest(ctx, src, epoch, key, int64(len(body)-1))
+		require.ErrorIs(t, err, errRebuildCppCaptureLimit)
+		require.Nil(t, m)
+	}
+	m, err := readCheckedRebuildRootManifest(ctx, src, epoch, "package.json", int64(len(jsonBody)))
+	require.ErrorIs(t, err, errRebuildResolverInputDenied)
+	require.Nil(t, m)
+	// Pin prefix checking independently of the descriptor's metadata check.
+	obs := epoch.rootLockObservations[lock]
+	bad := obs
+	bad.prefixDigest[0] ^= 1
+	epoch.rootLockObservations[lock] = bad
+	m, err = readCheckedRebuildRootManifest(ctx, src, epoch, lock, int64(len(jsonBody)))
+	require.ErrorIs(t, err, ErrBuildInputChanged)
+	require.ErrorContains(t, err, "prefix changed")
+	require.Nil(t, m)
+	epoch.rootLockObservations[lock] = obs
+	// A fresh observation can be admitted, but a changed locked identity in
+	// this epoch must never produce module facts.
+	require.NoError(t, os.WriteFile(filepath.Join(root, lock), []byte(jsonBody+" "), 0o600))
+	m, err = readCheckedRebuildRootManifest(ctx, src, epoch, lock, int64(len(jsonBody)+1))
+	require.ErrorIs(t, err, ErrBuildInputChanged)
+	require.Nil(t, m)
+
+	// Root lock prefix reads use the owner budget even for known suffixes.
+	left := int64(sniffPrefixBytes - 1)
+	input, observation, err := idx.freezeRebuildRegularLeaf(ctx, src.FrozenRoot(), lock, 0, rebuildGitTracked, nil, 128, &left,
+		func(rebuildSidecarRow) error { t.Fatal("unproved lock prefix must not emit a classification"); return nil })
+	require.ErrorIs(t, err, errRebuildCppCaptureLimit)
+	require.Nil(t, input)
+	require.Nil(t, observation.Info())
+	require.EqualValues(t, sniffPrefixBytes-1, left)
+
+	// The private observation is not a generic authority for skipped files.
+	raw = rebuildCppRawLimit
+	_, err = freezeRebuildCheckoutInputs(ctx, src.FrozenRoot(), nil, nil, &raw,
+		func(key string, mode fs.FileMode, member rebuildGitMember, raw *int64, emit func(rebuildSidecarRow) error) (rebuildCheckoutLeaf, error) {
+			if key != configPath {
+				return idx.freezeRebuildCheckoutLeaf(ctx, src.FrozenRoot(), key, mode, member, nil, 128, raw, emit)
+			}
+			obs, err := source.ObserveFrozenLiteralRootPath(ctx, src.FrozenRoot(), key)
+			if err != nil {
+				return rebuildCheckoutLeaf{}, err
+			}
+			return rebuildCheckoutLeaf{typeOnly: true, nonparse: rebuildNonparseObservation{
+				FrozenRootPath: obs, prefixDigest: blake3.Sum256([]byte(jsonBody[:sniffPrefixBytes])), moduleLockOnly: true,
+			}}, nil
+		}, func(row rebuildSidecarRow) error { return row.check() })
+	require.ErrorIs(t, err, ErrBuildInputChanged)
+	require.ErrorContains(t, err, "invalid root lock observation")
+}
+
 func TestRebuildCheckoutGoConfigObservations(t *testing.T) {
 	ctx := t.Context()
 	dir, src := rebuildInputFixture(t)

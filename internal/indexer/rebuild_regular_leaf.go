@@ -17,11 +17,14 @@ var errRebuildLeafAdmission = errors.New("unproved rebuild file admission")
 
 type rebuildNonparseObservation struct {
 	source.FrozenRootPath
-	prefixDigest rebuildDigest
+	prefixDigest   rebuildDigest
+	moduleLockOnly bool
 }
 
 // freezeRebuildRegularLeaf runs after Git and path policy have admitted the
 // listed name. It never follows a link or opens a body to classify a skip.
+// A root module lock that exceeds the parser size limit retains a separate
+// checked prefix for the native module reader, not a parse input.
 // Stub facts and the returned parse input remain tentative until sidecar seal.
 func (idx *Indexer) freezeRebuildRegularLeaf(ctx context.Context, root *os.Root, key string, listed fs.FileMode,
 	member rebuildGitMember, content *contentAdmissionGate, fileBytes int64, raw *int64, emit func(rebuildSidecarRow) error,
@@ -61,8 +64,23 @@ func (idx *Indexer) freezeRebuildRegularLeaf(ctx context.Context, root *os.Root,
 	if lang == "" || maxSize > 0 && size > maxSize {
 		row := rebuildClassificationSidecarRow(key, lang, size, maxSize, prefix, !named)
 		var nonparse rebuildNonparseObservation
-		if lang == "" { // A parse size skip cannot authorize a resolver body read.
-			nonparse = rebuildNonparseObservation{obs, row.Classification.PrefixDigest}
+		// A parse size skip cannot authorize a resolver body read, except
+		// an independently consulted root module lock.
+		if lang == "" {
+			nonparse = rebuildNonparseObservation{FrozenRootPath: obs, prefixDigest: row.Classification.PrefixDigest}
+		} else if isRebuildModuleLock(key) {
+			if named {
+				need := min(size, sniffPrefixBytes)
+				if need > *raw {
+					return nil, rebuildNonparseObservation{}, fmt.Errorf("%w: module lock prefix for %q", errRebuildCppCaptureLimit, key)
+				}
+				prefix, err = obs.ReadPrefix(ctx, need)
+				if err != nil {
+					return nil, rebuildNonparseObservation{}, rebuildLeafReadError(key, err)
+				}
+				*raw -= int64(len(prefix))
+			}
+			nonparse = rebuildNonparseObservation{FrozenRootPath: obs, prefixDigest: blake3.Sum256(prefix), moduleLockOnly: true}
 		}
 		return nil, nonparse, emit(row)
 	}
