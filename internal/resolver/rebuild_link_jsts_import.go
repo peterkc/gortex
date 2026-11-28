@@ -1,10 +1,14 @@
 package resolver
 
 import (
+	"context"
+	"errors"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
 // The checked callbacks return an empty string only for a proved native miss.
@@ -166,4 +170,208 @@ func resolveRebuildJSTSImport(edge *graph.Edge, source *graph.Node, spec string,
 		return nil, effective, nil
 	}
 	return target, effective, nil
+}
+
+// ObserveRebuildHeldHostTargets attributes missing incoming answers from
+// held script hosts. It probes only live nodes and never binds an edge.
+// An exact import point stops the search. A name lookup can nominate only
+// possible targets, since the held caller never enters native election.
+func ObserveRebuildHeldHostTargets(ctx context.Context, view store_pebble.RebuildView, opts store_pebble.RebuildLinkOptions,
+	pathAlias, rewriteNpm func(string, string) (string, bool, error),
+	externalNpm func(string, string) (bool, error),
+	mark func(file, deferred, cause, event string) error,
+) (err error) {
+	f := rebuildLinkFrontier{view: view, opts: opts}
+	defer func() {
+		if f.closeImportDirs != nil {
+			err = errors.Join(err, f.closeImportDirs())
+		}
+	}()
+	var unknownAliases, unknownNpm []string
+	if err := view.VisitRebuildHeldUnresolvedSites(ctx, func(site graph.EdgeIdentity, deferred, event string) error {
+		caller := site.FilePath
+		if caller == "" {
+			caller = site.From // native import caller fallback
+		}
+		if !isJSTSPath(caller) && jsTSExt(caller) != ".html" && jsTSExt(caller) != ".htm" {
+			return nil
+		}
+		name := graph.UnresolvedName(site.To)
+		markNode := func(n *graph.Node) error {
+			if n == nil || n.FilePath == "" {
+				return nil
+			}
+			return mark(n.FilePath, deferred, "held-endpoint", event)
+		}
+		if spec, ok := strings.CutPrefix(name, "import::"); ok {
+			var inputErr error
+			getNode := func(id string) *graph.Node {
+				if inputErr != nil {
+					return nil
+				}
+				var n *graph.Node
+				n, inputErr = view.Node(ctx, id)
+				return n
+			}
+			alias := func(file, module string) string {
+				if inputErr != nil {
+					return ""
+				}
+				var stem string
+				var known bool
+				if pathAlias != nil {
+					stem, known, inputErr = pathAlias(file, module)
+				}
+				if !known && !slices.Contains(unknownAliases, deferred) {
+					unknownAliases = append(unknownAliases, deferred)
+				}
+				return stem
+			}
+			id := resolveJSTSImportTarget(getNode, alias, caller, spec)
+			if inputErr != nil {
+				return inputErr
+			}
+			npmAliased := false
+			if id == "" && IsNpmAliasImporter(site.FilePath) && !strings.HasPrefix(spec, ".") && !strings.HasPrefix(spec, "/") && spec != "" {
+				var effective string
+				var known bool
+				if rewriteNpm != nil {
+					effective, known, inputErr = rewriteNpm(site.FilePath, spec)
+				}
+				if inputErr != nil {
+					return inputErr
+				}
+				if !known && !slices.Contains(unknownNpm, deferred) {
+					unknownNpm = append(unknownNpm, deferred)
+				}
+				if effective != "" && effective != spec {
+					spec, npmAliased = effective, true
+					id = resolveJSTSImportTarget(getNode, alias, caller, spec)
+				}
+			}
+			if inputErr != nil {
+				return inputErr
+			}
+			if id != "" {
+				n := getNode(id)
+				if inputErr != nil {
+					return inputErr
+				}
+				return markNode(n)
+			}
+			if err := view.VisitQualNameCandidates(ctx, spec, markNode); err != nil {
+				return err
+			}
+			// Point and qualified-name misses can fall into the native two
+			// directory buckets. A held caller has no election evidence;
+			// mark the possible live file cohort instead of picking a winner.
+			bare := isJSTSBareSpecifier(caller, spec)
+			var external bool
+			if bare && IsNpmAliasImporter(caller) && externalNpm != nil {
+				module, _ := splitImportSpecSymbol(spec)
+				var err error
+				external, err = externalNpm(caller, module)
+				if err != nil {
+					return err
+				}
+			}
+			if spec != "" && !external {
+				dirs, err := f.importDirectories(ctx)
+				if err != nil {
+					return err
+				}
+				visitFile := func(file graph.FileNodeIdentity) (bool, error) {
+					if bare && !isJSTSDirEntryPoint(file.FilePath) {
+						return true, nil
+					}
+					return true, mark(file.FilePath, deferred, "held-endpoint", event)
+				}
+				if err := dirs.VisitExactDirectory(ctx, spec, visitFile); err != nil {
+					return err
+				}
+				if err := dirs.VisitLastDirectoryComponent(ctx, lastPathComponent(spec), visitFile); err != nil {
+					return err
+				}
+			}
+			// Normally this node is an external contract, not a supported
+			// receipt. Preserve attribution if a selected receipt owns it.
+			dep, err := lookupRebuildDepModule(ctx, view, "", spec)
+			if err != nil {
+				return err
+			}
+			if dep != "" {
+				n, err := view.Node(ctx, dep)
+				if err != nil {
+					return err
+				}
+				if err := markNode(n); err != nil {
+					return err
+				}
+			}
+			if npmAliased {
+				if pkg := npmPackagePrefix(spec); pkg != "" {
+					return view.VisitQualNameCandidates(ctx, pkg, markNode)
+				}
+			}
+			return nil
+		}
+		if site.Kind != graph.EdgeCalls && site.Kind != graph.EdgeReferences {
+			return nil
+		}
+		var importPath string
+		if spec, ok := strings.CutPrefix(name, "extern::"); ok {
+			var valid bool
+			importPath, name, valid = splitExternSpec(spec)
+			if !valid {
+				return nil
+			}
+		}
+		member := strings.HasPrefix(name, "*.")
+		name = strings.TrimPrefix(name, "*.")
+		if name == "" || strings.ContainsAny(name, `.:\/`) {
+			return nil // typed framework placeholders have their own observers
+		}
+		return view.VisitNameCandidates(ctx, name, nil, func(n *graph.Node) error {
+			callable := n.Kind == graph.KindMethod || !member && n.Kind == graph.KindFunction
+			typeTarget := !member && (site.Kind == graph.EdgeReferences || importPath != "") && (n.Kind == graph.KindType || n.Kind == graph.KindInterface)
+			if !callable && !typeTarget || graph.IsReExportNode(n) {
+				return nil
+			}
+			if importPath != "" {
+				dir := filePathDir(n.FilePath)
+				if dir != importPath && !strings.HasSuffix(dir, importPath) && !strings.HasSuffix(dir, "/"+lastPathComponent(importPath)) {
+					return nil
+				}
+			}
+			if len(withoutAttributedTerminals([]*graph.Node{n})) == 0 {
+				return nil
+			}
+			return markNode(n)
+		})
+	}); err != nil {
+		return err
+	}
+	if len(unknownAliases) == 0 && len(unknownNpm) == 0 {
+		return nil
+	}
+	// An unproved alias may name any live JS/TS file. The missing input
+	// gives no narrower root. Label one coarse event per deferred language
+	// and file, rather than multiplying the corpus by held import sites.
+	return view.VisitFileIdentities(ctx, func(file, language, _, _ string) error {
+		if isJSTSPath(file) || language == "javascript" || language == "typescript" {
+			for _, deferred := range unknownAliases {
+				if err := mark(file, deferred, "ts-alias", "unproved held host alias"); err != nil {
+					return err
+				}
+			}
+		}
+		// An unknown workspace rewrite can also change the later native
+		// directory buckets, whose relative tier admits non-JS files.
+		for _, deferred := range unknownNpm {
+			if err := mark(file, deferred, "npm-candidate", "unproved held host npm rewrite"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

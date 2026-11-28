@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
@@ -297,6 +298,51 @@ func (b *BuildStore) holdRebuildEdge(ctx context.Context, r row) error {
 func (b *BuildStore) rebuildIsolationFileLanguage(file string) (string, error) {
 	return pendingGet(b.pending, rebuildHoldoutKey('a', keyStrings(nil, file)), func(raw []byte) (string, error) {
 		return string(raw), nil
+	})
+}
+
+// VisitRebuildHeldUnresolvedSites streams the first raw winners removed from
+// held receipts. Only identity and checked extractor custody escape the cut;
+// none of the saved edge payload can become a live candidate.
+func (v RebuildView) VisitRebuildHeldUnresolvedSites(ctx context.Context, visit func(graph.EdgeIdentity, string, string) error) error {
+	isolated, err := v.RebuildLinksIsolated()
+	if err != nil || !isolated {
+		return err
+	}
+	prefix := rebuildHoldoutKey('e', nil)
+	return v.visit(ctx, prefix, func(snap *pebble.Snapshot, r row) error {
+		key := r.key[len(prefix):]
+		if !bytes.HasPrefix(key, []byte{familyEdge, edgeOut}) {
+			return invalid("held unresolved site edge key")
+		}
+		var site graph.EdgeIdentity
+		var kind string
+		rest := key[2:]
+		for _, field := range []*string{&site.From, &kind, &site.To, &site.FilePath} {
+			var err error
+			*field, rest, err = readKeyString(rest)
+			if err != nil {
+				return err
+			}
+		}
+		if len(rest) != 8 {
+			return invalid("held unresolved site line key")
+		}
+		site.Kind = graph.EdgeKind(kind)
+		site.Line = int(int64(binary.BigEndian.Uint64(rest) ^ (1 << 63)))
+		if !graph.IsUnresolvedTarget(site.To) || site.Kind == graph.EdgeTests {
+			return nil
+		}
+		language, err := pendingGet(snap, rebuildHoldoutKey('a', keyStrings(nil, string(r.value))), func(raw []byte) (string, error) {
+			return string(raw), nil
+		})
+		if err != nil {
+			return err
+		}
+		if language == "" || RebuildLinkedExtractor(language) {
+			return invalid("held unresolved site lacks deferred receipt attribution")
+		}
+		return visit(site, language, string(key))
 	})
 }
 

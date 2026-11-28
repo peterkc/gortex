@@ -292,3 +292,153 @@ func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 	require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: target, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1}}, missing.Affected)
 	require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{unrelated}))
 }
+
+func TestRebuildHeldHostMissingIncoming(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, deferred, target, cause string
+		kind                                graph.EdgeKind
+		coarse, nestedConfig, workspace     bool
+	}{
+		{name: "Vue emitted source", host: "Foo.vue", deferred: "vue", target: "import::./util.js", cause: "held-endpoint", kind: graph.EdgeImports},
+		{name: "Svelte symbol", host: "Foo.svelte", deferred: "svelte", target: "import::./util::Run", cause: "held-endpoint", kind: graph.EdgeImports},
+		{name: "Astro name", host: "Foo.astro", deferred: "astro", target: "Run", cause: "held-endpoint", kind: graph.EdgeCalls},
+		{name: "HTML script name", host: "Foo.html", deferred: "html", target: "Run", cause: "held-endpoint", kind: graph.EdgeCalls},
+		{name: "unproved alias", host: "uncovered/Foo.vue", deferred: "vue", target: "import::@unknown", cause: "ts-alias", kind: graph.EdgeImports, coarse: true},
+		{name: "uncaptured nested jsconfig", host: "uncovered/Foo.vue", deferred: "vue", target: "import::@alias", cause: "ts-alias", kind: graph.EdgeImports, coarse: true, nestedConfig: true},
+		{name: "workspace rewrite", host: "custom.ts", deferred: "custom", target: "import::pkg", cause: "held-endpoint", kind: graph.EdgeImports, workspace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			build, lease := openRebuildTestFileStore(t)
+			census := &rebuildExtractorCensus{byPath: map[string]string{}, byID: map[string]uint64{}, originByGraphPath: map[string]string{}}
+			var manifestFiles []store_pebble.ManifestFile
+			for _, file := range []string{tc.host, "util.ts", "unrelated.ts", "other.go"} {
+				language := "typescript"
+				if file == tc.host {
+					language = tc.deferred
+				} else if file == "other.go" {
+					language = "go"
+				}
+				census.admitted++
+				census.byPath[file] = language
+				census.byID[language]++
+				require.NoError(t, recordRebuildGraphPath(census.originByGraphPath, file))
+				manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: language})
+				nodes := []*graph.Node{{ID: file, FilePath: file, Kind: graph.KindFile, Language: language}}
+				if file == "util.ts" {
+					nodes = append(nodes, &graph.Node{ID: file + "::Run", Name: "Run", FilePath: file, Kind: graph.KindFunction, Language: language})
+				} else if file == "unrelated.ts" {
+					// A same name but wrong kind is not a possible function target.
+					nodes = append(nodes, &graph.Node{ID: file + "::Run", Name: "Run", FilePath: file, Kind: graph.KindField, Language: language})
+				}
+				facts := store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: len(nodes)}, EffectiveLanguage: language, Nodes: nodes}
+				keep := func(string) (bool, error) { return true, nil }
+				if file == tc.host {
+					for _, line := range []int{1, 2} {
+						e := &graph.Edge{From: file, To: "unresolved::" + tc.target, Kind: tc.kind, FilePath: file, Line: line}
+						facts.Edges = append(facts.Edges, e, e) // same raw identity, different input occurrence
+					}
+					require.NoError(t, build.AddRebuildDeferredFile("", facts, keep))
+				} else {
+					require.NoError(t, build.AddParsedFileSelected("", facts, keep, true))
+				}
+			}
+			manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), manifestFiles, store_pebble.Witness{
+				Stage: store_pebble.StageManifest, Profile: store_pebble.FullProfile, Input: store_pebble.HeadDigest{1}, Recipe: store_pebble.HeadDigest{2},
+			}, rebuildTestIncarnation)
+			require.NoError(t, err)
+			head, err := store_pebble.OpenHead(filepath.Join(t.TempDir(), "head"), rebuildTestIncarnation, store_pebble.FullProfile)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, head.Close()) })
+			_, err = head.PublishStage(ctx, manifest)
+			require.NoError(t, err)
+			files, err := build.PrepareFileGraph(ctx, t.TempDir(), manifest.Witness, rebuildTestIncarnation)
+			require.NoError(t, err)
+			base, err := build.RetainFileGraph(ctx, files)
+			require.NoError(t, err)
+			_, err = head.PublishStage(ctx, files)
+			require.NoError(t, err)
+			require.NoError(t, build.IsolateRebuildLinks(ctx))
+			if tc.nestedConfig || tc.workspace {
+				var ns rebuildResolverNamespace
+				for _, r := range []rebuildNamespaceRow{
+					{key: "tsconfig.json", kind: rebuildNamespaceRegular},
+					{key: "uncovered", kind: rebuildNamespaceDirectory},
+					{key: "uncovered/Foo.vue", kind: rebuildNamespaceRegular},
+					{key: "uncovered/jsconfig.json", kind: rebuildNamespaceRegular},
+					{key: "uncovered", kind: rebuildNamespaceCloseExact},
+					{key: "util.ts", kind: rebuildNamespaceRegular},
+					{key: ".", kind: rebuildNamespaceCloseExact},
+				} {
+					require.NoError(t, ns.add(r))
+				}
+				require.NoError(t, ns.freeze())
+				config, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@alias":["util.ts"]}}}`))
+				require.NoError(t, err)
+				aliases := rebuildTSAliasConfigs{
+					"jsconfig.json": {},
+					"tsconfig.json": {Config: config},
+				}
+				alias := func(file, spec string) (string, bool, error) {
+					return resolveRebuildHeldHostAlias(&ns, aliases, file, spec)
+				}
+				if tc.nestedConfig {
+					stem, known, err := alias(tc.host, "@alias")
+					require.NoError(t, err)
+					require.False(t, known)
+					require.Empty(t, stem)
+				}
+				rewrite := func(file, spec string) (string, bool, error) {
+					require.True(t, tc.workspace)
+					require.Equal(t, tc.host, file)
+					require.Equal(t, "pkg", spec)
+					return "./util", true, nil
+				}
+				opts := rebuildTestLinkOptions(t)
+				opts.ScratchParent = lease
+				require.NoError(t, resolver.ObserveRebuildHeldHostTargets(ctx, build.RebuildView(), opts, alias, rewrite, nil,
+					func(file, deferred, cause, event string) error {
+						language := census.byPath[file]
+						if !rebuildLinkedExtractor(language) {
+							return nil
+						}
+						return build.MarkRebuildIsolationAffected(ctx, store_pebble.RebuildIsolationAffectedScope{
+							FilePath: file, SupportedLanguage: language, DeferredLanguage: deferred, Cause: cause,
+						}, event)
+					}))
+			} else {
+				require.NoError(t, runRebuildFrozenMain(ctx, lease, rebuildDigest{}, build, census, nil, rebuildTestLinkOptions(t), false))
+			}
+			var live []*graph.Edge
+			require.NoError(t, build.RebuildView().VisitEdges(ctx, func(e *graph.Edge) error {
+				live = append(live, e)
+				return nil
+			}))
+			require.Empty(t, live, "held observations must not create live edges")
+			require.NoError(t, build.RestoreRebuildDeclarations(ctx))
+			require.NoError(t, build.CheckRebuildIsolationCoverage([]string{tc.deferred}))
+			relations, err := build.PrepareRelations(ctx, t.TempDir(), base, nil)
+			require.NoError(t, err)
+			_, err = head.PublishStage(ctx, relations)
+			require.NoError(t, err)
+			snap := head.OpenSnapshot()
+			defer func() { require.NoError(t, snap.Close()) }()
+			count := uint64(2)
+			if tc.coarse {
+				count = 1 // one uncertainty per language, not one whole-corpus write per site
+			}
+			var missing *store_pebble.ErrLinksNotAvailable
+			check := func(file string) {
+				require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{file}), &missing)
+				require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: file, SupportedLanguage: "typescript", DeferredLanguage: tc.deferred, Cause: tc.cause, Count: count}}, missing.Affected)
+			}
+			check("util.ts")
+			if tc.coarse {
+				check("unrelated.ts")
+			} else {
+				require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{"unrelated.ts"}))
+			}
+			require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"go"}, []string{"other.go"}))
+		})
+	}
+}

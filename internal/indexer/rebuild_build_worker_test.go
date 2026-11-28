@@ -1241,12 +1241,18 @@ func TestRunRebuildCheckout(t *testing.T) {
 			}
 			if tc.aliasAffected {
 				writeRebuildTSAliasFixtureFile(t, root, "caller.ts", `import "@source"`)
-				writeRebuildTSAliasFixtureFile(t, root, "tsconfig.json", `{"compilerOptions":{"paths":{"@source":["first/entry.json","keep/entry.ts"],"@same":["Foo.vue"]}}}`)
+				writeRebuildTSAliasFixtureFile(t, root, "tsconfig.json", `{"compilerOptions":{"paths":{"@source":["first/entry.json","keep/entry.ts"],"@same":["Foo.vue"],"@h":["alias.ts"]}}}`)
 				writeRebuildTSAliasFixtureFile(t, root, "first/entry.json", `{}`)
 				writeRebuildTSAliasFixtureFile(t, root, "keep/entry.ts", `export {}`)
 				writeRebuildTSAliasFixtureFile(t, root, "same.ts", `import "@same"`)
 				writeRebuildTSAliasFixtureFile(t, root, "relative.ts", `import "./Foo.vue"`)
-				writeRebuildTSAliasFixtureFile(t, root, "Foo.vue", `<template><div /></template>`)
+				writeRebuildTSAliasFixtureFile(t, root, "Foo.vue", `<script>import "./util.ts"</script><template><div /></template>`)
+				writeRebuildTSAliasFixtureFile(t, root, "components/Host.vue", `<script>import "vue"; import "@h"; import "pkg"</script>`)
+				writeRebuildTSAliasFixtureFile(t, root, "alias.ts", `export {}`)
+				writeRebuildTSAliasFixtureFile(t, root, "pkg/index.ts", `export {}`)
+				writeRebuildTSAliasFixtureFile(t, root, "pkg/nonentry.ts", `export {}`)
+				writeRebuildTSAliasFixtureFile(t, root, "util.ts", `export {}`)
+				writeRebuildTSAliasFixtureFile(t, root, "unrelated.ts", `export {}`)
 			}
 			if tc.manifests {
 				writeRebuildTSAliasFixtureFile(t, root, "package.json", `{"name":"root","workspaces":["tests/*","packages/*"],"dependencies":{"left-pad":"1.3.0"}}`)
@@ -1385,11 +1391,14 @@ func TestRunRebuildCheckout(t *testing.T) {
 								{FilePath: "keep/entry.ts", SupportedLanguage: "typescript", DeferredLanguage: "json", Cause: "ts-alias", Count: 1},
 								{FilePath: "same.ts", SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "ts-alias", Count: 1},
 								{FilePath: "relative.ts", SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1},
+								{FilePath: "util.ts", SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1},
+								{FilePath: "alias.ts", SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1},
+								{FilePath: "pkg/index.ts", SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1},
 							} {
 								require.ErrorAs(t, pinnedRelations.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{want.FilePath}), &incomplete)
 								require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{want}, incomplete.Affected)
 							}
-							require.NoError(t, pinnedRelations.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{"unrelated.ts"}))
+							require.NoError(t, pinnedRelations.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{"unrelated.ts", "pkg/nonentry.ts"}))
 						}
 						t.Cleanup(func() { require.NoError(t, pinnedRelations.Close()) })
 						if tc.sealRefusal {
@@ -1498,7 +1507,7 @@ func TestRunRebuildCheckout(t *testing.T) {
 				require.Nil(t, pinnedRelations.GetNode(contractID))
 			}
 			if tc.aliasAffected {
-				wantPaths = append(wantPaths, "caller.ts", "first/entry.json", "keep/entry.ts", "tsconfig.json", "same.ts", "relative.ts", "Foo.vue")
+				wantPaths = append(wantPaths, "caller.ts", "first/entry.json", "keep/entry.ts", "tsconfig.json", "same.ts", "relative.ts", "Foo.vue", "util.ts", "unrelated.ts", "components/Host.vue", "alias.ts", "pkg/index.ts", "pkg/nonentry.ts")
 				slices.Sort(wantPaths)
 			}
 			if tc.manifests {

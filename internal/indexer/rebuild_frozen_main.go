@@ -2,10 +2,13 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser/tsalias"
 	"github.com/zzet/gortex/internal/resolver"
 )
 
@@ -93,6 +96,63 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 		}
 	}
 	opts.ScratchParent = lease
+	// Held hosts were not themselves a source of config capture. Use a
+	// covered config ancestry when present; never demand new input authority
+	// from a caller whose answers are deliberately excluded from the cut.
+	heldAlias := func(file, spec string) (string, bool, error) {
+		caller := census.originByGraphPath[file]
+		if caller == "" || digest == (rebuildDigest{}) {
+			return "", false, nil
+		}
+		if err := loadNamespace(); err != nil {
+			return "", false, err
+		}
+		return resolveRebuildHeldHostAlias(ns, aliases, caller, spec)
+	}
+	// The native npm callback excludes SFC and HTML hosts. A custom held
+	// receipt with a literal JS/TS extension can still use checked facts.
+	var heldNpm *rebuildNpmLookup
+	var npmUnproved bool
+	heldRewrite := func(file, spec string) (string, bool, error) {
+		caller := census.originByGraphPath[file]
+		if caller == "" || digest == (rebuildDigest{}) || npmUnproved {
+			return "", false, nil
+		}
+		if err := loadGlob(); err != nil {
+			return "", false, err
+		}
+		if heldNpm == nil {
+			heldNpm = newRebuildNpmLookupFromNamespace(ctx, ns, manifests, followed, glob, ns.probeFile)
+		}
+		selected, err := heldNpm.rewrite(caller, spec)
+		if errors.Is(err, errRebuildResolverNamespace) && ctx.Err() == nil {
+			npmUnproved = true // the independent held observer has sticky error state
+			return "", false, nil
+		}
+		return selected, err == nil, err
+	}
+	heldExternal := func(file, spec string) (bool, error) {
+		if heldNpm == nil || npmUnproved {
+			return false, nil // no proof to exclude a possible directory
+		}
+		external, err := heldNpm.declaresExternal(census.originByGraphPath[file], spec)
+		if errors.Is(err, errRebuildResolverNamespace) && ctx.Err() == nil {
+			npmUnproved = true
+			return false, nil
+		}
+		return external, err
+	}
+	if err := resolver.ObserveRebuildHeldHostTargets(ctx, view, opts, heldAlias, heldRewrite, heldExternal, func(file, deferred, cause, event string) error {
+		language := rebuildImportFileLanguage(census, classifications, file)
+		if !rebuildLinkedExtractor(language) {
+			return nil
+		}
+		return build.MarkRebuildIsolationAffected(ctx, store_pebble.RebuildIsolationAffectedScope{
+			FilePath: file, SupportedLanguage: language, DeferredLanguage: deferred, Cause: cause,
+		}, event)
+	}); err != nil {
+		return err
+	}
 	return resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
 		SelectCallers:            census.selectPendingCallers,
 		Receipts:                 census.receipts,
@@ -195,4 +255,44 @@ func rebuildHeldImportPoint(ctx context.Context, view store_pebble.RebuildView, 
 		return "", err
 	}
 	return language, err
+}
+
+// resolveRebuildHeldHostAlias borrows a walked ancestor only after the
+// checked lexical listing proves there is no intervening config scope.
+func resolveRebuildHeldHostAlias(ns *rebuildResolverNamespace, aliases rebuildTSAliasConfigs, caller, spec string) (string, bool, error) {
+	if !validRebuildNamespaceKey(caller) || ns == nil || !ns.frozen || ns.invalid != nil {
+		return "", false, nil
+	}
+	// Native's config walk skips these subtrees altogether.
+	start := path.Dir(caller)
+	for dir := start; dir != "."; dir = path.Dir(dir) {
+		if tsalias.SkipDirName(path.Base(dir)) {
+			start = path.Dir(dir)
+		}
+	}
+	for dir := start; ; dir = path.Dir(dir) {
+		if _, ok := aliases[path.Join(dir, "jsconfig.json")]; ok {
+			// ResolveFrozenAlias uses only the caller directory. The leaf
+			// spelling is irrelevant after the intervening negative proof.
+			stem, err := aliases.resolve(ns.probeFile, path.Join(dir, path.Base(caller)), spec)
+			if errors.Is(err, tsalias.ErrFrozenAliasUnproved) || errors.Is(err, tsalias.ErrFrozenAliasPath) || errors.Is(err, errRebuildResolverNamespace) {
+				return "", false, nil
+			}
+			return string(stem), err == nil, err
+		}
+		// Both closure kinds certify native WalkDir's exact listed names.
+		if ns.entries[dir].close == rebuildNamespaceUnknown {
+			return "", false, nil
+		}
+		for _, name := range [...]string{"jsconfig.json", "tsconfig.json"} {
+			switch ns.entries[path.Join(dir, name)].kind {
+			case rebuildNamespaceUnknown, rebuildNamespaceDirectory:
+			default:
+				return "", false, nil // an uncaptured config may define a scope
+			}
+		}
+		if dir == "." {
+			return "", true, nil // the full ancestry has checked negatives
+		}
+	}
 }
