@@ -18,7 +18,7 @@ func (b *BuildStore) MarkRebuildSvelteKitIsolation(ctx context.Context, admitted
 		rebuildFrameworkIsolation: rebuildFrameworkIsolation{b: b, language: language, cause: "sveltekit-load"},
 		rebuildSvelteKitLoad: rebuildSvelteKitLoad{
 			rebuildCallMoves: rebuildCallMoves{b: b, prefix: rebuildSvelteKitLoadPrefix, rowBytes: 16 << 20, label: "SvelteKit isolation", inputRow: "node row"},
-			rules: rules,
+			rules:            rules,
 		},
 		admitted: admitted, gateCauses: gateCauses,
 	}
@@ -33,7 +33,7 @@ type rebuildSvelteKitIsolation struct {
 }
 
 func (p rebuildSvelteKitIsolation) run(ctx context.Context) error {
-	b := p.rebuildFrameworkIsolation.b
+	b := p.b
 	if err := b.visitRebuildHeldNodes(ctx, func(n *graph.Node, receipt string, _ []byte) error {
 		dir, ok := p.role(n)
 		if !ok {
@@ -83,7 +83,7 @@ func (p rebuildSvelteKitIsolation) run(ctx context.Context) error {
 }
 
 func (p rebuildSvelteKitIsolation) route(ctx context.Context, dir string) error {
-	b := p.rebuildFrameworkIsolation.b
+	b := p.b
 	var old *graph.Edge
 	if p.admitted {
 		var err error

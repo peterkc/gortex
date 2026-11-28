@@ -184,7 +184,7 @@ func assertFrameworkIsolation(t *testing.T, pass string, disabled bool, facts []
 	b, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "build"), store_pebble.FullProfile)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, b.Close()) })
-	const incarnation = "framework-isolation"
+	const incarnation = "0198abcd-0123-7abc-8def-0123456789ab"
 	head, err := store_pebble.OpenHead(filepath.Join(t.TempDir(), "head"), incarnation, store_pebble.FullProfile)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, head.Close()) })

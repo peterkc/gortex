@@ -355,7 +355,14 @@ func TestRebuildBuildPrivateCloneTail(t *testing.T) {
 			require.EqualValues(t, 0, fields["raw_bodies"])
 			require.EqualValues(t, 2, fields["signed_only"])
 			require.EqualValues(t, 1, fields["clone_pairs"])
-			require.EqualValues(t, 19*len(paths), fields["claim_scratch_bytes"])
+			// A node claim costs 19 bytes. The mixed fixture also claims one
+			// References edge: 4-byte prefix, 36 bytes of encoded strings,
+			// 8-byte line and 8-byte receipt ordinal.
+			wantClaimBytes := uint64(19 * len(paths))
+			if tc.mixed {
+				wantClaimBytes += 56
+			}
+			require.Equal(t, wantClaimBytes, fields["claim_scratch_bytes"])
 		})
 	}
 }
