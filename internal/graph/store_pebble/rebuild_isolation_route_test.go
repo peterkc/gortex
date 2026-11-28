@@ -15,7 +15,8 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 )
 
-// Exercise the real seals; a nil scope list represents the old mixed witness.
+// Exercise the real seals. A nil scope list leaves coverage unchecked.
+// With no deferred census either, the legacy witness declares no coverage.
 func ownerIsolationStages(t *testing.T, source string, scopes []RebuildIsolationAffectedScope, deferred []string) []StageTables {
 	t.Helper()
 	ctx := t.Context()
@@ -61,7 +62,7 @@ func ownerIsolationStages(t *testing.T, source string, scopes []RebuildIsolation
 	}
 	relations, err := worker.PrepareRelations(ctx, t.TempDir(), fileBase, nil)
 	require.NoError(t, err)
-	if scopes == nil {
+	if scopes == nil && deferred != nil {
 		relations.Witness.Relations = &RelationCoverage{DeferredLanguages: deferred}
 	}
 	relationBase, err := worker.RetainRelations(ctx, fileBase, relations)
@@ -249,6 +250,29 @@ func TestLegacyRelationCoverageFatalErrorPriority(t *testing.T) {
 }
 
 func TestRouteOwnerDeltaCannotEstablishIsolationProof(t *testing.T) {
+	t.Run("legacy without coverage declaration", func(t *testing.T) {
+		ctx := t.Context()
+		o := ownerTestInit(t)
+		legacy := ownerIsolationStages(t, routeTestSource, nil, nil)
+		old, err := o.begin(ctx, routeTestOldLease, nil, legacy[0].Witness)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, old.head.Close()) })
+		ownerTestPublish(t, old, legacy)
+		row := ownerTestRow(t, o)
+		w := legacy[5].Witness
+		require.Nil(t, w.Relations)
+		delta := StageTables{Dir: t.TempDir(), Incarnation: o.incarnation, Base: row.Publication.WitnessDigest, Witness: w}
+		bad := delta
+		bad.Witness.Relations = &RelationCoverage{}
+		_, err = encodeWitness(bad.Witness)
+		require.NoError(t, err)
+		require.ErrorIs(t, o.publishDelta(ctx, old.head, bad), ErrCoverageRegression)
+		require.Equal(t, row, ownerTestRow(t, o))
+		require.Equal(t, row.Publication, ownerTestWitness(t, old.head, w))
+		require.NoError(t, o.publishDelta(ctx, old.head, delta), "absent coverage remains absent")
+		require.Equal(t, row, ownerTestRow(t, o))
+	})
+
 	ctx := t.Context()
 	o := ownerTestInit(t)
 	legacy := ownerIsolationStages(t, routeTestSource, nil, []string{"python"})

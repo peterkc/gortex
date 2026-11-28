@@ -136,20 +136,14 @@ func (h *Head) publish(ctx context.Context, tables StageTables, delta bool) (Hea
 		return zero, fmt.Errorf("%w: publication witness changed", ErrStaleBase)
 	}
 	if delta {
-		if !tables.Witness.CoversRelationsAtLeast(prior) {
+		// Only a fresh relation seal can establish or change coverage.
+		if !equalRelationCoverage(tables.Witness.Relations, prior.Relations) || isolationFamily(tables.Witness) != isolationFamily(prior) {
 			return zero, ErrCoverageRegression
 		}
 	} else if prior.Stage >= StageRelations {
 		if !equalRelationCoverage(tables.Witness.Relations, prior.Relations) || isolationFamily(tables.Witness) != isolationFamily(prior) {
 			return zero, invalid("publication relation coverage changed after relations stage")
 		}
-	}
-	// Only a fresh relation seal can establish or change isolation proof or
-	// change a declared deferred census.
-	if delta && ((prior.Relations != nil && (prior.Relations.IsolationChecked || len(prior.Relations.DeferredLanguages) != 0)) ||
-		(tables.Witness.Relations != nil && tables.Witness.Relations.IsolationChecked)) &&
-		(!equalRelationCoverage(tables.Witness.Relations, prior.Relations) || isolationFamily(tables.Witness) != isolationFamily(prior)) {
-		return zero, ErrCoverageRegression
 	}
 
 	nextContracts := tables.Witness.Contracts
