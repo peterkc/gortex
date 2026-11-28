@@ -656,6 +656,94 @@ func TestLSPHotPath_BulkLSPOverridesHeuristicMisbind(t *testing.T) {
 	assert.Equal(t, 1, helper.calls, "helper consulted once, in the deferred batch")
 }
 
+// csharpRetargetFixture is a C# member call the heuristic binds to the sole
+// visible extension method Foo and tags extension_method. Other.cs holds a
+// second, non-extension Foo that only an LSP answer can point the call at.
+var csharpRetargetFixture = map[string]string{
+	"Ext.cs": `namespace App {
+    public static class StringExt {
+        public static int Foo(this string s) { return 1; }
+    }
+}`,
+	"Other.cs": `namespace Lib {
+    public static class Helper {
+        public static int Foo(string s) { return 2; }
+    }
+}`,
+	"Caller.cs": `namespace App {
+    public class Runner {
+        public void Run() {
+            "a".Foo();
+        }
+    }
+}`,
+}
+
+// TestLSPHotPath_BulkLSPRetargetDropsHeuristicResolutionTag — the deferred LSP
+// batch overrides a heuristic bind, so the heuristic's resolution tag must not
+// survive a retarget: extension_method exempts the edge from the receiver gate
+// and enrolls it in the visibility restub, and a stale tag would carry both to
+// a target that is not an extension at all.
+func TestLSPHotPath_BulkLSPRetargetDropsHeuristicResolutionTag(t *testing.T) {
+	// Given a call the heuristic alone binds to the extension and tags.
+	plain := buildCSharpResolverGraph(t, csharpRetargetFixture)
+	New(plain).ResolveAll()
+	heuristic := fooCallEdge(plain, "Caller.cs::Runner.Run")
+	require.NotNil(t, heuristic)
+	require.Equal(t, "Ext.cs::StringExt.Foo", heuristic.To)
+	require.Equal(t, "extension_method", heuristic.Meta["resolution"])
+
+	// When the deferred LSP batch reports the other Foo as its definition.
+	g := buildCSharpResolverGraph(t, csharpRetargetFixture)
+	helper := &fakeLSPHelper{
+		exts: []string{".cs"},
+		defs: map[lspKey]lspAnswer{
+			{path: "Caller.cs", line: 4, name: "Foo"}: {defPath: "Other.cs", defLine: 3},
+		},
+	}
+	r := New(g)
+	r.SetLSPHelper(helper)
+	r.ResolveAll()
+
+	// Then the edge follows the LSP and sheds the abandoned bind's tag.
+	e := fooCallEdge(g, "Caller.cs::Runner.Run")
+	require.NotNil(t, e)
+	assert.Equal(t, "Other.cs::Helper.Foo", e.To)
+	assert.Equal(t, graph.OriginLSPResolved, e.Origin)
+	assert.Equal(t, "lsp", e.Meta["resolved_by"])
+	assert.NotContains(t, e.Meta, "resolution",
+		"a retargeted edge must not keep the heuristic resolution tag")
+	assert.Equal(t, 1, helper.calls, "helper consulted once, in the deferred batch")
+}
+
+// TestLSPHotPath_BulkLSPConfirmKeepsHeuristicResolutionTag — when the LSP
+// confirms the heuristic's target, the tag still describes how the call reaches
+// it (the extension's visibility), so it stays for the restub that re-prices
+// the bind when that visibility changes.
+func TestLSPHotPath_BulkLSPConfirmKeepsHeuristicResolutionTag(t *testing.T) {
+	// Given the same call, and an LSP that names the extension itself.
+	g := buildCSharpResolverGraph(t, csharpRetargetFixture)
+	helper := &fakeLSPHelper{
+		exts: []string{".cs"},
+		defs: map[lspKey]lspAnswer{
+			{path: "Caller.cs", line: 4, name: "Foo"}: {defPath: "Ext.cs", defLine: 3},
+		},
+	}
+	r := New(g)
+	r.SetLSPHelper(helper)
+
+	// When the deferred batch confirms the bind.
+	r.ResolveAll()
+
+	// Then the edge carries LSP provenance and keeps the extension tag.
+	e := fooCallEdge(g, "Caller.cs::Runner.Run")
+	require.NotNil(t, e)
+	assert.Equal(t, "Ext.cs::StringExt.Foo", e.To)
+	assert.Equal(t, graph.OriginLSPResolved, e.Origin)
+	assert.Equal(t, "extension_method", e.Meta["resolution"])
+	assert.Equal(t, 1, helper.calls, "helper consulted once, in the deferred batch")
+}
+
 // TestLSPHotPath_BulkDeferRespectsKindGate — a deferred edge whose LSP target
 // is an unacceptable kind (a file node for a calls edge) is rejected by the
 // same kind-gate the inline path applies, and left unresolved rather than

@@ -72,6 +72,14 @@ func (r *Resolver) tryResolveViaLSP(e *graph.Edge, target string, stats *Resolve
 		return false
 	}
 
+	// A retarget abandons the bind the heuristic made, and its resolution
+	// tag with it: tags like extension_method exempt the edge from the
+	// receiver gate and drive the visibility restub, so a stale tag would
+	// carry that to the LSP's target (the rule cross_pkg_guard applies on
+	// revert). A confirmed target keeps the tag, which still describes it.
+	if e.Meta != nil && !graph.IsUnresolvedTarget(e.To) && e.To != node.ID {
+		delete(e.Meta, "resolution")
+	}
 	e.To = node.ID
 	if e.Confidence < 1.0 {
 		e.Confidence = 1.0
