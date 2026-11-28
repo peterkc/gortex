@@ -76,6 +76,7 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				}); err != nil {
 					return err
 				}
+				r.noteLostCallShape = s.RememberShapeRefCoverage
 				if err := r.resolveLateCallReturnTypes(ctx, view, records); err != nil {
 					return err
 				}

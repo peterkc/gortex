@@ -23,6 +23,7 @@ type rebuildContractReceiptReader struct {
 	linkView               store_pebble.RebuildView
 	markIsolationAffected  func(file string, kind contracts.ContractType, language string) error
 	visitIsolationAffected func(func(store_pebble.RebuildContractBatch) error) error
+	noteLostCallShape      func(string, contracts.ContractType, []string) error
 }
 
 type rebuildContractReceiptCache struct {

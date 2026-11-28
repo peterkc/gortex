@@ -21,6 +21,7 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	idx := newTestIndexer(g)
 	idx.SetRootPath(t.TempDir())
 	idx.registry.Register(languages.NewPythonExtractor())
+	idx.registry.Register(languages.NewJavaExtractor())
 	t.Cleanup(idx.Close)
 	b, err := store_pebble.OpenBuild(t.TempDir(), store_pebble.FullProfile)
 	require.NoError(t, err)
@@ -29,7 +30,7 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, head.Close()) })
 	store := rebuildParseStore{dir: t.TempDir(), limit: 1 << 20}
-	job := rebuildFileStages{recipes: map[string]rebuildDigest{"go": {1}, "python": {2}}}
+	job := rebuildFileStages{recipes: map[string]rebuildDigest{"go": {1}, "python": {2}, "java": {3}}}
 	census := &rebuildExtractorCensus{byPath: map[string]string{}, originByGraphPath: map[string]string{}}
 	var manifestFiles []store_pebble.ManifestFile
 	native := contracts.NewRegistry()
@@ -44,6 +45,12 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 		require.Empty(t, facts.Records)
 		require.Empty(t, facts.Questions)
 		facts.Records = rows
+		for _, n := range base.Nodes {
+			if n.Kind == graph.KindFunction && n.Name == "ReadHeld" {
+				// Go-form vote in a held receipt. F does not hold Go files.
+				n.Meta["signature"] = "func ReadHeld() LostPayload"
+			}
+		}
 		g.AddBatch(base.Nodes, base.Edges)
 		native.AddAllScoped(cloneContractRecords(rows), "", "", "")
 		input := rebuildInput{Path: file, Language: lang, Size: int64(len(src))}
@@ -78,6 +85,8 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	callMissing := call("call_missing.go", "call-missing", "ServeMissing")
 	callShared := call("call_shared.go", "call-shared", "ServeShared")
 	callHeld := call("call_held.go", "call-held", "ServeHeld")
+	callSignatureless := call("no_signature.go", "call-no-signature", "ServeSignatureless")
+	const lostModel = "lost_model.go"
 	callWrongKind := call("call_wrong_kind.go", "call-wrong-kind", "ServeWrongKind")
 	callWrongReceiver := call("call_wrong_receiver.go", "call-wrong-receiver", "ServeWrongReceiver")
 	callAmbiguous := call("call_ambiguous.go", "call-ambiguous", "ServeAmbiguous")
@@ -97,6 +106,11 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	add(sibling.FilePath, "go", "package p\n", sibling)
 	add(missSibling.FilePath, "go", "package p\n", missSibling)
 	add(callModels, "go", "package p\ntype CallShared struct{ ID string }\n")
+	add(lostModel, "go", "package p\ntype LostPayload struct{ ID string }\n")
+	add("Reader.java", "java", "interface Reader { int ReadSignatureless(); }\n")
+	add(callSignatureless.FilePath, "go", `package p
+func ServeSignatureless() { result := ReadSignatureless(); _ = result }
+`, callSignatureless)
 	add(callHeld.FilePath, "go", `package p
 func ServeHeld() { result := ReadHeld(); _ = result }
 `, callHeld)
@@ -156,6 +170,14 @@ def OnlyFunction(): pass
 	require.Equal(t, liveModels+"::BareModel", native.ByID("http::GET::/held-bare")[0].Meta["response_type"])
 	require.Equal(t, heldModels+"::PyOnly", native.ByID("http::GET::/held-py")[0].Meta["response_type"])
 	idx.resolveCallReturnTypes(native)
+	require.Len(t, native.ByID(callHeld.ID), 2)
+	for _, c := range native.ByID(callHeld.ID) {
+		require.Equal(t, lostModel+"::LostPayload", c.Meta["response_type"])
+	}
+	javaMethod := g.GetNode("Reader.java::ReadSignatureless")
+	require.NotNil(t, javaMethod)
+	require.Equal(t, graph.KindMethod, javaMethod.Kind)
+	require.NotContains(t, javaMethod.Meta, "signature")
 	require.Equal(t, heldModels+"::CallMissing", native.ByID(callMissing.ID)[0].Meta["response_type"])
 	for _, input := range job.inputs {
 		require.NoError(t, os.Remove(filepath.Join(idx.rootPath, input.Path)))
@@ -212,13 +234,13 @@ def OnlyFunction(): pass
 				bareMissing.FilePath + ":", bareShared.FilePath + ":", callHeld.FilePath + ":", callMissing.FilePath + ":", callShared.FilePath + ":",
 				heldFile + ":http::GET::/held-full", heldFile + ":http::GET::/held-bare", heldFile + ":http::GET::/held-py",
 				heldFile + ":http::GET::/held-ambiguous", heldFile + ":http::GET::/held-covered",
-				promotedModels + ":", callModels + ":", sibling.FilePath + ":", missSibling.FilePath + ":", coveredBare.FilePath + ":",
+				promotedModels + ":", callModels + ":", sibling.FilePath + ":", missSibling.FilePath + ":", coveredBare.FilePath + ":", lostModel + ":",
 				liveModels + ":http::GET::/held-full", liveModels + ":http::GET::/held-bare", heldModels + ":http::GET::/held-py",
 			}, omitted)
 			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
 			relations, err := b.PrepareRelations(ctx, t.TempDir(), fileBase, r.extractorOf)
 			require.NoError(t, err)
-			relations.Witness.Relations = &store_pebble.RelationCoverage{DeferredLanguages: []string{"python"}}
+			relations.Witness.Relations = &store_pebble.RelationCoverage{DeferredLanguages: []string{"java", "python"}}
 			base, err := b.RetainRelations(ctx, fileBase, relations)
 			require.NoError(t, err)
 			_, err = head.PublishStage(ctx, relations)
@@ -228,17 +250,17 @@ def OnlyFunction(): pass
 		})
 	})
 	require.NoError(t, err)
-	require.EqualValues(t, 18, tables.Witness.Contracts.OmittedRecords)
+	require.EqualValues(t, 19, tables.Witness.Contracts.OmittedRecords)
 	_, err = head.PublishStage(ctx, tables)
 	require.NoError(t, err)
 	snap := head.OpenSnapshot()
 	defer snap.Close()
-	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath, missSibling.FilePath, coveredBare.FilePath} {
+	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath, missSibling.FilePath, coveredBare.FilePath, lostModel} {
 		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
 		require.ErrorIs(t, err, contracts.ErrContractCoverageIncomplete, file)
 		require.True(t, partial, file)
 	}
-	for _, file := range []string{selected, bareAmbiguous.FilePath, bareWrongKind.FilePath, callWrongReceiver.FilePath, callWrongKind.FilePath, callAmbiguous.FilePath} {
+	for _, file := range []string{selected, bareAmbiguous.FilePath, bareWrongKind.FilePath, callWrongReceiver.FilePath, callWrongKind.FilePath, callAmbiguous.FilePath, callSignatureless.FilePath} {
 		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
 		require.NoError(t, err, file)
 		require.False(t, partial, file)
@@ -253,6 +275,7 @@ def OnlyFunction(): pass
 		{bareAmbiguous, "Ambiguous"},
 		{bareWrongKind, "OnlyFunction"},
 		{callHeld, ""},
+		{callSignatureless, ""},
 		{callMissing, "CallMissing"},
 		{callShared, callModels + "::CallShared"},
 		{callWrongKind, "int"},
@@ -267,7 +290,7 @@ def OnlyFunction(): pass
 		require.Equal(t, tc.want, got, tc.c.ID)
 	}
 	require.Equal(t, sibling.FilePath, snap.GetNode(callShared.ID).FilePath, "the cross-file sibling wins canonical publication")
-	shapes, err := snap.ContractShapesContext(ctx, []string{callModels + "::CallShared", liveModels + "::FullModel", liveModels + "::BareModel", heldModels + "::PyOnly", selected + "::SharedModel", promotedModels + "::BareShared"})
+	shapes, err := snap.ContractShapesContext(ctx, []string{lostModel + "::LostPayload", callModels + "::CallShared", liveModels + "::FullModel", liveModels + "::BareModel", heldModels + "::PyOnly", selected + "::SharedModel", promotedModels + "::BareShared"})
 	require.NoError(t, err)
 	require.Len(t, shapes, 3)
 	require.NotNil(t, shapes[callModels+"::CallShared"])

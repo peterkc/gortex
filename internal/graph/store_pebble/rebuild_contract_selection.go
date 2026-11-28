@@ -168,12 +168,16 @@ func (s *RebuildContractSelection) RememberShapeRef(id string) error {
 }
 
 // RememberShapeRefCoverage keeps independent and conditional refs separate
-// from native shape selection. Only selected refs reach this scratch range.
+// from native shape selection. A possible lost ref may arrive before the
+// selected refs are known; it never adds an ID to the selected shape set.
 func (s *RebuildContractSelection) RememberShapeRefCoverage(id string, kind contracts.ContractType, langs []string) error {
-	if err := s.checkFrozen(); err != nil {
+	if err := s.ready(); err != nil {
 		return err
 	}
 	if len(langs) == 0 {
+		if err := s.checkFrozen(); err != nil {
+			return err
+		}
 		return s.put('i', id)
 	}
 	for _, lang := range langs {

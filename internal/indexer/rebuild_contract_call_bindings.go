@@ -118,16 +118,19 @@ func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Cont
 		if err != nil {
 			return store_pebble.RebuildCallReturnBinding{}, err
 		}
+		call := vote.result()
 		if !vote.ambiguous {
-			held, err = r.filteredHeldNameLanguages(ctx, view, callName, func(id string) bool {
-				return (c.RepoPrefix == "" || strings.HasPrefix(id, c.RepoPrefix+"/")) &&
-					receiverMatchesHint(&graph.Node{ID: id}, receiver)
-			}, graph.KindFunction, graph.KindMethod)
+			var missing string
+			held, missing, err = r.heldCallReturnCoverage(ctx, view, c.RepoPrefix, callName, receiver, vote.raw)
 			if err != nil {
 				return store_pebble.RebuildCallReturnBinding{}, err
 			}
+			if missing != "" && r.noteLostCallShape != nil {
+				if err := r.noteLostCallShapes(ctx, view, c, missing, held); err != nil {
+					return store_pebble.RebuildCallReturnBinding{}, err
+				}
+			}
 		}
-		call := vote.result()
 		name, repeated = call.typeName, call.repeated
 	}
 	id, err := records.ResolveCallReturnTypeName(c.RepoPrefix, name)
@@ -155,6 +158,75 @@ func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Cont
 		return store_pebble.RebuildCallReturnBinding{}, err
 	}
 	return store_pebble.RebuildCallReturnBinding{TypeID: id, Repeated: repeated, HeldLanguages: held}, nil
+}
+
+// heldCallReturnCoverage inspects only captured signatures. It cannot change
+// the already finished live vote: the result scopes potential losses only.
+func (r rebuildContractReceiptReader) heldCallReturnCoverage(ctx context.Context, view store_pebble.RebuildView,
+	repo, name, receiver, liveRaw string,
+) ([]string, string, error) {
+	if r.markIsolationAffected == nil || name == "" {
+		return nil, "", nil
+	}
+	var langs []string
+	var heldRaw string
+	var conflicting bool
+	for _, kind := range [...]graph.NodeKind{graph.KindFunction, graph.KindMethod} {
+		if err := view.VisitRebuildHeldNameIDs(ctx, name, kind, func(id string) error {
+			if repo != "" && !strings.HasPrefix(id, repo+"/") || !receiverMatchesHint(&graph.Node{ID: id}, receiver) {
+				return nil
+			}
+			signature, lang, err := view.RebuildHeldCallableSignature(ctx, id, name, kind)
+			if err != nil {
+				return err
+			}
+			raw := parseFirstNonErrorReturnType(signature)
+			if raw == "" || raw == liveRaw {
+				return nil
+			}
+			conflicting = conflicting || heldRaw != "" && heldRaw != raw
+			heldRaw = raw
+			if !slices.Contains(langs, lang) {
+				langs = append(langs, lang)
+			}
+			return nil
+		}); err != nil {
+			return nil, "", err
+		}
+	}
+	if liveRaw == "" {
+		// A cold miss can acquire a shape only when the held signatures agree.
+		missing := (contractCallReturnChoice{raw: heldRaw, ambiguous: conflicting}).result().typeName
+		if missing == "" {
+			return nil, "", nil
+		}
+		return langs, missing, nil
+	}
+	return langs, "", nil
+}
+
+// noteLostCallShapes streams the native deciding tier without electing a
+// winner. Native may pick any member of that tier, and none is a live result.
+func (r rebuildContractReceiptReader) noteLostCallShapes(ctx context.Context, view store_pebble.RebuildView, c contracts.Contract, name string, langs []string) error {
+	if strings.Contains(name, "::") {
+		return r.noteLostCallShape(name, c.Type, langs)
+	}
+	prefix := c.RepoPrefix + "/"
+	var preferred bool
+	if c.RepoPrefix != "" {
+		if err := view.VisitNameCandidates(ctx, name, nil, func(n *graph.Node) error {
+			preferred = preferred || n.Kind == graph.KindType && strings.HasPrefix(n.ID, prefix)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return view.VisitNameCandidates(ctx, name, nil, func(n *graph.Node) error {
+		if n.Kind != graph.KindType || preferred && !strings.HasPrefix(n.ID, prefix) || !strings.Contains(n.ID, "::") {
+			return nil
+		}
+		return r.noteLostCallShape(n.ID, c.Type, langs)
+	})
 }
 
 func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *store_pebble.RebuildContractRecords, source store_pebble.RebuildContractRecord) error {
