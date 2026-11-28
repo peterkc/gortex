@@ -4,6 +4,8 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -64,7 +66,10 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 			Line: 1, Meta: map[string]any{field: value}}
 	}
 	bareMissing := provider("bare_missing.go", "bare-missing", "response_type", "HeldType")
-	bareShared := provider("bare_shared.go", "bare-shared", "response_type", "BareShared")
+	bareShared := provider("api.go", "bare-shared", "response_type", "BareShared")
+	bareAmbiguous := provider("ambiguous.go", "bare-ambiguous", "response_type", "Ambiguous")
+	bareWrongKind := provider("wrong_kind.go", "bare-wrong-kind", "response_type", "OnlyFunction")
+	const promotedModels = "models.go"
 	call := func(file, route, name string) contracts.Contract {
 		c := provider(file, route, "response_expr", "result")
 		c.SymbolID = file + "::" + name
@@ -75,7 +80,10 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	callHeld := call("call_held.go", "call-held", "ServeHeld")
 	kept := provider(selected, "kept", "response_type", selected+"::SharedModel")
 	add(bareMissing.FilePath, "go", "package p\n", bareMissing)
-	add(bareShared.FilePath, "go", "package p\ntype BareShared struct{ ID string }\n", bareShared)
+	add(bareShared.FilePath, "go", "package p\n", bareShared)
+	add(bareAmbiguous.FilePath, "go", "package p\ntype Ambiguous struct{}\n", bareAmbiguous)
+	add(bareWrongKind.FilePath, "go", "package p\n", bareWrongKind)
+	add(promotedModels, "go", "package p\ntype BareShared struct{ ID string }\n")
 	add(callHeld.FilePath, "go", `package p
 func ServeHeld() { result := ReadHeld(); _ = result }
 `, callHeld)
@@ -101,10 +109,13 @@ class BareShared: pass
 class CallMissing: pass
 class CallShared: pass
 class PyOnly: pass
+class Ambiguous: pass
 def ReadHeld(): pass
+def OnlyFunction(): pass
 `)
-	add(selected, "go", "package p\ntype SharedModel struct{ ID string }\n", kept)
+	add(selected, "go", "package p\ntype SharedModel struct{ ID string }\ntype Ambiguous struct{}\n", kept)
 
+	slices.SortFunc(job.inputs, func(a, b rebuildInput) int { return strings.Compare(a.Path, b.Path) })
 	idx.upgradeContractBareTypeRefs(native)
 	require.Equal(t, heldModels+"::HeldType", native.ByID(bareMissing.ID)[0].Meta["response_type"])
 	require.Equal(t, "BareShared", native.ByID(bareShared.ID)[0].Meta["response_type"])
@@ -159,6 +170,7 @@ def ReadHeld(): pass
 				bareMissing.FilePath + ":", bareShared.FilePath + ":", callHeld.FilePath + ":", callMissing.FilePath + ":", callShared.FilePath + ":",
 				heldFile + ":http::GET::/held-full", heldFile + ":http::GET::/held-bare", heldFile + ":http::GET::/held-py",
 				heldFile + ":http::GET::/held-ambiguous", heldFile + ":http::GET::/held-covered",
+				promotedModels + ":",
 				liveModels + ":http::GET::/held-full", liveModels + ":http::GET::/held-bare", heldModels + ":http::GET::/held-py",
 			}, omitted)
 			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
@@ -174,25 +186,29 @@ def ReadHeld(): pass
 		})
 	})
 	require.NoError(t, err)
-	require.EqualValues(t, 13, tables.Witness.Contracts.OmittedRecords)
+	require.EqualValues(t, 14, tables.Witness.Contracts.OmittedRecords)
 	_, err = head.PublishStage(ctx, tables)
 	require.NoError(t, err)
 	snap := head.OpenSnapshot()
 	defer snap.Close()
-	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels} {
+	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels} {
 		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
 		require.ErrorIs(t, err, contracts.ErrContractCoverageIncomplete, file)
 		require.True(t, partial, file)
 	}
-	partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{selected}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
-	require.NoError(t, err)
-	require.False(t, partial)
+	for _, file := range []string{selected, bareAmbiguous.FilePath, bareWrongKind.FilePath} {
+		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
+		require.NoError(t, err, file)
+		require.False(t, partial, file)
+	}
 	for _, tc := range []struct {
 		c    contracts.Contract
 		want string
 	}{
 		{bareMissing, "HeldType"},
-		{bareShared, bareShared.FilePath + "::BareShared"},
+		{bareShared, promotedModels + "::BareShared"},
+		{bareAmbiguous, "Ambiguous"},
+		{bareWrongKind, "OnlyFunction"},
 		{callHeld, ""},
 		{callMissing, "CallMissing"},
 		{callShared, callShared.FilePath + "::CallShared"},
@@ -204,8 +220,9 @@ def ReadHeld(): pass
 		got, _ := meta["response_type"].(string)
 		require.Equal(t, tc.want, got, tc.c.ID)
 	}
-	shapes, err := snap.ContractShapesContext(ctx, []string{liveModels + "::FullModel", liveModels + "::BareModel", heldModels + "::PyOnly", selected + "::SharedModel"})
+	shapes, err := snap.ContractShapesContext(ctx, []string{liveModels + "::FullModel", liveModels + "::BareModel", heldModels + "::PyOnly", selected + "::SharedModel", promotedModels + "::BareShared"})
 	require.NoError(t, err)
-	require.Len(t, shapes, 1)
+	require.Len(t, shapes, 2)
+	require.NotNil(t, shapes[promotedModels+"::BareShared"])
 	require.NotNil(t, shapes[selected+"::SharedModel"])
 }

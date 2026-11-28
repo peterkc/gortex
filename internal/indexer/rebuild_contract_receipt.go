@@ -161,12 +161,64 @@ func (r rebuildContractReceiptReader) markHeldName(ctx context.Context, view sto
 	if err != nil {
 		return err
 	}
-	for _, language := range languages {
-		if err := r.markIsolationAffected(file, kind, language); err != nil {
+	return r.markHeldLanguages(file, kind, languages)
+}
+
+// filteredHeldNameLanguages reads only attribution. accept applies a deciding
+// rule to the ID without opening any held values, signatures or receipts.
+func (r rebuildContractReceiptReader) filteredHeldNameLanguages(ctx context.Context, view store_pebble.RebuildView,
+	name string, accept func(string) bool, kinds ...graph.NodeKind,
+) ([]string, error) {
+	if r.markIsolationAffected == nil || name == "" {
+		return nil, nil
+	}
+	var langs []string
+	for _, kind := range kinds {
+		if err := view.VisitRebuildHeldNameIDs(ctx, name, kind, func(id string) error {
+			if !accept(id) {
+				return nil
+			}
+			_, lang, _, _, err := view.RebuildHeldDeclaration(id)
+			if err != nil {
+				return err
+			}
+			if lang == "" {
+				return fmt.Errorf("%w: held name %q lacks declaration attribution for %q", store_pebble.ErrRebuildLinkIsolation, name, id)
+			}
+			if !slices.Contains(langs, lang) {
+				langs = append(langs, lang)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(langs)
+	return langs, nil
+}
+
+func (r rebuildContractReceiptReader) markHeldLanguages(file string, kind contracts.ContractType, langs []string) error {
+	for _, lang := range langs {
+		if err := r.markIsolationAffected(file, kind, lang); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// A selected shape can still depend on an incomplete name vote. Label the
+// type file without changing shape selection, payload, or order.
+func (r rebuildContractReceiptReader) markHeldSelectedShape(ctx context.Context, view store_pebble.RebuildView,
+	kind contracts.ContractType, id string, langs []string,
+) error {
+	if len(langs) == 0 || !strings.Contains(id, "::") {
+		return nil
+	}
+	n, err := view.Node(ctx, id)
+	if err != nil || n == nil || !rebuildShapeCandidate(n.FilePath, n.Kind, n.StartLine) {
+		return err
+	}
+	return r.markHeldLanguages(n.FilePath, kind, langs)
 }
 
 // visitLateContractSourcesAtParseCut emits the original records needed by the

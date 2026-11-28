@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
@@ -58,8 +59,17 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				if err := r.bindRebuildProviderHandlers(ctx, view, records); err != nil {
 					return err
 				}
-				if err := records.UpgradeBareTypeRefs(func(c contracts.Contract, name string) error {
-					return r.markHeldName(ctx, view, c.FilePath, c.Type, name, graph.KindType)
+				if err := records.UpgradeBareTypeRefs(func(c contracts.Contract, name, chosen string, preferredOnly bool) error {
+					langs, err := r.filteredHeldNameLanguages(ctx, view, name, func(id string) bool {
+						return !preferredOnly || strings.HasPrefix(id, c.RepoPrefix+"/")
+					}, graph.KindType)
+					if err != nil {
+						return err
+					}
+					if err := r.markHeldLanguages(c.FilePath, c.Type, langs); err != nil {
+						return err
+					}
+					return r.markHeldSelectedShape(ctx, view, c.Type, chosen, langs)
 				}); err != nil {
 					return err
 				}

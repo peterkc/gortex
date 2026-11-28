@@ -12,8 +12,9 @@ import (
 // UpgradeBareTypeRefs opens type lookups from proved frozen representatives,
 // then applies those answers to proved live records, including hidden siblings.
 // Mark a row unproved if an unproved representative could open a real upgrade.
-// markHeldName can label a lookup's record scope; it does not supply an answer.
-func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(contracts.Contract, string) error) (err error) {
+// markHeldName receives the selected upgrade (if any) and the held tier that
+// could change the answer. It supplies no candidate or value to the vote.
+func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contracts.Contract, name, chosen string, preferredOnly bool) error) (err error) {
 	if err := r.ready(); err != nil {
 		return err
 	}
@@ -53,7 +54,7 @@ func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(contracts
 	}); err != nil || (!opened && !uncertain) {
 		return err
 	}
-	answers := make(map[[2]string]string)
+	answers := make(map[[2]string]rebuildBareTypeChoice)
 	return r.VisitIDs(func(id string) error {
 		return r.UpdateByID(id, func(item *RebuildContractRecord) (bool, error) {
 			if item.BodyUnproved {
@@ -80,19 +81,24 @@ func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(contracts
 					if state == 0 && !uncertain {
 						break
 					}
-					if markHeldName != nil {
-						if err := markHeldName(item.Contract, name); err != nil {
-							return false, err
-						}
-					}
 					key := [2]string{name, item.RepoPrefix}
-					value, known := answers[key]
+					choice, known := answers[key]
 					if !known {
-						value, err = r.bareTypeID(name, item.RepoPrefix)
+						choice, err = r.bareTypeID(name, item.RepoPrefix)
 						if err != nil {
 							return false, err
 						}
-						answers[key] = value
+						answers[key] = choice
+					}
+					value := choice.id
+					if markHeldName != nil && !choice.finalMiss {
+						chosen := value
+						if state == 0 {
+							chosen = "" // no proved upgrade will be written
+						}
+						if err := markHeldName(item.Contract, name, chosen, choice.preferredOnly); err != nil {
+							return false, err
+						}
 					}
 					if value == "" || value == name {
 						break
@@ -110,7 +116,13 @@ func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(contracts
 	})
 }
 
-func (r *RebuildContractRecords) bareTypeID(name, repo string) (string, error) {
+type rebuildBareTypeChoice struct {
+	id            string
+	finalMiss     bool
+	preferredOnly bool
+}
+
+func (r *RebuildContractRecords) bareTypeID(name, repo string) (rebuildBareTypeChoice, error) {
 	var same, other string
 	var sameCount, otherCount int
 	err := r.build.RebuildView().VisitNameCandidates(r.ctx, name, nil, func(n *graph.Node) error {
@@ -127,13 +139,18 @@ func (r *RebuildContractRecords) bareTypeID(name, repo string) (string, error) {
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return rebuildBareTypeChoice{}, err
 	}
 	if sameCount == 1 {
-		return same, nil
+		return rebuildBareTypeChoice{id: same, preferredOnly: true}, nil
 	}
 	if sameCount == 0 && otherCount == 1 {
-		return other, nil
+		return rebuildBareTypeChoice{id: other}, nil
 	}
-	return "", nil
+	// An ambiguous tier stays ambiguous. Only a new preferred tier
+	// could replace an ambiguous fallback for a repo-prefixed record.
+	return rebuildBareTypeChoice{
+		finalMiss:     sameCount > 1 || repo == "" && otherCount > 1,
+		preferredOnly: otherCount > 1,
+	}, nil
 }
