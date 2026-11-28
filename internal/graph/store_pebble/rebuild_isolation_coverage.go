@@ -362,14 +362,11 @@ func (s *Snapshot) RequireRelationCoverageContext(ctx context.Context, languages
 	if err != nil {
 		return err
 	}
-	if w.Relations == nil || !w.Relations.IsolationChecked {
-		if err := w.RequireRelationCoverage(languages); err != nil {
-			return err
-		}
-		return errors.Join(ctx.Err(), s.ReadError())
-	}
 	if err := errors.Join(ctx.Err(), s.ReadError()); err != nil {
 		return err
+	}
+	if w.Relations == nil || !w.Relations.IsolationChecked {
+		return w.RequireRelationCoverage(languages)
 	}
 	missing := w.Relations.deferredInScope(languages)
 	var affected []RebuildIsolationAffectedScope

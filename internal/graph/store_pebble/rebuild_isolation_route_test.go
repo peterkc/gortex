@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -213,6 +214,38 @@ func TestRouteOwnerLegacyMixedRecovery(t *testing.T) {
 	require.Equal(t, retained.Publication, r.Publication)
 	require.Equal(t, retained.Publication, ownerTestWitness(t, r.Head, legacy[5].Witness))
 	require.ErrorAs(t, stageRead(t, r.Head).RequireRelationCoverageContext(ctx, []string{"go"}, []string{"a.go"}), new(*ErrLinksNotAvailable))
+}
+
+func TestLegacyRelationCoverageFatalErrorPriority(t *testing.T) {
+	ctx := t.Context()
+	o := ownerTestInit(t)
+	legacy := ownerIsolationStages(t, routeTestSource, nil, []string{"python"})
+	build, err := o.begin(ctx, routeTestOldLease, nil, legacy[0].Witness)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, build.head.Close()) })
+	ownerTestPublish(t, build, legacy)
+	languages, files := []string{"go"}, []string{"a.go"}
+	snap := stageRead(t, build.head)
+	var partial *ErrLinksNotAvailable
+	require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, languages, files), &partial)
+	require.Equal(t, []string{"python"}, partial.Languages)
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	err = snap.RequireRelationCoverageContext(canceled, languages, files)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, errors.As(err, &partial))
+
+	failure := errors.New("read failure")
+	snap.retain(failure)
+	err = snap.RequireRelationCoverageContext(ctx, languages, files)
+	require.ErrorIs(t, err, failure)
+	require.False(t, errors.As(err, &partial))
+
+	err = snap.RequireRelationCoverageContext(canceled, languages, files)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, failure)
+	require.False(t, errors.As(err, &partial))
 }
 
 func TestRouteOwnerDeltaCannotEstablishIsolationProof(t *testing.T) {
