@@ -254,5 +254,140 @@ func assertFrameworkIsolation(t *testing.T, pass string, disabled bool, facts []
 		require.ErrorAs(t, err, &missing)
 		require.ElementsMatch(t, want, missing.Affected)
 	}
+	for _, scope := range want {
+		var missing *store_pebble.ErrLinksNotAvailable
+		require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{scope.FilePath}), &missing)
+		require.Contains(t, missing.Affected, scope)
+	}
 	require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{"unrelated.ts"}))
+}
+
+func TestRebuildFrameworkIsolationSQLCallsite(t *testing.T) {
+	for _, tc := range []struct {
+		name, language, via, function string
+		kind                          graph.NodeKind
+		duplicate, selected           bool
+		cause                         string
+	}{
+		{"sole held function", "sql", sqlCallsiteVia, "charge", graph.KindFunction, false, false, "held-endpoint"},
+		{"held removes supported singleton", "sql", sqlCallsiteVia, "charge", graph.KindFunction, false, true, "sql-callsite"},
+		{"ambiguous native result", "sql", sqlCallsiteVia, "charge", graph.KindFunction, true, false, ""},
+		{"other name", "sql", sqlCallsiteVia, "refund", graph.KindFunction, false, false, ""},
+		{"wrong marker", "sql", "other", "charge", graph.KindFunction, false, false, ""},
+		{"nonfunction", "sql", sqlCallsiteVia, "charge", graph.KindType, false, false, ""},
+		{"wrong declaration language", "python", sqlCallsiteVia, "charge", graph.KindFunction, false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := rebuildEventNode("client.ts", "run", "typescript", "")
+			edge := &graph.Edge{From: caller.ID, To: sqlCallPrefix + "charge", FilePath: "record.ts", Kind: graph.EdgeCalls, Line: 8,
+				Meta: map[string]any{"via": tc.via, "sql_function": "charge"}}
+			held := rebuildEventNode("fn.sql", tc.function, tc.language, "")
+			held.Kind = tc.kind
+			// Keep the SQL family gate open even for a non-SQL namesake.
+			nodes := []*graph.Node{held, rebuildEventNode("fn.sql", "other", "sql", "")}
+			if tc.duplicate {
+				dup := *held
+				dup.ID += "_2"
+				nodes = append(nodes, &dup)
+			}
+			facts := []store_pebble.ParseFacts{
+				rebuildEventFacts(caller.FilePath, "typescript", []*graph.Node{caller}),
+				rebuildEventFacts(edge.FilePath, "typescript", nil, edge),
+				rebuildEventFacts(held.FilePath, "sql", nodes),
+			}
+			var want []store_pebble.RebuildIsolationAffectedScope
+			if tc.selected {
+				live := rebuildEventNode("embedded.ts", "charge", "sql", "")
+				facts = append(facts, rebuildEventFacts(live.FilePath, "typescript", []*graph.Node{live}))
+				want = append(want, frameworkIsolationScope(live.FilePath, "sql", tc.cause, 1))
+			}
+			if tc.cause != "" {
+				want = append(want, frameworkIsolationScope(caller.FilePath, "sql", tc.cause, 1), frameworkIsolationScope(edge.FilePath, "sql", tc.cause, 1))
+			}
+			native := openRebuildTemporalOracle(t, facts...)
+			landed := ResolveSQLCallsites(native)
+			if tc.cause == "held-endpoint" {
+				require.Equal(t, 1, landed)
+			} else {
+				require.Zero(t, landed)
+			}
+			assertFrameworkIsolation(t, SynthSQLCallsite, false, facts, nil, want)
+		})
+	}
+}
+
+func TestRebuildFrameworkIsolationEventChannel(t *testing.T) {
+	const topic = "event::emitter::bus::ready"
+	for _, first := range []string{"emitter", "kafka", "held listener"} {
+		t.Run(first, func(t *testing.T) {
+			held := rebuildEventNode("bus.swift", "publish", "swift", "foreign")
+			emit := rebuildEventNode("publish.ts", "emit", "typescript", "work")
+			listen := rebuildEventNode("listen.ts", "receive", "typescript", "work")
+			other := rebuildEventNode("unrelated.ts", "elsewhere", "typescript", "work")
+			tag := rebuildEventTopic("topic.ts", "typescript", topic, "ready", "emitter")
+			site := rebuildEventSite(emit, topic, graph.EdgeEmits, 9, "emitter")
+			site.FilePath = "record.ts"
+			// Six held sites plus the live emitter exceed the literal cap. A
+			// single earlier broker emitter instead prevents pairing by transport.
+			var dropped []*graph.Edge
+			count := 1
+			if first == "emitter" {
+				count = 6
+			}
+			kind := graph.EdgeEmits
+			fullPairs := 0
+			if first == "held listener" {
+				kind = graph.EdgeListensOn
+				held.WorkspaceID = "work"
+				fullPairs = 2
+			}
+			for line := range count {
+				dropped = append(dropped, rebuildEventSite(held, topic, kind, line+1, first))
+			}
+			facts := []store_pebble.ParseFacts{
+				rebuildEventFacts(held.FilePath, "swift", []*graph.Node{held}, dropped...),
+				rebuildEventFacts(tag.FilePath, "typescript", []*graph.Node{tag}),
+				rebuildEventFacts(emit.FilePath, "typescript", []*graph.Node{emit}),
+				rebuildEventFacts(site.FilePath, "typescript", nil, site),
+				rebuildEventFacts(listen.FilePath, "typescript", []*graph.Node{listen}, rebuildEventSite(listen, topic, graph.EdgeListensOn, 1, "emitter")),
+				rebuildEventFacts(other.FilePath, "typescript", []*graph.Node{other}, rebuildEventSite(other, "event::emitter::other::ready", graph.EdgeListensOn, 2, "emitter")),
+			}
+			require.Equal(t, fullPairs, ResolveEventChannelCalls(openRebuildTemporalOracle(t, facts...)))
+			require.Equal(t, 1, ResolveEventChannelCalls(openRebuildTemporalOracle(t, facts[1:]...)))
+			want := []store_pebble.RebuildIsolationAffectedScope{frameworkIsolationScope(tag.FilePath, "swift", "held-endpoint", uint64(count))}
+			for _, file := range []string{emit.FilePath, site.FilePath, listen.FilePath} {
+				want = append(want, frameworkIsolationScope(file, "swift", "event-channel", 1))
+			}
+			assertFrameworkIsolation(t, SynthEventChannel, false, facts, nil, want)
+		})
+	}
+}
+
+func TestRebuildFrameworkIsolationVuexDispatch(t *testing.T) {
+	caller := rebuildEventNode("View.vue", "run", "vue", "work")
+	marker := rebuildVuexTestCall(caller.ID, "unresolved::*.login", caller.FilePath, "app/user/login", "action", 4)
+	winner := rebuildVuexTestNode("store.ts", "actions.login", "app/user", "login", "action", graph.KindMethod)
+	winner.WorkspaceID = "work"
+	foreign := rebuildVuexTestNode("unrelated.ts", "other.login", "app/user", "login", "action", graph.KindFunction)
+	foreign.WorkspaceID = "elsewhere"
+	other := rebuildVuexTestNode("other.ts", "login", "user", "login", "action", graph.KindMethod)
+	mutation := rebuildVuexTestNode("other.ts", "mutation", "app/user", "login", "mutation", graph.KindMethod)
+	other.WorkspaceID, mutation.WorkspaceID = "work", "work"
+	facts := []store_pebble.ParseFacts{
+		rebuildEventFacts(caller.FilePath, "vue", []*graph.Node{caller}, marker),
+		rebuildEventFacts(winner.FilePath, "typescript", []*graph.Node{winner}),
+		rebuildEventFacts(foreign.FilePath, "typescript", []*graph.Node{foreign}),
+		rebuildEventFacts(other.FilePath, "typescript", []*graph.Node{other, mutation}),
+	}
+	native := openRebuildTemporalOracle(t, facts...)
+	require.Equal(t, 1, ResolveVuexDispatchCalls(native))
+	var targets []string
+	for e := range native.EdgesByKind(graph.EdgeCalls) {
+		targets = append(targets, e.To)
+	}
+	require.Equal(t, []string{winner.ID}, targets)
+	assertFrameworkIsolation(t, SynthVuexDispatch, false, facts, nil, []store_pebble.RebuildIsolationAffectedScope{
+		frameworkIsolationScope(winner.FilePath, "vue", "vuex-dispatch", 1),
+	})
+	assertFrameworkIsolation(t, SynthVuexDispatch, true, facts, nil, nil)
 }

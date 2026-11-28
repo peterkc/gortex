@@ -10,21 +10,39 @@ import (
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
-// Only the dropped marker fields used by the bridge joins are retained. These
-// rows are coverage evidence; no resolver can consume them as live calls.
+// Keep only dropped evidence needed by coverage joins, never live inputs.
 func (b *BuildStore) captureRebuildFrameworkHeldMarker(e *graph.Edge, key []byte, deferred []string) error {
-	if !rebuildFrameworkBridgeMarker(e) {
+	if e.Kind == graph.EdgeEmits || e.Kind == graph.EdgeListensOn {
+		if e.From != "" && e.To != "" {
+			for _, language := range deferred {
+				topic := keyStrings(rebuildHoldoutKey('t', nil), e.To, language)
+				if err := b.pending.Set(topic, nil, pebble.NoSync); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	}
-	module, method := rebuildRNNames(e.Meta)
+	col := byte('f')
+	var meta map[string]any
+	switch {
+	case rebuildFrameworkBridgeMarker(e):
+		module, method := rebuildRNNames(e.Meta)
+		meta = map[string]any{"via": "rn.native", "rn_module": module, "rn_method": method}
+	case e.Kind == graph.EdgeCalls && e.Meta["via"] == "vuex-dispatch":
+		col = 'v'
+		meta = map[string]any{"via": "vuex-dispatch", "vuex_key": e.Meta["vuex_key"], "vuex_kind": e.Meta["vuex_kind"], "store_binding": e.Meta["store_binding"]}
+	default:
+		return nil
+	}
 	projection := &graph.Edge{From: e.From, To: e.To, Kind: e.Kind, FilePath: e.FilePath, Line: e.Line,
-		Meta: map[string]any{"via": "rn.native", "rn_module": module, "rn_method": method}}
+		Meta: meta}
 	value, err := encodeEdge(projection)
 	if err != nil {
 		return err
 	}
 	for _, language := range deferred {
-		if err := b.pending.Set(keyStrings(rebuildHoldoutKey('f', nil), language, string(key)), value, pebble.NoSync); err != nil {
+		if err := b.pending.Set(keyStrings(rebuildHoldoutKey(col, nil), language, string(key)), value, pebble.NoSync); err != nil {
 			return err
 		}
 	}
@@ -42,10 +60,19 @@ func rebuildFrameworkBridgeMarker(e *graph.Edge) bool {
 // RebuildFrameworkIsolationGate reports whether the coverage-only full node
 // census could admit this turn. The live frozen selection is never changed.
 // Missing live gate bits are attributed to the held effective extractors that
-// supply them. The all-supported path needs only two prefix probes.
-func (b *BuildStore) RebuildFrameworkIsolationGate(ctx context.Context, required uint8, role func(*graph.Node) uint8) (bool, []string, error) {
+// supply them. The all-supported path needs at most two prefix probes.
+func (b *BuildStore) RebuildFrameworkIsolationGate(ctx context.Context, pass string, required uint8, role func(*graph.Node) uint8) (bool, []string, error) {
 	var held bool
-	for _, col := range []byte{'n', 'f'} {
+	cols := "nf"
+	switch pass {
+	case "sql-callsite":
+		cols = "n"
+	case "event-channel":
+		cols = "t"
+	case "vuex-dispatch":
+		cols = "v"
+	}
+	for _, col := range []byte(cols) {
 		found, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(col, nil))
 		if err != nil {
 			return false, nil, err

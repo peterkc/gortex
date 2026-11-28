@@ -667,6 +667,9 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("moves", temporal.Moves),
 				zap.Uint64("spill_bytes", temporal.SpillBytes))
 		}
+		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthEventChannel, language, receipts); err != nil {
+			return err
+		}
 		eventChannel, err := resolver.RunRebuildEventChannel(ctx, private, receipts, selection)
 		if err != nil {
 			return err
@@ -773,6 +776,9 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", mybatis.Stubs), zap.Uint64("resolved", mybatis.Resolved),
 				zap.Uint64("moves", mybatis.Moves))
 		}
+		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthSQLCallsite, language, receipts); err != nil {
+			return err
+		}
 		sqlCallsite, err := resolver.RunRebuildSQLCallsites(ctx, private, receipts, selection)
 		if err != nil {
 			return err
@@ -825,6 +831,9 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 		if rtkQuery.Moves != 0 {
 			logger.Info("rebuild RTK Query applied to private build",
 				zap.Uint64("resolved", rtkQuery.Resolved), zap.Uint64("moves", rtkQuery.Moves))
+		}
+		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthVuexDispatch, language, receipts); err != nil {
+			return err
 		}
 		vuexDispatch, err := resolver.RunRebuildVuexDispatch(ctx, private, receipts, selection)
 		if err != nil {
