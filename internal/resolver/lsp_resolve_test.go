@@ -657,17 +657,30 @@ func TestLSPHotPath_BulkLSPOverridesHeuristicMisbind(t *testing.T) {
 }
 
 // csharpRetargetFixture is a C# member call the heuristic binds to the sole
-// visible extension method Foo and tags extension_method. Other.cs holds a
-// second, non-extension Foo that only an LSP answer can point the call at.
+// visible extension method Foo and tags extension_method. Lib holds the
+// targets only an LSP answer can point a call at: another extension Foo, a
+// static non-extension Foo, two static Bar overloads and an instance Bar.
 var csharpRetargetFixture = map[string]string{
 	"Ext.cs": `namespace App {
     public static class StringExt {
         public static int Foo(this string s) { return 1; }
     }
 }`,
-	"Other.cs": `namespace Lib {
-    public static class Helper {
+	"OtherExt.cs": `namespace Lib {
+    public static class OtherExt {
+        public static int Foo(this string s) { return 3; }
+    }
+}`,
+	"Util.cs": `namespace Lib {
+    public static class Util {
+        public static int Bar(int n) { return n; }
+        public static int Bar(string s) { return 0; }
         public static int Foo(string s) { return 2; }
+    }
+}`,
+	"Box.cs": `namespace Lib {
+    public class Box {
+        public int Bar(int n) { return n; }
     }
 }`,
 	"Caller.cs": `namespace App {
@@ -679,11 +692,71 @@ var csharpRetargetFixture = map[string]string{
 }`,
 }
 
+// TestLSPResolveResolutionTagFollowsTarget pins which heuristic resolution
+// tag survives an LSP bind. The C# visibility tags are judged by the new
+// target's shape, because the restub and reuse carry act on the tag alone;
+// any other tag survives only when the LSP confirms the edge's target.
+func TestLSPResolveResolutionTagFollowsTarget(t *testing.T) {
+	const (
+		stringExt = "Ext.cs::StringExt.Foo"
+		otherExt  = "OtherExt.cs::OtherExt.Foo"
+		utilFoo   = "Util.cs::Util.Foo"
+		utilBar   = "Util.cs::Util.Bar"
+		utilBarL4 = "Util.cs::Util.Bar_L4"
+	)
+	cases := []struct {
+		name    string
+		to      string
+		tag     string
+		target  string
+		defPath string
+		defLine int
+		wantTo  string
+		keepTag bool
+	}{
+		{"extension to another extension keeps", stringExt, "extension_method", "*.Foo", "OtherExt.cs", 3, otherExt, true},
+		{"extension to a static method drops", stringExt, "extension_method", "*.Foo", "Util.cs", 5, utilFoo, false},
+		{"restubbed extension to an extension keeps", "unresolved::*.Foo", "extension_method", "*.Foo", "OtherExt.cs", 3, otherExt, true},
+		{"restubbed extension to a static method drops", "unresolved::*.Foo", "extension_method", "*.Foo", "Util.cs", 5, utilFoo, false},
+		{"using static overload to overload keeps", utilBar, "using_static", "Bar", "Util.cs", 4, utilBarL4, true},
+		{"using static to an instance method drops", utilBar, "using_static", "Bar", "Box.cs", 3, "Box.cs::Box.Bar", false},
+		{"other tag confirmed keeps", utilBar, "scope", "Bar", "Util.cs", 3, utilBar, true},
+		{"other tag retargeted drops", utilBar, "scope", "Bar", "Util.cs", 4, utilBarL4, false},
+		{"other tag on a stub drops", "unresolved::Bar", "scope", "Bar", "Util.cs", 3, utilBar, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Given an edge carrying a heuristic tag and an LSP answer.
+			g := buildCSharpResolverGraph(t, csharpRetargetFixture)
+			e := &graph.Edge{
+				From: "Caller.cs::Runner.Run", To: tc.to, Kind: graph.EdgeCalls,
+				FilePath: "Caller.cs", Line: 4, Meta: map[string]any{"resolution": tc.tag},
+			}
+			name := identifierFromTarget(tc.target)
+			r := New(g)
+			r.SetLSPHelper(&fakeLSPHelper{defs: map[lspKey]lspAnswer{
+				{path: "Caller.cs", line: 4, name: name}: {defPath: tc.defPath, defLine: tc.defLine},
+			}})
+
+			// When the LSP binds the edge.
+			require.True(t, r.tryResolveViaLSP(e, tc.target, &ResolveStats{}))
+
+			// Then the tag survives only when it describes the new target.
+			assert.Equal(t, tc.wantTo, e.To)
+			if tc.keepTag {
+				assert.Equal(t, tc.tag, e.Meta["resolution"])
+			} else {
+				assert.NotContains(t, e.Meta, "resolution")
+			}
+		})
+	}
+}
+
 // TestLSPHotPath_BulkLSPRetargetDropsHeuristicResolutionTag — the deferred LSP
 // batch overrides a heuristic bind, so the heuristic's resolution tag must not
-// survive a retarget: extension_method exempts the edge from the receiver gate
-// and enrolls it in the visibility restub, and a stale tag would carry both to
-// a target that is not an extension at all.
+// survive a retarget to a target it does not describe: extension_method
+// enrolls the edge in the visibility restub and the reuse carry, and a stale
+// tag would re-price a target that is not an extension at all.
 func TestLSPHotPath_BulkLSPRetargetDropsHeuristicResolutionTag(t *testing.T) {
 	// Given a call the heuristic alone binds to the extension and tags.
 	plain := buildCSharpResolverGraph(t, csharpRetargetFixture)
@@ -698,7 +771,7 @@ func TestLSPHotPath_BulkLSPRetargetDropsHeuristicResolutionTag(t *testing.T) {
 	helper := &fakeLSPHelper{
 		exts: []string{".cs"},
 		defs: map[lspKey]lspAnswer{
-			{path: "Caller.cs", line: 4, name: "Foo"}: {defPath: "Other.cs", defLine: 3},
+			{path: "Caller.cs", line: 4, name: "Foo"}: {defPath: "Util.cs", defLine: 5},
 		},
 	}
 	r := New(g)
@@ -708,7 +781,7 @@ func TestLSPHotPath_BulkLSPRetargetDropsHeuristicResolutionTag(t *testing.T) {
 	// Then the edge follows the LSP and sheds the abandoned bind's tag.
 	e := fooCallEdge(g, "Caller.cs::Runner.Run")
 	require.NotNil(t, e)
-	assert.Equal(t, "Other.cs::Helper.Foo", e.To)
+	assert.Equal(t, "Util.cs::Util.Foo", e.To)
 	assert.Equal(t, graph.OriginLSPResolved, e.Origin)
 	assert.Equal(t, "lsp", e.Meta["resolved_by"])
 	assert.NotContains(t, e.Meta, "resolution",

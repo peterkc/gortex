@@ -72,12 +72,7 @@ func (r *Resolver) tryResolveViaLSP(e *graph.Edge, target string, stats *Resolve
 		return false
 	}
 
-	// A retarget abandons the bind the heuristic made, and its resolution
-	// tag with it: tags like extension_method exempt the edge from the
-	// receiver gate and drive the visibility restub, so a stale tag would
-	// carry that to the LSP's target (the rule cross_pkg_guard applies on
-	// revert). A confirmed target keeps the tag, which still describes it.
-	if e.Meta != nil && !graph.IsUnresolvedTarget(e.To) && e.To != node.ID {
+	if !lspTargetKeepsResolutionTag(e, node) {
 		delete(e.Meta, "resolution")
 	}
 	e.To = node.ID
@@ -114,6 +109,26 @@ func (r *Resolver) tryResolveViaLSP(e *graph.Edge, target string, stats *Resolve
 
 	stats.Resolved++
 	return true
+}
+
+// lspTargetKeepsResolutionTag reports whether e's heuristic resolution tag
+// still describes node, the target the LSP is about to bind. The tag's live
+// readers on an LSP edge are the C# visibility restub and the reuse carry
+// (indexer/incremental_resolve.go), which re-price an edge by its tag alone.
+// The two C# visibility tags are judged by the target's shape, as the guard
+// keeps judge them, so an LSP move between two extensions or two using-static
+// overloads keeps a tag that is still true. Any other tag describes the bind
+// that chose the edge's current target and survives only when the LSP
+// confirms it; a restubbed edge's stale tag never does.
+func lspTargetKeepsResolutionTag(e *graph.Edge, node *graph.Node) bool {
+	switch res, _ := e.Meta["resolution"].(string); res {
+	case "extension_method":
+		return isCSharpExtension(node)
+	case "using_static":
+		return csharpUsingStaticImportable(node)
+	default:
+		return e.To == node.ID
+	}
 }
 
 // deferredLSPEdge is one entry in the bulk-mode deferred LSP batch: the live
