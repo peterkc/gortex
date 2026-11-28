@@ -312,7 +312,10 @@ func (r *jsBuiltinReceivers) platformAlias(value *sitter.Node, write []string) (
 		r.unsafe = r.unsafe || unsafe || jsStaticReceiverFamily(owner) != ""
 		return "", nil
 	}
-	if jsStaticReceiverFamily(owner) != "" && (len(prefix) == 0 || len(prefix) == 1 && prefix[0] == "prototype") {
+	// A computed constructor property could be its prototype. Keep "*"
+	// so the write and mutation paths can withhold exact platform evidence.
+	if jsStaticReceiverFamily(owner) != "" &&
+		(len(prefix) == 0 || len(prefix) == 1 && (prefix[0] == "prototype" || prefix[0] == "*")) {
 		return owner, append(prefix, write...)
 	}
 	return "", nil
