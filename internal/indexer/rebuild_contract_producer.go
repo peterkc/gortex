@@ -59,15 +59,7 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				if err := r.bindRebuildProviderHandlers(ctx, view, records); err != nil {
 					return err
 				}
-				if err := records.UpgradeBareTypeRefs(func(c contracts.Contract, name string, preferredOnly bool) ([]string, error) {
-					langs, err := r.filteredHeldNameLanguages(ctx, view, name, func(id string) bool {
-						return !preferredOnly || strings.HasPrefix(id, c.RepoPrefix+"/")
-					}, graph.KindType)
-					if err != nil {
-						return nil, err
-					}
-					return langs, r.markHeldLanguages(c.FilePath, c.Type, langs)
-				}); err != nil {
+				if err := r.upgradeRebuildBareTypeRefs(ctx, view, records); err != nil {
 					return err
 				}
 				if err := r.joinLateRouterPrefixes(ctx, records, func(file string) error {
@@ -145,6 +137,18 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				return errors.Join(err, sealErr)
 			})
 		})
+	})
+}
+
+func (r rebuildContractReceiptReader) upgradeRebuildBareTypeRefs(ctx context.Context, view store_pebble.RebuildView, records *store_pebble.RebuildContractRecords) error {
+	return records.UpgradeBareTypeRefs(func(c contracts.Contract, name string, preferredOnly bool) ([]string, error) {
+		langs, err := r.filteredHeldNameLanguages(ctx, view, name, func(id string) bool {
+			return !preferredOnly || strings.HasPrefix(id, c.RepoPrefix+"/")
+		}, graph.KindType)
+		if err != nil {
+			return nil, err
+		}
+		return langs, r.markHeldLanguages(c.FilePath, c.Type, langs)
 	})
 }
 
