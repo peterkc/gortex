@@ -70,7 +70,7 @@ func (s *rebuildEndpointConstants) lookup(name, file, repo string) string {
 	if name == "" || s.err != nil {
 		return ""
 	}
-	var values, sameFileValues contracts.EndpointConstantValues
+	var values contracts.EndpointConstantValues
 	count := 0
 	prefix := repo + "/"
 	s.err = s.view.VisitNameCandidates(s.ctx, name, nil, func(n *graph.Node) error {
@@ -88,15 +88,14 @@ func (s *rebuildEndpointConstants) lookup(name, file, repo string) string {
 		}
 		sameFile := file != "" && n.FilePath == file
 		values.Add(row.Value, sameFile)
-		if sameFile {
-			sameFileValues.Add(row.Value, true)
-		}
+		// A same-file value either wins there or conflicts with another
+		// same-file value. A conflict also makes the repo-wide tier miss.
+		s.sameFileDecided = s.sameFileDecided || sameFile && row.Value != ""
 		return nil
 	})
 	if s.err != nil {
 		return ""
 	}
-	_, s.sameFileDecided = sameFileValues.Value()
 	value, _ := values.Value()
 	return value
 }
