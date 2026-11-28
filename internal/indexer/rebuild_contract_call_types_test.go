@@ -47,9 +47,10 @@ func TestRebuildCallReturnNamesMatchNative(t *testing.T) {
 		t.Helper()
 		key := contractCallKey{callExpr: expr, repoPrefix: "r"}
 		require.Equal(t, want, idx.resolveCallExprTypeNames([]contractCallKey{key})[key])
-		got, err := rebuildCallReturnName(ctx, b.RebuildView(), key)
+		name, receiver := contractCallName(expr)
+		vote, err := rebuildCallReturnVote(ctx, b.RebuildView(), key.repoPrefix, name, receiver)
 		require.NoError(t, err)
-		require.Equal(t, want, got)
+		require.Equal(t, want, vote.result())
 	}
 	check("s.items.Fetch", rawContractCallType{typeName: "Item", repeated: true, pointer: true})
 	check("s.items.Load", rawContractCallType{}) // same bare name, different raw return names
@@ -58,6 +59,6 @@ func TestRebuildCallReturnNamesMatchNative(t *testing.T) {
 	check("absent", rawContractCallType{})
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = rebuildCallReturnName(stopped, b.RebuildView(), contractCallKey{callExpr: "s.items.Fetch", repoPrefix: "r"})
+	_, err = rebuildCallReturnVote(stopped, b.RebuildView(), "r", "Fetch", "items")
 	require.ErrorIs(t, err, context.Canceled)
 }

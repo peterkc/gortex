@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/contracts"
@@ -55,7 +56,7 @@ func (r rebuildContractReceiptReader) resolveLateCallReturnTypes(ctx context.Con
 		if item.Type != contracts.ContractHTTP || item.Role != contracts.RoleProvider {
 			return nil
 		}
-		return applyRebuildCallReturnBinding(records, item.Contract)
+		return r.applyRebuildCallReturnBinding(ctx, view, records, item.Contract)
 	}); err != nil {
 		return err
 	}
@@ -110,32 +111,61 @@ func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Cont
 	c contracts.Contract, binding contracts.Binding,
 ) (store_pebble.RebuildCallReturnBinding, error) {
 	name, repeated := binding.TypeID, binding.Repeated
+	var held []string
 	if contractBindingIsCall(binding) {
-		callName, _ := contractCallName(binding.CallExpr)
-		if err := r.markHeldName(ctx, view, c.FilePath, c.Type, callName, graph.KindFunction, graph.KindMethod); err != nil {
-			return store_pebble.RebuildCallReturnBinding{}, err
-		}
-		call, err := rebuildCallReturnName(ctx, view, contractCallKey{callExpr: binding.CallExpr, repoPrefix: c.RepoPrefix})
+		callName, receiver := contractCallName(binding.CallExpr)
+		vote, err := rebuildCallReturnVote(ctx, view, c.RepoPrefix, callName, receiver)
 		if err != nil {
 			return store_pebble.RebuildCallReturnBinding{}, err
 		}
+		if !vote.ambiguous {
+			held, err = r.filteredHeldNameLanguages(ctx, view, callName, func(id string) bool {
+				return (c.RepoPrefix == "" || strings.HasPrefix(id, c.RepoPrefix+"/")) &&
+					receiverMatchesHint(&graph.Node{ID: id}, receiver)
+			}, graph.KindFunction, graph.KindMethod)
+			if err != nil {
+				return store_pebble.RebuildCallReturnBinding{}, err
+			}
+		}
+		call := vote.result()
 		name, repeated = call.typeName, call.repeated
 	}
-	if name == "" {
-		return store_pebble.RebuildCallReturnBinding{}, nil
+	id, err := records.ResolveCallReturnTypeName(c.RepoPrefix, name)
+	if err != nil {
+		return store_pebble.RebuildCallReturnBinding{}, err
 	}
-	if !strings.Contains(name, "::") {
-		if err := r.markHeldName(ctx, view, c.FilePath, c.Type, name, graph.KindType); err != nil {
+	if name != "" && !strings.Contains(name, "::") {
+		// Native can pick any ID in the deciding tier. Only a held fallback
+		// can be ruled out, and only when a preferred type already wins.
+		prefix := c.RepoPrefix + "/"
+		preferred := c.RepoPrefix != "" && id != name && strings.HasPrefix(id, prefix)
+		types, err := r.filteredHeldNameLanguages(ctx, view, name, func(id string) bool {
+			return !preferred || strings.HasPrefix(id, prefix)
+		}, graph.KindType)
+		if err != nil {
 			return store_pebble.RebuildCallReturnBinding{}, err
 		}
+		for _, lang := range types {
+			if !slices.Contains(held, lang) {
+				held = append(held, lang)
+			}
+		}
 	}
-	id, err := records.ResolveCallReturnTypeName(c.RepoPrefix, name)
-	return store_pebble.RebuildCallReturnBinding{TypeID: id, Repeated: repeated}, err
+	if err := r.markHeldLanguages(c.FilePath, c.Type, held); err != nil {
+		return store_pebble.RebuildCallReturnBinding{}, err
+	}
+	return store_pebble.RebuildCallReturnBinding{TypeID: id, Repeated: repeated, HeldLanguages: held}, nil
 }
 
-func applyRebuildCallReturnBinding(records *store_pebble.RebuildContractRecords, c contracts.Contract) error {
+func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(ctx context.Context, view store_pebble.RebuildView,
+	records *store_pebble.RebuildContractRecords, c contracts.Contract,
+) error {
+	var affected []store_pebble.RebuildCallReturnBinding
 	lookup := func(name string) (string, bool, error) {
 		binding, err := records.CallReturnBinding(rebuildCallReturnSite(c, name))
+		if err == nil && binding.TypeID != "" && len(binding.HeldLanguages) != 0 {
+			affected = append(affected, binding)
+		}
 		return binding.TypeID, binding.Repeated, err
 	}
 	typeID, repeated, err := planContractResponse(c, lookup)
@@ -150,6 +180,16 @@ func applyRebuildCallReturnBinding(records *store_pebble.RebuildContractRecords,
 	return records.UpdateByID(c.ID, func(item *store_pebble.RebuildContractRecord) (bool, error) {
 		if !contractReturnPatchTarget(item.Contract, c) {
 			return false, nil
+		}
+		for _, binding := range affected {
+			if item.FilePath != c.FilePath || item.Type != c.Type {
+				if err := r.markHeldLanguages(item.FilePath, item.Type, binding.HeldLanguages); err != nil {
+					return false, err
+				}
+			}
+			if err := r.markHeldSelectedShape(ctx, view, item.Type, binding.TypeID, binding.HeldLanguages); err != nil {
+				return false, err
+			}
 		}
 		if typeID != "" {
 			applyContractResponse(&item.Contract, typeID, repeated)

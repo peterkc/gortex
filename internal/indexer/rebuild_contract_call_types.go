@@ -8,21 +8,20 @@ import (
 	"go.uber.org/zap"
 )
 
-// rebuildCallReturnName uses the native method candidate and signature rules
+// rebuildCallReturnVote uses the native method candidate and signature rules
 // with one current name at a time. Agreement is independent of index order.
-func rebuildCallReturnName(ctx context.Context, view store_pebble.RebuildView, key contractCallKey) (rawContractCallType, error) {
-	name, receiver := contractCallName(key.callExpr)
+func rebuildCallReturnVote(ctx context.Context, view store_pebble.RebuildView, repo, name, receiver string) (contractCallReturnChoice, error) {
 	if name == "" {
-		return rawContractCallType{}, ctx.Err()
+		return contractCallReturnChoice{}, ctx.Err()
 	}
 	var choice contractCallReturnChoice
 	if err := view.VisitNameCandidates(ctx, name, nil, func(n *graph.Node) error {
-		choice.observe(n, key.repoPrefix, receiver)
+		choice.observe(n, repo, receiver)
 		return nil
 	}); err != nil {
-		return rawContractCallType{}, err
+		return contractCallReturnChoice{}, err
 	}
-	return choice.result(), nil
+	return choice, nil
 }
 
 // logRebuildCallReturnTypeOrder gives the VM one count per replay and debug

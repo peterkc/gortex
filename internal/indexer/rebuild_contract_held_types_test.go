@@ -78,12 +78,20 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	callMissing := call("call_missing.go", "call-missing", "ServeMissing")
 	callShared := call("call_shared.go", "call-shared", "ServeShared")
 	callHeld := call("call_held.go", "call-held", "ServeHeld")
+	callWrongKind := call("call_wrong_kind.go", "call-wrong-kind", "ServeWrongKind")
+	callWrongReceiver := call("call_wrong_receiver.go", "call-wrong-receiver", "ServeWrongReceiver")
+	callAmbiguous := call("call_ambiguous.go", "call-ambiguous", "ServeAmbiguous")
+	const callModels = "call_models.go"
+	sibling := provider("b.go", "call-shared", "response_type", "prior")
+	sibling.SymbolID = callShared.SymbolID
 	kept := provider(selected, "kept", "response_type", selected+"::SharedModel")
 	add(bareMissing.FilePath, "go", "package p\n", bareMissing)
 	add(bareShared.FilePath, "go", "package p\n", bareShared)
 	add(bareAmbiguous.FilePath, "go", "package p\ntype Ambiguous struct{}\n", bareAmbiguous)
 	add(bareWrongKind.FilePath, "go", "package p\n", bareWrongKind)
 	add(promotedModels, "go", "package p\ntype BareShared struct{ ID string }\n")
+	add(sibling.FilePath, "go", "package p\n", sibling)
+	add(callModels, "go", "package p\ntype CallShared struct{ ID string }\n")
 	add(callHeld.FilePath, "go", `package p
 func ServeHeld() { result := ReadHeld(); _ = result }
 `, callHeld)
@@ -92,10 +100,25 @@ func ReadMissing() CallMissing { panic("") }
 func ServeMissing() { result := ReadMissing(); _ = result }
 `, callMissing)
 	add(callShared.FilePath, "go", `package p
-type CallShared struct{ ID string }
 func ReadShared() CallShared { return CallShared{} }
 func ServeShared() { result := ReadShared(); _ = result }
 `, callShared)
+	add(callWrongKind.FilePath, "go", `package p
+func ReadKind() int { return 1 }
+func ServeWrongKind() { result := ReadKind(); _ = result }
+`, callWrongKind)
+	add(callWrongReceiver.FilePath, "go", `package p
+type Items struct{}
+func (i Items) Fetch() int { return 1 }
+func ServeWrongReceiver(items Items) { result := items.Fetch(); _ = result }
+`, callWrongReceiver)
+	add(callAmbiguous.FilePath, "go", `package p
+func ReadConflict() int { return 1 }
+func ServeAmbiguous() { result := ReadConflict(); _ = result }
+`, callAmbiguous)
+	add("conflict.go", "go", `package p
+func ReadConflict() string { return "" }
+`)
 	add(heldFile, "python", "pass\n",
 		provider(heldFile, "held-full", "response_type", liveModels+"::FullModel"),
 		provider(heldFile, "held-bare", "response_type", "BareModel"),
@@ -110,7 +133,11 @@ class CallMissing: pass
 class CallShared: pass
 class PyOnly: pass
 class Ambiguous: pass
+class ReadKind: pass
+class Other:
+    def Fetch(self): pass
 def ReadHeld(): pass
+def ReadConflict(): pass
 def OnlyFunction(): pass
 `)
 	add(selected, "go", "package p\ntype SharedModel struct{ ID string }\ntype Ambiguous struct{}\n", kept)
@@ -170,7 +197,7 @@ def OnlyFunction(): pass
 				bareMissing.FilePath + ":", bareShared.FilePath + ":", callHeld.FilePath + ":", callMissing.FilePath + ":", callShared.FilePath + ":",
 				heldFile + ":http::GET::/held-full", heldFile + ":http::GET::/held-bare", heldFile + ":http::GET::/held-py",
 				heldFile + ":http::GET::/held-ambiguous", heldFile + ":http::GET::/held-covered",
-				promotedModels + ":",
+				promotedModels + ":", callModels + ":", sibling.FilePath + ":",
 				liveModels + ":http::GET::/held-full", liveModels + ":http::GET::/held-bare", heldModels + ":http::GET::/held-py",
 			}, omitted)
 			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
@@ -186,17 +213,17 @@ def OnlyFunction(): pass
 		})
 	})
 	require.NoError(t, err)
-	require.EqualValues(t, 14, tables.Witness.Contracts.OmittedRecords)
+	require.EqualValues(t, 16, tables.Witness.Contracts.OmittedRecords)
 	_, err = head.PublishStage(ctx, tables)
 	require.NoError(t, err)
 	snap := head.OpenSnapshot()
 	defer snap.Close()
-	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels} {
+	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath} {
 		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
 		require.ErrorIs(t, err, contracts.ErrContractCoverageIncomplete, file)
 		require.True(t, partial, file)
 	}
-	for _, file := range []string{selected, bareAmbiguous.FilePath, bareWrongKind.FilePath} {
+	for _, file := range []string{selected, bareAmbiguous.FilePath, bareWrongKind.FilePath, callWrongReceiver.FilePath, callWrongKind.FilePath, callAmbiguous.FilePath} {
 		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
 		require.NoError(t, err, file)
 		require.False(t, partial, file)
@@ -211,7 +238,10 @@ def OnlyFunction(): pass
 		{bareWrongKind, "OnlyFunction"},
 		{callHeld, ""},
 		{callMissing, "CallMissing"},
-		{callShared, callShared.FilePath + "::CallShared"},
+		{callShared, callModels + "::CallShared"},
+		{callWrongKind, "int"},
+		{callWrongReceiver, "int"},
+		{callAmbiguous, ""},
 	} {
 		n := snap.GetNode(tc.c.ID)
 		require.NotNil(t, n, tc.c.ID)
@@ -220,9 +250,11 @@ def OnlyFunction(): pass
 		got, _ := meta["response_type"].(string)
 		require.Equal(t, tc.want, got, tc.c.ID)
 	}
-	shapes, err := snap.ContractShapesContext(ctx, []string{liveModels + "::FullModel", liveModels + "::BareModel", heldModels + "::PyOnly", selected + "::SharedModel", promotedModels + "::BareShared"})
+	require.Equal(t, sibling.FilePath, snap.GetNode(callShared.ID).FilePath, "the cross-file sibling wins canonical publication")
+	shapes, err := snap.ContractShapesContext(ctx, []string{callModels + "::CallShared", liveModels + "::FullModel", liveModels + "::BareModel", heldModels + "::PyOnly", selected + "::SharedModel", promotedModels + "::BareShared"})
 	require.NoError(t, err)
-	require.Len(t, shapes, 2)
+	require.Len(t, shapes, 3)
+	require.NotNil(t, shapes[callModels+"::CallShared"])
 	require.NotNil(t, shapes[promotedModels+"::BareShared"])
 	require.NotNil(t, shapes[selected+"::SharedModel"])
 }

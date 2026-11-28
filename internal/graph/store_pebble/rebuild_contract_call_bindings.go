@@ -5,8 +5,9 @@ type RebuildCallReturnSite struct {
 }
 
 type RebuildCallReturnBinding struct {
-	TypeID   string
-	Repeated bool
+	TypeID        string
+	Repeated      bool
+	HeldLanguages []string // coverage only; not part of the selected answer
 }
 
 func (s RebuildCallReturnSite) key() []byte {
@@ -20,7 +21,11 @@ type rebuildSavedCallBinding struct {
 
 func readRebuildCallReturnBinding(raw []byte) (rebuildSavedCallBinding, error) {
 	d := recordCursor{buf: raw}
-	binding := RebuildCallReturnBinding{TypeID: d.str(), Repeated: d.boolean()}
+	binding := RebuildCallReturnBinding{
+		TypeID:        d.str(),
+		Repeated:      d.boolean(),
+		HeldLanguages: readFactSlice(&d, (*recordCursor).str),
+	}
 	return rebuildSavedCallBinding{RebuildCallReturnBinding: binding, found: true}, d.finish()
 }
 
@@ -42,6 +47,7 @@ func (r *RebuildContractRecords) PrepareCallReturnBinding(site RebuildCallReturn
 	e := contractFactsEncoder{}
 	e.strings(binding.TypeID)
 	e.boolean(binding.Repeated)
+	writeFactSlice(&e, binding.HeldLanguages, func(e *contractFactsEncoder, lang string) { e.strings(lang) })
 	return r.build.putRebuildScratch(key, e.buf, goldBufferBytes, "contract call return binding")
 }
 
