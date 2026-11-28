@@ -7,6 +7,7 @@ import (
 	"iter"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/zeebo/blake3"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/pathkey"
 )
@@ -122,7 +123,28 @@ func (p rebuildBridgeIsolation) run(ctx context.Context, receipts iter.Seq2[Pars
 			return err
 		}
 		for _, raw := range f.Edges {
-			prefix := rebuildRNKey('r', string(pendingEdgeKey(raw)))
+			if raw == nil {
+				continue
+			}
+			rawKey := pendingEdgeKey(raw)
+			if raw.Kind == graph.EdgeCalls {
+				// INSERT OR IGNORE keeps the first payload, even when it is not
+				// a bridge role. Bound the scratch row for unrelated calls too.
+				digest := blake3.Sum256(rawKey)
+				seen := append(rebuildRNKey('s'), digest[:]...)
+				prior, err := pendingGet(p.b.pending, seen, fnPointerPresent)
+				if err != nil {
+					return err
+				}
+				if prior {
+					continue
+				}
+				if err := p.b.putRebuildScratch(seen, nil, 16<<20, p.cause); err != nil {
+					return err
+				}
+			}
+			var recorded bool
+			prefix := rebuildRNKey('r', string(rawKey))
 			if err := pendingVisit(ctx, p.b.pending, prefix, func(r row) error {
 				e, err := p.b.pendingEdge(r.value)
 				if err != nil {
@@ -133,6 +155,7 @@ func (p rebuildBridgeIsolation) run(ctx context.Context, receipts iter.Seq2[Pars
 				}
 				module, method := rebuildRNNames(e.Meta)
 				rawModule, rawMethod := rebuildRNNames(raw.Meta)
+				recorded = true
 				proved := rebuildFrameworkBridgeMarker(raw) && rawModule == module && rawMethod == method &&
 					f.EffectiveLanguage != "" && raw.FilePath == pathkey.Normalize(f.File.FilePath)
 				if !proved {
@@ -150,6 +173,11 @@ func (p rebuildBridgeIsolation) run(ctx context.Context, receipts iter.Seq2[Pars
 				return p.b.putRebuildScratch(first, key, 16<<20, p.cause)
 			}); err != nil {
 				return err
+			}
+			if !recorded && rebuildFrameworkBridgeMarker(raw) {
+				if err := p.lostSite(ctx, raw, rawKey); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -184,8 +212,31 @@ func (p rebuildBridgeIsolation) run(ctx context.Context, receipts iter.Seq2[Pars
 		if err != nil {
 			return err
 		}
-		return p.site(ctx, e)
+		return p.site(ctx, e, false)
 	})
+}
+
+// A raw winner can disappear in an earlier link collision. Its receipt is
+// evidence of a possible first site, not authority to reconstruct an edge.
+func (p rebuildBridgeIsolation) lostSite(ctx context.Context, raw *graph.Edge, key []byte) error {
+	module, method := rebuildRNNames(raw.Meta)
+	matches, err := rebuildGuardHasPrefix(ctx, p.b.pending, rebuildRNKey('n', module, method))
+	if err != nil || !matches {
+		return err
+	}
+	// A held receipt can own this identity before any selected claim.
+	held, err := pendingGet(p.b.pending, rebuildHoldoutKey('e', key), fnPointerPresent)
+	if err != nil || held {
+		return err
+	}
+	prior, err := pendingGet(p.b.pending, rebuildRNKey('g', raw.From, module, method), fnPointerPresent)
+	if err != nil || prior {
+		return err
+	}
+	if err := p.b.putRebuildScratch(rebuildRNKey('u', raw.From, module, method), nil, 16<<20, p.cause); err != nil {
+		return err
+	}
+	return p.site(ctx, raw, true)
 }
 
 func (p rebuildBridgeIsolation) uncertain(e *graph.Edge) error {
@@ -242,12 +293,8 @@ func (p rebuildBridgeIsolation) heldMarkers(ctx context.Context) error {
 	})
 }
 
-func (p rebuildBridgeIsolation) site(ctx context.Context, e *graph.Edge) error {
+func (p rebuildBridgeIsolation) site(ctx context.Context, e *graph.Edge, lost bool) error {
 	module, method := rebuildRNNames(e.Meta)
-	caller, err := p.b.RebuildView().Node(ctx, e.From)
-	if err != nil || caller == nil {
-		return err
-	}
 	uncertain, err := rebuildGuardHasPrefix(ctx, p.b.pending, rebuildRNKey('x', e.From, module, method))
 	if err != nil {
 		return err
@@ -257,10 +304,16 @@ func (p rebuildBridgeIsolation) site(ctx context.Context, e *graph.Edge) error {
 	if err != nil {
 		return err
 	}
-	uncertain = uncertain || heldSite
+	uncertain = uncertain || heldSite || lost
 	if !uncertain {
 		first, err := pendingGet(p.b.pending, rebuildRNKey('g', e.From, module, method), copyValue)
 		if err != nil || !bytes.Equal(first, pendingEdgeKey(e)) {
+			return err
+		}
+		// A lost predecessor competes with the first proved survivor, not
+		// with sites that already lost to that survivor.
+		uncertain, err = pendingGet(p.b.pending, rebuildRNKey('u', e.From, module, method), fnPointerPresent)
+		if err != nil {
 			return err
 		}
 	}
