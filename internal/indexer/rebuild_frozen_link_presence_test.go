@@ -219,18 +219,24 @@ func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 	const target = "target.ts"
 	const held = "target.js"
 	const unrelated = "unrelated.ts"
-	build, _ := openRebuildTestFileStore(t)
+	build, lease := openRebuildTestFileStore(t)
+	classifications := map[string]rebuildClassificationFact{target: {Language: "typescript", Size: 513, MaxFileSize: 512}}
+	require.True(t, classifications[target].sizeSkipped())
 	var manifestFiles []store_pebble.ManifestFile
 	for _, file := range []string{caller, target, held, unrelated} {
 		language := "typescript"
 		if file == held {
 			language = "vue"
 		}
-		manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: language})
 		if file == target {
-			require.NoError(t, build.AddRebuildSelectedSkip(&graph.Node{ID: file, FilePath: file, Kind: graph.KindFile, Language: language}))
+			// A checked skip has a node and classification, but no admitted
+			// parse leaf or parsed metadata row in the Manifest.
+			n := rebuildCheckedSkipNode(file, classifications[file])
+			require.NotNil(t, n)
+			require.NoError(t, build.AddRebuildSelectedSkip(n))
 			continue
 		}
+		manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: language})
 		n := &graph.Node{ID: file, FilePath: file, Kind: graph.KindFile, Language: language}
 		facts := store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: language, Nodes: []*graph.Node{n}}
 		if file == caller {
@@ -241,7 +247,7 @@ func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 			facts.File.NodeCount++
 			require.NoError(t, build.AddRebuildDeferredFile("", facts, func(string) (bool, error) { return true, nil }))
 		} else {
-			require.NoError(t, build.AddParsedFile("", facts))
+			require.NoError(t, build.AddParsedFileSelected("", facts, func(string) (bool, error) { return true, nil }, true))
 		}
 	}
 	manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), manifestFiles, store_pebble.Witness{
@@ -268,9 +274,9 @@ func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "vue", lang)
 	census := &rebuildExtractorCensus{byPath: map[string]string{caller: "typescript", unrelated: "typescript"}}
-	classifications := map[string]rebuildClassificationFact{target: {Language: "typescript", Size: 513, MaxFileSize: 512}}
-	require.True(t, classifications[target].sizeSkipped())
-	require.NoError(t, resolver.RunRebuildMain(ctx, build, rebuildTestLinkOptions(t), resolver.RebuildMainInputs{
+	opts := rebuildTestLinkOptions(t)
+	opts.ScratchParent = lease
+	require.NoError(t, resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
 		SelectCallers: func(page []*graph.Edge) ([]*graph.Edge, error) { return page, nil },
 		HeldImportPoint: func(id string, file bool) (string, error) {
 			return rebuildHeldImportPoint(ctx, view, id, file)
@@ -279,6 +285,14 @@ func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 			return markRebuildImportIsolation(ctx, build, census, classifications, caller, event, file, deferred, cause)
 		},
 	}))
+	var bound []string
+	require.NoError(t, view.VisitEdges(ctx, func(e *graph.Edge) error {
+		if e.From == caller && e.Kind == graph.EdgeImports {
+			bound = append(bound, e.To)
+		}
+		return nil
+	}))
+	require.Equal(t, []string{target}, bound)
 	require.NoError(t, build.RestoreRebuildDeclarations(ctx))
 	require.NoError(t, build.CheckRebuildIsolationCoverage([]string{"vue"}))
 	relations, err := build.PrepareRelations(ctx, t.TempDir(), base, nil)
@@ -314,9 +328,10 @@ func TestRebuildHeldHostMissingIncoming(t *testing.T) {
 			var manifestFiles []store_pebble.ManifestFile
 			for _, file := range []string{tc.host, "util.ts", "unrelated.ts", "other.go"} {
 				language := "typescript"
-				if file == tc.host {
+				switch file {
+				case tc.host:
 					language = tc.deferred
-				} else if file == "other.go" {
+				case "other.go":
 					language = "go"
 				}
 				census.admitted++
@@ -325,9 +340,10 @@ func TestRebuildHeldHostMissingIncoming(t *testing.T) {
 				require.NoError(t, recordRebuildGraphPath(census.originByGraphPath, file))
 				manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: language})
 				nodes := []*graph.Node{{ID: file, FilePath: file, Kind: graph.KindFile, Language: language}}
-				if file == "util.ts" {
+				switch file {
+				case "util.ts":
 					nodes = append(nodes, &graph.Node{ID: file + "::Run", Name: "Run", FilePath: file, Kind: graph.KindFunction, Language: language})
-				} else if file == "unrelated.ts" {
+				case "unrelated.ts":
 					// A same name but wrong kind is not a possible function target.
 					nodes = append(nodes, &graph.Node{ID: file + "::Run", Name: "Run", FilePath: file, Kind: graph.KindField, Language: language})
 				}

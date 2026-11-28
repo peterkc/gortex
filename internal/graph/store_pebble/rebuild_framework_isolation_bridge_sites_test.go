@@ -21,19 +21,22 @@ func TestRebuildBridgeIsolationSiteCoverage(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name, pass, nativeSite, cause string
-		missing, reverse, collide     bool
+		localCaller, reverse, collide bool
 		scopes                        []string
 	}{
-		{name: "missing RN caller", pass: resolver.SynthReactNative, missing: true, nativeSite: first, cause: "held-endpoint", scopes: []string{first}},
-		{name: "missing Expo caller", pass: resolver.SynthExpoModules, missing: true, nativeSite: first, cause: "held-endpoint", scopes: []string{first}},
+		{name: "RN caller at recording file", pass: resolver.SynthReactNative, localCaller: true, nativeSite: first, cause: "held-endpoint", scopes: []string{first}},
+		{name: "Expo caller at recording file", pass: resolver.SynthExpoModules, localCaller: true, nativeSite: first, cause: "held-endpoint", scopes: []string{first}},
 		{name: "first duplicate is marker", pass: resolver.SynthReactNative, nativeSite: first, cause: "held-endpoint", scopes: []string{caller, first}},
 		{name: "first duplicate is not marker", pass: resolver.SynthReactNative, reverse: true, nativeSite: later, cause: "held-endpoint", scopes: []string{caller, later}},
 		{name: "earlier marker lost to collision", pass: resolver.SynthReactNative, collide: true, nativeSite: later, cause: "rn-bridge", scopes: []string{caller, first, later}},
 		{name: "lost marker and held Expo gate", pass: resolver.SynthExpoModules, collide: true, nativeSite: later, cause: "expo-bridge", scopes: []string{caller, first, later, impl}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const callerID = "ordinary-caller-id"
-			marker := &graph.Edge{From: callerID, To: "unresolved::Calendar.create", Kind: graph.EdgeCalls, FilePath: first, Line: 17,
+			callerID := caller + "::run"
+			if tc.localCaller {
+				callerID = first + "::run"
+			}
+			marker := &graph.Edge{From: callerID, To: "unresolved::rn::Calendar::create", Kind: graph.EdgeCalls, FilePath: first, Line: 17,
 				Meta: map[string]any{"via": "rn.native", "rn_module": "Calendar", "rn_method": "create"}}
 			next := *marker
 			next.FilePath, next.Line = later, 3
@@ -43,11 +46,11 @@ func TestRebuildBridgeIsolationSiteCoverage(t *testing.T) {
 			switch {
 			case tc.collide:
 				// The stationary non-marker wins the move at the first site.
-				nonMarker.To = "stationary"
+				nonMarker.To = first + "::stationary"
 				firstEdges = append(firstEdges, &nonMarker)
 			case tc.reverse:
 				firstEdges = []*graph.Edge{&nonMarker, marker}
-			case !tc.missing:
+			case !tc.localCaller:
 				firstEdges = append(firstEdges, &nonMarker)
 			}
 			deferred := "java"
@@ -60,11 +63,18 @@ func TestRebuildBridgeIsolationSiteCoverage(t *testing.T) {
 			add := func(file, language string, nodes []*graph.Node, edges ...*graph.Edge) {
 				facts = append(facts, store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: len(nodes)}, EffectiveLanguage: language, Nodes: nodes, Edges: edges})
 			}
-			if !tc.missing {
+			if !tc.localCaller {
 				add(caller, "typescript", []*graph.Node{{ID: callerID, Name: "run", Kind: graph.KindFunction, FilePath: caller, Language: "typescript"}})
 			}
-			// Supply the web family without declaring a missing caller.
-			add(first, "typescript", []*graph.Node{{ID: first, Name: first, Kind: graph.KindFile, FilePath: first, Language: "typescript"}}, firstEdges...)
+			firstNodes := []*graph.Node{{ID: first, Name: first, Kind: graph.KindFile, FilePath: first, Language: "typescript"}}
+			if tc.localCaller {
+				// Native marker emission requires an enclosing function node.
+				firstNodes = append(firstNodes, &graph.Node{ID: callerID, Name: "run", Kind: graph.KindFunction, FilePath: first, Language: "typescript", StartLine: 1, EndLine: 20})
+			}
+			if tc.collide {
+				firstNodes = append(firstNodes, &graph.Node{ID: nonMarker.To, Name: "stationary", Kind: graph.KindFunction, FilePath: first, Language: "typescript"})
+			}
+			add(first, "typescript", firstNodes, firstEdges...)
 			add(later, "typescript", nil, &next)
 			if tc.collide {
 				last := next

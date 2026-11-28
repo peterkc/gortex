@@ -325,6 +325,7 @@ func TestRebuildFrameworkIsolationEventChannel(t *testing.T) {
 			listen := rebuildEventNode("listen.ts", "receive", "typescript", "work")
 			other := rebuildEventNode("unrelated.ts", "elsewhere", "typescript", "work")
 			tag := rebuildEventTopic("topic.ts", "typescript", topic, "ready", "emitter")
+			otherTag := rebuildEventTopic(other.FilePath, "typescript", "event::emitter::other::ready", "ready", "emitter")
 			site := rebuildEventSite(emit, topic, graph.EdgeEmits, 9, "emitter")
 			site.FilePath = "record.ts"
 			// Six held sites plus the live emitter exceed the literal cap. A
@@ -350,7 +351,7 @@ func TestRebuildFrameworkIsolationEventChannel(t *testing.T) {
 				rebuildEventFacts(emit.FilePath, "typescript", []*graph.Node{emit}),
 				rebuildEventFacts(site.FilePath, "typescript", nil, site),
 				rebuildEventFacts(listen.FilePath, "typescript", []*graph.Node{listen}, rebuildEventSite(listen, topic, graph.EdgeListensOn, 1, "emitter")),
-				rebuildEventFacts(other.FilePath, "typescript", []*graph.Node{other}, rebuildEventSite(other, "event::emitter::other::ready", graph.EdgeListensOn, 2, "emitter")),
+				rebuildEventFacts(other.FilePath, "typescript", []*graph.Node{other, otherTag}, rebuildEventSite(other, otherTag.ID, graph.EdgeListensOn, 2, "emitter")),
 			}
 			require.Equal(t, fullPairs, ResolveEventChannelCalls(openRebuildTemporalOracle(t, facts...)))
 			require.Equal(t, 1, ResolveEventChannelCalls(openRebuildTemporalOracle(t, facts[1:]...)))
