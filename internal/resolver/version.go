@@ -45,7 +45,8 @@ import (
 // cascade, changing import edges for an unchanged corpus.
 // Stdlib retirement changes stored dirty-layer and sparse-builder identity tombstones.
 // Lazily materialized function builtins store builtin_kind "func", not "".
-const ResolutionSemanticsVersion = 9
+// Const alias and fn-pointer copy chains past 8 hops now resolve in any order.
+const ResolutionSemanticsVersion = 10
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
