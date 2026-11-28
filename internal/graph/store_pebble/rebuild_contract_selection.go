@@ -167,6 +167,51 @@ func (s *RebuildContractSelection) RememberShapeRef(id string) error {
 	return s.put('t', id)
 }
 
+// RememberShapeRefCoverage keeps independent and conditional refs separate
+// from native shape selection. Only selected refs reach this scratch range.
+func (s *RebuildContractSelection) RememberShapeRefCoverage(id string, kind contracts.ContractType, langs []string) error {
+	if err := s.checkFrozen(); err != nil {
+		return err
+	}
+	if len(langs) == 0 {
+		return s.put('i', id)
+	}
+	for _, lang := range langs {
+		key := keyStrings(rebuildContractSelectionKey('h', id), string(kind), lang)
+		if err := s.records.build.putRebuildScratch(key, nil, goldBufferBytes, "conditional shape reference"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// VisitConditionalShapeRefs skips IDs an insensitive record already supplies.
+func (s *RebuildContractSelection) VisitConditionalShapeRefs(visit func(string, contracts.ContractType, string) error) error {
+	if err := s.checkFrozen(); err != nil {
+		return err
+	}
+	prefix := append(rebuildContractRecordKey('l'), 'h')
+	return pendingVisit(s.records.ctx, s.records.build.pending, prefix, func(row row) error {
+		id, rest, err := readKeyString(row.key[len(prefix):])
+		if err != nil {
+			return err
+		}
+		kind, rest, err := readKeyString(rest)
+		if err != nil {
+			return err
+		}
+		lang, rest, err := readKeyString(rest)
+		if err != nil || len(rest) != 0 || len(row.value) != 0 || id == "" || kind == "" || lang == "" {
+			return invalid("conditional shape reference key")
+		}
+		independent, err := s.contains('i', id)
+		if err != nil || independent {
+			return err
+		}
+		return visit(id, contracts.ContractType(kind), lang)
+	})
+}
+
 func (s *RebuildContractSelection) HasShapeRef(id string) (bool, error) {
 	if err := s.checkFrozen(); err != nil {
 		return false, err

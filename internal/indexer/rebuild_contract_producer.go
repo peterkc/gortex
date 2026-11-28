@@ -59,17 +59,14 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				if err := r.bindRebuildProviderHandlers(ctx, view, records); err != nil {
 					return err
 				}
-				if err := records.UpgradeBareTypeRefs(func(c contracts.Contract, name, chosen string, preferredOnly bool) error {
+				if err := records.UpgradeBareTypeRefs(func(c contracts.Contract, name string, preferredOnly bool) ([]string, error) {
 					langs, err := r.filteredHeldNameLanguages(ctx, view, name, func(id string) bool {
 						return !preferredOnly || strings.HasPrefix(id, c.RepoPrefix+"/")
 					}, graph.KindType)
 					if err != nil {
-						return err
+						return nil, err
 					}
-					if err := r.markHeldLanguages(c.FilePath, c.Type, langs); err != nil {
-						return err
-					}
-					return r.markHeldSelectedShape(ctx, view, c.Type, chosen, langs)
+					return langs, r.markHeldLanguages(c.FilePath, c.Type, langs)
 				}); err != nil {
 					return err
 				}
@@ -230,7 +227,7 @@ func (r rebuildContractReceiptReader) selectRebuildShapeRefs(ctx context.Context
 			if err != nil {
 				return err
 			}
-			refs := rebuildShapeRefs(c)
+			refs := rebuildShapeRefCoverage(item)
 			if len(refs) == 0 {
 				return nil
 			}
@@ -249,9 +246,17 @@ func (r rebuildContractReceiptReader) selectRebuildShapeRefs(ctx context.Context
 				if err := selection.RememberShapeRef(id); err != nil {
 					return err
 				}
+				if err := selection.RememberShapeRefCoverage(id, c.Type, refs[id]); err != nil {
+					return err
+				}
 			}
 			return nil
 		})
+	}); err != nil {
+		return err
+	}
+	if err := selection.VisitConditionalShapeRefs(func(id string, kind contracts.ContractType, lang string) error {
+		return r.markHeldSelectedShape(ctx, view, kind, id, []string{lang})
 	}); err != nil {
 		return err
 	}
@@ -260,7 +265,8 @@ func (r rebuildContractReceiptReader) selectRebuildShapeRefs(ctx context.Context
 		return err
 	}
 	return records.VisitRepresentatives(func(item store_pebble.RebuildContractRecord) error {
-		for _, id := range slices.Sorted(maps.Keys(rebuildShapeRefs(item.Contract))) {
+		refs := rebuildShapeRefCoverage(item)
+		for _, id := range slices.Sorted(maps.Keys(refs)) {
 			o := rebuildContractRecordOmission(item.Contract)
 			if isolated {
 				file, language, err := heldShapeFile(view, id)
@@ -283,8 +289,8 @@ func (r rebuildContractReceiptReader) selectRebuildShapeRefs(ctx context.Context
 			if err != nil {
 				return err
 			}
-			if selected {
-				continue
+			if selected || len(refs[id]) != 0 {
+				continue // no selected shape came from an omitted conditional ref
 			}
 			n, err := view.Node(ctx, id)
 			if err != nil {

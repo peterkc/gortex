@@ -2,6 +2,7 @@ package store_pebble
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -12,9 +13,9 @@ import (
 // UpgradeBareTypeRefs opens type lookups from proved frozen representatives,
 // then applies those answers to proved live records, including hidden siblings.
 // Mark a row unproved if an unproved representative could open a real upgrade.
-// markHeldName receives the selected upgrade (if any) and the held tier that
-// could change the answer. It supplies no candidate or value to the vote.
-func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contracts.Contract, name, chosen string, preferredOnly bool) error) (err error) {
+// markHeldName labels the asking scope and returns the held extractors that
+// can affect the ref. It supplies no candidate or value to the vote.
+func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contracts.Contract, name string, preferredOnly bool) ([]string, error)) (err error) {
 	if err := r.ready(); err != nil {
 		return err
 	}
@@ -91,12 +92,10 @@ func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contrac
 						answers[key] = choice
 					}
 					value := choice.id
+					var langs []string
 					if markHeldName != nil && !choice.finalMiss {
-						chosen := value
-						if state == 0 {
-							chosen = "" // no proved upgrade will be written
-						}
-						if err := markHeldName(item.Contract, name, chosen, choice.preferredOnly); err != nil {
+						langs, err = markHeldName(item.Contract, name, choice.preferredOnly)
+						if err != nil {
 							return false, err
 						}
 					}
@@ -106,6 +105,14 @@ func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contrac
 					if state == 0 {
 						item.BodyUnproved = true
 						return true, nil
+					}
+					for _, lang := range langs {
+						if !slices.Contains(item.ShapeDependencies[field], lang) {
+							if item.ShapeDependencies == nil {
+								item.ShapeDependencies = make(map[string][]string)
+							}
+							item.ShapeDependencies[field] = append(item.ShapeDependencies[field], lang)
+						}
 					}
 					item.Meta[field] = value
 					changed = true

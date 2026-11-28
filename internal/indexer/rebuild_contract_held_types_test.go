@@ -87,8 +87,10 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	missSibling := provider("held_sibling.go", "call-held", "response_type", "prior")
 	missSibling.SymbolID = callHeld.SymbolID
 	kept := provider(selected, "kept", "response_type", selected+"::SharedModel")
+	coveredBare := provider("api_covered.go", "covered-bare", "response_type", "SharedModel")
 	add(bareMissing.FilePath, "go", "package p\n", bareMissing)
 	add(bareShared.FilePath, "go", "package p\n", bareShared)
+	add(coveredBare.FilePath, "go", "package p\n", coveredBare)
 	add(bareAmbiguous.FilePath, "go", "package p\ntype Ambiguous struct{}\n", bareAmbiguous)
 	add(bareWrongKind.FilePath, "go", "package p\n", bareWrongKind)
 	add(promotedModels, "go", "package p\ntype BareShared struct{ ID string }\n")
@@ -135,6 +137,7 @@ class BareShared: pass
 class CallMissing: pass
 class CallShared: pass
 class PyOnly: pass
+class SharedModel: pass
 class Ambiguous: pass
 class ReadKind: pass
 class Other:
@@ -149,6 +152,7 @@ def OnlyFunction(): pass
 	idx.upgradeContractBareTypeRefs(native)
 	require.Equal(t, heldModels+"::HeldType", native.ByID(bareMissing.ID)[0].Meta["response_type"])
 	require.Equal(t, "BareShared", native.ByID(bareShared.ID)[0].Meta["response_type"])
+	require.Equal(t, "SharedModel", native.ByID(coveredBare.ID)[0].Meta["response_type"])
 	require.Equal(t, liveModels+"::BareModel", native.ByID("http::GET::/held-bare")[0].Meta["response_type"])
 	require.Equal(t, heldModels+"::PyOnly", native.ByID("http::GET::/held-py")[0].Meta["response_type"])
 	idx.resolveCallReturnTypes(native)
@@ -208,7 +212,7 @@ def OnlyFunction(): pass
 				bareMissing.FilePath + ":", bareShared.FilePath + ":", callHeld.FilePath + ":", callMissing.FilePath + ":", callShared.FilePath + ":",
 				heldFile + ":http::GET::/held-full", heldFile + ":http::GET::/held-bare", heldFile + ":http::GET::/held-py",
 				heldFile + ":http::GET::/held-ambiguous", heldFile + ":http::GET::/held-covered",
-				promotedModels + ":", callModels + ":", sibling.FilePath + ":", missSibling.FilePath + ":",
+				promotedModels + ":", callModels + ":", sibling.FilePath + ":", missSibling.FilePath + ":", coveredBare.FilePath + ":",
 				liveModels + ":http::GET::/held-full", liveModels + ":http::GET::/held-bare", heldModels + ":http::GET::/held-py",
 			}, omitted)
 			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
@@ -224,12 +228,12 @@ def OnlyFunction(): pass
 		})
 	})
 	require.NoError(t, err)
-	require.EqualValues(t, 17, tables.Witness.Contracts.OmittedRecords)
+	require.EqualValues(t, 18, tables.Witness.Contracts.OmittedRecords)
 	_, err = head.PublishStage(ctx, tables)
 	require.NoError(t, err)
 	snap := head.OpenSnapshot()
 	defer snap.Close()
-	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath, missSibling.FilePath} {
+	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath, missSibling.FilePath, coveredBare.FilePath} {
 		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
 		require.ErrorIs(t, err, contracts.ErrContractCoverageIncomplete, file)
 		require.True(t, partial, file)
@@ -245,6 +249,7 @@ def OnlyFunction(): pass
 	}{
 		{bareMissing, "HeldType"},
 		{bareShared, promotedModels + "::BareShared"},
+		{coveredBare, selected + "::SharedModel"},
 		{bareAmbiguous, "Ambiguous"},
 		{bareWrongKind, "OnlyFunction"},
 		{callHeld, ""},

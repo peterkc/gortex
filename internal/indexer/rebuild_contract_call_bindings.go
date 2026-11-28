@@ -56,7 +56,7 @@ func (r rebuildContractReceiptReader) resolveLateCallReturnTypes(ctx context.Con
 		if item.Type != contracts.ContractHTTP || item.Role != contracts.RoleProvider {
 			return nil
 		}
-		return r.applyRebuildCallReturnBinding(ctx, view, records, item.Contract)
+		return r.applyRebuildCallReturnBinding(records, item)
 	}); err != nil {
 		return err
 	}
@@ -157,14 +157,13 @@ func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Cont
 	return store_pebble.RebuildCallReturnBinding{TypeID: id, Repeated: repeated, HeldLanguages: held}, nil
 }
 
-func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(ctx context.Context, view store_pebble.RebuildView,
-	records *store_pebble.RebuildContractRecords, c contracts.Contract,
-) error {
-	var affected []store_pebble.RebuildCallReturnBinding
+func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *store_pebble.RebuildContractRecords, source store_pebble.RebuildContractRecord) error {
+	c := source.Contract
+	affected := make(map[string][]string)
 	lookup := func(name string) (string, bool, error) {
 		binding, err := records.CallReturnBinding(rebuildCallReturnSite(c, name))
 		if err == nil && len(binding.HeldLanguages) != 0 {
-			affected = append(affected, binding)
+			affected[name] = binding.HeldLanguages
 		}
 		return binding.TypeID, binding.Repeated, err
 	}
@@ -172,29 +171,66 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(ctx context.
 	if err != nil {
 		return err
 	}
+	// Remember the lookup name for an untyped field before the plan fills it.
+	priorEnvelope, _ := c.Meta["response_envelope"].([]map[string]any)
+	envelopeNames := make([]string, len(priorEnvelope))
+	for i, row := range priorEnvelope {
+		if typ, _ := row["type"].(string); typ == "" {
+			expr, _ := row["expr"].(string)
+			envelopeNames[i] = strings.TrimLeft(expr, "&*")
+		}
+	}
 	env, changed, err := planContractEnvelope(c, lookup)
 	if err != nil || (typeID == "" && !changed && len(affected) == 0) {
 		return err
 	}
 	fullyTyped := changed && envelopeFullyTyped(env)
+	var siblingLangs []string
+	for _, langs := range affected {
+		for _, lang := range langs {
+			if !slices.Contains(siblingLangs, lang) {
+				siblingLangs = append(siblingLangs, lang)
+			}
+		}
+	}
+	slices.Sort(siblingLangs)
 	return records.UpdateByID(c.ID, func(item *store_pebble.RebuildContractRecord) (bool, error) {
 		if !contractReturnPatchTarget(item.Contract, c) {
 			return false, nil
 		}
-		for _, binding := range affected {
-			if item.FilePath != c.FilePath || item.Type != c.Type {
-				if err := r.markHeldLanguages(item.FilePath, item.Type, binding.HeldLanguages); err != nil {
-					return false, err
-				}
-			}
-			if err := r.markHeldSelectedShape(ctx, view, item.Type, binding.TypeID, binding.HeldLanguages); err != nil {
+		if item.FilePath != c.FilePath || item.Type != c.Type {
+			if err := r.markHeldLanguages(item.FilePath, item.Type, siblingLangs); err != nil {
 				return false, err
 			}
 		}
+		setDependency := func(field string, langs []string) {
+			if len(langs) == 0 {
+				delete(item.ShapeDependencies, field)
+				return
+			}
+			if item.ShapeDependencies == nil {
+				item.ShapeDependencies = make(map[string][]string)
+			}
+			item.ShapeDependencies[field] = langs
+		}
 		if typeID != "" {
+			setDependency("response_type", affected[contractResponseVarName(c)])
 			applyContractResponse(&item.Contract, typeID, repeated)
 		}
 		if changed {
+			for field := range item.ShapeDependencies {
+				if strings.HasPrefix(field, "response_envelope.") {
+					delete(item.ShapeDependencies, field)
+				}
+			}
+			for i := range env {
+				field := rebuildEnvelopeShapeField(i)
+				langs := source.ShapeDependencies[field]
+				if envelopeNames[i] != "" {
+					langs = affected[envelopeNames[i]]
+				}
+				setDependency(field, langs)
+			}
 			applyContractEnvelope(&item.Contract, env, fullyTyped)
 		}
 		return typeID != "" || changed, nil

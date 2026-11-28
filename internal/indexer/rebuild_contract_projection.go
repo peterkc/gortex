@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/zzet/gortex/internal/contracts"
@@ -154,20 +155,44 @@ func rebuildContractRecordOmission(c contracts.Contract) store_pebble.RebuildCon
 		Type: c.Type, ID: c.ID, RecordKey: store_pebble.HeadDigest(sha256.Sum256(raw))}
 }
 
-func rebuildShapeRefs(c contracts.Contract) map[string]struct{} {
-	refs := make(map[string]struct{})
-	remember := func(raw any) {
-		if id, _ := raw.(string); strings.Contains(id, "::") {
-			refs[id] = struct{}{}
+func visitRebuildShapeRefs(c contracts.Contract, visit func(field, id string)) {
+	for _, field := range [...]string{"request_type", "response_type"} {
+		if id, _ := c.Meta[field].(string); strings.Contains(id, "::") {
+			visit(field, id)
 		}
 	}
-	for _, key := range []string{"request_type", "response_type"} {
-		remember(c.Meta[key])
-	}
 	env, _ := c.Meta["response_envelope"].([]map[string]any)
-	for _, row := range env {
-		remember(row["type"])
+	for i, row := range env {
+		if id, _ := row["type"].(string); strings.Contains(id, "::") {
+			visit(rebuildEnvelopeShapeField(i), id)
+		}
 	}
+}
+
+func rebuildEnvelopeShapeField(i int) string { return "response_envelope." + strconv.Itoa(i) }
+
+func rebuildShapeRefs(c contracts.Contract) map[string]struct{} {
+	refs := make(map[string]struct{})
+	visitRebuildShapeRefs(c, func(_, id string) { refs[id] = struct{}{} })
+	return refs
+}
+
+func rebuildShapeRefCoverage(item store_pebble.RebuildContractRecord) map[string][]string {
+	refs := make(map[string][]string)
+	visitRebuildShapeRefs(item.Contract, func(field, id string) {
+		langs := item.ShapeDependencies[field]
+		prior, seen := refs[id]
+		if len(langs) == 0 || seen && len(prior) == 0 {
+			refs[id] = nil // an independent field suffices even inside one record
+			return
+		}
+		for _, lang := range langs {
+			if !slices.Contains(prior, lang) {
+				prior = append(prior, lang)
+			}
+		}
+		refs[id] = prior
+	})
 	return refs
 }
 

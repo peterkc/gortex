@@ -16,7 +16,8 @@ var rebuildContractRecordPrefix = []byte{'g', 'q', 'c'}
 // omission keeps its exact ID and winner placement, but has no proved payload.
 type RebuildContractRecord struct {
 	contracts.Contract
-	BodyUnproved bool
+	BodyUnproved      bool
+	ShapeDependencies map[string][]string // private, keyed by field or envelope index
 }
 
 // RebuildContractRecords keeps mutable contract buckets in the build's private
@@ -84,6 +85,9 @@ func (r *RebuildContractRecords) write(key []byte, item RebuildContractRecord) e
 	e := contractFactsEncoder{}
 	e.boolean(item.BodyUnproved)
 	writeFactRecord(&e, item.Contract)
+	writeFactMap(&e, item.ShapeDependencies, func(e *contractFactsEncoder, langs []string) {
+		writeFactSlice(e, langs, writeFactString)
+	})
 	if e.err != nil {
 		return e.err
 	}
@@ -261,5 +265,6 @@ func decodeRebuildContractRecord(raw []byte) (RebuildContractRecord, error) {
 	d := recordCursor{buf: raw}
 	unproved := d.boolean()
 	c := readFactRecord(&d)
-	return RebuildContractRecord{Contract: c, BodyUnproved: unproved}, d.finish()
+	deps := readFactMap(&d, func(d *recordCursor) []string { return readFactSlice(d, (*recordCursor).str) })
+	return RebuildContractRecord{Contract: c, BodyUnproved: unproved, ShapeDependencies: deps}, d.finish()
 }

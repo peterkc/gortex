@@ -301,18 +301,21 @@ func TestRebuildContractUnprovedShapeRefLabelsTypeFile(t *testing.T) {
 	require.NoError(t, b.AddParsedFile("", parsed))
 	n := &graph.Node{ID: typeID, Name: "Payload", Kind: graph.KindType, FilePath: typeFile, Language: "go", StartLine: 1}
 	b.AddNode(n)
-	const nonType, provedType = "body.go::Helper", "proved.go::Payload"
+	const nonType, provedType, conditional = "body.go::Helper", "proved.go::Payload", "conditional.go::Payload"
 	b.AddBatch([]*graph.Node{
 		{ID: nonType, Kind: graph.KindFunction, FilePath: typeFile, StartLine: 1},
 		{ID: provedType, Kind: graph.KindType, FilePath: "proved.go", StartLine: 1},
+		{ID: conditional, Kind: graph.KindType, FilePath: "conditional.go", StartLine: 1},
 	}, nil)
 	c := contracts.Contract{ID: "http::GET::/x", Type: contracts.ContractHTTP, Role: contracts.RoleProvider,
-		SymbolID: file + "::Register", FilePath: file, Meta: map[string]any{"response_type": typeID, "request_type": nonType}}
+		SymbolID: file + "::Register", FilePath: file, Meta: map[string]any{"response_type": typeID, "request_type": nonType, "response_envelope": []map[string]any{{"name": "payload", "type": conditional}}}}
 	proved := c
 	proved.SymbolID = file + "::ZRegister"
 	proved.Meta = map[string]any{"response_type": provedType}
 	require.NoError(t, b.WithRebuildContractRecords(ctx, func(records *store_pebble.RebuildContractRecords) error {
-		require.NoError(t, records.Add(store_pebble.RebuildContractRecord{Contract: c, BodyUnproved: true}))
+		require.NoError(t, records.Add(store_pebble.RebuildContractRecord{
+			Contract: c, BodyUnproved: true, ShapeDependencies: map[string][]string{rebuildEnvelopeShapeField(0): {"python"}},
+		}))
 		require.NoError(t, records.Add(store_pebble.RebuildContractRecord{Contract: proved}))
 		return records.WithContractSelection(func(s *store_pebble.RebuildContractSelection) error {
 			require.NoError(t, s.FreezeCompleteIDs())
