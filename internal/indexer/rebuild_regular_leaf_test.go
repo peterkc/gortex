@@ -277,7 +277,10 @@ func TestRebuildCheckoutSizeSkippedRootLocks(t *testing.T) {
 	// Root lock prefix reads use the owner budget even for known suffixes.
 	left := int64(sniffPrefixBytes - 1)
 	input, observation, err := idx.freezeRebuildRegularLeaf(ctx, src.FrozenRoot(), lock, 0, rebuildGitTracked, nil, 128, &left,
-		func(rebuildSidecarRow) error { t.Fatal("unproved lock prefix must not emit a classification"); return nil })
+		func(rebuildSidecarRow) error {
+			t.Fatal("unproved lock prefix must not emit a classification")
+			return nil
+		})
 	require.ErrorIs(t, err, errRebuildCppCaptureLimit)
 	require.Nil(t, input)
 	require.Nil(t, observation.Info())
