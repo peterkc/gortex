@@ -1,0 +1,3 @@
+# fork-test for fix/lsp-retarget-resolution-tag head 3b5df8770b36c20bd203dfa00b03885ea0d44630
+pkg ./internal/resolver
+pkg ./... ^$
