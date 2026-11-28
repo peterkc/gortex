@@ -15,7 +15,7 @@ import (
 )
 
 // Exercise the real seals; a nil scope list represents the old mixed witness.
-func ownerIsolationStages(t *testing.T, source string, scopes []RebuildIsolationAffectedScope) []StageTables {
+func ownerIsolationStages(t *testing.T, source string, scopes []RebuildIsolationAffectedScope, deferred []string) []StageTables {
 	t.Helper()
 	ctx := t.Context()
 	worker, err := OpenBuild(filepath.Join(t.TempDir(), "worker"), FullProfile)
@@ -23,14 +23,24 @@ func ownerIsolationStages(t *testing.T, source string, scopes []RebuildIsolation
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 	var manifestFiles []ManifestFile
 	for _, file := range []struct{ path, language string }{{"a.go", "go"}, {"b.ts", "typescript"}, {"c.py", "python"}} {
+		held := slices.Contains(deferred, file.language)
+		if file.language == "python" && !held {
+			continue
+		}
 		digest := blake3.Sum256([]byte(source + file.path))
 		manifestFiles = append(manifestFiles, ManifestFile{
 			Path: file.path, Language: file.language, Kind: 'f', Size: int64(len(source) + len(file.path)), Content: digest, Extractor: HeadDigest{3},
 		})
-		require.NoError(t, worker.AddParsedFile("", ParseFacts{
-			Nodes: []*graph.Node{{ID: file.path + "::F", Name: "F", Kind: graph.KindFunction, FilePath: file.path, Language: file.language}},
-			File:  graph.FileMetaRow{FilePath: file.path, Size: len(source) + len(file.path), ContentHash: fmt.Sprintf("%x", digest), NodeCount: 1},
-		}))
+		facts := ParseFacts{
+			Nodes:             []*graph.Node{{ID: file.path + "::F", Name: "F", Kind: graph.KindFunction, FilePath: file.path, Language: file.language}},
+			File:              graph.FileMetaRow{FilePath: file.path, Size: len(source) + len(file.path), ContentHash: fmt.Sprintf("%x", digest), NodeCount: 1},
+			EffectiveLanguage: file.language,
+		}
+		if scopes != nil && held {
+			require.NoError(t, worker.AddRebuildDeferredFile("", facts, func(string) (bool, error) { return true, nil }))
+		} else {
+			require.NoError(t, worker.AddParsedFile("", facts))
+		}
 	}
 	manifest, err := PrepareManifest(ctx, t.TempDir(), manifestFiles, Witness{
 		Input: blake3.Sum256([]byte(source)), Recipe: HeadDigest{1}, Stage: StageManifest, Profile: FullProfile,
@@ -40,8 +50,9 @@ func ownerIsolationStages(t *testing.T, source string, scopes []RebuildIsolation
 	require.NoError(t, err)
 	fileBase, err := worker.RetainFileGraph(ctx, files)
 	require.NoError(t, err)
-	deferred := []string{"python"}
 	if scopes != nil {
+		require.NoError(t, worker.IsolateRebuildLinks(ctx))
+		require.NoError(t, worker.RestoreRebuildDeclarations(ctx))
 		for _, scope := range scopes {
 			require.NoError(t, worker.MarkRebuildIsolationAffected(ctx, scope, "event"))
 		}
@@ -70,14 +81,14 @@ func TestRouteOwnerIsolationCoverageReplacement(t *testing.T) {
 	o := ownerTestInit(t)
 	first := RebuildIsolationAffectedScope{FilePath: "b.ts", SupportedLanguage: "typescript", DeferredLanguage: "python", Cause: "clone-corpus"}
 	added := RebuildIsolationAffectedScope{FilePath: "a.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "clone-corpus"}
-	oldStages := ownerIsolationStages(t, routeTestSource, []RebuildIsolationAffectedScope{first})
+	oldStages := ownerIsolationStages(t, routeTestSource, []RebuildIsolationAffectedScope{first}, []string{"python"})
 	old, err := o.begin(ctx, routeTestOldLease, nil, oldStages[0].Witness)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, old.head.Close()) })
 	ownerTestPublish(t, old, oldStages)
 	oldRow := ownerTestRow(t, o)
 
-	newStages := ownerIsolationStages(t, routeTestSource+"// edit\n", []RebuildIsolationAffectedScope{first, added})
+	newStages := ownerIsolationStages(t, routeTestSource+"// edit\n", []RebuildIsolationAffectedScope{first, added}, []string{"python"})
 	next, err := o.begin(ctx, routeTestNewLease, old.head, newStages[0].Witness)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, next.head.Close()) })
@@ -100,7 +111,7 @@ func TestRouteOwnerIsolationCoverageReplacement(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, unchanged, "a checked complete version still skips the rebuild")
 
-	legacy := ownerIsolationStages(t, routeTestSource+"// later\n", nil)
+	legacy := ownerIsolationStages(t, routeTestSource+"// later\n", nil, []string{"python"})
 	weaker, err := o.begin(ctx, ownerThirdLease, next.head, legacy[0].Witness)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -114,10 +125,50 @@ func TestRouteOwnerIsolationCoverageReplacement(t *testing.T) {
 	require.Equal(t, row, ownerTestRow(t, o))
 }
 
+func TestRouteOwnerCheckedHeadGainsDeferredLanguage(t *testing.T) {
+	ctx := t.Context()
+	o := ownerTestInit(t)
+	complete := ownerIsolationStages(t, routeTestSource, []RebuildIsolationAffectedScope{}, nil)
+	old, err := o.begin(ctx, routeTestOldLease, nil, complete[0].Witness)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, old.head.Close()) })
+	ownerTestPublish(t, old, complete)
+	oldRow := ownerTestRow(t, o)
+	prior := stageRead(t, old.head)
+	require.NoError(t, prior.RequireRelationCoverageContext(ctx, nil, nil))
+	require.Nil(t, prior.GetNode("c.py::F"))
+
+	scope := RebuildIsolationAffectedScope{FilePath: "a.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "clone-corpus"}
+	mixed := ownerIsolationStages(t, routeTestSource+"// edit\n", []RebuildIsolationAffectedScope{scope}, []string{"python"})
+	next, err := o.begin(ctx, routeTestNewLease, old.head, mixed[0].Witness)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, next.head.Close()) })
+	ownerTestPublish(t, next, mixed[:5])
+	reserved := oldRow
+	reserved.Candidate = next.locator
+	require.Equal(t, reserved, ownerTestRow(t, o))
+	ownerTestPublish(t, next, mixed[5:])
+	row := ownerTestRow(t, o)
+	require.Equal(t, next.locator, row.Serving)
+	require.Zero(t, row.Candidate)
+	require.NotEqual(t, oldRow.Publication.Version, row.Publication.Version)
+	require.Equal(t, row.Publication, ownerTestWitness(t, next.head, mixed[5].Witness))
+	require.Equal(t, []string{"python"}, mixed[5].Witness.Relations.DeferredLanguages)
+	snap := stageRead(t, next.head)
+	require.NotNil(t, snap.GetNode("c.py::F"))
+	var missing *ErrLinksNotAvailable
+	require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"python"}, nil), &missing)
+	require.Equal(t, []string{"python"}, missing.Languages)
+	scope.Count = 1
+	require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"go"}, []string{"a.go"}), &missing)
+	require.Equal(t, []RebuildIsolationAffectedScope{scope}, missing.Affected)
+	require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{"b.ts"}))
+}
+
 func TestRouteOwnerLegacyMixedRecovery(t *testing.T) {
 	ctx := t.Context()
 	o := ownerTestInit(t)
-	legacy := ownerIsolationStages(t, routeTestSource, nil)
+	legacy := ownerIsolationStages(t, routeTestSource, nil, []string{"python"})
 	old, err := o.begin(ctx, routeTestOldLease, nil, legacy[0].Witness)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, old.head.Close()) })
@@ -126,7 +177,7 @@ func TestRouteOwnerLegacyMixedRecovery(t *testing.T) {
 	retained := ownerTestRow(t, o).Retained
 
 	scope := RebuildIsolationAffectedScope{FilePath: "a.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-endpoint"}
-	checked := ownerIsolationStages(t, routeTestSource, []RebuildIsolationAffectedScope{scope})
+	checked := ownerIsolationStages(t, routeTestSource, []RebuildIsolationAffectedScope{scope}, []string{"python"})
 	next, err := o.begin(ctx, routeTestNewLease, old.head, checked[0].Witness)
 	require.NoError(t, err)
 	require.NotNil(t, next, "legacy mixed version cannot skip a fresh rebuild")
@@ -167,7 +218,7 @@ func TestRouteOwnerLegacyMixedRecovery(t *testing.T) {
 func TestRouteOwnerDeltaCannotEstablishIsolationProof(t *testing.T) {
 	ctx := t.Context()
 	o := ownerTestInit(t)
-	legacy := ownerIsolationStages(t, routeTestSource, nil)
+	legacy := ownerIsolationStages(t, routeTestSource, nil, []string{"python"})
 	old, err := o.begin(ctx, routeTestOldLease, nil, legacy[0].Witness)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, old.head.Close()) })
@@ -175,6 +226,18 @@ func TestRouteOwnerDeltaCannotEstablishIsolationProof(t *testing.T) {
 	row := ownerTestRow(t, o)
 	w := legacy[5].Witness
 	delta := StageTables{Dir: t.TempDir(), Incarnation: o.incarnation, Base: row.Publication.WitnessDigest, Witness: w}
+	for _, coverage := range []*RelationCoverage{
+		{},
+		{DeferredLanguages: []string{"ruby"}},
+	} {
+		bad := delta
+		bad.Witness.Relations = coverage
+		_, err := encodeWitness(bad.Witness)
+		require.NoError(t, err)
+		require.ErrorIs(t, o.publishDelta(ctx, old.head, bad), ErrCoverageRegression)
+		require.Equal(t, row, ownerTestRow(t, o))
+		require.Equal(t, row.Publication, ownerTestWitness(t, old.head, w))
+	}
 	for _, nonempty := range []bool{false, true} {
 		bad := delta
 		bad.Witness.Relations = &RelationCoverage{IsolationChecked: true, DeferredLanguages: []string{"python"}}
@@ -198,7 +261,7 @@ func TestRouteOwnerDeltaPreservesIsolationRows(t *testing.T) {
 	ctx := t.Context()
 	o := ownerTestInit(t)
 	scope := RebuildIsolationAffectedScope{FilePath: "a.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-endpoint"}
-	stages := ownerIsolationStages(t, routeTestSource, []RebuildIsolationAffectedScope{scope})
+	stages := ownerIsolationStages(t, routeTestSource, []RebuildIsolationAffectedScope{scope}, []string{"python"})
 	b, err := o.begin(ctx, routeTestOldLease, nil, stages[0].Witness)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, b.head.Close()) })
@@ -206,6 +269,14 @@ func TestRouteOwnerDeltaPreservesIsolationRows(t *testing.T) {
 	row := ownerTestRow(t, o)
 	w := stages[5].Witness
 	delta := StageTables{Dir: t.TempDir(), Incarnation: o.incarnation, Base: row.Publication.WitnessDigest, Witness: w}
+	grown := delta
+	grown.Witness.Relations = cloneRelationCoverage(w.Relations)
+	grown.Witness.Relations.DeferredLanguages = append(grown.Witness.Relations.DeferredLanguages, "ruby")
+	_, err = encodeWitness(grown.Witness)
+	require.NoError(t, err)
+	require.ErrorIs(t, o.publishDelta(ctx, b.head, grown), ErrCoverageRegression)
+	require.Equal(t, row, ownerTestRow(t, o))
+	require.Equal(t, row.Publication, ownerTestWitness(t, b.head, w))
 	key, err := isolationScopeKey(scope)
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -263,9 +334,11 @@ func TestCoversRelationsAtLeastCheckedCensus(t *testing.T) {
 		{"cannot lose declaration", checked, nil, false},
 		{"cannot lose checked proof", checked, unchecked, false},
 		{"legacy mixed has no checked supported coverage", unchecked, larger, true},
-		{"cannot grow checked deferred census", checked, larger, false},
+		{"can grow checked deferred census", checked, larger, true},
 		{"can reduce checked deferred census", larger, checked, true},
-		{"complete cannot become mixed", complete, checked, false},
+		{"checked complete can become checked mixed", complete, checked, true},
+		{"legacy complete can become checked mixed", &RelationCoverage{}, checked, true},
+		{"legacy complete cannot become unchecked mixed", &RelationCoverage{}, unchecked, false},
 		{"can become complete", checked, complete, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
