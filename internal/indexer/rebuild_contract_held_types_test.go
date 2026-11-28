@@ -84,6 +84,8 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	const callModels = "call_models.go"
 	sibling := provider("b.go", "call-shared", "response_type", "prior")
 	sibling.SymbolID = callShared.SymbolID
+	missSibling := provider("held_sibling.go", "call-held", "response_type", "prior")
+	missSibling.SymbolID = callHeld.SymbolID
 	kept := provider(selected, "kept", "response_type", selected+"::SharedModel")
 	add(bareMissing.FilePath, "go", "package p\n", bareMissing)
 	add(bareShared.FilePath, "go", "package p\n", bareShared)
@@ -91,6 +93,7 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	add(bareWrongKind.FilePath, "go", "package p\n", bareWrongKind)
 	add(promotedModels, "go", "package p\ntype BareShared struct{ ID string }\n")
 	add(sibling.FilePath, "go", "package p\n", sibling)
+	add(missSibling.FilePath, "go", "package p\n", missSibling)
 	add(callModels, "go", "package p\ntype CallShared struct{ ID string }\n")
 	add(callHeld.FilePath, "go", `package p
 func ServeHeld() { result := ReadHeld(); _ = result }
@@ -186,18 +189,26 @@ def OnlyFunction(): pass
 	_, err = r.withRebuildContractSources(ctx, b, t.TempDir(), rebuildGoManifest{Path: "go.mod"}, 1, func(read func(func(contracts.Contract) error) error) error {
 		return r.withRebuildContractProducer(ctx, b, read, early, func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 			var omitted []string
+			var sawMissSibling bool
 			for batch, err := range preflight {
 				require.NoError(t, err)
+				for _, edge := range batch.Edges {
+					if edge.Kind == graph.EdgeProvides && edge.FilePath == missSibling.FilePath {
+						sawMissSibling = true
+						require.Equal(t, contractOwnerEdgeMeta(missSibling), edge.Meta, "a coverage-only visit must not patch the sibling")
+					}
+				}
 				for _, row := range batch.Omitted {
 					require.Equal(t, contracts.ContractHTTP, row.Type)
 					omitted = append(omitted, row.FilePath+":"+row.ID)
 				}
 			}
+			require.True(t, sawMissSibling)
 			require.ElementsMatch(t, []string{
 				bareMissing.FilePath + ":", bareShared.FilePath + ":", callHeld.FilePath + ":", callMissing.FilePath + ":", callShared.FilePath + ":",
 				heldFile + ":http::GET::/held-full", heldFile + ":http::GET::/held-bare", heldFile + ":http::GET::/held-py",
 				heldFile + ":http::GET::/held-ambiguous", heldFile + ":http::GET::/held-covered",
-				promotedModels + ":", callModels + ":", sibling.FilePath + ":",
+				promotedModels + ":", callModels + ":", sibling.FilePath + ":", missSibling.FilePath + ":",
 				liveModels + ":http::GET::/held-full", liveModels + ":http::GET::/held-bare", heldModels + ":http::GET::/held-py",
 			}, omitted)
 			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
@@ -213,12 +224,12 @@ def OnlyFunction(): pass
 		})
 	})
 	require.NoError(t, err)
-	require.EqualValues(t, 16, tables.Witness.Contracts.OmittedRecords)
+	require.EqualValues(t, 17, tables.Witness.Contracts.OmittedRecords)
 	_, err = head.PublishStage(ctx, tables)
 	require.NoError(t, err)
 	snap := head.OpenSnapshot()
 	defer snap.Close()
-	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath} {
+	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath, missSibling.FilePath} {
 		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
 		require.ErrorIs(t, err, contracts.ErrContractCoverageIncomplete, file)
 		require.True(t, partial, file)

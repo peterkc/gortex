@@ -163,7 +163,7 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(ctx context.
 	var affected []store_pebble.RebuildCallReturnBinding
 	lookup := func(name string) (string, bool, error) {
 		binding, err := records.CallReturnBinding(rebuildCallReturnSite(c, name))
-		if err == nil && binding.TypeID != "" && len(binding.HeldLanguages) != 0 {
+		if err == nil && len(binding.HeldLanguages) != 0 {
 			affected = append(affected, binding)
 		}
 		return binding.TypeID, binding.Repeated, err
@@ -173,7 +173,7 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(ctx context.
 		return err
 	}
 	env, changed, err := planContractEnvelope(c, lookup)
-	if err != nil || (typeID == "" && !changed) {
+	if err != nil || (typeID == "" && !changed && len(affected) == 0) {
 		return err
 	}
 	fullyTyped := changed && envelopeFullyTyped(env)
@@ -197,6 +197,6 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(ctx context.
 		if changed {
 			applyContractEnvelope(&item.Contract, env, fullyTyped)
 		}
-		return true, nil
+		return typeID != "" || changed, nil
 	})
 }
