@@ -330,10 +330,13 @@ func TestRebuildContractUnprovedShapeRefLabelsTypeFile(t *testing.T) {
 				refs = append(refs, id)
 			}
 			require.Equal(t, []string{provedType}, refs, "proved sibling survives an omitted canonical winner")
-			require.Len(t, omitted, 1)
+			require.Len(t, omitted, 2)
 			require.Equal(t, typeFile, omitted[0].FilePath)
-			require.Equal(t, c.ID, omitted[0].ID)
-			require.NotEqual(t, rebuildContractRecordOmission(c).RecordKey, omitted[0].RecordKey)
+			require.Equal(t, "conditional.go", omitted[1].FilePath)
+			for _, o := range omitted {
+				require.Equal(t, c.ID, o.ID)
+				require.NotEqual(t, rebuildContractRecordOmission(c).RecordKey, o.RecordKey)
+			}
 			return nil
 		})
 	}))

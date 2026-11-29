@@ -294,8 +294,8 @@ func (r rebuildContractReceiptReader) selectRebuildShapeRefs(ctx context.Context
 			if err != nil {
 				return err
 			}
-			if selected || len(refs[id]) != 0 {
-				continue // no selected shape came from an omitted conditional ref
+			if selected {
+				continue
 			}
 			n, err := view.Node(ctx, id)
 			if err != nil {
