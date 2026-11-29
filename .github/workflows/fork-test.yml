@@ -212,6 +212,7 @@ jobs:
         env:
           GROUPS_JSON: ${{ needs.plan.outputs.groups }}
           GROUP: ${{ matrix.group }}
+          RUNNER_OS_LABEL: ${{ matrix.os }}
           COMPILE_ONLY: ${{ needs.plan.outputs.compile_only }}
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
         run: |
@@ -238,7 +239,61 @@ jobs:
           args=("${build[@]}" -count=1 -timeout=40m)
           if [[ -n "$run" ]]; then args+=("-run=$run"); fi
           echo "go test ${args[*]} ${pkgs[*]}"
-          go test "${args[@]}" "${pkgs[@]}"
+          # -json for the failure summary; the text output is printed as it comes.
+          json="$RUNNER_TEMP/go-test.json"
+          set +e
+          go test -json "${args[@]}" "${pkgs[@]}" | tee "$json" |
+            jq --unbuffered -rj 'select(.Action == "output" or .Action == "build-output") | .Output'
+          status="${PIPESTATUS[0]}"
+          set -e
+          [[ "$status" -eq 0 ]] && exit 0
+          # Failure summary: each failing test, its first output lines, a
+          # repro command, and one rerun of the failing top-level tests to
+          # tell a flaky failure from a repeatable one. The rerun never
+          # changes the result: the job fails either way.
+          module="$(go list -m)"
+          mapfile -t failed < <(jq -r 'select(.Action == "fail" and .Test != null) | "\(.Package)\t\(.Test)"' "$json" | sort -u)
+          mapfile -t buildfail < <(jq -r 'select(.Action == "fail" and .Test == null and (.FailedBuild // "") != "") | .Package' "$json" | sort -u)
+          {
+            echo "### Failures in group $GROUP ($RUNNER_OS_LABEL)"
+            echo
+            for p in "${buildfail[@]}"; do echo "- build failed: \`$p\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          declare -A tops=()
+          for row in "${failed[@]}"; do
+            pkg="${row%%$'\t'*}" test="${row#*$'\t'}"
+            dir=".${pkg#"$module"}"
+            top="${test%%/*}"
+            tops["$dir"]+="${tops[$dir]:+|}$top"
+            # A parent fails with its subtest; show only the deepest failure.
+            if printf '%s\n' "${failed[@]}" | grep -qF "$row/"; then continue; fi
+            first="$(jq -r --arg p "$pkg" --arg t "$test" 'select(.Action == "output" and .Package == $p and .Test == $t) | .Output' "$json" |
+              grep -vE '^(=== |--- (FAIL|PASS|SKIP))' | sed 's/^[[:space:]]*//' | grep -v '^$' | head -15 || true)"
+            runre="^${test//\//\$/^}\$"
+            echo "::error title=$test::$dir: $(head -1 <<<"$first")"
+            {
+              echo "- \`$test\` in \`$dir\`"
+              echo '  ```'
+              while IFS= read -r l; do echo "  $l"; done <<<"$first"
+              echo "  repro: go test ${build[*]} -count=1 -run '$runre' $dir"
+              echo '  ```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          for dir in "${!tops[@]}"; do
+            names="$(tr '|' '\n' <<<"${tops[$dir]}" | sort -u | head -20 | paste -sd'|' -)"
+            rjson="$RUNNER_TEMP/rerun.json"
+            go test -json "${build[@]}" -count=1 -timeout=10m -run "^($names)\$" "$dir" > "$rjson" 2> "$RUNNER_TEMP/rerun.err" || true
+            for t in $(tr '|' ' ' <<<"$names"); do
+              if jq -e --arg t "$t" 'select(.Action == "pass" and .Test == $t)' "$rjson" >/dev/null 2>&1; then
+                verdict="passed on one rerun: flaky"
+              else
+                verdict="failed again on one rerun: repeatable"
+              fi
+              echo "Rerun $dir $t: $verdict"
+              echo "- rerun \`$t\` (\`$dir\`): $verdict" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          exit "$status"
 
       # Saved even after a test failure, so the next run on this ref is warm.
       - name: Save the Go caches
