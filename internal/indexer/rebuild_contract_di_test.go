@@ -33,8 +33,9 @@ func TestRebuildSpringBeanCallsNativePairs(t *testing.T) {
 	owner := &graph.Node{ID: "repo/Client.java::Client", Name: "Client", Kind: graph.KindType, RepoPrefix: repo, Language: java, FilePath: "repo/Client.java"}
 	other := &graph.Node{ID: "repo/Second.java::Second", Name: "Second", Kind: graph.KindType, RepoPrefix: repo, Language: java, FilePath: "repo/Second.java"}
 	factory := method(first.FilePath, first.Name, "make", "Service upstream", repo, java)
+	ctor := method(first.FilePath, first.Name, "ctor", "Service service", repo, java)
 	nodes := []*graph.Node{
-		first, last, owner, other, factory,
+		first, last, owner, other, factory, ctor,
 		method(other.FilePath, other.Name, "ctor", "Service service", repo, java),
 		method(owner.FilePath, owner.Name, "a", "List<Service> services", repo, java),
 		method(owner.FilePath, owner.Name, "b", "Service service", repo, java),
@@ -64,9 +65,10 @@ func TestRebuildSpringBeanCallsNativePairs(t *testing.T) {
 	for _, row := range graph.ReadRepoEdgesByKinds(native, []string{repo}, []graph.EdgeKind{graph.EdgeCalls}) {
 		want = append(want, row.Edge)
 	}
-	require.Len(t, want, 2)
-	require.Equal(t, owner.ID, want[0].From)
-	require.Equal(t, other.ID, want[1].From)
+	require.Len(t, want, 3)
+	require.Equal(t, first.ID, want[0].From)
+	require.Equal(t, owner.ID, want[1].From)
+	require.Equal(t, other.ID, want[2].From)
 	for _, e := range want {
 		require.Equal(t, first.FilePath, e.FilePath)
 		require.Equal(t, 5, e.Line)
@@ -78,15 +80,20 @@ func TestRebuildSpringBeanCallsNativePairs(t *testing.T) {
 	require.NoError(t, visitRebuildSpringBeanCalls(ctx, b, repo, func(_ *graph.Edge, e *graph.Edge, methods store_pebble.SpringBeanMethods) error {
 		keep, err := methods(func(method string) (bool, error) {
 			visited = append(visited, method)
-			return method != owner.FilePath+"::Client.a", nil
+			require.NotEqual(t, factory.ID, method, "the factory cannot prove its own Call")
+			return method != ctor.ID && method != owner.FilePath+"::Client.a", nil
 		})
 		require.NoError(t, err)
-		require.True(t, keep)
+		if e.From == first.ID {
+			require.False(t, keep, "no eligible method in the factory class is proved")
+		} else {
+			require.True(t, keep)
+		}
 		got = append(got, e)
 		return nil
 	}))
 	require.Equal(t, want, got)
-	require.Equal(t, []string{owner.FilePath + "::Client.a", owner.FilePath + "::Client.b", other.FilePath + "::Second.ctor"}, visited)
+	require.Equal(t, []string{ctor.ID, owner.FilePath + "::Client.a", owner.FilePath + "::Client.b", other.FilePath + "::Second.ctor"}, visited)
 	require.NoError(t, b.RebuildView().VisitEdges(ctx, func(e *graph.Edge) error {
 		require.NotEqual(t, graph.EdgeCalls, e.Kind, "Calls stay private to the candidate stream")
 		return nil
