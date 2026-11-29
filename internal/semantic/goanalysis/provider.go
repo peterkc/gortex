@@ -2207,12 +2207,10 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 		sort.Strings(dirPatterns)
 		extra, err := load(&nestedCfg, dirPatterns...)
 		if err != nil {
-			if cfg.Context != nil && cfg.Context.Err() != nil {
-				return nil, cfg.Context.Err()
-			}
 			// One broken nested module (an unparsable go.mod, a go.work that
 			// omits it) must not fail the rest of the pass. Its files get no
-			// bindings, as the full-scope load gives them.
+			// bindings, as the full-scope load gives them. Both callers check
+			// the context before the result, so a cancellation still fails.
 			if logger != nil {
 				logger.Warn("go-types: nested module load failed; its files get no bindings",
 					zap.String("module_dir", root), zap.Error(err))
