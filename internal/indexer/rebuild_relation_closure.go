@@ -2,12 +2,14 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser/tsalias"
 	"github.com/zzet/gortex/internal/resolver"
 )
 
@@ -27,12 +29,12 @@ func rebuildRelationDeferred(census *rebuildExtractorCensus, classifications map
 }
 
 // This observer uses independent checked config caches. Its inability to
-// prove a native alias or workspace result widens coverage, never changes
-// the namespace callback or the selected link result.
+// prove a native alias or workspace result widens coverage. A failed
+// input check aborts instead of supplying fallback coverage.
 func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, census *rebuildExtractorCensus,
 	deferred []string, repoPrefix string,
 ) func(string, string) ([]string, []string, bool, error) {
-	var loaded bool
+	var newNpm func() *rebuildNpmLookup
 	var ns *rebuildResolverNamespace
 	var aliases rebuildTSAliasConfigs
 	var nativeNpm, selectedNpm *rebuildNpmLookup
@@ -47,30 +49,25 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 		if caller == "" || job.witness.FrozenInputs == (store_pebble.HeadDigest{}) {
 			return nil, unknown, false, ctx.Err()
 		}
-		if !loaded {
-			loaded = true
+		if ns == nil {
 			digest := rebuildDigest(job.witness.FrozenInputs)
 			_, aliases, err = openRebuildResolverConfigFacts(ctx, job.workDir, digest)
 			if err != nil {
-				return nil, unknown, false, ctx.Err()
+				return nil, nil, false, err
 			}
-			var manifests map[string]rebuildNpmManifestFact
-			var followed rebuildDigest
-			ns, manifests, followed, err = openRebuildNpmManifestFacts(ctx, job.workDir, digest)
+			checked, manifests, followed, err := openRebuildNpmManifestFacts(ctx, job.workDir, digest)
 			if err != nil {
-				ns = nil
-				return nil, unknown, false, ctx.Err()
+				return nil, nil, false, err
 			}
-			glob, err := newRebuildWorkspaceGlob(ctx, ns)
+			glob, err := newRebuildWorkspaceGlob(ctx, checked)
 			if err != nil {
-				ns = nil
-				return nil, unknown, false, ctx.Err()
+				return nil, nil, false, err
 			}
-			nativeNpm = newRebuildNpmLookupFromNamespace(ctx, ns, manifests, followed, glob, ns.probeFile)
-			selectedNpm = newRebuildNpmLookupFromNamespace(ctx, ns, manifests, followed, glob, ns.probeFile)
-		}
-		if ns == nil {
-			return nil, unknown, false, ctx.Err()
+			ns = checked
+			newNpm = func() *rebuildNpmLookup {
+				return newRebuildNpmLookupFromNamespace(ctx, ns, manifests, followed, glob, ns.probeFile)
+			}
+			nativeNpm, selectedNpm = newNpm(), newNpm()
 		}
 		add := func(raw string) {
 			if raw == "" {
@@ -87,39 +84,50 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 			}
 		}
 		probe := rebuildObservedCandidateProbe(ns, census, job.classifications, note)
-		alias := func(module string) bool {
+		alias := func(module string) (bool, error) {
 			native, known, err := resolveRebuildHeldHostAlias(ns, aliases, caller, module)
 			if err != nil || !known {
-				return false
+				return false, err
 			}
 			add(native)
 			if heldCaller || native == "" {
-				return true // held callers only need native paths
+				return true, nil // held callers only need native paths
 			}
 			selected, err := aliases.resolve(probe, caller, module)
+			if errors.Is(err, tsalias.ErrFrozenAliasUnproved) || errors.Is(err, rebuildNamespaceNoAnswer{}) {
+				// A borrowed native config can be known without selected
+				// literal rows or proof of the next candidate.
+				return false, nil
+			}
 			if err != nil {
-				// A held-only directory may have a checked borrowed config.
-				// Keep the conservative path cohort when the selected probe
-				// lacks its literal config rows.
-				return false
+				return false, err
 			}
 			add(string(selected))
-			return true
+			return true, nil
 		}
 		module, _, _ := strings.Cut(spec, "::")
-		if !alias(module) {
-			return variants, unknown, false, ctx.Err()
+		if known, err := alias(module); err != nil || !known {
+			return variants, unknown, false, errors.Join(err, ctx.Err())
 		}
 		if resolver.IsNpmAliasImporter(file) {
 			native, err := nativeNpm.rewrite(caller, spec)
 			if err != nil {
-				return variants, unknown, false, ctx.Err()
+				if errors.Is(err, rebuildNamespaceNoAnswer{}) && ctx.Err() == nil {
+					// An unproved query leaves this lookup's error sticky.
+					nativeNpm = newNpm()
+					return variants, unknown, false, nil
+				}
+				return nil, nil, false, err
 			}
 			var selected string
 			if !heldCaller {
 				selected, err = selectedNpm.affectedRewrite(caller, spec)(probe)
 				if err != nil {
-					return variants, unknown, false, ctx.Err()
+					if errors.Is(err, rebuildNamespaceNoAnswer{}) && ctx.Err() == nil {
+						selectedNpm = newNpm()
+						return variants, unknown, false, nil
+					}
+					return nil, nil, false, err
 				}
 			}
 			for _, rewrite := range []string{native, selected} {
@@ -128,8 +136,8 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 				}
 				add(rewrite)
 				module, _, _ := strings.Cut(rewrite, "::")
-				if !alias(module) {
-					return variants, unknown, false, ctx.Err()
+				if known, err := alias(module); err != nil || !known {
+					return variants, unknown, false, errors.Join(err, ctx.Err())
 				}
 			}
 		}

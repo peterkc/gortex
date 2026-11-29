@@ -18,6 +18,13 @@ var (
 	errRebuildResolverInputDenied = errors.New("frozen resolver input denied by admission")
 )
 
+// rebuildNamespaceNoAnswer marks missing lookup proof, not a failed check.
+// Keep the existing error text and identity for the frozen-main callers.
+type rebuildNamespaceNoAnswer struct{}
+
+func (rebuildNamespaceNoAnswer) Error() string { return errRebuildResolverNamespace.Error() }
+func (rebuildNamespaceNoAnswer) Unwrap() error { return errRebuildResolverNamespace }
+
 type rebuildNamespaceKind uint8
 
 const (
@@ -150,7 +157,7 @@ func (n *rebuildResolverNamespace) lookup(key string) (rebuildNamespaceKind, err
 		}
 		ancestor = ancestor[:cut]
 	}
-	return rebuildNamespaceUnknown, fmt.Errorf("%w: no checked answer for %q", errRebuildResolverNamespace, key)
+	return rebuildNamespaceUnknown, fmt.Errorf("%w: no checked answer for %q", rebuildNamespaceNoAnswer{}, key)
 }
 
 // probeFile interprets a checked slash path with stat-style file semantics.

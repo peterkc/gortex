@@ -136,7 +136,7 @@ func (g *rebuildWorkspaceGlob) matchDirsWithWork(ctx context.Context, pattern st
 		// Unlike the literal prefix, *every* suffix component is matched
 		// against a listing, even if it has no metacharacters itself.
 		if g.ns.entries[dir].close == rebuildNamespaceUnknown {
-			return fmt.Errorf("%w: incomplete workspace listing at %q", errRebuildResolverNamespace, dir)
+			return fmt.Errorf("%w: incomplete workspace listing at %q", rebuildNamespaceNoAnswer{}, dir)
 		}
 		for _, key := range g.children[dir] {
 			if err := ctx.Err(); err != nil {

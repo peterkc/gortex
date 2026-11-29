@@ -1,0 +1,208 @@
+package indexer
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser/tsalias"
+)
+
+func TestRebuildRelationImportObserverInputErrors(t *testing.T) {
+	const caller = "main.ts"
+	census := &rebuildExtractorCensus{admitted: 1, byPath: map[string]string{caller: "typescript"}, originByGraphPath: map[string]string{caller: caller}}
+	const spec = "pkg"
+	for _, tc := range []struct {
+		name, want string
+		setup      func(*testing.T) (string, rebuildDigest)
+		cause      error
+	}{
+		{"missing sidecar", rebuildInputSidecarName, func(t *testing.T) (string, rebuildDigest) {
+			return t.TempDir(), rebuildDigest{1}
+		}, fs.ErrNotExist},
+		{"corrupt sidecar", "sidecar format", func(t *testing.T) (string, rebuildDigest) {
+			lease := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(lease, rebuildInputSidecarName), []byte("invalid\n"+rebuildInputSidecarMagic), 0o600))
+			return lease, rebuildDigest{1}
+		}, errRebuildInputSidecar},
+		{"manifest disagrees with namespace", "npm manifest", func(t *testing.T) (string, rebuildDigest) {
+			left := int64(rebuildCppRawLimit)
+			return writeRebuildNpmCodecTestSidecar(t, []rebuildNamespaceRow{{".", rebuildNamespaceCloseExact}},
+				rebuildNpmCodecTestRow(t, "package.json", `{}`, &left))
+		}, errRebuildInputSidecar},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lease, digest := tc.setup(t)
+			job := rebuildFileStages{workDir: lease, witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest(digest)}}
+			observe := rebuildRelationImportObserver(t.Context(), job, census, []string{"vue"}, "")
+			for range 2 {
+				_, _, proved, err := observe(caller, spec)
+				require.False(t, proved)
+				require.ErrorIs(t, err, tc.cause)
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRebuildRelationImportObserverAliasProof(t *testing.T) {
+	const spec = "@pkg"
+	config, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@pkg":["held.ts","live.ts"],"@bad":["held.ts","../outside.ts"]}}}`))
+	require.NoError(t, err)
+	row, err := rebuildTSAliasConfigSidecarRow(rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: "jsconfig.json", Present: true, Digest: rebuildDigest{1}, Config: config})
+	require.NoError(t, err)
+	boundary := []rebuildNamespaceRow{
+		{"jsconfig.json", rebuildNamespaceRegular},
+		{"held.ts", rebuildNamespaceRegular},
+		{"live.ts", rebuildNamespaceRegular},
+		{"app", rebuildNamespaceDirectory},
+		{"app", rebuildNamespaceCloseExact},
+		{"unknown", rebuildNamespaceDirectory},
+		{".", rebuildNamespaceCloseExact},
+	}
+	lease, digest := writeRebuildNpmCodecTestSidecar(t, boundary, row)
+	job := rebuildFileStages{workDir: lease, witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest(digest)}}
+	deferred := []string{"bash", "vue"}
+	for _, tc := range []struct {
+		name, file, language, spec, prefix string
+		variants, languages                []string
+		proved                             bool
+		cause                              error
+	}{
+		{name: "held caller with unknown namespace", file: "unknown/script.sh", language: "bash", spec: spec, languages: []string{"bash"}},
+		{name: "supported caller with unknown namespace", file: "unknown/main.ts", language: "typescript", spec: spec, languages: deferred},
+		{name: "held caller uses native alias only", file: "app/Host.vue", language: "vue", spec: spec, variants: []string{"held"}, proved: true},
+		{name: "borrowed native config but no selected literal rows", file: "app/main.ts", language: "typescript", spec: spec, variants: []string{"held"}, languages: deferred},
+		{name: "proved native and selected alias", file: "main.ts", language: "typescript", spec: spec, variants: []string{"held", "live"}, languages: []string{"vue"}, proved: true},
+		{name: "raw and graph-prefixed alias paths", file: "main.ts", language: "typescript", spec: spec, prefix: "repo", variants: []string{"held", "repo/held", "live", "repo/live"}, languages: []string{"vue"}, proved: true},
+		{name: "selected probe cannot resolve a nonportable path", file: "main.ts", language: "typescript", spec: "@bad", cause: tsalias.ErrFrozenAliasPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			byPath := map[string]string{tc.file: tc.language, "held.ts": "vue"}
+			graphFile := tc.file
+			if tc.prefix != "" {
+				graphFile = tc.prefix + "/" + tc.file
+			}
+			census := &rebuildExtractorCensus{admitted: uint64(len(byPath)), byPath: byPath, originByGraphPath: map[string]string{graphFile: tc.file}}
+			observe := rebuildRelationImportObserver(t.Context(), job, census, deferred, tc.prefix)
+			variants, languages, proved, err := observe(graphFile, tc.spec)
+			if tc.cause != nil {
+				require.ErrorIs(t, err, tc.cause)
+				require.False(t, proved)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.proved, proved)
+			require.Equal(t, tc.variants, variants)
+			require.Equal(t, tc.languages, languages)
+		})
+	}
+}
+
+func TestRebuildRelationImportObserverNpmProof(t *testing.T) {
+	const caller = "main.ts"
+	const held = "packages/member/index.ts"
+	const spec = "member"
+	left := int64(rebuildCppRawLimit)
+	boundary := []rebuildNamespaceRow{
+		{"package.json", rebuildNamespaceRegular},
+		{"app", rebuildNamespaceDirectory},
+		{"app", rebuildNamespaceClose}, // native walks configs, but cannot prove package.json absence
+		{"packages", rebuildNamespaceDirectory},
+		{"packages/member", rebuildNamespaceDirectory},
+		{"packages/member/package.json", rebuildNamespaceRegular},
+		{held, rebuildNamespaceRegular},
+		{"packages/member", rebuildNamespaceCloseExact},
+		{"packages", rebuildNamespaceCloseExact},
+		{".", rebuildNamespaceCloseExact},
+	}
+	lease, digest := writeRebuildNpmCodecTestSidecar(t, boundary,
+		rebuildNpmCodecTestRow(t, "package.json", `{"workspaces":["packages/*"],"dependencies":{"member":"npm:remote@1"}}`, &left),
+		rebuildNpmCodecTestRow(t, "packages/member/package.json", `{"name":"member"}`, &left),
+	)
+	job := rebuildFileStages{workDir: lease, witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest(digest)}}
+	deferred := []string{"custom", "vue"}
+	for _, tc := range []struct {
+		name, file, language, target, spec string
+		variants, languages                []string
+		proved, badCensus                  bool
+	}{
+		{"selected workspace falls back to npm alias", caller, "typescript", "custom", spec, []string{"./packages/member", "remote"}, []string{"custom"}, true, false},
+		{"held TS-extension caller uses native npm only", caller, "custom", "custom", spec, []string{"./packages/member"}, nil, true, false},
+		{"all supported keeps the workspace answer", caller, "typescript", "typescript", spec, []string{"./packages/member", "./packages/member"}, nil, true, false},
+		{"native npm missing manifest proof widens to deferred languages", "app/main.ts", "typescript", "custom", "other", nil, deferred, false, false},
+		{"selected npm missing manifest proof widens to deferred languages", "app/main.ts", "typescript", "custom", spec, nil, deferred, false, false},
+		{"selected workspace probe rejects incomplete census", caller, "typescript", "custom", spec, nil, nil, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			byPath := map[string]string{held: tc.target, caller: "typescript"}
+			byPath[tc.file] = tc.language
+			census := &rebuildExtractorCensus{admitted: uint64(len(byPath)), byPath: byPath, originByGraphPath: map[string]string{tc.file: tc.file, caller: caller}}
+			if tc.badCensus {
+				census.admitted++
+			}
+			cohort := deferred
+			if tc.target == "typescript" {
+				cohort = nil
+			}
+			observe := rebuildRelationImportObserver(t.Context(), job, census, cohort, "")
+			variants, languages, proved, err := observe(tc.file, tc.spec)
+			if tc.badCensus {
+				require.ErrorIs(t, err, errRebuildCallerAttribution)
+				require.False(t, proved)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.proved, proved)
+			require.Equal(t, tc.variants, variants)
+			require.Equal(t, tc.languages, languages)
+			if !tc.proved {
+				// Unproved ancestry must not poison a later caller.
+				variants, languages, proved, err = observe(caller, spec)
+				require.NoError(t, err)
+				require.True(t, proved)
+				require.Equal(t, []string{"./packages/member", "remote"}, variants)
+				require.Equal(t, []string{"custom"}, languages)
+			}
+		})
+	}
+}
+
+func TestRebuildRelationImportObserverNpmBoundaries(t *testing.T) {
+	const caller = "main.ts"
+	census := &rebuildExtractorCensus{admitted: 1, byPath: map[string]string{caller: "typescript"}, originByGraphPath: map[string]string{caller: caller}}
+	left := int64(rebuildCppRawLimit)
+	for _, tc := range []struct {
+		name, spec, manifest, detail string
+		cause                        error
+	}{
+		{"invalid npm query", "invalid\x00specifier", `{}`, "invalid caller or specifier", errRebuildNpmInput},
+		{"workspace glob depth", "pkg", `{"workspaces":["` + strings.Repeat("*/", 10_000) + `*"]}`, "workspace glob depth", filepath.ErrBadPattern},
+		{"workspace glob work cap", "pkg", `{"workspaces":["*` + strings.Repeat("a", 5_000) + `"]}`, "workspace glob work cap", errRebuildResolverNamespace},
+		{"workspace glob lacks a checked listing", "pkg", `{"workspaces":["unclosed/*"]}`, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lease, digest := writeRebuildNpmCodecTestSidecar(t, []rebuildNamespaceRow{
+				{"package.json", rebuildNamespaceRegular},
+				{strings.Repeat("a", 255), rebuildNamespaceDirectory},
+				{"unclosed", rebuildNamespaceDirectory},
+				{".", rebuildNamespaceCloseExact},
+			}, rebuildNpmCodecTestRow(t, "package.json", tc.manifest, &left))
+			job := rebuildFileStages{workDir: lease, witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest(digest)}}
+			observe := rebuildRelationImportObserver(t.Context(), job, census, []string{"vue"}, "")
+			_, languages, proved, err := observe(caller, tc.spec)
+			require.False(t, proved)
+			if tc.cause == nil {
+				require.NoError(t, err)
+				require.Equal(t, []string{"vue"}, languages)
+				return
+			}
+			require.ErrorIs(t, err, tc.cause)
+			require.ErrorContains(t, err, tc.detail)
+		})
+	}
+}

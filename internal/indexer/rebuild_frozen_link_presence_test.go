@@ -476,7 +476,7 @@ func TestRebuildHeldHostMissingIncoming(t *testing.T) {
 func TestRebuildHeldHostFrozenNpmGuards(t *testing.T) {
 	const workspaceFile = "packages/member/entry.ts"
 	const undeclared = "local/index.ts"
-	const declared = "remote/index.ts"
+	const declared = "vendor/remote/index.ts"
 	const contract = "sdk.ts"
 	const prefix = "package.ts"
 	const scoped = "lib/tool/run.ts"
@@ -534,9 +534,11 @@ func TestRebuildHeldHostFrozenNpmGuards(t *testing.T) {
 				{"local", rebuildNamespaceDirectory},
 				{undeclared, rebuildNamespaceRegular},
 				{"local", rebuildNamespaceCloseExact},
-				{"remote", rebuildNamespaceDirectory},
+				{"vendor", rebuildNamespaceDirectory},
+				{"vendor/remote", rebuildNamespaceDirectory},
 				{declared, rebuildNamespaceRegular},
-				{"remote", rebuildNamespaceCloseExact},
+				{"vendor/remote", rebuildNamespaceCloseExact},
+				{"vendor", rebuildNamespaceCloseExact},
 				{"lib", rebuildNamespaceDirectory},
 				{"lib/tool", rebuildNamespaceDirectory},
 				{scoped, rebuildNamespaceRegular},

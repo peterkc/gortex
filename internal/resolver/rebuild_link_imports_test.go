@@ -820,7 +820,8 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 		{name: "alias to directory", spec: "pkg", alias: "held/pkg.vue", target: "lib/pkg/index.ts", cause: "ts-alias", pointHeld: true},
 		{name: "relative to qualified name", spec: "./missing.vue", target: "lib/answer.ts", cause: "held-endpoint", pointHeld: true},
 		{name: "npm to directory", spec: "pkg", npm: "real", target: "lib/real/index.ts", cause: "npm-candidate"},
-		{name: "dependency contract", spec: "example.test/sdk/tool", alias: heldFile, destination: dependency, cause: "ts-alias", pointHeld: true},
+		{name: "dependency contract in supported file", spec: "example.test/sdk/tool", alias: heldFile, target: "sdk.ts", destination: dependency, cause: "ts-alias", pointHeld: true},
+		{name: "fileless dependency contract", spec: "example.test/sdk/tool", alias: heldFile, destination: dependency, cause: "ts-alias", pointHeld: true},
 		{name: "npm package prefix", spec: "alias/sub", alias: heldFile, npm: prefix + "/sub", target: "lib/package.ts", cause: "ts-alias", pointHeld: true},
 		{name: "ambiguous", spec: "contested", alias: heldFile, destination: "unresolved::import::contested", cause: "ts-alias", pointHeld: true, ambiguous: true},
 		{name: "external", spec: "missing", alias: heldFile, destination: "external::missing", cause: "ts-alias", pointHeld: true},
@@ -852,6 +853,10 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 					n.QualName, n.RepoPrefix = tc.spec, filepath.Dir(file)
 				}
 				facts := store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: "typescript", Nodes: []*graph.Node{n}}
+				if tc.destination == dependency && file == tc.target {
+					facts.Nodes = append(facts.Nodes, &graph.Node{ID: dependency, Name: dependency, QualName: dependency, FilePath: file, Kind: graph.KindContract, Language: "contract"})
+					facts.File.NodeCount++
+				}
 				if file == caller {
 					for _, line := range []int{1, 2} {
 						edges = append(edges, rebuildImportTestEdge(file, file, tc.spec, line))
@@ -888,7 +893,7 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 			_, err = head.PublishStage(ctx, graphStage)
 			require.NoError(t, err)
 			require.NoError(t, b.IsolateRebuildLinks(ctx))
-			if tc.destination == dependency {
+			if tc.destination == dependency && tc.target == "" {
 				b.AddNode(&graph.Node{ID: dependency, Name: dependency, QualName: dependency, Kind: graph.KindContract, Language: "contract"})
 			}
 			var events []string
