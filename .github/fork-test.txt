@@ -1,0 +1,6 @@
+# fork-test compile-only for w3 variant g2-native-base-sqlite (gtx-2xj.46), base dfa74bad0c354dec7734e282c601d38cd0a026ab, patch g2-native-base-sqlite.patch sha256 f626c1757e988aaae803c188b71bb271c0ba991bf0bd96cd5463d610be419eba
+pkg ./internal/graph/store_sqlite
+compile-only true
+race false
+os ubuntu-24.04
+os ubuntu-24.04-arm
