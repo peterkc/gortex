@@ -923,7 +923,6 @@ func TestRebuildRelationClosurePassImportExpress(t *testing.T) {
 	}
 }
 
-
 func TestRebuildRelationClosurePassReactRenderedChild(t *testing.T) {
 	for _, tc := range []struct {
 		rawName, want string
@@ -969,12 +968,17 @@ func TestRebuildRelationClosurePassMacroBodyWinner(t *testing.T) {
 	held := crossPassFileNode("widgets/Comp.vue", "vue")
 	target := closureFrameworkNode("widgets/handle.ts", "Handle", "typescript", graph.KindFunction)
 	body := crossPassCall(macro.FilePath, macro.ID, "unresolved::Handle")
+	// A bare unresolved use is itself a guard candidate, even with Macro
+	// disabled. Use native direct macro IDs to isolate the body-to-use join.
 	caller := closureFrameworkNode("consumer/use.go", "Use", "go", graph.KindFunction)
-	use := crossPassCall(caller.FilePath, caller.ID, "unresolved::APPLY")
+	use := crossPassCall(caller.FilePath, caller.ID, macro.ID)
+	otherMacro := closureFrameworkNode(file.FilePath, "OTHER", file.Language, graph.KindMacro)
+	otherMacro.Meta = map[string]any{"macro_kind": "function"}
+	otherBody := crossPassCall(file.FilePath, otherMacro.ID, target.ID)
 	wrong := closureFrameworkNode("consumer/other.go", "UseOther", "go", graph.KindFunction)
-	wrongUse := crossPassCall(wrong.FilePath, wrong.ID, "unresolved::OTHER")
+	wrongUse := crossPassCall(wrong.FilePath, wrong.ID, otherMacro.ID)
 	facts := []store_pebble.ParseFacts{
-		rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, macro}, imp, body),
+		rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, macro, otherMacro}, imp, body, otherBody),
 		closureFrameworkFacts(held), closureFrameworkFacts(target), closureFrameworkFacts(caller, use), closureFrameworkFacts(wrong, wrongUse),
 	}
 	for _, enabled := range []bool{false, true} {
