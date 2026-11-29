@@ -1,0 +1,5 @@
+# smoke test of fork-test c8aaefeb (parallel groups, cache) on fork main 2046c500a6f5798d796293a680d08a8ed40dcec7
+pkg ./internal/graph
+pkg ./internal/search ^Test.*FTS.*
+pkg ./... ^$
+race false
