@@ -1,0 +1,324 @@
+package store_pebble
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/zeebo/blake3"
+	"github.com/zzet/gortex/internal/graph"
+)
+
+// RebuildRelationClosure is one projection of native relation dependencies.
+// Keys only nominate coverage. They never enter the linking view.
+type RebuildRelationClosure byte
+
+const (
+	RebuildRelationName RebuildRelationClosure = iota + 1
+	RebuildRelationPath
+	RebuildRelationPass
+)
+
+type RebuildRelationClosureEmit func(RebuildRelationClosure, string) error
+
+type RebuildRelationClosureSeed func(RebuildRelationClosure, string, string) error
+
+type RebuildRelationClosureRules struct {
+	Node func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error
+	Edge func(e *graph.Edge, source, target *graph.Node, held bool, emit RebuildRelationClosureEmit, seed RebuildRelationClosureSeed) error
+}
+
+type RebuildRelationClosureStats struct {
+	Name, Path, Pass             uint64
+	NameTime, PathTime, PassTime time.Duration
+	ProjectionTime               time.Duration
+}
+
+// MarkRebuildRelationClosures observes the raw FileGraph before the private
+// cut. In particular it sees the first edge payload and the held file IDs
+// (including checked skips), not a reopened receipt or a chosen live winner.
+func (b *BuildStore) MarkRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules) (RebuildRelationClosureStats, error) {
+	var stats RebuildRelationClosureStats
+	err := b.withWrites(func() error {
+		if len(deferred) == 0 {
+			return nil
+		}
+		return b.markRebuildRelationClosures(ctx, deferred, rules, &stats)
+	})
+	return stats, err
+}
+
+// Each scratch key contains a fixed-width cohort digest. Within the cohort,
+// deferred languages precede candidates. Pebble orders and deduplicates
+// both sides. One sequential read joins them without probing each name.
+const (
+	rebuildClosureColumn byte = 'z'
+	rebuildClosureResult byte = 'Z'
+)
+
+type rebuildClosureFile struct{ file, language string }
+
+func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules, stats *RebuildRelationClosureStats) (err error) {
+	prefix := rebuildHoldoutKey(rebuildClosureColumn, nil)
+	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult} {
+		occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(col, nil))
+		if err != nil {
+			return err
+		}
+		if occupied {
+			return invalid("relation closure scratch occupied")
+		}
+	}
+	if b.rebuildLinksIsolated {
+		return invalid("relation closure requires empty pre-cut scratch")
+	}
+	defer func() { err = errors.Join(err, b.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync)) }()
+	seed := func(kind RebuildRelationClosure, token, language string) error {
+		if token == "" || language == "" {
+			return nil
+		}
+		return b.pending.Set(appendKeyString(append(rebuildClosureGroup(kind, token), 0), language), nil, pebble.NoSync)
+	}
+	project := func(deferred string, files ...string) RebuildRelationClosureEmit {
+		var selected []rebuildClosureFile
+		var loaded bool
+		return func(kind RebuildRelationClosure, token string) error {
+			if token == "" {
+				return nil
+			}
+			if !loaded && deferred == "" {
+				loaded = true
+				for _, file := range files {
+					language, err := b.rebuildIsolationFileLanguage(file)
+					if err != nil {
+						return err
+					}
+					if RebuildLinkedExtractor(language) {
+						selected = append(selected, rebuildClosureFile{file, language})
+					}
+				}
+			}
+			if deferred != "" {
+				return seed(kind, token, deferred)
+			}
+			key := append(rebuildClosureGroup(kind, token), 1)
+			for _, f := range selected {
+				if err := b.pending.Set(keyStrings(key, f.file, f.language), nil, pebble.NoSync); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	projectStart := time.Now()
+	seen := make(map[string]bool, len(deferred))
+	if err := b.visitRebuildHeldNodes(ctx, func(n *graph.Node, _ string, _ []byte) error {
+		language, err := rebuildHeldLanguage(b.pending, n.ID)
+		if err != nil {
+			return err
+		}
+		seen[language] = true
+		return rules.Node(n, true, project(language))
+	}); err != nil {
+		return err
+	}
+	if err := pendingVisit(ctx, b.pending, []byte{familyNode}, func(r row) error {
+		n, err := decodeNode(r.value)
+		if err != nil {
+			return err
+		}
+		file := n.FilePath
+		if file == "" && n.Kind == graph.KindFile {
+			file = n.ID
+		}
+		return rules.Node(n, false, project("", file))
+	}); err != nil {
+		return err
+	}
+	if err := pendingVisit(ctx, b.pending, []byte{familyEdge, edgeOut}, func(r row) error {
+		e, err := decodeEdge(r.value)
+		if err != nil {
+			return err
+		}
+		if e.Kind == graph.EdgeDefines || e.Kind == graph.EdgeContains {
+			return nil // raw containment has no relation vote of its own
+		}
+		receipt, err := pendingGet(b.pending, rebuildHoldoutKey('e', r.key), copyValue)
+		if err != nil {
+			return err
+		}
+		source, err := b.pendingNode(e.From)
+		if err != nil {
+			return err
+		}
+		target, err := b.pendingNode(e.To)
+		if err != nil {
+			return err
+		}
+		files := []string{e.FilePath}
+		if receipt == nil {
+			owner, err := pendingGet(b.pending, rebuildHoldoutKey('p', r.key), copyValue)
+			if err != nil {
+				return err
+			}
+			if owner != nil {
+				d := recordCursor{buf: owner}
+				file, _ := d.str(), d.str()
+				if err := d.finish(); err != nil {
+					return err
+				}
+				files = append(files, file)
+			}
+		}
+		if source != nil {
+			files = append(files, source.FilePath)
+		}
+		if target != nil {
+			files = append(files, target.FilePath)
+		}
+		if err := rules.Edge(e, source, target, false, project("", files...), seed); err != nil {
+			return err
+		}
+		if receipt != nil {
+			language, err := b.rebuildIsolationFileLanguage(string(receipt))
+			if err != nil {
+				return err
+			}
+			seen[language] = true
+			if err := rules.Edge(e, source, target, true, project(language), seed); err != nil {
+				return err
+			}
+		}
+		// A live recorder can point at a held declaration. That edge can
+		// feed a later vote even though the recorder itself was selected.
+		for _, id := range []string{e.From, e.To} {
+			language, err := pendingGet(b.pending, rebuildHoldoutKey('l', pendingNodeKey(id)), func(raw []byte) (string, error) {
+				return string(raw), nil
+			})
+			if err != nil {
+				return err
+			}
+			if language != "" {
+				if err := rules.Edge(e, source, target, true, project(language), seed); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// A fully shadowed receipt still belongs to the deferred census. Its
+	// unproved input cannot establish a negative about path or later votes.
+	for _, language := range deferred {
+		if seen[language] {
+			continue
+		}
+		if err := seed(RebuildRelationPass, "link-chain", language); err != nil {
+			return err
+		}
+		if err := seed(RebuildRelationPath, "unproved-import-path", language); err != nil {
+			return err
+		}
+	}
+	stats.ProjectionTime = time.Since(projectStart)
+	for _, pass := range []struct {
+		kind  RebuildRelationClosure
+		count *uint64
+		time  *time.Duration
+	}{
+		{RebuildRelationName, &stats.Name, &stats.NameTime},
+		{RebuildRelationPath, &stats.Path, &stats.PathTime},
+		{RebuildRelationPass, &stats.Pass, &stats.PassTime},
+	} {
+		start := time.Now()
+		count, err := b.applyRebuildRelationClosure(ctx, pass.kind)
+		if err != nil {
+			return err
+		}
+		*pass.count, *pass.time = count, time.Since(start)
+	}
+	return nil
+}
+
+func rebuildClosureGroup(kind RebuildRelationClosure, token string) []byte {
+	key := rebuildHoldoutKey(rebuildClosureColumn, []byte{byte(kind)})
+	digest := blake3.Sum256([]byte(token))
+	return append(key, digest[:]...)
+}
+
+func (b *BuildStore) applyRebuildRelationClosure(ctx context.Context, kind RebuildRelationClosure) (uint64, error) {
+	prefix := rebuildHoldoutKey(rebuildClosureColumn, []byte{byte(kind)})
+	var cohort [32]byte
+	var deferred []string
+	var count uint64
+	err := pendingVisit(ctx, b.pending, prefix, func(r row) error {
+		body := r.key[len(prefix):]
+		if len(body) < len(cohort)+1 {
+			return invalid("short relation closure row")
+		}
+		group := [32]byte(body[:len(cohort)])
+		if cohort != group {
+			cohort, deferred = group, deferred[:0]
+		}
+		first, rest, err := readKeyString(body[len(cohort)+1:])
+		if err != nil {
+			return err
+		}
+		switch body[len(cohort)] {
+		case 0:
+			deferred = append(deferred, first)
+			return nil
+		case 1:
+			if len(deferred) == 0 {
+				return nil
+			}
+		default:
+			return invalid("invalid relation closure side")
+		}
+		supported, _, err := readKeyString(rest)
+		if err != nil {
+			return err
+		}
+		for _, language := range deferred {
+			key := keyStrings(rebuildHoldoutKey(rebuildClosureResult, nil), first, supported, language)
+			if err := b.pending.Set(key, nil, pebble.NoSync); err != nil {
+				return err
+			}
+			count++ // a joined hit, including pairs already hit by another cohort
+		}
+		return nil
+	})
+	return count, err
+}
+
+// FinishRebuildRelationClosures runs after the retained observers and before
+// restore clears the holdout rows. Only a cause for the same file/extractor
+// pair subsumes a coarse hit; a different language's mark is not evidence.
+func (b *BuildStore) FinishRebuildRelationClosures(ctx context.Context) error {
+	return b.withWrites(func() error {
+		prefix := rebuildHoldoutKey(rebuildClosureResult, nil)
+		return pendingVisit(ctx, b.pending, prefix, func(r row) error {
+			names := [3]string{}
+			body := r.key[len(prefix):]
+			for i := range names {
+				var err error
+				names[i], body, err = readKeyString(body)
+				if err != nil {
+					return err
+				}
+			}
+			if len(body) != 0 {
+				return invalid("invalid relation closure pair key")
+			}
+			marked, err := rebuildGuardHasPrefix(ctx, b.pending, keyStrings([]byte{'i'}, names[:]...))
+			if err != nil || marked {
+				return err
+			}
+			return b.markRebuildIsolationAffected(ctx, RebuildIsolationAffectedScope{
+				FilePath: names[0], SupportedLanguage: names[1], DeferredLanguage: names[2], Cause: "held-scope",
+			}, "held-scope")
+		})
+	})
+}
