@@ -24,6 +24,37 @@ import (
 //	Events                   only reads Emits/ListensOn (event_channel_calls.go:73–100).
 //	Guard                    precedes frameworks (rebuild_link_main.go:158–167).
 //
+// Raw residual or settled-result consumers (49 native registrations audited,
+// 46 worker turns; see framework_synth.go:1136–1273 and rebuild_build_worker.go:656–1046):
+//
+//	Receiver mutation  Settled receiver calls → fields and method sources
+//	                   (internal/indexer/receiver_mutations.go:159–288).
+//	Observer           Registrar Calls and callback Reads/References
+//	                   (observer_channel.go:61–117,132–149).
+//	RTK Query          Residual component Calls → generated hook names (rtk_query_calls.go:47–76).
+//	Macro              Residual use Calls and settled body Calls → repo/name cohorts
+//	                   (macro_expansion_calls.go:94–179,233–279).
+//	Express            Marked residual Calls → primary names or class/member keys
+//	                   (express_resolve.go:35–76,98–155).
+//	React              Residual Calls/References/RendersChild → primary names (react_resolve.go:54–88).
+//	Factory            Residual receiver_expr Calls/References → terminal member (chain_factory.go:41–108).
+//
+// Store Factory, Object Registry and GoFrame re-elect from tags despite a
+// main binding (store_factory_calls.go:42–85, object_registry_calls.go:93–117,
+// goframe_route_calls.go:38–58). SvelteKit pairs route files (sveltekit_load.go:20–83).
+// No stock mirror flip was found for GoFrame's old-target check. MemberOf
+// dependence for Object Registry is separate from the residual-call path.
+//
+// Configured-extractor residuals: FastAPI (fastapi_resolve.go:40–106), Rails
+// (rails_resolve.go:48–106), Godot autoload/preload (gdscript_autoload.go:30–87,
+// gdscript_preload_alias.go:30–68), SwiftUI/UIKit/Vapor (swiftui_resolve.go:28–114,
+// uikit_resolve.go:33–120, vapor_resolve.go:26–115) and settled C# interface
+// calls (csharp_iface_dispatch.go:116–175). No stock binding flip was established
+// for SetState target spelling (react_setstate.go:40–125), a Temporal wrapper
+// caller with no callee stamp (temporal_calls.go:283–301), or Django's descriptor
+// claimant (django_descriptor.go:31–116). Godot connections and Rust scope
+// have no rebuild turn (godot_scene_connections.go:34–95, rust_scope.go:71–156).
+//
 // Import and guard scope can activate a file token. A selected live call
 // site can record outputs for that token; those outputs cannot feed bridges.
 // Exact main-name and guard-receiver inputs still bridge directly.
@@ -78,15 +109,6 @@ func rebuildPassBridgeKeys(bridge store_pebble.RebuildRelationClosureBridge, kin
 	return nil
 }
 
-// File keys are destinations only: an import path match is an original
-// seed, not a second bridge from the guard's propagated activation.
-func rebuildPassFileKey(pass, file string) string {
-	if file == "" {
-		return ""
-	}
-	return "pass-file:" + pass + "\x00" + file
-}
-
 func rebuildPassCallerFile(e *graph.Edge, source *graph.Node) string {
 	if source != nil && source.FilePath != "" {
 		return source.FilePath
@@ -100,8 +122,29 @@ func rebuildPassObserverSite(e *graph.Edge, source, target *graph.Node) bool {
 		(e.Kind == graph.EdgeReads || e.Kind == graph.EdgeReferences) && (graph.ObserverCallable(target) || rebuildObserverUnresolvedCallback(e) != "")
 }
 
+// Main retains the Ref kind when the guard reverts a promoted read.
+func rebuildPassReferenceSite(e *graph.Edge, source *graph.Node) bool {
+	if isCallLikeEdge(e.Kind) {
+		return true
+	}
+	if e.Kind != graph.EdgeReads {
+		return false
+	}
+	_, name, _, _, _ := rebuildGuardSite(e, source)
+	return name != ""
+}
+
+func rebuildPassFactorySite(e *graph.Edge, source *graph.Node, visit func(string, string) error) error {
+	if e.Kind == graph.EdgeReads && rebuildPassReferenceSite(e, source) {
+		ref := *e
+		ref.Kind = graph.EdgeReferences
+		e = &ref
+	}
+	return rebuildRelationFactorySite(e, visit)
+}
+
 func rebuildPassReactSite(e *graph.Edge, source *graph.Node) []string {
-	if !isCallLikeEdge(e.Kind) || source == nil || !isReactSourceFile(source.FilePath) {
+	if source == nil || !isReactSourceFile(source.FilePath) || e.Kind != graph.EdgeRendersChild && !rebuildPassReferenceSite(e, source) {
 		return nil
 	}
 	via, _ := e.Meta["via"].(string)
@@ -112,10 +155,37 @@ func rebuildPassReactSite(e *graph.Edge, source *graph.Node) []string {
 	return dirConventionNames(head, suffix)
 }
 
+func rebuildPassExpressSite(e *graph.Edge) []string {
+	if e.Kind != graph.EdgeCalls {
+		return nil
+	}
+	class, method, name, ok := expressHandlerKey(e)
+	if !ok {
+		return nil
+	}
+	if class != "" && method != "" {
+		return []string{class, class + "\x00" + method}
+	}
+	if name != "" {
+		return dirConventionNames(name, "Middleware")
+	}
+	return nil
+}
+
+func rebuildPassMacroSource(e *graph.Edge, source *graph.Node) string {
+	if source != nil && source.Kind == graph.KindMacro && functionLikeMacro(source) && macroBodyCallee(e) != "" {
+		return source.RepoPrefix + "\x00" + source.Name
+	}
+	return ""
+}
+
 const (
-	rebuildPassReactCandidate = "react-pass-candidate"
-	rebuildPassMacroUse       = "macro-use\x00"
-	rebuildPassMacroBody      = "macro-body\x00"
+	rebuildPassReactCandidate   = "react-pass-candidate"
+	rebuildPassExpressCandidate = "express-pass-candidate"
+	rebuildPassRTKHook          = "rtk-pass-hook\x00"
+	rebuildPassMutation         = "receiver-mutation"
+	rebuildPassMacroUse         = "macro-use\x00"
+	rebuildPassMacroBody        = "macro-body\x00"
 )
 
 func rebuildPassMacroSite(e *graph.Edge, source, target *graph.Node) string {
@@ -139,13 +209,12 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 	temporal := selection.allows(SynthTemporalStub)
 	react := selection.allows(SynthReactResolve)
 	macro := selection.allows(SynthMacroExpansion)
-	if !observer && !factory && !temporal && !react && !macro {
-		return rules
-	}
+	express := selection.allows(SynthExpressResolve)
+	rtk := selection.allows(SynthRTKQuery)
 	const pass = store_pebble.RebuildRelationPass
 	nodeBridge, edgeBridge, edge := rules.NodeBridge, rules.Bridge, rules.Edge
 	macroPresent := false
-	if react || macro {
+	{
 		node := rules.Node
 		rules.Node = func(n *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit) error {
 			if err := node(n, held, emit); err != nil {
@@ -158,6 +227,24 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 			// queries it. Live candidates project only their primary name.
 			if react && !held && n.Name != "" && isConventionResolvable(n) {
 				return emit(store_pebble.RebuildRelationName, rebuildPassReactCandidate+"\x00"+n.Name)
+			}
+			if express && !held && n.Name != "" && isConventionResolvable(n) {
+				if err := emit(store_pebble.RebuildRelationName, rebuildPassExpressCandidate+"\x00"+n.Name); err != nil {
+					return err
+				}
+			}
+			if rtk && !held && n.Kind == graph.KindFunction && n.Name != "" {
+				if _, generated := rtkQueryNode(n); generated {
+					if err := emit(store_pebble.RebuildRelationName, rebuildPassRTKHook+n.WorkspaceID+"\x00"+n.Name); err != nil {
+						return err
+					}
+					if err := emit(store_pebble.RebuildRelationName, rebuildPassRTKHook+n.Name); err != nil {
+						return err
+					}
+				}
+			}
+			if !held && n.Kind == graph.KindField && n.Name != "" && nodeReceiverType(n) != "" {
+				return emit(pass, rebuildPassMutation)
 			}
 			return nil
 		}
@@ -187,6 +274,54 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 			return nil
 		}
 	}
+	// Only unresolved mutation reads can change with a main or guard vote.
+	// The fixpoint can carry a vote through calls on fields of another owner.
+	mutationSite := func(e *graph.Edge, source, target *graph.Node) bool {
+		return e.Kind == graph.EdgeCalls && graph.IsUnresolvedTarget(e.To) && rebuildObserverMutationEdge(e, source, target)
+	}
+	forEachOutput := func(e *graph.Edge, source, target *graph.Node, emit func(string, store_pebble.RebuildRelationClosure, string) error) error {
+		const name = store_pebble.RebuildRelationName
+		if react {
+			for _, key := range rebuildPassReactSite(e, source) {
+				if err := emit(SynthReactResolve, name, rebuildPassReactCandidate+"\x00"+key); err != nil {
+					return err
+				}
+			}
+		}
+		if express {
+			for _, key := range rebuildPassExpressSite(e) {
+				if err := emit(SynthExpressResolve, name, rebuildPassExpressCandidate+"\x00"+key); err != nil {
+					return err
+				}
+			}
+		}
+		if rtk && e.Kind == graph.EdgeCalls {
+			if key, tagged := rtkQueryCall(e); !tagged && key != "" {
+				if source != nil {
+					key = source.WorkspaceID + "\x00" + key
+				}
+				if err := emit(SynthRTKQuery, name, rebuildPassRTKHook+key); err != nil {
+					return err
+				}
+			}
+		}
+		if macroPresent {
+			if key := rebuildPassMacroSite(e, source, target); key != "" {
+				if err := emit(SynthMacroExpansion, pass, rebuildPassMacroBody+key); err != nil {
+					return err
+				}
+			}
+			if key := rebuildPassMacroSource(e, source); key != "" && graph.IsUnresolvedTarget(e.To) {
+				if err := emit(SynthMacroExpansion, pass, rebuildPassMacroUse+key); err != nil {
+					return err
+				}
+			}
+		}
+		if mutationSite(e, source, target) {
+			return emit(rebuildPassMutation, pass, rebuildPassMutation)
+		}
+		return nil
+	}
 	// Import/guard activation reaches a site's own files and these downstream
 	// candidates in the same step. Factory's outgoing row is a rebind to its
 	// terminal member even when the lookup walks conformance (chain_factory.go:94–108).
@@ -194,33 +329,23 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		file := rebuildPassCallerFile(e, source)
 		if factory {
 			var terminal string
-			if err := rebuildRelationFactorySite(e, func(_, key string) error { terminal = key; return nil }); err != nil {
+			if err := rebuildPassFactorySite(e, source, func(_, key string) error { terminal = key; return nil }); err != nil {
 				return err
 			}
 			if terminal != "" {
-				if err := expand(rebuildPassFileKey(SynthFactoryChain, file), store_pebble.RebuildRelationName, terminal); err != nil {
+				if err := expand(store_pebble.RebuildRelationFileToken(SynthFactoryChain, file), store_pebble.RebuildRelationName, terminal); err != nil {
 					return err
 				}
 			}
 		}
-		if observerPresent && isCallLikeEdge(e.Kind) && graph.IsUnresolvedTarget(e.To) && rebuildPassObserverSite(e, source, target) {
-			if err := expand(rebuildPassFileKey(SynthObserverChannel, file), pass, rebuildObserverEndpoints); err != nil {
+		if observerPresent && rebuildPassReferenceSite(e, source) && graph.IsUnresolvedTarget(e.To) && rebuildPassObserverSite(e, source, target) {
+			if err := expand(store_pebble.RebuildRelationFileToken(SynthObserverChannel, file), pass, rebuildObserverEndpoints); err != nil {
 				return err
 			}
 		}
-		if react {
-			for _, name := range rebuildPassReactSite(e, source) {
-				if err := expand(rebuildPassFileKey(SynthReactResolve, file), store_pebble.RebuildRelationName, rebuildPassReactCandidate+"\x00"+name); err != nil {
-					return err
-				}
-			}
-		}
-		if macroPresent {
-			if key := rebuildPassMacroSite(e, source, target); key != "" {
-				return expand(rebuildPassFileKey(SynthMacroExpansion, file), pass, rebuildPassMacroBody+key)
-			}
-		}
-		return nil
+		return forEachOutput(e, source, target, func(id string, kind store_pebble.RebuildRelationClosure, key string) error {
+			return expand(store_pebble.RebuildRelationFileToken(id, file), kind, key)
+		})
 	}
 	// The store attributes a live site's projection to its recorder and
 	// endpoints. Key it by the caller, not by the destination declaration.
@@ -230,8 +355,7 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		}
 		if macroPresent {
 			// Body presence, not the declaration alone, can change expansion.
-			if source != nil && source.Kind == graph.KindMacro && functionLikeMacro(source) && macroBodyCallee(e) != "" {
-				key := source.RepoPrefix + "\x00" + source.Name
+			if key := rebuildPassMacroSource(e, source); key != "" {
 				if held {
 					return emit(pass, rebuildPassMacroUse+key)
 				}
@@ -239,43 +363,56 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 					return err
 				}
 			}
-			if !held {
-				if key := rebuildPassMacroSite(e, source, target); key != "" {
-					if err := emit(pass, rebuildPassMacroUse+key); err != nil {
-						return err
-					}
+			if key := rebuildPassMacroSite(e, source, target); key != "" {
+				if held {
+					return emit(pass, rebuildPassMacroBody+key)
+				}
+				if err := emit(pass, rebuildPassMacroUse+key); err != nil {
+					return err
 				}
 			}
 		}
 		if held {
 			return nil
 		}
-		file := rebuildPassCallerFile(e, source)
-		if factory {
-			var site bool
-			if err := rebuildRelationFactorySite(e, func(_, _ string) error { site = true; return nil }); err != nil {
+		if e.Kind == graph.EdgeCalls && rebuildObserverMutationEdge(e, source, target) {
+			if err := emit(pass, rebuildPassMutation); err != nil {
 				return err
 			}
-			if site {
-				if err := emit(pass, rebuildPassFileKey(SynthFactoryChain, file)); err != nil {
+		}
+		if express && source != nil && e.Kind == graph.EdgeMemberOf && (source.Kind == graph.KindMethod || source.Kind == graph.KindFunction) {
+			if class, ok := expressMemberOwner(e); ok {
+				if err := emit(store_pebble.RebuildRelationName, rebuildPassExpressCandidate+"\x00"+class+"\x00"+source.Name); err != nil {
 					return err
 				}
 			}
 		}
-		if observerPresent && isCallLikeEdge(e.Kind) && rebuildPassObserverSite(e, source, target) {
-			if err := emit(pass, rebuildPassFileKey(SynthObserverChannel, file)); err != nil {
+		file := rebuildPassCallerFile(e, source)
+		if factory {
+			var site bool
+			if err := rebuildPassFactorySite(e, source, func(_, _ string) error { site = true; return nil }); err != nil {
+				return err
+			}
+			if site {
+				if err := emit(pass, store_pebble.RebuildRelationFileToken(SynthFactoryChain, file)); err != nil {
+					return err
+				}
+			}
+		}
+		if observerPresent && rebuildPassReferenceSite(e, source) && rebuildPassObserverSite(e, source, target) {
+			if err := emit(pass, store_pebble.RebuildRelationFileToken(SynthObserverChannel, file)); err != nil {
 				return err
 			}
 		}
 		if react && len(rebuildPassReactSite(e, source)) != 0 {
-			if err := emit(pass, rebuildPassFileKey(SynthReactResolve, file)); err != nil {
+			if err := emit(pass, store_pebble.RebuildRelationFileToken(SynthReactResolve, file)); err != nil {
 				return err
 			}
 		}
 		if temporal {
 			return rebuildRelationTemporalSite(func(kind store_pebble.RebuildRelationClosure, key string) error {
 				if kind == pass && key == rebuildRelationTemporalForwarding {
-					return emit(pass, rebuildPassFileKey(SynthTemporalStub, file))
+					return emit(pass, store_pebble.RebuildRelationFileToken(SynthTemporalStub, file))
 				}
 				return nil
 			}, e, source, target, false)
@@ -299,7 +436,7 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		var outputs []string
 		var factorySite bool
 		if factory {
-			if err := rebuildRelationFactorySite(e, func(_, _ string) error { factorySite = true; return nil }); err != nil {
+			if err := rebuildPassFactorySite(e, source, func(_, _ string) error { factorySite = true; return nil }); err != nil {
 				return err
 			}
 			if factorySite || e.Kind == graph.EdgeImplements || e.Kind == graph.EdgeExtends || e.Kind == graph.EdgeMemberOf {
@@ -322,48 +459,44 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		// A direct guard-type hit and a raw import key are separate original
 		// inputs; the guard-import output cannot feed another hop.
 		repo, guardName, receiver, role, _ := rebuildGuardSite(e, source)
-		for _, output := range outputs {
-			if err := rebuildRelationSiteNames(func(kind store_pebble.RebuildRelationClosure, key string) error {
-				return bridge(kind, key, pass, output)
+		original := func(kind store_pebble.RebuildRelationClosure, output string) error {
+			if err := rebuildRelationSiteNames(func(input store_pebble.RebuildRelationClosure, key string) error {
+				return bridge(input, key, kind, output)
 			}, e, source, target, false, false); err != nil {
 				return err
 			}
 			if role != "" {
-				if err := bridge(store_pebble.RebuildRelationName, rebuildGuardReceiverKey(repo, receiver), pass, output); err != nil {
-					return err
-				}
+				return bridge(store_pebble.RebuildRelationName, rebuildGuardReceiverKey(repo, receiver), kind, output)
+			}
+			return nil
+		}
+		for _, output := range outputs {
+			if err := original(pass, output); err != nil {
+				return err
 			}
 		}
-		var reactNames []string
-		if react {
-			reactNames = rebuildPassReactSite(e, source)
-			for _, name := range reactNames {
-				output := rebuildPassReactCandidate + "\x00" + name
-				if err := rebuildRelationSiteNames(func(kind store_pebble.RebuildRelationClosure, key string) error {
-					return bridge(kind, key, store_pebble.RebuildRelationName, output)
-				}, e, source, target, false, false); err != nil {
-					return err
-				}
-				if role != "" {
-					if err := bridge(store_pebble.RebuildRelationName, rebuildGuardReceiverKey(repo, receiver), store_pebble.RebuildRelationName, output); err != nil {
-						return err
-					}
-				}
-			}
+		guardScope := func(id string) error {
+			return bridge(store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope, pass, store_pebble.RebuildRelationFileToken(id, file))
 		}
-		var macroKey string
+		if err := forEachOutput(e, source, target, func(id string, kind store_pebble.RebuildRelationClosure, key string) error {
+			if err := original(kind, key); err != nil {
+				return err
+			}
+			if guardName != "" {
+				return guardScope(id)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		if macroPresent {
-			macroKey = rebuildPassMacroSite(e, source, target)
-			if macroKey != "" {
-				if err := bridge(pass, rebuildPassMacroUse+macroKey, pass, rebuildPassMacroBody+macroKey); err != nil {
+			if key := rebuildPassMacroSite(e, source, target); key != "" {
+				if err := bridge(pass, rebuildPassMacroUse+key, pass, rebuildPassMacroBody+key); err != nil {
 					return err
 				}
 			}
 		}
-		if guardName != "" && isCallLikeEdge(e.Kind) {
-			guardScope := func(passID string) error {
-				return bridge(store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope, pass, rebuildPassFileKey(passID, file))
-			}
+		if guardName != "" {
 			if factorySite {
 				if err := guardScope(SynthFactoryChain); err != nil {
 					return err
@@ -371,16 +504,6 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 			}
 			if observerPresent && rebuildPassObserverSite(e, source, target) {
 				if err := guardScope(SynthObserverChannel); err != nil {
-					return err
-				}
-			}
-			if len(reactNames) != 0 {
-				if err := guardScope(SynthReactResolve); err != nil {
-					return err
-				}
-			}
-			if macroKey != "" {
-				if err := guardScope(SynthMacroExpansion); err != nil {
 					return err
 				}
 			}
@@ -401,9 +524,12 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 				{SynthReactResolve, react},
 				{SynthMacroExpansion, macroPresent},
 				{SynthTemporalStub, temporal},
+				{SynthExpressResolve, express},
+				{SynthRTKQuery, rtk},
+				{rebuildPassMutation, true},
 			} {
 				if route.enabled {
-					if err := rebuildPassBridgeKeys(bridge, store_pebble.RebuildRelationPath, keys, rebuildPassFileKey(route.id, file)); err != nil {
+					if err := rebuildPassBridgeKeys(bridge, store_pebble.RebuildRelationPath, keys, store_pebble.RebuildRelationFileToken(route.id, file)); err != nil {
 						return err
 					}
 				}
