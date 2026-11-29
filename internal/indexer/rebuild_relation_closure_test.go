@@ -51,9 +51,14 @@ func TestRebuildRelationImportObserverInputErrors(t *testing.T) {
 
 func TestRebuildRelationImportObserverAliasProof(t *testing.T) {
 	const spec = "@pkg"
-	config, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@pkg":["held.ts","live.ts"],"@bad":["held.ts","../outside.ts"]}}}`))
+	config, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{
+		"@pkg":["held.ts","live.ts"],"@bad":["held.ts","../outside.ts"],
+		"@pending":["held.ts","unknown/next.ts"],"@unproved":["unknown/next.ts"],
+		"@nativebad":["../outside.ts","held.ts"],"@denied":["denied.ts"],"@invalid":["bad:probe.ts"]}}}`))
 	require.NoError(t, err)
 	row, err := rebuildTSAliasConfigSidecarRow(rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: "jsconfig.json", Present: true, Digest: rebuildDigest{1}, Config: config})
+	require.NoError(t, err)
+	partial, err := rebuildTSAliasConfigSidecarRow(rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: "partial/jsconfig.json"})
 	require.NoError(t, err)
 	boundary := []rebuildNamespaceRow{
 		{"jsconfig.json", rebuildNamespaceRegular},
@@ -61,10 +66,13 @@ func TestRebuildRelationImportObserverAliasProof(t *testing.T) {
 		{"live.ts", rebuildNamespaceRegular},
 		{"app", rebuildNamespaceDirectory},
 		{"app", rebuildNamespaceCloseExact},
+		{"partial", rebuildNamespaceDirectory},
+		{"partial", rebuildNamespaceCloseExact},
 		{"unknown", rebuildNamespaceDirectory},
+		{"denied.ts", rebuildNamespaceDenied},
 		{".", rebuildNamespaceCloseExact},
 	}
-	lease, digest := writeRebuildNpmCodecTestSidecar(t, boundary, row)
+	lease, digest := writeRebuildNpmCodecTestSidecar(t, boundary, row, partial)
 	job := rebuildFileStages{workDir: lease, witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest(digest)}}
 	deferred := []string{"bash", "vue"}
 	for _, tc := range []struct {
@@ -75,7 +83,15 @@ func TestRebuildRelationImportObserverAliasProof(t *testing.T) {
 	}{
 		{name: "held caller with unknown namespace", file: "unknown/script.sh", language: "bash", spec: spec, languages: []string{"bash"}},
 		{name: "supported caller with unknown namespace", file: "unknown/main.ts", language: "typescript", spec: spec, languages: deferred},
+		{name: "held caller with nonportable namespace key", file: "bad:caller.vue", language: "vue", spec: spec, languages: []string{"vue"}},
+		{name: "captured scope lacks the second config row", file: "partial/Host.vue", language: "vue", spec: spec, languages: []string{"vue"}},
 		{name: "held caller uses native alias only", file: "app/Host.vue", language: "vue", spec: spec, variants: []string{"held"}, proved: true},
+		{name: "held caller stops before invalid next candidate", file: "Host.vue", language: "vue", spec: "@bad", variants: []string{"held"}, proved: true},
+		{name: "selected probe lacks a checked answer after held hit", file: "main.ts", language: "typescript", spec: "@pending", variants: []string{"held"}, languages: deferred},
+		{name: "native probe lacks a checked answer", file: "Host.vue", language: "vue", spec: "@unproved", languages: []string{"vue"}},
+		{name: "native probe cannot resolve a nonportable path", file: "Host.vue", language: "vue", spec: "@nativebad", cause: tsalias.ErrFrozenAliasPath},
+		{name: "native probe cannot read a denied path", file: "Host.vue", language: "vue", spec: "@denied", cause: errRebuildResolverInputDenied},
+		{name: "native probe rejects an invalid namespace key", file: "Host.vue", language: "vue", spec: "@invalid", cause: errRebuildResolverNamespace},
 		{name: "borrowed native config but no selected literal rows", file: "app/main.ts", language: "typescript", spec: spec, variants: []string{"held"}, languages: deferred},
 		{name: "proved native and selected alias", file: "main.ts", language: "typescript", spec: spec, variants: []string{"held", "live"}, languages: []string{"vue"}, proved: true},
 		{name: "raw and graph-prefixed alias paths", file: "main.ts", language: "typescript", spec: spec, prefix: "repo", variants: []string{"held", "repo/held", "live", "repo/live"}, languages: []string{"vue"}, proved: true},
@@ -168,6 +184,7 @@ func TestRebuildRelationImportObserverNpmProof(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, proved)
 				require.Equal(t, []string{"./packages/member", "remote"}, variants.Paths)
+				require.Equal(t, []string{"./packages/member", "remote"}, variants.NpmRewrites)
 				require.Equal(t, []string{"custom"}, languages)
 			}
 		})

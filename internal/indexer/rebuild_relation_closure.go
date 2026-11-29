@@ -28,9 +28,10 @@ func rebuildRelationDeferred(census *rebuildExtractorCensus, classifications map
 	return slices.Sorted(maps.Keys(ids))
 }
 
-// This observer uses independent checked config caches. Its inability to
-// prove a native alias or workspace result widens coverage. A failed
-// input check aborts instead of supplying fallback coverage.
+// This observer uses independent checked config caches. Missing caller or
+// frozen input evidence, uncovered alias config rows or ancestry, namespace
+// lookups with no checked answer, and incomplete workspace listings widen
+// coverage. Other errors abort instead of supplying fallback coverage.
 func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, census *rebuildExtractorCensus,
 	deferred []string, repoPrefix string,
 ) func(string, string) (resolver.RebuildRelationImportVariants, []string, bool, error) {
@@ -85,11 +86,32 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 		}
 		probe := rebuildObservedCandidateProbe(ns, census, job.classifications, note)
 		alias := func(module string) (bool, error) {
-			native, known, err := resolveRebuildHeldHostAlias(ns, aliases, caller, module)
-			if err != nil || !known {
+			if !validRebuildNamespaceKey(caller) {
+				return false, nil
+			}
+			native, err := tsalias.ResolveFrozenAlias(caller, module, func(rel string) (*tsalias.FrozenAliasConfig, error) {
+				// As in resolveRebuildHeldHostAlias, borrow a config
+				// ancestry only through checked lexical listings. Unlike
+				// that observer, keep failed file probes as errors here.
+				dir := path.Dir(rel)
+				if _, captured := aliases[path.Join(dir, "jsconfig.json")]; captured {
+					return aliases.config(rel)
+				}
+				if ns.entries[dir].close != rebuildNamespaceUnknown {
+					switch ns.entries[rel].kind {
+					case rebuildNamespaceUnknown, rebuildNamespaceDirectory:
+						return nil, nil
+					}
+				}
+				return nil, tsalias.ErrFrozenAliasUnproved
+			}, ns.probeFile)
+			if errors.Is(err, tsalias.ErrFrozenAliasUnproved) || errors.Is(err, rebuildNamespaceNoAnswer{}) {
+				return false, nil
+			}
+			if err != nil {
 				return false, err
 			}
-			add(native)
+			add(string(native))
 			if heldCaller || native == "" {
 				return true, nil // held callers only need native paths
 			}
