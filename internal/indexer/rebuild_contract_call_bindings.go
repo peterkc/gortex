@@ -20,6 +20,9 @@ func rebuildCallReturnSite(c contracts.Contract, name string) store_pebble.Rebui
 func (r rebuildContractReceiptReader) resolveLateCallReturnTypes(ctx context.Context, view store_pebble.RebuildView,
 	records *store_pebble.RebuildContractRecords,
 ) error {
+	// The re-exec worker builds a fresh Indexer over a private BuildStore
+	// (no semantic binding reader) and never starts server provider wiring.
+	// Keep these refusals to catch a worker that no longer meets that contract.
 	if _, ok := r.idx.graph.(graph.SemanticBindingTypeReader); ok {
 		return fmt.Errorf("%w: semantic binding reader installed for rebuild", errRebuildBuildWire)
 	}
