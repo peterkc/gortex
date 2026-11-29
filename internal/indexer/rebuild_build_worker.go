@@ -373,6 +373,12 @@ func buildRebuildStages(
 	if err != nil {
 		return err
 	}
+	if counts.closure.ProjectionTime != 0 {
+		logger.Info("rebuild relation closure projection", zap.Duration("elapsed", counts.closure.ProjectionTime))
+		logger.Info("rebuild relation name closure", zap.Uint64("hits", counts.closure.Name), zap.Duration("elapsed", counts.closure.NameTime))
+		logger.Info("rebuild relation path closure", zap.Uint64("hits", counts.closure.Path), zap.Duration("elapsed", counts.closure.PathTime))
+		logger.Info("rebuild relation pass closure", zap.Uint64("hits", counts.closure.Pass), zap.Duration("elapsed", counts.closure.PassTime))
+	}
 	if exactCheckout && !rootDepFact {
 		return fmt.Errorf("%w: manifest row %q not covered", errRebuildGoEvidence, "go.mod")
 	}
@@ -482,6 +488,9 @@ func buildRebuildStages(
 		}
 		return reader.withRebuildContractProducer(ctx, private, read, earlyIDs, func(_ iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 			if err := runTail(); err != nil {
+				return err
+			}
+			if err := private.FinishRebuildRelationClosures(ctx); err != nil {
 				return err
 			}
 			if err := private.RestoreRebuildDeclarations(ctx); err != nil {

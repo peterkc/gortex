@@ -18,6 +18,7 @@ import (
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/indexer/source"
 	"github.com/zzet/gortex/internal/pathkey"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 // rebuildFileStages carries the enumerator's frozen inputs into the worker.
@@ -38,6 +39,7 @@ type rebuildParsedCounts struct {
 	parsed, reused   uint64
 	census           *rebuildExtractorCensus
 	claims           store_pebble.RebuildSharedClaimStats
+	closure          store_pebble.RebuildRelationClosureStats
 	fileGraphBase    store_pebble.FileGraphBase
 	publishRelations bool
 }
@@ -321,6 +323,15 @@ func (idx *Indexer) buildRebuildFileStages(
 		return counts, err
 	}
 	if counts.publishRelations {
+		if trackIsolation {
+			deferred := rebuildRelationDeferred(&census, job.classifications)
+			rules := resolver.RebuildRelationClosureRules(idx.frameworkSynthesizerSelection(),
+				rebuildRelationImportObserver(ctx, job, &census, deferred, idx.repoPrefix))
+			counts.closure, err = private.MarkRebuildRelationClosures(ctx, deferred, rules)
+			if err != nil {
+				return counts, err
+			}
+		}
 		if err := private.IsolateRebuildLinks(ctx); err != nil {
 			return counts, err
 		}
