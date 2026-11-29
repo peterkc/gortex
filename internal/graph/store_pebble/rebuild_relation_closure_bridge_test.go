@@ -716,6 +716,7 @@ func TestRebuildRelationClosureHeldImportCaller(t *testing.T) {
 		{name: "retained caller", from: "caller.ts", edgeFile: "held.vue", wantSeed: true},
 		{name: "unknown caller", from: "absent", edgeFile: "held.vue", wantSeed: true},
 		{name: "other edge path", from: "held.vue", edgeFile: "other.vue", wantSeed: true},
+		{name: "deferred receipt at another path", from: "x.vue", edgeFile: "x.vue", sameFile: true, kind: graph.EdgeCalls, wantSeed: true},
 		{name: "same file call", from: "held.vue", edgeFile: "held.vue", sameFile: true, kind: graph.EdgeCalls, wantSeed: true},
 		{name: "same file reference", from: "held.vue", edgeFile: "held.vue", sameFile: true, kind: graph.EdgeReferences, wantSeed: true},
 		{name: "same file promoted read", from: "held.vue", edgeFile: "held.vue", sameFile: true, kind: graph.EdgeReads, wantSeed: true},
@@ -725,7 +726,11 @@ func TestRebuildRelationClosureHeldImportCaller(t *testing.T) {
 			b := newBuild(t, FullProfile)
 			ctx := t.Context()
 			keep := func(string) (bool, error) { return true, nil }
-			held := &graph.Node{ID: "held.vue", FilePath: "held.vue", Kind: graph.KindFile, Language: "vue"}
+			const receipt = "held.vue"
+			held := &graph.Node{ID: receipt, FilePath: receipt, Kind: graph.KindFile, Language: "vue"}
+			if tc.from == "x.vue" {
+				held.ID, held.FilePath = tc.from, tc.from
+			}
 			caller := &graph.Node{ID: "caller.ts", FilePath: "caller.ts", Kind: graph.KindFile, Language: "typescript"}
 			terminal := &graph.Node{ID: "terminal.ts::Run", FilePath: "terminal.ts", Name: "Run", Kind: graph.KindMethod, Language: "typescript"}
 			add := func(file string, nodes []*graph.Node, edges ...*graph.Edge) {
@@ -735,17 +740,22 @@ func TestRebuildRelationClosureHeldImportCaller(t *testing.T) {
 			add(caller.FilePath, []*graph.Node{caller}, &graph.Edge{From: caller.ID, To: "unresolved::Run", Kind: graph.EdgeCalls, FilePath: caller.FilePath})
 			add(terminal.FilePath, []*graph.Node{terminal})
 			if tc.sameFile {
-				n := &graph.Node{ID: "cross.ts::Live", FilePath: "held.vue", Kind: graph.KindFunction, Language: "typescript"}
+				n := &graph.Node{ID: "cross.ts::Live", FilePath: held.FilePath, Kind: graph.KindFunction, Language: "typescript"}
 				edge := &graph.Edge{From: n.ID, To: "unresolved::Run", FilePath: "cross.ts", Kind: tc.kind}
 				if tc.missing {
 					edge.FilePath = held.FilePath
 					add("cross.ts", nil, edge)
+				} else if held.FilePath != receipt {
+					// The selected receipt classifies x.vue as linked. Its live
+					// call cannot supply a deferred-caller marker for that path.
+					edge.FilePath = held.FilePath
+					add(held.FilePath, []*graph.Node{n}, edge)
 				} else {
 					add("cross.ts", []*graph.Node{n}, edge)
 				}
 			}
 			imp := &graph.Edge{From: tc.from, To: "unresolved::import::./missing", FilePath: tc.edgeFile, Kind: graph.EdgeImports}
-			require.NoError(t, b.AddRebuildDeferredFile("", ParseFacts{File: graph.FileMetaRow{FilePath: held.FilePath, NodeCount: 1}, EffectiveLanguage: "vue", Nodes: []*graph.Node{held}, Edges: []*graph.Edge{imp}}, keep))
+			require.NoError(t, b.AddRebuildDeferredFile("", ParseFacts{File: graph.FileMetaRow{FilePath: receipt, NodeCount: 1}, EffectiveLanguage: "vue", Nodes: []*graph.Node{held}, Edges: []*graph.Edge{imp}}, keep))
 			rules := RebuildRelationClosureRules{
 				Node: func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error {
 					if !held && n.ID == terminal.ID {
@@ -777,6 +787,10 @@ func TestRebuildRelationClosureHeldImportCaller(t *testing.T) {
 				require.Zero(t, stats.GuardHeldImportsSeeded)
 				require.Zero(t, stats.GuardReexport)
 			}
+			terminalPair := keyStrings(rebuildHoldoutKey(rebuildClosureResult, nil), terminal.FilePath, terminal.Language, "vue")
+			labelled, err := rebuildGuardHasPrefix(ctx, b.pending, terminalPair)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantSeed, labelled)
 			occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(rebuildClosureImportColumn, nil))
 			require.NoError(t, err)
 			require.False(t, occupied)
