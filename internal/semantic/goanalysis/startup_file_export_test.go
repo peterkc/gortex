@@ -162,8 +162,10 @@ func TestStartupFileExportPreparation(t *testing.T) {
 		}
 		p.packagesLoad = func(*packages.Config, ...string) ([]*packages.Package, error) { return nil, nil }
 		require.NoError(t, p.PrepareFileExportsContext(t.Context(), "", root, files))
+		// One directory query: files inside the module never take the file=
+		// fallback, even when their directories yield no package.
 		entries := logs.FilterMessage("go-types: package load uses native driver chunks").All()
-		require.Len(t, entries, 2)
+		require.Len(t, entries, 1)
 		for _, entry := range entries {
 			require.Greater(t, entry.ContextMap()["driver_chunks"], int64(1))
 		}
@@ -204,6 +206,14 @@ func TestStartupFileExportPreparation(t *testing.T) {
 	t.Run("top level ordinary and fallback errors", func(t *testing.T) {
 		for _, fallback := range []bool{false, true} {
 			root := typecheckCacheFixture(t)
+			file := "api/api.go"
+			if fallback {
+				// Only a file outside the load module reaches the file= fallback:
+				// a repository whose single module sits below its root.
+				root = t.TempDir()
+				writeGoMod(t, filepath.Join(root, "mod"), "example.com/mod")
+				file = "tools/x.go"
+			}
 			p := newTestProvider(t)
 			defer p.Close()
 			failure := errors.New("native driver failed")
@@ -213,7 +223,7 @@ func TestStartupFileExportPreparation(t *testing.T) {
 				}
 				return nil, failure
 			}
-			require.ErrorIs(t, p.PrepareFileExportsContext(t.Context(), "", root, []string{"api/api.go"}), failure)
+			require.ErrorIs(t, p.PrepareFileExportsContext(t.Context(), "", root, []string{file}), failure)
 		}
 	})
 }
@@ -427,13 +437,22 @@ func startupPreparationSpecialFiles(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, store.rows, event)
 	}
+	// Alone, the nested module's file is checked in its own module. The
+	// excluded file gets no bindings unless its tag is set, as in the default
+	// build (GOFLAGS still carries the tag from the "tag included" event).
 	for _, file := range []string{"nested1/a.go", "excluded1/a.go"} {
 		require.NoError(t, p.PrepareFileExportsContext(t.Context(), "", root, []string{file}))
 		store := &startupBindingStore{Store: graph.New()}
 		_, err := p.EnrichFilesContext(t.Context(), store, "", root, []string{file})
 		require.NoError(t, err)
-		require.NotEmpty(t, store.rows)
+		require.NotEmpty(t, store.rows, file)
 	}
+	t.Setenv("GOFLAGS", "-p=1")
+	require.NoError(t, p.PrepareFileExportsContext(t.Context(), "", root, []string{"excluded1/a.go"}))
+	excluded := &startupBindingStore{Store: graph.New()}
+	_, err := p.EnrichFilesContext(t.Context(), excluded, "", root, []string{"excluded1/a.go"})
+	require.NoError(t, err)
+	require.Empty(t, excluded.rows, "the default build excludes the tagged file")
 }
 
 func startupPreparationAdmission(t *testing.T) {

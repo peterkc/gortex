@@ -300,7 +300,8 @@ func TestStartupGoQueryGrouping(t *testing.T) {
 		{name: "symlinked root", files: combined, alias: true},
 		{name: "unrequested external test", files: []string{"alpha/a.go", "alpha/b.go", "beta/b.go"}},
 		{name: "only excluded ordinary file", files: []string{"beta/excluded.go"}},
-		{name: "ad-hoc alone", files: []string{"adhoc/a.go"}, binding: "Adhoc"},
+		// Outside the module's default build: no package and no bindings.
+		{name: "ad-hoc alone", files: []string{"adhoc/a.go"}},
 		{name: "nested module alone", files: []string{"nested/n.go"}, binding: "N"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,19 +319,41 @@ func TestStartupGoQueryGrouping(t *testing.T) {
 			for _, name := range order {
 				inputs = append(inputs, "repo/"+name)
 			}
+			var nestedPatterns []string
 			for _, name := range tc.files {
+				// The base's ad-hoc fallback merged the build-ignored file and the
+				// nested module's file into one command-line-arguments package and
+				// lost N's rows (gtx-0m7). The default build excludes the ad-hoc
+				// file; the nested module's file is checked in its own module.
+				switch filepath.Dir(name) {
+				case "adhoc":
+					continue
+				case "nested":
+					nestedPatterns = append(nestedPatterns, "file="+filepath.Join(loadRoot, name))
+					continue
+				}
 				baselinePatterns = append(baselinePatterns, "file="+filepath.Join(loadRoot, name))
 			}
 			slices.Sort(baselinePatterns)
-			// This is the pinned base's Config and ungrouped driver call, not the
-			// candidate grouping helper. The combined case intentionally retains the
-			// base's mixed command-line-arguments package and missing N rows (gtx-0m7).
+			// This is the pinned base's Config and ungrouped driver call, run once
+			// for the module's files and once in the nested module, not the
+			// candidate grouping helper.
 			baseSet := token.NewFileSet()
-			basePkgs, err := packages.Load(&packages.Config{
-				Context: context.Background(), Dir: loadRoot, Tests: !tc.noTests, Fset: baseSet,
-				Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax | packages.NeedModule,
-			}, baselinePatterns...)
-			require.NoError(t, err)
+			var basePkgs []*packages.Package
+			for _, load := range []struct {
+				dir      string
+				patterns []string
+			}{{loadRoot, baselinePatterns}, {filepath.Join(loadRoot, "nested"), nestedPatterns}} {
+				if len(load.patterns) == 0 {
+					continue
+				}
+				loaded, err := packages.Load(&packages.Config{
+					Context: context.Background(), Dir: load.dir, Tests: !tc.noTests, Fset: baseSet,
+					Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax | packages.NeedModule,
+				}, load.patterns...)
+				require.NoError(t, err)
+				basePkgs = append(basePkgs, loaded...)
+			}
 			wantRows := buildSemanticBindingTypes(basePkgs, baseSet, loadRoot, "repo")
 			if tc.binding != "" {
 				require.Len(t, wantRows, 2)
@@ -413,24 +436,25 @@ func TestStartupGoQueryGrouping(t *testing.T) {
 					directoryPatterns = append(directoryPatterns, pattern)
 				}
 			}
-			var expectedFallback []string
 			directories := map[string]bool{}
+			nestedQuery := false
 			for _, name := range tc.files {
 				directories[filepath.Join(canonicalRoot, filepath.Dir(name))] = true
-				switch filepath.Dir(name) {
-				case "adhoc", "nested":
-					expectedFallback = append(expectedFallback, filepath.Join(canonicalRoot, name))
-				}
+				nestedQuery = nestedQuery || filepath.Dir(name) == "nested"
 			}
-			slices.Sort(expectedFallback)
-			require.Equal(t, expectedFallback, fallback, "only uncovered special files use file=, together in base order")
+			require.Empty(t, fallback, "files inside the module never use the ad-hoc file= fallback")
 			var expectedDirectories []string
 			for dir := range directories {
 				rel, err := filepath.Rel(canonicalRoot, dir)
 				require.NoError(t, err)
 				expectedDirectories = append(expectedDirectories, "./"+filepath.ToSlash(rel))
 			}
+			if nestedQuery {
+				// The nested module's own load queries its root directory.
+				expectedDirectories = append(expectedDirectories, "./.")
+			}
 			slices.Sort(expectedDirectories)
+			slices.Sort(directoryPatterns)
 			require.Equal(t, expectedDirectories, directoryPatterns)
 		})
 	}
