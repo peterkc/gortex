@@ -453,6 +453,116 @@ func TestRebuildRelationClosureObserverHeldReferenceWinner(t *testing.T) {
 	}
 }
 
+func TestRebuildRelationClosureObserverHeldReceiverMutation(t *testing.T) {
+	for _, tc := range []struct {
+		name, pass, want        string
+		heldWrite, observerSite bool
+	}{
+		{"held helper write", SynthObserverChannel, "vue", true, true},
+		{"no live observer role", SynthObserverChannel, "", true, false},
+		{"no held mutation input", SynthObserverChannel, "", false, true},
+		{"observer disabled", SynthGRPCStub, "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			method := func(file, name string) *graph.Node {
+				n := rebuildEventNode(file, name, "typescript", "local")
+				n.Kind = graph.KindMethod
+				n.Meta = map[string]any{"receiver": "Bus"}
+				return n
+			}
+			regName, dispName := "subscribe", "notify"
+			if !tc.observerSite {
+				regName, dispName = "remember", "traverse"
+			}
+			reg := method("bus/register.ts", regName)
+			helper := method("bus/helper.ts", "stash")
+			disp := method("bus/dispatch.ts", dispName)
+			field := closureFrameworkNode("bus/field.ts", "listeners", "typescript", graph.KindField)
+			field.Meta = map[string]any{"receiver": "Bus"}
+			caller := rebuildEventNode("entry.ts", "setup", "typescript", "local")
+			callback := rebuildEventNode("cb.ts", "handle", "typescript", "local")
+			other := closureFrameworkNode("other.ts", "otherField", "typescript", graph.KindField)
+			call := func(from, to *graph.Node) *graph.Edge {
+				return &graph.Edge{From: from.ID, To: to.ID, Kind: graph.EdgeCalls, FilePath: from.FilePath, Line: 1}
+			}
+			help := call(reg, helper)
+			help.Meta = map[string]any{"recv_self": true}
+			read := &graph.Edge{From: disp.ID, To: field.ID, Kind: graph.EdgeReads, FilePath: disp.FilePath, Line: 1}
+			ref := &graph.Edge{From: caller.ID, To: callback.ID, Kind: graph.EdgeReferences, FilePath: caller.FilePath, Line: 1}
+			write := &graph.Edge{From: helper.ID, To: field.ID, Kind: graph.EdgeWrites, FilePath: helper.FilePath, Line: 1}
+			// Only the recorder changes sides. A held receiver declaration
+			// would mask a missing seed from the held write itself.
+			heldFacts := rebuildEventFacts("bus/extra.vue", "vue", nil)
+			helperFacts := closureFrameworkFacts(helper, write)
+			if tc.heldWrite {
+				write.FilePath = heldFacts.File.FilePath
+				heldFacts.Edges = []*graph.Edge{write}
+				helperFacts.Edges = nil
+			}
+			facts := []store_pebble.ParseFacts{
+				closureFrameworkFacts(reg, help), helperFacts, closureFrameworkFacts(field), closureFrameworkFacts(disp, read),
+				closureFrameworkFacts(caller, call(caller, reg), ref), closureFrameworkFacts(callback), closureFrameworkFacts(other), heldFacts,
+			}
+			scopes, _ := sealRebuildIndirectClosure(t, facts, tc.pass)
+			for _, n := range []*graph.Node{disp, callback} {
+				if tc.want == "" {
+					require.NoError(t, scopes(n.Language, n.FilePath))
+				} else {
+					requireIndirectScope(t, scopes, n.FilePath, n.Language, tc.want, "held-scope")
+				}
+			}
+			require.NoError(t, scopes(other.Language, other.FilePath))
+		})
+	}
+}
+
+func TestRebuildRelationClosureObserverReceiverMutationInputs(t *testing.T) {
+	selection, err := NewFrameworkSynthesizerSelection([]string{SynthObserverChannel})
+	require.NoError(t, err)
+	method := closureFrameworkNode("method.vue", "stash", "vue", graph.KindMethod)
+	field := closureFrameworkNode("field.vue", "listeners", "vue", graph.KindField)
+	method.Meta = map[string]any{"receiver": "Bus"}
+	field.Meta = method.Meta
+	for _, tc := range []struct {
+		node *graph.Node
+		want bool
+	}{
+		{method, true},
+		{field, true},
+		{closureFrameworkNode("plain.vue", "stash", "vue", graph.KindMethod), false},
+	} {
+		seeded := false
+		require.NoError(t, rebuildRelationIndirectNode(func(_ store_pebble.RebuildRelationClosure, key string) error {
+			seeded = seeded || key == rebuildObserverHeldMutation
+			return nil
+		}, tc.node, true, selection))
+		require.Equal(t, tc.want, seeded, tc.node.ID)
+	}
+	for _, tc := range []struct {
+		name string
+		kind graph.EdgeKind
+		to   string
+		meta map[string]any
+		want bool
+	}{
+		{"receiver field call", graph.EdgeCalls, "unresolved::*.Add", map[string]any{"recv_field": field.Name}, true},
+		{"own receiver call", graph.EdgeCalls, method.ID, map[string]any{"recv_self": true}, true},
+		{"ordinary call", graph.EdgeCalls, method.ID, map[string]any{"recv_self": false}, false},
+		{"unresolved write", graph.EdgeWrites, "unresolved::*.listeners", nil, true},
+		{"ordinary read", graph.EdgeReads, "unresolved::*.listeners", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edge := &graph.Edge{Kind: tc.kind, From: method.ID, To: tc.to, Meta: tc.meta}
+			seeded := false
+			require.NoError(t, rebuildRelationIndirectEdge(func(_ store_pebble.RebuildRelationClosure, key string) error {
+				seeded = seeded || key == rebuildObserverHeldMutation
+				return nil
+			}, edge, method, nil, true, selection))
+			require.Equal(t, tc.want, seeded)
+		})
+	}
+}
+
 func TestRebuildRelationClosureGodotAutoload(t *testing.T) {
 	for _, tc := range []struct {
 		name, manifestLang, scriptLang, deferred, script string

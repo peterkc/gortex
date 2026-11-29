@@ -21,6 +21,7 @@ const (
 	rebuildObserverHeldName      = "observer-channel:held-name\x00"
 	rebuildObserverSite          = "observer-channel:site\x00"
 	rebuildObserverEndpoints     = "observer-channel:endpoints"
+	rebuildObserverHeldMutation  = "observer-channel:held-mutation"
 	rebuildObserverPendingRefs   = "observer-channel:pending-refs"
 	rebuildGodotSingleton        = "godot-autoload:singleton\x00"
 	rebuildGodotScript           = "godot-autoload:script\x00"
@@ -71,6 +72,11 @@ func rebuildRelationIndirectNode(emit store_pebble.RebuildRelationClosureEmit, n
 func rebuildObserverNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool) error {
 	const kind = store_pebble.RebuildRelationPass
 	if held {
+		if (n.Kind == graph.KindMethod || n.Kind == graph.KindField && n.Name != "") && nodeReceiverType(n) != "" {
+			if err := emit(kind, rebuildObserverHeldMutation); err != nil {
+				return err
+			}
+		}
 		switch n.Kind {
 		case graph.KindMethod, graph.KindFunction, graph.KindType, graph.KindInterface, graph.KindField:
 			// A type can win a References lookup before a callable; a field
@@ -101,6 +107,14 @@ func rebuildObserverNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.
 	return nil
 }
 
+func rebuildRelationObserverNodeBridge(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
+	if frameworkObserverRole(n) == 0 {
+		return nil
+	}
+	const kind = store_pebble.RebuildRelationPass
+	return bridge(kind, rebuildObserverHeldMutation, kind, rebuildObserverEndpoints)
+}
+
 // Native reads the singleton's gd_script declaration even without an Imports edge.
 func rebuildRelationGodotNodeBridge(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
 	name, script := gdAutoloadDecl(n)
@@ -109,6 +123,25 @@ func rebuildRelationGodotNodeBridge(n *graph.Node, bridge store_pebble.RebuildRe
 	}
 	const kind = store_pebble.RebuildRelationPass
 	return bridge(kind, rebuildGodotScript+script, kind, rebuildGodotSingleton+name)
+}
+
+// A receiver mutation can become an observer field access through several
+// calls, including calls on nested receiver fields. The changed observer
+// endpoints need not name the original method, receiver or field.
+func rebuildObserverMutationEdge(e *graph.Edge, source, target *graph.Node) bool {
+	if source == nil || source.Kind != graph.KindMethod || nodeReceiverType(source) == "" {
+		return false
+	}
+	switch e.Kind {
+	case graph.EdgeWrites:
+		return graph.UnresolvedName(e.To) != "" || target != nil && target.Kind == graph.KindField &&
+			target.Name != "" && nodeReceiverType(target) != ""
+	case graph.EdgeCalls:
+		field, _ := e.Meta["recv_field"].(string)
+		self, _ := e.Meta["recv_self"].(bool)
+		return field != "" || self
+	}
+	return false
 }
 
 func rebuildRelationIndirectEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, target *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
@@ -122,6 +155,11 @@ func rebuildRelationIndirectEdge(emit store_pebble.RebuildRelationClosureEmit, e
 	}
 	if !selection.allows(SynthObserverChannel) {
 		return nil
+	}
+	if held && rebuildObserverMutationEdge(e, source, target) {
+		if err := emit(kind, rebuildObserverHeldMutation); err != nil {
+			return err
+		}
 	}
 	switch e.Kind {
 	case graph.EdgeCalls:

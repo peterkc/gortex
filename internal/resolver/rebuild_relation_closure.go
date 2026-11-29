@@ -140,10 +140,15 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 		},
 	}
 	rules.GuardEligible = rebuildRelationGuardEligible
-	if selection.allows(SynthGinMiddleware) || selection.allows(SynthGodotAutoload) {
+	if selection.allows(SynthGinMiddleware) || selection.allows(SynthGodotAutoload) || selection.allows(SynthObserverChannel) {
 		rules.NodeBridge = func(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
 			if selection.allows(SynthGinMiddleware) {
 				if err := rebuildRelationFrameworkNodeBridge(n, bridge); err != nil {
+					return err
+				}
+			}
+			if selection.allows(SynthObserverChannel) {
+				if err := rebuildRelationObserverNodeBridge(n, bridge); err != nil {
 					return err
 				}
 			}
