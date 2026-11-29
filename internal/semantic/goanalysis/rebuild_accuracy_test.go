@@ -772,6 +772,17 @@ func rebuildFuncValueReferences(heuristic, compiler []rebuildRelation, declared 
 	return moved
 }
 
+// rebuildPackagesLoad is the provider's package loader for harness runs:
+// one build job, a read-only module graph, and the harness file in the
+// corpus overlaid with an ignored stub so the compiler does not see it.
+func rebuildPackagesLoad(root string) func(*packages.Config, ...string) ([]*packages.Package, error) {
+	return func(c *packages.Config, patterns ...string) ([]*packages.Package, error) {
+		c.BuildFlags = append(c.BuildFlags, "-p=1", "-mod=readonly")
+		c.Overlay = map[string][]byte{filepath.Join(root, filepath.FromSlash(rebuildHarness)): []byte("//go:build ignore\n\npackage goanalysis\n")}
+		return packages.Load(c, patterns...)
+	}
+}
+
 func rebuildCodeGraph(t *testing.T, path string) ([]*graph.Node, []*graph.Edge) {
 	t.Helper()
 	db, e := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&immutable=1")
@@ -851,11 +862,7 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	}
 	provider := NewProvider(ModeTypeCheck, true, zap.NewNop())
 	t.Cleanup(func() { require.NoError(t, provider.Close()) })
-	provider.packagesLoad = func(c *packages.Config, patterns ...string) ([]*packages.Package, error) {
-		c.BuildFlags = append(c.BuildFlags, "-p=1", "-mod=readonly")
-		c.Overlay = map[string][]byte{filepath.Join(opts.Root, filepath.FromSlash(rebuildHarness)): []byte("//go:build ignore\n\npackage goanalysis\n")}
-		return packages.Load(c, patterns...)
-	}
+	provider.packagesLoad = rebuildPackagesLoad(opts.Root)
 	oracleStart := time.Now()
 	program, e := provider.loadCompilerProgram(context.Background(), opts.Root, nil, "./...")
 	require.NoError(t, e)
