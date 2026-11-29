@@ -165,33 +165,52 @@ func (r rebuildContractReceiptReader) markHeldName(ctx context.Context, view sto
 	return r.markHeldLanguages(file, kind, languages)
 }
 
-// filteredHeldNameLanguages reads only attribution. accept applies a deciding
-// rule to the ID without opening any held values, signatures or receipts.
-func (r rebuildContractReceiptReader) filteredHeldNameLanguages(ctx context.Context, view store_pebble.RebuildView,
-	name string, accept func(string) bool, kinds ...graph.NodeKind,
+// heldTypeCoverage reads only attribution for the eligible held types. The
+// asking record and a shape native could attach to a held file are separate scopes.
+func (r rebuildContractReceiptReader) heldTypeCoverage(ctx context.Context, view store_pebble.RebuildView,
+	c contracts.Contract, name string, accept func(string) bool, unique bool,
 ) ([]string, error) {
 	if r.markIsolationAffected == nil || name == "" {
 		return nil, nil
 	}
 	var langs []string
-	for _, kind := range kinds {
-		if err := view.VisitRebuildHeldNameIDs(ctx, name, kind, func(id string) error {
-			if !accept(id) {
-				return nil
-			}
-			_, lang, _, _, err := view.RebuildHeldDeclaration(id)
-			if err != nil {
-				return err
-			}
-			if lang == "" {
-				return fmt.Errorf("%w: held name %q lacks declaration attribution for %q", store_pebble.ErrRebuildLinkIsolation, name, id)
-			}
-			if !slices.Contains(langs, lang) {
-				langs = append(langs, lang)
-			}
+	if err := view.VisitRebuildHeldNameIDs(ctx, name, graph.KindType, func(id string) error {
+		if !accept(id) {
 			return nil
-		}); err != nil {
+		}
+		file, lang, kind, line, err := view.RebuildHeldDeclaration(id)
+		if err != nil {
+			return err
+		}
+		if lang == "" {
+			return fmt.Errorf("%w: held name %q lacks declaration attribution for %q", store_pebble.ErrRebuildLinkIsolation, name, id)
+		}
+		if !slices.Contains(langs, lang) {
+			langs = append(langs, lang)
+		}
+		if !unique && strings.Contains(id, "::") && rebuildShapeCandidate(file, kind, line) {
+			return r.markIsolationAffected(file, c.Type, lang)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if unique && len(langs) != 0 {
+		// Bare upgrades require exactly one member of the full deciding tier.
+		id, err := r.heldRecordBareShapeID(ctx, c.RepoPrefix, name)
+		if err != nil {
 			return nil, err
+		}
+		if strings.Contains(id, "::") {
+			file, lang, err := heldShapeFile(view, id)
+			if err != nil {
+				return nil, err
+			}
+			if file != "" {
+				if err := r.markIsolationAffected(file, c.Type, lang); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	slices.Sort(langs)
@@ -214,6 +233,13 @@ func (r rebuildContractReceiptReader) markHeldSelectedShape(ctx context.Context,
 ) error {
 	if len(langs) == 0 || !strings.Contains(id, "::") {
 		return nil
+	}
+	file, lang, err := heldShapeFile(view, id)
+	if err != nil {
+		return err
+	}
+	if file != "" {
+		return r.markIsolationAffected(file, kind, lang)
 	}
 	n, err := view.Node(ctx, id)
 	if err != nil || n == nil || !rebuildShapeCandidate(n.FilePath, n.Kind, n.StartLine) {

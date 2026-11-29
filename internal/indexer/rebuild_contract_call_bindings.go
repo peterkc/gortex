@@ -125,7 +125,10 @@ func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Cont
 			if err != nil {
 				return store_pebble.RebuildCallReturnBinding{}, err
 			}
-			if missing != "" && r.noteLostCallShape != nil {
+			if missing != "" {
+				if r.noteLostCallShape == nil {
+					return store_pebble.RebuildCallReturnBinding{}, fmt.Errorf("%w: missing lost call shape coverage collector", errRebuildBuildWire)
+				}
 				if err := r.noteLostCallShapes(ctx, view, c, missing, held); err != nil {
 					return store_pebble.RebuildCallReturnBinding{}, err
 				}
@@ -138,13 +141,18 @@ func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Cont
 		return store_pebble.RebuildCallReturnBinding{}, err
 	}
 	if name != "" && !strings.Contains(name, "::") {
-		// Native can pick any ID in the deciding tier. Only a held fallback
-		// can be ruled out, and only when a preferred type already wins.
+		// Native can pick any ID in the full deciding tier, including held IDs.
 		prefix := c.RepoPrefix + "/"
 		preferred := c.RepoPrefix != "" && id != name && strings.HasPrefix(id, prefix)
-		types, err := r.filteredHeldNameLanguages(ctx, view, name, func(id string) bool {
+		if r.markIsolationAffected != nil && c.RepoPrefix != "" && !preferred {
+			preferred, err = rebuildHasPreferredHeldType(ctx, view, name, prefix)
+			if err != nil {
+				return store_pebble.RebuildCallReturnBinding{}, err
+			}
+		}
+		types, err := r.heldTypeCoverage(ctx, view, c, name, func(id string) bool {
 			return !preferred || strings.HasPrefix(id, prefix)
-		}, graph.KindType)
+		}, false)
 		if err != nil {
 			return store_pebble.RebuildCallReturnBinding{}, err
 		}
@@ -220,13 +228,37 @@ func (r rebuildContractReceiptReader) noteLostCallShapes(ctx context.Context, vi
 		}); err != nil {
 			return err
 		}
+		if !preferred {
+			var err error
+			preferred, err = rebuildHasPreferredHeldType(ctx, view, name, prefix)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	return view.VisitNameCandidates(ctx, name, nil, func(n *graph.Node) error {
+	if err := view.VisitNameCandidates(ctx, name, nil, func(n *graph.Node) error {
 		if n.Kind != graph.KindType || preferred && !strings.HasPrefix(n.ID, prefix) || !strings.Contains(n.ID, "::") {
 			return nil
 		}
 		return r.noteLostCallShape(n.ID, c.Type, langs)
+	}); err != nil {
+		return err
+	}
+	return view.VisitRebuildHeldNameIDs(ctx, name, graph.KindType, func(id string) error {
+		if preferred && !strings.HasPrefix(id, prefix) || !strings.Contains(id, "::") {
+			return nil
+		}
+		return r.noteLostCallShape(id, c.Type, langs)
 	})
+}
+
+func rebuildHasPreferredHeldType(ctx context.Context, view store_pebble.RebuildView, name, prefix string) (bool, error) {
+	var preferred bool
+	err := view.VisitRebuildHeldNameIDs(ctx, name, graph.KindType, func(id string) error {
+		preferred = preferred || strings.HasPrefix(id, prefix)
+		return nil
+	})
+	return preferred, err
 }
 
 func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *store_pebble.RebuildContractRecords, source store_pebble.RebuildContractRecord) error {

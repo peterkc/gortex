@@ -17,6 +17,8 @@ import (
 
 func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	ctx := t.Context()
+	// Pin native scan order: one shard preserves insertion order for a name.
+	t.Setenv("GORTEX_GRAPH_SHARDS", "1")
 	g := graph.New()
 	idx := newTestIndexer(g)
 	idx.SetRootPath(t.TempDir())
@@ -86,7 +88,7 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	callShared := call("call_shared.go", "call-shared", "ServeShared")
 	callHeld := call("call_held.go", "call-held", "ServeHeld")
 	callSignatureless := call("no_signature.go", "call-no-signature", "ServeSignatureless")
-	const lostModel = "lost_model.go"
+	const lostModel, heldLostModel, heldBareModel, heldCallModel = "lost_model.go", "a_lost_model.py", "a_bare_model.py", "a_call_model.py"
 	callWrongKind := call("call_wrong_kind.go", "call-wrong-kind", "ServeWrongKind")
 	callWrongReceiver := call("call_wrong_receiver.go", "call-wrong-receiver", "ServeWrongReceiver")
 	callAmbiguous := call("call_ambiguous.go", "call-ambiguous", "ServeAmbiguous")
@@ -106,7 +108,10 @@ func TestRebuildContractHeldTypeCoverage(t *testing.T) {
 	add(sibling.FilePath, "go", "package p\n", sibling)
 	add(missSibling.FilePath, "go", "package p\n", missSibling)
 	add(callModels, "go", "package p\ntype CallShared struct{ ID string }\n")
+	add(heldLostModel, "python", "class LostPayload: pass\n")
 	add(lostModel, "go", "package p\ntype LostPayload struct{ ID string }\n")
+	add(heldBareModel, "python", "class HeldType: pass\n")
+	add(heldCallModel, "python", "class CallMissing: pass\n")
 	add("Reader.java", "java", "interface Reader { int ReadSignatureless(); }\n")
 	add(callSignatureless.FilePath, "go", `package p
 func ServeSignatureless() { result := ReadSignatureless(); _ = result }
@@ -146,9 +151,7 @@ func ReadConflict() string { return "" }
 		provider(heldFile, "held-covered", "response_type", kept.Meta["response_type"].(string)),
 	)
 	add(liveModels, "go", "package p\ntype FullModel struct{ ID string }\ntype BareModel struct{ ID string }\n")
-	add(heldModels, "python", `class HeldType: pass
-class BareShared: pass
-class CallMissing: pass
+	add(heldModels, "python", `class BareShared: pass
 class CallShared: pass
 class PyOnly: pass
 class SharedModel: pass
@@ -164,7 +167,7 @@ def OnlyFunction(): pass
 
 	slices.SortFunc(job.inputs, func(a, b rebuildInput) int { return strings.Compare(a.Path, b.Path) })
 	idx.upgradeContractBareTypeRefs(native)
-	require.Equal(t, heldModels+"::HeldType", native.ByID(bareMissing.ID)[0].Meta["response_type"])
+	require.Equal(t, heldBareModel+"::HeldType", native.ByID(bareMissing.ID)[0].Meta["response_type"])
 	require.Equal(t, "BareShared", native.ByID(bareShared.ID)[0].Meta["response_type"])
 	require.Equal(t, "SharedModel", native.ByID(coveredBare.ID)[0].Meta["response_type"])
 	require.Equal(t, liveModels+"::BareModel", native.ByID("http::GET::/held-bare")[0].Meta["response_type"])
@@ -172,13 +175,13 @@ def OnlyFunction(): pass
 	idx.resolveCallReturnTypes(native)
 	require.Len(t, native.ByID(callHeld.ID), 2)
 	for _, c := range native.ByID(callHeld.ID) {
-		require.Equal(t, lostModel+"::LostPayload", c.Meta["response_type"])
+		require.Equal(t, heldLostModel+"::LostPayload", c.Meta["response_type"])
 	}
 	javaMethod := g.GetNode("Reader.java::ReadSignatureless")
 	require.NotNil(t, javaMethod)
 	require.Equal(t, graph.KindMethod, javaMethod.Kind)
 	require.NotContains(t, javaMethod.Meta, "signature")
-	require.Equal(t, heldModels+"::CallMissing", native.ByID(callMissing.ID)[0].Meta["response_type"])
+	require.Equal(t, heldCallModel+"::CallMissing", native.ByID(callMissing.ID)[0].Meta["response_type"])
 	for _, input := range job.inputs {
 		require.NoError(t, os.Remove(filepath.Join(idx.rootPath, input.Path)))
 	}
@@ -236,6 +239,7 @@ def OnlyFunction(): pass
 				heldFile + ":http::GET::/held-ambiguous", heldFile + ":http::GET::/held-covered",
 				promotedModels + ":", callModels + ":", sibling.FilePath + ":", missSibling.FilePath + ":", coveredBare.FilePath + ":", lostModel + ":",
 				liveModels + ":http::GET::/held-full", liveModels + ":http::GET::/held-bare", heldModels + ":http::GET::/held-py",
+				heldBareModel + ":", heldCallModel + ":", heldLostModel + ":", heldModels + ":",
 			}, omitted)
 			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
 			relations, err := b.PrepareRelations(ctx, t.TempDir(), fileBase, r.extractorOf)
@@ -250,12 +254,12 @@ def OnlyFunction(): pass
 		})
 	})
 	require.NoError(t, err)
-	require.EqualValues(t, 19, tables.Witness.Contracts.OmittedRecords)
+	require.EqualValues(t, 23, tables.Witness.Contracts.OmittedRecords)
 	_, err = head.PublishStage(ctx, tables)
 	require.NoError(t, err)
 	snap := head.OpenSnapshot()
 	defer snap.Close()
-	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath, missSibling.FilePath, coveredBare.FilePath, lostModel} {
+	for _, file := range []string{bareMissing.FilePath, bareShared.FilePath, callHeld.FilePath, callMissing.FilePath, callShared.FilePath, liveModels, heldModels, promotedModels, callModels, sibling.FilePath, missSibling.FilePath, coveredBare.FilePath, lostModel, heldLostModel, heldBareModel, heldCallModel} {
 		partial, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{FilePaths: []string{file}, Types: []contracts.ContractType{contracts.ContractHTTP}}, true)
 		require.ErrorIs(t, err, contracts.ErrContractCoverageIncomplete, file)
 		require.True(t, partial, file)
@@ -290,7 +294,7 @@ def OnlyFunction(): pass
 		require.Equal(t, tc.want, got, tc.c.ID)
 	}
 	require.Equal(t, sibling.FilePath, snap.GetNode(callShared.ID).FilePath, "the cross-file sibling wins canonical publication")
-	shapes, err := snap.ContractShapesContext(ctx, []string{lostModel + "::LostPayload", callModels + "::CallShared", liveModels + "::FullModel", liveModels + "::BareModel", heldModels + "::PyOnly", selected + "::SharedModel", promotedModels + "::BareShared"})
+	shapes, err := snap.ContractShapesContext(ctx, []string{lostModel + "::LostPayload", heldLostModel + "::LostPayload", heldBareModel + "::HeldType", heldCallModel + "::CallMissing", callModels + "::CallShared", liveModels + "::FullModel", liveModels + "::BareModel", heldModels + "::PyOnly", selected + "::SharedModel", promotedModels + "::BareShared"})
 	require.NoError(t, err)
 	require.Len(t, shapes, 3)
 	require.NotNil(t, shapes[callModels+"::CallShared"])

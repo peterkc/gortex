@@ -142,9 +142,9 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 
 func (r rebuildContractReceiptReader) upgradeRebuildBareTypeRefs(ctx context.Context, view store_pebble.RebuildView, records *store_pebble.RebuildContractRecords) error {
 	return records.UpgradeBareTypeRefs(func(c contracts.Contract, name string, preferredOnly bool) ([]string, error) {
-		langs, err := r.filteredHeldNameLanguages(ctx, view, name, func(id string) bool {
+		langs, err := r.heldTypeCoverage(ctx, view, c, name, func(id string) bool {
 			return !preferredOnly || strings.HasPrefix(id, c.RepoPrefix+"/")
-		}, graph.KindType)
+		}, true)
 		if err != nil {
 			return nil, err
 		}

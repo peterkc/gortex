@@ -36,7 +36,11 @@ func TestRebuildContractHeldRepoTiers(t *testing.T) {
 				}
 				n := &graph.Node{ID: file + "::" + name, FilePath: file, RepoPrefix: repo, Name: name, Kind: kind, Language: lang, StartLine: 1}
 				if kind == graph.KindFunction {
-					n.Meta = map[string]any{"signature": "func Read() Payload"}
+					signature := "func Read() Payload"
+					if name == "ReadTier" {
+						signature = "func ReadTier() LostPayload"
+					}
+					n.Meta = map[string]any{"signature": signature}
 				}
 				facts := store_pebble.ParseFacts{EffectiveLanguage: lang, File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, Nodes: []*graph.Node{n}}
 				if held {
@@ -53,6 +57,14 @@ func TestRebuildContractHeldRepoTiers(t *testing.T) {
 			}
 			add(tc.heldRepo, "held.py", name, graph.KindType, true)
 			add(tc.heldRepo, "call.py", "Read", graph.KindFunction, true)
+			add("r", "tier_call.py", "ReadTier", graph.KindFunction, true)
+			add("a", "lost.go", "LostPayload", graph.KindType, false)
+			if tc.preferred {
+				add("r", "lost.go", "LostPayload", graph.KindType, false)
+			} else {
+				add("b", "lost.go", "LostPayload", graph.KindType, false)
+			}
+			add(tc.heldRepo, "lost.py", "LostPayload", graph.KindType, true)
 			require.NoError(t, b.IsolateRebuildLinks(ctx))
 			view := b.RebuildView()
 			r := rebuildContractReceiptReader{linkView: view,
@@ -60,10 +72,13 @@ func TestRebuildContractHeldRepoTiers(t *testing.T) {
 					return b.MarkRebuildContractIsolationAffected(ctx, "r", file, kind, lang)
 				},
 			}
+			r.noteLostCallShape = func(id string, kind contracts.ContractType, langs []string) error {
+				return r.markHeldSelectedShape(ctx, view, kind, id, langs)
+			}
 			provider := func(file string, meta map[string]any) contracts.Contract {
 				return contracts.Contract{ID: "http::GET::/x", Type: contracts.ContractHTTP, Role: contracts.RoleProvider, RepoPrefix: "r", FilePath: file, Line: 1, Meta: meta}
 			}
-			const bareFile, callableFile, typeFile = "r/bare.go", "r/call.go", "r/type.go"
+			const bareFile, callableFile, typeFile, tierFile = "r/bare.go", "r/call.go", "r/type.go", "r/tier.go"
 			require.NoError(t, b.WithRebuildContractRecords(ctx, func(records *store_pebble.RebuildContractRecords) error {
 				c := provider(bareFile, map[string]any{"response_type": name})
 				require.NoError(t, records.Add(store_pebble.RebuildContractRecord{Contract: c}))
@@ -82,6 +97,9 @@ func TestRebuildContractHeldRepoTiers(t *testing.T) {
 				call, err := r.rebuildResolveCallBinding(ctx, view, records, provider(callableFile, nil), contracts.Binding{Kind: contracts.BindingFuncCall, CallExpr: "Read"})
 				require.NoError(t, err)
 				require.Empty(t, call.TypeID, "held signature must not become an answer")
+				call, err = r.rebuildResolveCallBinding(ctx, view, records, provider(tierFile, nil), contracts.Binding{Kind: contracts.BindingFuncCall, CallExpr: "ReadTier"})
+				require.NoError(t, err)
+				require.Empty(t, call.TypeID, "the full deciding tier is coverage only")
 				binding, err := r.rebuildResolveCallBinding(ctx, view, records, provider(typeFile, nil), contracts.Binding{TypeID: name})
 				require.NoError(t, err)
 				if tc.preferred {
@@ -100,12 +118,23 @@ func TestRebuildContractHeldRepoTiers(t *testing.T) {
 				return nil
 			})
 			require.NoError(t, err)
-			var want []string
+			want := []string{tierFile}
 			if tc.affected {
 				want = append(want, bareFile, callableFile)
 			}
 			if !tc.preferred || tc.affected {
-				want = append(want, typeFile)
+				want = append(want, typeFile, tc.heldRepo+"/held.py")
+			}
+			if tc.affected && tc.preferred {
+				want = append(want, "r/live.go")
+			}
+			if tc.preferred {
+				want = append(want, "r/lost.go")
+			} else if tc.heldRepo != "r" {
+				want = append(want, "a/lost.go", "b/lost.go")
+			}
+			if !tc.preferred || tc.heldRepo == "r" {
+				want = append(want, tc.heldRepo+"/lost.py")
 			}
 			require.ElementsMatch(t, want, got)
 			require.EqualValues(t, len(want), count)
