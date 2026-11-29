@@ -48,7 +48,7 @@ func TestRebuildSpringBeanCallsNativePairs(t *testing.T) {
 	}
 	require.NoError(t, native.AddBatchChecked(nodes, nil))
 	b.AddBatch(nodes, nil)
-	unexpected := func(string, *graph.Edge, *graph.Edge) error {
+	unexpected := func(*graph.Edge, *graph.Edge, store_pebble.SpringBeanMethods) error {
 		t.Fatal("a graph without bean declarations returned a Call")
 		return nil
 	}
@@ -72,13 +72,21 @@ func TestRebuildSpringBeanCallsNativePairs(t *testing.T) {
 		require.Equal(t, 5, e.Line)
 	}
 	failure := errors.New("test sink failed")
-	require.ErrorIs(t, visitRebuildSpringBeanCalls(ctx, b, repo, func(string, *graph.Edge, *graph.Edge) error { return failure }), failure)
+	require.ErrorIs(t, visitRebuildSpringBeanCalls(ctx, b, repo, func(*graph.Edge, *graph.Edge, store_pebble.SpringBeanMethods) error { return failure }), failure)
 	var got []*graph.Edge
-	require.NoError(t, visitRebuildSpringBeanCalls(ctx, b, repo, func(_ string, _ *graph.Edge, e *graph.Edge) error {
+	var visited []string
+	require.NoError(t, visitRebuildSpringBeanCalls(ctx, b, repo, func(_ *graph.Edge, e *graph.Edge, methods store_pebble.SpringBeanMethods) error {
+		keep, err := methods(func(method string) (bool, error) {
+			visited = append(visited, method)
+			return method != owner.FilePath+"::Client.a", nil
+		})
+		require.NoError(t, err)
+		require.True(t, keep)
 		got = append(got, e)
 		return nil
 	}))
 	require.Equal(t, want, got)
+	require.Equal(t, []string{owner.FilePath + "::Client.a", owner.FilePath + "::Client.b", other.FilePath + "::Second.ctor"}, visited)
 	require.NoError(t, b.RebuildView().VisitEdges(ctx, func(e *graph.Edge) error {
 		require.NotEqual(t, graph.EdgeCalls, e.Kind, "Calls stay private to the candidate stream")
 		return nil
@@ -135,7 +143,7 @@ func TestRebuildSpringBeanCallInputBounds(t *testing.T) {
 			}
 			b.AddBatch([]*graph.Node{source, method}, []*graph.Edge{bean})
 			var got []*graph.Edge
-			err = visitRebuildSpringBeanCalls(t.Context(), b, repo, func(_ string, _ *graph.Edge, e *graph.Edge) error {
+			err = visitRebuildSpringBeanCalls(t.Context(), b, repo, func(_ *graph.Edge, e *graph.Edge, _ store_pebble.SpringBeanMethods) error {
 				got = append(got, e)
 				return nil
 			})

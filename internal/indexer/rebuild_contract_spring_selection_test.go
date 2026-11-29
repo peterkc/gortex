@@ -38,7 +38,8 @@ class Bean {
 }
 class Client {
     @Value("${service.port}") int port;
-    public Client(Service service) {}
+    public void aConsumer(Service service) {}
+    public void zConsumer(Service service) {}
 }
 class Existing {
     public Existing(Service service) {}
@@ -55,7 +56,7 @@ class Service {}
 	census := &rebuildExtractorCensus{byPath: map[string]string{}, originByGraphPath: map[string]string{}}
 	var manifestFiles []store_pebble.ManifestFile
 	var bean *graph.Edge
-	var alternate, consumer *graph.Node
+	var alternate, consumer, laterConsumer *graph.Node
 	native := contracts.NewRegistry()
 	for _, src := range sources {
 		raw := []byte(src.text)
@@ -86,7 +87,12 @@ class Service {}
 				alternate = node
 			}
 			if node.Kind == graph.KindMethod && enclosingClassID(node) == javaFile+"::Client" {
-				consumer = node
+				switch node.Name {
+				case "aConsumer":
+					consumer = node
+				case "zConsumer":
+					laterConsumer = node
+				}
 			}
 		}
 	}
@@ -108,7 +114,7 @@ class Service {}
 
 	r := rebuildContractReceiptReader{idx: idx, job: job, store: store, census: census, linkView: b.RebuildView()}
 	view := b.RebuildView()
-	keep, err := r.proveSpringBeanFactory(ctx, view, bean)
+	keep, err := r.proveSpringBeanEdge(ctx, view, bean)
 	require.NoError(t, err)
 	require.True(t, keep)
 	changedBean := *bean
@@ -116,10 +122,17 @@ class Service {}
 	if changedBean.Origin == bean.Origin {
 		changedBean.Origin = graph.OriginASTResolved
 	}
-	keep, err = r.proveSpringBeanFactory(ctx, view, &changedBean)
+	keep, err = r.proveSpringBeanEdge(ctx, view, &changedBean)
 	require.NoError(t, err)
-	require.False(t, keep, "an exact DI projection alone does not prove the current Spring factory rule")
+	require.True(t, keep, "unused provenance cannot change the Call")
+	changedLine := *bean
+	changedLine.Line++
+	keep, err = r.proveSpringBeanEdge(ctx, view, &changedLine)
+	require.NoError(t, err)
+	require.False(t, keep, "the emitted Call site must match the receipt")
 	require.NotNil(t, consumer)
+	require.NotNil(t, laterConsumer)
+	require.Less(t, consumer.ID, laterConsumer.ID)
 	ref, _ := springBeanFromEdge(bean)
 	call := springBeanCall(javaFile+"::Client", ref)
 	keep, err = r.proveSpringBeanConsumer(ctx, view, consumer.ID, call)
@@ -160,9 +173,41 @@ class Service {}
 	withoutClass.AddNode(consumer)
 	withoutClassReader := r
 	withoutClassReader.linkView = withoutClass.RebuildView()
+	keep, err = withoutClassReader.proveSpringBeanEdge(ctx, withoutClassReader.linkView, bean)
+	require.NoError(t, err)
+	require.False(t, keep, "the saved bean projection cannot supply a missing live target")
 	keep, err = withoutClassReader.proveSpringBeanConsumer(ctx, withoutClassReader.linkView, consumer.ID, call)
 	require.NoError(t, err)
 	require.False(t, keep, "class is missing")
+
+	// The first method still matches native's token, but only the later
+	// method can prove this unchanged Call from the receipt.
+	b.AddNode(&changedMethod)
+	g.AddNode(&changedMethod)
+	keep, err = r.proveSpringBeanConsumer(ctx, view, laterConsumer.ID, call)
+	require.NoError(t, err)
+	require.True(t, keep)
+	require.True(t, b.SetEdgeProvenance(&changedBean, changedBean.Origin))
+
+	// A later, proved bean for the same pair must not replace the native
+	// first bean's Call. It can only win a different pair.
+	firstBean := *bean
+	firstBean.Line--
+	b.AddEdge(&firstBean)
+	firstRef, _ := springBeanFromEdge(&firstBean)
+	var firstO []store_pebble.RebuildContractOmission
+	require.NoError(t, b.WithRebuildContractRecords(ctx, func(records *store_pebble.RebuildContractRecords) error {
+		return r.captureRebuildSpringBeanCalls(ctx, b, records, func(batch store_pebble.RebuildContractBatch) error {
+			require.Empty(t, batch.Edges)
+			firstO = append(firstO, batch.Omitted...)
+			return nil
+		})
+	}))
+	require.ElementsMatch(t, []store_pebble.RebuildContractOmission{
+		store_pebble.RebuildContractEdgeOmission("", contracts.ContractDI, di, springBeanCall(javaFile+"::Client", firstRef)),
+		store_pebble.RebuildContractEdgeOmission("", contracts.ContractDI, di, springBeanCall(javaFile+"::Existing", firstRef)),
+	}, firstO)
+	require.Equal(t, 1, b.RemoveEdgesExact([]*graph.Edge{&firstBean}))
 
 	// Model the quiet linked cut with a DI sibling not present in parse facts.
 	// The canonical native DI ID is still backed by Bean.make, so an ID-only
@@ -251,6 +296,9 @@ class Service {}
 			// Simulate the terminal D72 removal at the callback boundary.
 			require.Equal(t, 2, b.RemoveEdgesExact([]*graph.Edge{&unproved, incumbent}))
 			b.AddNode(original)
+			b.AddNode(consumer)
+			restored := *bean
+			require.True(t, b.SetEdgeProvenance(&restored, bean.Origin))
 			relations, err := b.PrepareRelations(ctx, t.TempDir(), fileBase, r.extractorOf)
 			require.NoError(t, err)
 			relations.Witness.Relations = &store_pebble.RelationCoverage{DeferredLanguages: []string{"java", "yaml"}}

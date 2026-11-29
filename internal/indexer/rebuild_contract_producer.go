@@ -100,7 +100,7 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				}
 				// Neither direct Spring delta supplies inputs to the late registry
 				// reducers. Classify at the same quiet cut, after D83 election.
-				if err := r.captureRebuildSpringBeanCalls(ctx, b, records, s, add); err != nil {
+				if err := r.captureRebuildSpringBeanCalls(ctx, b, records, add); err != nil {
 					return err
 				}
 				err := r.visitSpringConfig(ctx, view, records, add)
@@ -198,11 +198,6 @@ func (r rebuildContractReceiptReader) captureRebuildContractRows(ctx context.Con
 				// A later sibling must never replace an omitted canonical
 				// winner or publish ownership of an absent target.
 				return add(store_pebble.RebuildContractBatch{Omitted: []store_pebble.RebuildContractOmission{rebuildContractRecordOmission(c)}})
-			}
-			if c.Type == contracts.ContractDI && c.Meta[graph.MetaDIBinding] == graph.DIBindingBean {
-				if err := selection.MarkSelectedDI(c); err != nil {
-					return err
-				}
 			}
 			return add(batch)
 		})

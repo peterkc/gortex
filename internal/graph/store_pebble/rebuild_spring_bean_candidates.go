@@ -14,15 +14,19 @@ const rebuildSpringBeanRowLimit = 16 << 20
 
 var rebuildSpringBeanPrefix = []byte{'g', 'q', 's'}
 
+// SpringBeanMethods tries the eligible methods for one class and the first
+// native bean for that pair. Use it only within the candidate visitor.
+type SpringBeanMethods func(prove func(method string) (bool, error)) (bool, error)
+
 // VisitSpringBeanConsumers joins the native bean declarations and Java method
-// parameter tokens on the quiet post-link graph. It visits the winning class
-// for each native (class, bean) pair, without adding any working graph edges.
-// Only one node, edge, or matched candidate is decoded at a time. The index
-// and seen pairs use owned ranges in the existing pending Pebble database.
+// parameter tokens on the quiet post-link graph. The visitor can prove the
+// first native Call with any eligible method of that class, then the pair is
+// closed. No later bean can change that Call's payload. The two method orders
+// and closed pairs use owned ranges in the pending Pebble database.
 func (b *BuildStore) VisitSpringBeanConsumers(ctx context.Context, repo string,
 	beanType func(*graph.Edge) string,
 	methodParams func(*graph.Node) (class string, tokens map[string]struct{}),
-	yield func(class, method string, bean *graph.Edge) error,
+	yield func(class string, bean *graph.Edge, methods SpringBeanMethods) error,
 ) (err error) {
 	if beanType == nil || methodParams == nil || yield == nil {
 		return invalid("Spring bean candidates need native selectors and a visitor")
@@ -79,6 +83,9 @@ func (b *BuildStore) VisitSpringBeanConsumers(ctx context.Context, repo string,
 				if err := put(springBeanScratch('m', token, n.ID), []byte(class)); err != nil {
 					return err
 				}
+				if err := put(springBeanScratch('c', token, class, n.ID), nil); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -107,10 +114,33 @@ func (b *BuildStore) VisitSpringBeanConsumers(ctx context.Context, repo string,
 			if err != nil || seen {
 				return err
 			}
-			if err := put(key, nil); err != nil {
+			methods := func(prove func(string) (bool, error)) (bool, error) {
+				keep, err := prove(method)
+				if err != nil || keep {
+					return keep, err
+				}
+				// Try another method of this class, not another factory edge.
+				prefix := springBeanScratch('c', token, class)
+				err = pendingVisit(ctx, b.pending, prefix, func(r row) error {
+					if keep {
+						return nil
+					}
+					id, rest, err := readKeyString(r.key[len(prefix):])
+					if err != nil || id == "" || len(rest) != 0 || len(r.value) != 0 {
+						return invalid("Spring bean consumer scratch row")
+					}
+					if id == method || id == e.To {
+						return nil
+					}
+					keep, err = prove(id)
+					return err
+				})
+				return keep, err
+			}
+			if err := yield(class, e, methods); err != nil {
 				return err
 			}
-			return yield(class, method, e)
+			return put(key, nil)
 		})
 	})
 }

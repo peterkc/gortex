@@ -43,8 +43,6 @@ func TestRebuildContractSelectionKeepsIndependentSets(t *testing.T) {
 			require.Empty(t, collect(s.SelectedIDs()))
 			require.NoError(t, s.SelectID("z"))
 			require.Error(t, s.SelectID("empty"))
-			require.Error(t, s.MarkSelectedDI(contracts.Contract{ID: "a", Type: contracts.ContractDI}))
-			require.Error(t, s.MarkSelectedDI(contracts.Contract{ID: "z", Type: contracts.ContractHTTP}))
 			selected, err := s.Selected("a")
 			require.NoError(t, err)
 			require.False(t, selected)

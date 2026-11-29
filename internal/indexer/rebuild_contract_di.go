@@ -11,7 +11,7 @@ import (
 
 // visitRebuildSpringBeanCalls captures the native contract-era Call effects.
 // Keep these rows as a private delta until Contracts validates its Calls.
-func visitRebuildSpringBeanCalls(ctx context.Context, b *store_pebble.BuildStore, repo string, yield func(method string, bean, call *graph.Edge) error) error {
+func visitRebuildSpringBeanCalls(ctx context.Context, b *store_pebble.BuildStore, repo string, yield func(bean, call *graph.Edge, methods store_pebble.SpringBeanMethods) error) error {
 	return b.VisitSpringBeanConsumers(ctx, repo,
 		func(e *graph.Edge) string {
 			bean, _ := springBeanFromEdge(e)
@@ -21,9 +21,9 @@ func visitRebuildSpringBeanCalls(ctx context.Context, b *store_pebble.BuildStore
 			params, _ := n.Meta["params_src"].(string)
 			return enclosingClassID(n), javaIdentifierSet(params)
 		},
-		func(class, method string, e *graph.Edge) error {
+		func(class string, e *graph.Edge, methods store_pebble.SpringBeanMethods) error {
 			bean, _ := springBeanFromEdge(e)
-			return yield(method, e, springBeanCall(class, bean))
+			return yield(e, springBeanCall(class, bean), methods)
 		})
 }
 
@@ -39,44 +39,40 @@ func (idx *Indexer) appendRebuildDIContracts(records *store_pebble.RebuildContra
 	})
 }
 
-// captureRebuildSpringBeanCalls preserves the native first class/factory pair.
-// A negative proof never promotes a later method or bean declaration.
+// captureRebuildSpringBeanCalls keeps the first native bean for each pair.
+// Any checked consumer method in that class proves the same Call payload.
 func (r rebuildContractReceiptReader) captureRebuildSpringBeanCalls(ctx context.Context, b *store_pebble.BuildStore,
-	records *store_pebble.RebuildContractRecords, selection *store_pebble.RebuildContractSelection, yield func(store_pebble.RebuildContractBatch) error,
+	records *store_pebble.RebuildContractRecords, yield func(store_pebble.RebuildContractBatch) error,
 ) error {
 	view := b.RebuildView()
 	var previousBean graph.EdgeIdentity
 	var beanProved bool
-	return visitRebuildSpringBeanCalls(ctx, b, r.idx.repoPrefix, func(method string, bean, call *graph.Edge) error {
+	return visitRebuildSpringBeanCalls(ctx, b, r.idx.repoPrefix, func(bean, call *graph.Edge, methods store_pebble.SpringBeanMethods) error {
 		first, err := records.FirstOutputEdge(call)
 		if err != nil || !first {
 			// Native ignores an incumbent. Relations owns it, even if its
 			// later D72 prune removes it before Contracts.
 			return err
 		}
-		c, _ := diContractFromEdge(bean)
-		c = r.scopedRawContract(c)
 		if identity := graph.EdgeIdentityFor(bean); identity != previousBean {
 			previousBean = identity
-			beanProved, err = selection.SelectedDI(c)
+			beanProved, err = r.proveSpringBeanEdge(ctx, view, bean)
 			if err != nil {
 				return err
-			}
-			if beanProved {
-				beanProved, err = r.proveSpringBeanFactory(ctx, view, bean)
-				if err != nil {
-					return err
-				}
 			}
 		}
 		keep := beanProved
 		if keep {
-			keep, err = r.proveSpringBeanConsumer(ctx, view, method, call)
+			keep, err = methods(func(method string) (bool, error) {
+				return r.proveSpringBeanConsumer(ctx, view, method, call)
+			})
 			if err != nil {
 				return err
 			}
 		}
 		if !keep {
+			c, _ := diContractFromEdge(bean)
+			c = r.scopedRawContract(c)
 			return yield(store_pebble.RebuildContractBatch{Omitted: []store_pebble.RebuildContractOmission{
 				store_pebble.RebuildContractEdgeOmission(c.RepoPrefix, c.Type, c.ID, call),
 			}})
@@ -85,17 +81,20 @@ func (r rebuildContractReceiptReader) captureRebuildSpringBeanCalls(ctx context.
 	})
 }
 
-func (r rebuildContractReceiptReader) proveSpringBeanFactory(ctx context.Context, view store_pebble.RebuildView, bean *graph.Edge) (bool, error) {
+// The DI projection includes the native bean Call's target, token and site.
+// The elected DI contract and unused Provides payload cannot change that Call.
+func (r rebuildContractReceiptReader) proveSpringBeanEdge(ctx context.Context, view store_pebble.RebuildView, bean *graph.Edge) (bool, error) {
 	factory, err := view.Node(ctx, bean.To)
-	if err != nil || factory == nil || factory.FilePath != bean.FilePath || factory.Kind != graph.KindMethod || r.extractorOf(factory.FilePath) != "java" {
+	if err != nil || factory == nil || r.extractorOf(bean.FilePath) == "" {
 		return false, err
 	}
-	base, raw, err := r.springRawDeclaration(ctx, factory)
-	if err != nil || raw == nil {
+	base, _, err := r.forGraphPath(ctx, bean.FilePath)
+	if err != nil {
 		return false, err
 	}
+	live, _ := diContractFromEdge(bean)
 	for _, e := range base.Edges {
-		if reflect.DeepEqual(e, bean) {
+		if raw, ok := diContractFromEdge(e); ok && reflect.DeepEqual(raw, live) {
 			return true, nil
 		}
 	}

@@ -15,7 +15,7 @@ func TestRebuildSpringBeanConsumersRefuseOccupiedScratch(t *testing.T) {
 	err := b.VisitSpringBeanConsumers(t.Context(), "repo",
 		func(*graph.Edge) string { return "" },
 		func(*graph.Node) (string, map[string]struct{}) { return "", nil },
-		func(string, string, *graph.Edge) error { return nil },
+		func(string, *graph.Edge, SpringBeanMethods) error { return nil },
 	)
 	require.ErrorIs(t, err, errInvalidRecord)
 	require.ErrorContains(t, err, "Spring bean scratch range occupied")
