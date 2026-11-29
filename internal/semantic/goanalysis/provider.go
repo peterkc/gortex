@@ -2115,10 +2115,17 @@ type compilerProgram struct {
 }
 
 // loadFilePackages queries ordinary directories once. The Go driver
-// otherwise repeats a directory query for each file= pattern. Only uncovered
-// files use that driver's ad-hoc fallback, together in the original order so
-// its command-line-arguments package merging remains unchanged.
-func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...string) ([]*packages.Package, error), filePatterns []string) ([]*packages.Package, error) {
+// otherwise repeats a directory query for each file= pattern. A requested
+// file inside the load module whose directory yields no package is not part
+// of the module's default build: every file there is excluded by build
+// constraints, or the directory belongs to a nested module. It is skipped,
+// as the full-scope "./..." load skips it, instead of entering the driver's
+// ad-hoc command-line-arguments package, which merges unrelated files into
+// one type check. A file in a nested module (a directory below the load
+// module with its own go.mod) is loaded from that module, one load per
+// nested module. Only files outside the load module still use the ad-hoc
+// fallback, together in the original order.
+func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...string) ([]*packages.Package, error), filePatterns []string, logger *zap.Logger) ([]*packages.Package, error) {
 	if resolved, err := filepath.EvalSymlinks(cfg.Dir); err == nil {
 		cfg.Dir = resolved
 	}
@@ -2156,12 +2163,67 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 			pkgs = append(pkgs, pkg)
 		}
 	}
+	moduleDir := ""
+	if hasGoManifest(cfg.Dir) {
+		moduleDir = cfg.Dir
+	}
 	var fallback []string
+	nested := map[string]map[string]bool{} // nested module root -> package directories
 	for _, pattern := range filePatterns {
 		// A valid directory also covers excluded files and test files when
 		// Tests is false, matching the driver's file= ad-hoc rule.
-		if !coveredDirs[filepath.Dir(strings.TrimPrefix(pattern, "file="))] {
+		file := strings.TrimPrefix(pattern, "file=")
+		dir := filepath.Dir(file)
+		if coveredDirs[dir] {
+			continue
+		}
+		if moduleDir == "" || relativePath(file, moduleDir) == "" {
 			fallback = append(fallback, pattern)
+			continue
+		}
+		if root := nestedModuleRoot(moduleDir, dir); root != "" {
+			if nested[root] == nil {
+				nested[root] = map[string]bool{}
+			}
+			nested[root][dir] = true
+		}
+	}
+	nestedRoots := make([]string, 0, len(nested))
+	for root := range nested {
+		nestedRoots = append(nestedRoots, root)
+	}
+	sort.Strings(nestedRoots)
+	for _, root := range nestedRoots {
+		nestedCfg := *cfg
+		nestedCfg.Dir = root
+		var dirPatterns []string
+		for dir := range nested[root] {
+			rel, err := filepath.Rel(root, dir)
+			if err != nil {
+				return nil, fmt.Errorf("relative package directory: %w", err)
+			}
+			dirPatterns = append(dirPatterns, "./"+filepath.ToSlash(rel))
+		}
+		sort.Strings(dirPatterns)
+		extra, err := load(&nestedCfg, dirPatterns...)
+		if err != nil {
+			// One broken nested module (an unparsable go.mod, a go.work that
+			// omits it) must not fail the rest of the pass. Its files get no
+			// bindings, as the full-scope load gives them. Both callers check
+			// the context before the result, so a cancellation still fails.
+			if logger != nil {
+				logger.Warn("go-types: nested module load failed; its files get no bindings",
+					zap.String("module_dir", root), zap.Error(err))
+			}
+			continue
+		}
+		for _, pkg := range extra {
+			for _, file := range pkg.GoFiles {
+				if requested[file] {
+					pkgs = append(pkgs, pkg)
+					break
+				}
+			}
 		}
 	}
 	if len(fallback) > 0 {
@@ -2306,7 +2368,7 @@ func (p *Provider) loadCompilerProgram(ctx context.Context, dir string, parseFil
 	var pkgs []*packages.Package
 	var err error
 	if fileQueries {
-		pkgs, err = loadFilePackages(cfg, load, patterns)
+		pkgs, err = loadFilePackages(cfg, load, patterns, p.logger)
 	} else {
 		pkgs, err = load(cfg, patterns...)
 	}
@@ -3112,6 +3174,22 @@ func inferEdgeKindFromObj(obj types.Object) graph.EdgeKind {
 	default:
 		return ""
 	}
+}
+
+// nestedModuleRoot returns the nearest directory from dir up to, but not
+// including, moduleDir that carries a go.mod or go.work, or "".
+func nestedModuleRoot(moduleDir, dir string) string {
+	for dir != moduleDir && relativePath(dir, moduleDir) != "" {
+		if hasGoManifest(dir) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
 }
 
 // relativePath converts an absolute file path to a repo-relative path.
