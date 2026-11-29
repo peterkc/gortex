@@ -146,7 +146,7 @@ jobs:
           {
             echo "### fork-test for H = \`$head\`"
             echo
-            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on Linux: \`$race\`. Compile-only: \`$compile\`."
+            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on ubuntu-24.04: \`$race\`. Compile-only: \`$compile\`."
             echo
             jq -r '.[] | "- Run filter `\(if .run == "" then "(all tests)" else .run end)`: `\(.pkgs | join(" "))`"' <<<"$groups"
           } >> "$GITHUB_STEP_SUMMARY"
