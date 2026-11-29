@@ -12,8 +12,12 @@ const (
 	rebuildObserverRegistrarID   = "observer-channel:registrar-id\x00"
 	rebuildObserverRegistrarName = "observer-channel:registrar-name\x00"
 	rebuildObserverField         = "observer-channel:field\x00"
+	rebuildObserverFieldName     = "observer-channel:field-name\x00"
 	rebuildObserverDispatchers   = "observer-channel:dispatchers\x00"
 	rebuildObserverCallbacks     = "observer-channel:callbacks\x00"
+	rebuildObserverCallbackName  = "observer-channel:callback-name\x00"
+	rebuildObserverCallbackCount = "observer-channel:callback-count"
+	rebuildObserverPendingRefs   = "observer-channel:pending-refs"
 	rebuildGodotSingleton        = "godot-autoload:singleton\x00"
 	rebuildGodotScript           = "godot-autoload:script\x00"
 	rebuildGodotManifestScript   = "godot-autoload:manifest-script\x00"
@@ -21,10 +25,17 @@ const (
 
 func rebuildRelationIndirectNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
 	const kind = store_pebble.RebuildRelationPass
-	if selection.allows(SynthObserverChannel) && !held && frameworkObserverRole(n)&frameworkObserverDispatcherRole != 0 {
-		// AccessesField may only be synthesized after the raw projection.
-		if err := emit(kind, rebuildObserverDispatchers+n.WorkspaceID); err != nil {
-			return err
+	if selection.allows(SynthObserverChannel) && !held && graph.ObserverCallable(n) {
+		if n.Name != "" {
+			if err := emit(kind, rebuildObserverCallbackName+n.Name); err != nil {
+				return err
+			}
+		}
+		if frameworkObserverRole(n)&frameworkObserverDispatcherRole != 0 {
+			// AccessesField may only be synthesized after the raw projection.
+			if err := emit(kind, rebuildObserverDispatchers+n.WorkspaceID); err != nil {
+				return err
+			}
 		}
 	}
 	if !selection.allows(SynthGodotAutoload) {
@@ -61,6 +72,16 @@ func rebuildRelationIndirectNode(emit store_pebble.RebuildRelationClosureEmit, n
 	return nil
 }
 
+// Native reads the singleton's gd_script declaration even without an Imports edge.
+func rebuildRelationGodotNodeBridge(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
+	name, script := gdAutoloadDecl(n)
+	if name == "" || script == "" {
+		return nil
+	}
+	const kind = store_pebble.RebuildRelationPass
+	return bridge(kind, rebuildGodotScript+script, kind, rebuildGodotSingleton+name)
+}
+
 func rebuildRelationIndirectEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, target *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
 	const kind = store_pebble.RebuildRelationPass
 	if selection.allows(SynthGodotAutoload) && e.Kind == graph.EdgeCalls && !held {
@@ -75,71 +96,139 @@ func rebuildRelationIndirectEdge(emit store_pebble.RebuildRelationClosureEmit, e
 	}
 	switch e.Kind {
 	case graph.EdgeCalls:
-		if !held || e.From == "" {
+		if !held {
 			return nil
 		}
-		if graph.ObserverCallable(target) && observerRegistrarRe.MatchString(target.Name) {
-			return emit(kind, rebuildObserverRegistrarID+target.ID)
-		}
-		if graph.IsUnresolvedTarget(e.To) {
-			name := identifierFromTarget(graph.UnresolvedName(e.To))
-			if observerRegistrarRe.MatchString(name) {
-				return emit(kind, rebuildObserverRegistrarName+name)
+		if registrar := rebuildObserverRegistrarKey(e, target); registrar != "" {
+			if err := emit(kind, registrar); err != nil {
+				return err
 			}
+			return emit(kind, rebuildObserverCallbackCount)
 		}
 	case graph.EdgeReads, graph.EdgeReferences:
-		if graph.ObserverCallable(target) && e.From != "" {
+		if e.From != "" && graph.ObserverCallable(target) {
 			if held {
-				// The callback can pair with a dispatcher outside the
-				// registration caller's workspace. Do not use the caller.
+				// Use the callback workspace, not the registration caller's.
 				return emit(kind, rebuildObserverDispatchers+target.WorkspaceID)
+			}
+			if err := emit(kind, rebuildObserverCallbackCount); err != nil {
+				return err
 			}
 			return emit(kind, rebuildObserverCallbacks+target.WorkspaceID)
 		}
+		if held {
+			if name := rebuildObserverUnresolvedCallback(e); name != "" {
+				if err := emit(kind, rebuildObserverCallbackName+name); err != nil {
+					return err
+				}
+			}
+		}
 	}
-	if !rebuildObserverFieldAccess(e, target) || !graph.ObserverCallable(source) {
+	if !graph.ObserverCallable(source) {
+		return nil
+	}
+	field, name := rebuildObserverFields(e, target)
+	if field == "" && name == "" {
 		return nil
 	}
 	role := frameworkObserverRole(source)
 	if !held && role&frameworkObserverDispatcherRole != 0 || held && role&frameworkObserverRegistrarRole != 0 {
-		if err := emit(kind, rebuildObserverField+e.To); err != nil {
+		for _, key := range []string{field, name} {
+			if key == "" {
+				continue
+			}
+			if err := emit(kind, key); err != nil {
+				return err
+			}
+		}
+	}
+	if held && role&frameworkObserverRegistrarRole != 0 {
+		if err := emit(kind, rebuildObserverCallbackCount); err != nil {
 			return err
 		}
 	}
 	if held && role&frameworkObserverDispatcherRole != 0 {
+		if err := emit(kind, rebuildObserverPendingRefs); err != nil {
+			return err
+		}
 		return emit(kind, rebuildObserverCallbacks+source.WorkspaceID)
 	}
 	return nil
 }
 
-// Resolved raw field reads/writes are direct inputs to capability synthesis;
-// the stock extractors do not themselves emit AccessesField.
-func rebuildObserverFieldAccess(e *graph.Edge, target *graph.Node) bool {
-	return e.From != "" && e.To != "" && (e.Kind == graph.EdgeAccessesField ||
-		(e.Kind == graph.EdgeReads || e.Kind == graph.EdgeWrites) && target != nil && target.Kind == graph.KindField)
+func rebuildObserverRegistrarKey(e *graph.Edge, target *graph.Node) string {
+	if e.From == "" {
+		return ""
+	}
+	if graph.ObserverCallable(target) && observerRegistrarRe.MatchString(target.Name) {
+		return rebuildObserverRegistrarID + target.ID
+	}
+	name := identifierFromTarget(graph.UnresolvedName(e.To))
+	if observerRegistrarRe.MatchString(name) {
+		return rebuildObserverRegistrarName + name
+	}
+	return ""
+}
+
+func rebuildObserverUnresolvedCallback(e *graph.Edge) string {
+	if e.From == "" || e.Kind != graph.EdgeReads && e.Kind != graph.EdgeReferences {
+		return ""
+	}
+	return identifierFromTarget(graph.UnresolvedName(e.To))
+}
+
+// Keep the settled field key and also admit the stock raw member spelling.
+// A raw name can match other receiver types, but never another field name.
+func rebuildObserverFields(e *graph.Edge, target *graph.Node) (field, name string) {
+	if e.From == "" || e.To == "" {
+		return "", ""
+	}
+	switch e.Kind {
+	case graph.EdgeReads, graph.EdgeWrites:
+		if raw, ok := strings.CutPrefix(graph.UnresolvedName(e.To), "*."); ok && raw != "" {
+			return "", rebuildObserverFieldName + raw
+		}
+		if target == nil || target.Kind != graph.KindField {
+			return "", ""
+		}
+	case graph.EdgeAccessesField:
+	default:
+		return "", ""
+	}
+	if target != nil && target.Kind == graph.KindField && target.Name != "" {
+		name = rebuildObserverFieldName + target.Name
+	}
+	return rebuildObserverField + e.To, name
 }
 
 func rebuildRelationIndirectBridge(bridge store_pebble.RebuildRelationClosureBridge, e *graph.Edge, source, target *graph.Node, selection FrameworkSynthesizerSelection) error {
+	if !selection.allows(SynthObserverChannel) {
+		return nil
+	}
 	const kind = store_pebble.RebuildRelationPass
-	switch e.Kind {
-	case graph.EdgeAccessesField, graph.EdgeReads, graph.EdgeWrites:
-		if !selection.allows(SynthObserverChannel) || !rebuildObserverFieldAccess(e, target) || !graph.ObserverCallable(source) || !observerRegistrarRe.MatchString(source.Name) {
-			return nil
-		}
-		// Native correlates registrar and dispatcher by exact field ID,
-		// not by the registration caller's name, language or workspace.
-		field := rebuildObserverField + e.To
-		if err := bridge(kind, rebuildObserverRegistrarID+source.ID, kind, field); err != nil {
+	if callback := rebuildObserverUnresolvedCallback(e); callback != "" {
+		// The callback count is global, even if a candidate cannot pair with
+		// the dispatcher. For an unresolved ref, only join its spelled name.
+		if err := bridge(kind, rebuildObserverCallbackCount, kind, rebuildObserverCallbackName+callback); err != nil {
 			return err
 		}
-		return bridge(kind, rebuildObserverRegistrarName+source.Name, kind, field)
-	case graph.EdgeImports:
-		if !selection.allows(SynthGodotAutoload) {
-			return nil
+		if err := bridge(kind, rebuildObserverPendingRefs, kind, rebuildObserverCallbackName+callback); err != nil {
+			return err
 		}
-		name, script := gdAutoloadDecl(source)
-		if name != "" && script != "" && e.To == "unresolved::import::"+script {
-			return bridge(kind, rebuildGodotScript+script, kind, rebuildGodotSingleton+name)
+	}
+	if !graph.ObserverCallable(source) || !observerRegistrarRe.MatchString(source.Name) {
+		return nil
+	}
+	field, name := rebuildObserverFields(e, target)
+	for _, key := range []string{field, name} {
+		if key == "" {
+			continue
+		}
+		if err := bridge(kind, rebuildObserverRegistrarID+source.ID, kind, key); err != nil {
+			return err
+		}
+		if err := bridge(kind, rebuildObserverRegistrarName+source.Name, kind, key); err != nil {
+			return err
 		}
 	}
 	return nil
