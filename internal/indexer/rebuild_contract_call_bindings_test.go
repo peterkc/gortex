@@ -33,6 +33,8 @@ func Other() {
     note := 1
     _ = note
 }
+
+type Old struct{}
 `)
 	g := graph.New()
 	idx := newTestIndexer(g)
@@ -56,8 +58,10 @@ func Other() {
 		{"name": "items", "expr": "&items"}, {"name": "note", "expr": "note"},
 		{"name": "unresolved", "expr": "absent"}, {"name": "existing", "expr": "note", "type": "mixed"},
 	}
+	sibling := registration("routes_b.go", "Serve", "absent", 12)
+	sibling.Meta["response_type"] = file + "::Old"
 	inputs := []contracts.Contract{first, registration("routes_a.go", "Serve", "hidden", 11),
-		registration("routes_b.go", "Serve", "absent", 12), registration("routes_c.go", "Other", "note", 13)}
+		sibling, registration("routes_c.go", "Other", "note", 13)}
 	native := contracts.NewRegistry()
 	for _, c := range cloneContractRecords(inputs) {
 		native.Add(c)
@@ -88,17 +92,29 @@ func Other() {
 	b, err := store_pebble.OpenBuild(t.TempDir(), store_pebble.FullProfile)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, b.Close()) })
-	reader := rebuildContractReceiptReader{idx: idx, job: job, store: store, linkView: b.RebuildView(),
-		census: &rebuildExtractorCensus{byPath: map[string]string{file: "go"}, originByGraphPath: map[string]string{file: file}}}
+	census := &rebuildExtractorCensus{admitted: 1, byPath: map[string]string{file: "go"}, originByGraphPath: map[string]string{file: file}}
+	reader := rebuildContractReceiptReader{idx: idx, job: job, store: store, linkView: b.RebuildView(), census: census,
+		markIsolationAffected: func(path string, kind contracts.ContractType, lang string) error {
+			return b.MarkRebuildContractIsolationAffected(ctx, "", path, kind, lang)
+		},
+	}
 	require.NoError(t, b.AddParsedFile("", parsed))
+	require.NoError(t, b.IsolateRebuildLinks(ctx))
 	require.NoError(t, os.Remove(path))
 	parses := parser.ParseCount()
-	replay := func(expected []contracts.Contract, wantErr error) error {
+	replay := func(expected []contracts.Contract, wantErr error, withCollector bool) error {
 		return b.WithRebuildContractRecords(ctx, func(records *store_pebble.RebuildContractRecords) error {
 			for i, c := range inputs {
 				require.NoError(t, records.Add(store_pebble.RebuildContractRecord{Contract: c, BodyUnproved: i == 1}))
 			}
-			err := reader.resolveLateCallReturnTypes(ctx, b.RebuildView(), records)
+			// Production resolves before freezing the selection.
+			err := records.WithContractSelection(func(s *store_pebble.RebuildContractSelection) error {
+				r := reader
+				if withCollector {
+					r.noteLostCallShape = s.RememberShapeRefCoverage
+				}
+				return r.resolveLateCallReturnTypes(ctx, b.RebuildView(), records)
+			})
 			if wantErr == nil {
 				require.NoError(t, err)
 			} else {
@@ -114,9 +130,13 @@ func Other() {
 			return nil
 		})
 	}
-	require.NoError(t, replay(want, nil))
+	require.NoError(t, replay(want, nil, false), "without collector")
+	require.NoError(t, replay(want, nil, true), "with collector")
+	count, err := b.VisitRebuildContractIsolationAffected(ctx, func(store_pebble.RebuildContractBatch) error { return nil })
+	require.NoError(t, err)
+	require.Zero(t, count)
 	require.NoError(t, os.Remove(store.entry(key)))
-	require.NoError(t, replay(inputs, errParseEntryCorrupt))
+	require.NoError(t, replay(inputs, errParseEntryCorrupt, false))
 	require.Equal(t, parses, parser.ParseCount())
 }
 
