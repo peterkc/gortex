@@ -1509,7 +1509,7 @@ func (p *Provider) prewarmLineDirectives(loadDir, digest string) {
 	if done {
 		return
 	}
-	found := p.scanLineDirectives(loadDir)
+	found := p.scanLineDirectives(loadDir, findNestedBuildModules(loadDir, nil, nil))
 	p.scopeMu.Lock()
 	if entry := p.checkoutCacheLocked(loadDir, digest); entry.lineFiles == nil {
 		entry.lineFiles = found
