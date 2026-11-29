@@ -417,6 +417,34 @@ func (*T) Ping() {}
 		require.Equal(t, 2, loss["unmapped_node:local"])
 		result["assignment-node-maps-to-declaration"] = true
 	})
+	t.Run("function-value-reference-matches-calls-fact", func(t *testing.T) {
+		declared := map[string]rebuildDeclaration{
+			"go:p.go:3:6:F": {ID: "go:p.go:3:6:F", Kind: string(graph.KindFunction)},
+			"go:p.go:5:2:v": {ID: "go:p.go:5:2:v", Kind: "local"},
+		}
+		rel := func(kind graph.EdgeKind, line int, target string) rebuildRelation {
+			return rebuildRelation{Kind: kind, Source: "go:p.go:9:6:main", File: "p.go", Line: line, Target: target}
+		}
+		heuristic := []rebuildRelation{
+			rel(graph.EdgeReferences, 10, "go:p.go:3:6:F"), // F passed as a value
+			rel(graph.EdgeReferences, 11, "go:p.go:3:6:F"), // and called on the same line
+			rel(graph.EdgeCalls, 11, "go:p.go:3:6:F"),
+			rel(graph.EdgeReferences, 12, "go:p.go:3:6:F"), // compiler names another line
+			rel(graph.EdgeReferences, 13, "go:p.go:5:2:v"), // not a function
+		}
+		compiler := []rebuildRelation{
+			rel(graph.EdgeCalls, 10, "go:p.go:3:6:F"),
+			rel(graph.EdgeCalls, 11, "go:p.go:3:6:F"),
+			rel(graph.EdgeCalls, 14, "go:p.go:3:6:F"),
+			rel(graph.EdgeCalls, 13, "go:p.go:5:2:v"),
+		}
+		require.Equal(t, 1, rebuildFuncValueReferences(heuristic, compiler, declared))
+		require.Equal(t, rel(graph.EdgeReferences, 10, "go:p.go:3:6:F"), compiler[0])
+		require.Equal(t, graph.EdgeCalls, compiler[1].Kind)
+		require.Equal(t, graph.EdgeCalls, compiler[2].Kind)
+		require.Equal(t, graph.EdgeCalls, compiler[3].Kind)
+		result["function-value-reference-matches-calls-fact"] = true
+	})
 	return result
 }
 
@@ -696,6 +724,7 @@ func rebuildClassify(t *testing.T, name, out string, nodes []*graph.Node, edges 
 	}
 	require.NotEmpty(t, compiler, "zero compared compiler relations is no work")
 	require.NotEmpty(t, heuristic, "zero compared heuristic relations is no work")
+	funcValues := rebuildFuncValueReferences(heuristic, compiler, declared)
 	rebuildSort(heuristic)
 	rebuildSort(compiler)
 	rebuildJSONL(t, filepath.Join(out, name+"-mapped-relations.jsonl"), heuristic)
@@ -705,10 +734,44 @@ func rebuildClassify(t *testing.T, name, out string, nodes []*graph.Node, edges 
 	require.Equal(t, len(compiler), len(c))
 	counts, duplicates := rebuildCompare(h, c)
 	inventory := rebuildInventory(nodes, edges)
-	result := map[string]any{"inventory": inventory, "counts": counts, "compared_heuristic_rows": len(h), "compared_compiler_rows": len(c), "duplicate_relation_rows": duplicates, "all_go_source_edge_rows": goEdges, "unmeasured_go_edge_kinds": unmeasured, "outside_compiler_file_coverage": outside, "graph_edge_mapping_loss": loss, "graph_rows_outside_projection_scope": scopeExcluded, "graph_node_mapping_loss": nodeLoss, "assignment_node_mapping": assignmentNodes, "mapped_graph_nodes": len(mapping), "ambiguous_external_aliases": ambiguousAliases, "compiler_unmeasured_kind_or_source": compilerExcluded}
+	result := map[string]any{"inventory": inventory, "counts": counts, "compared_heuristic_rows": len(h), "compared_compiler_rows": len(c), "duplicate_relation_rows": duplicates, "all_go_source_edge_rows": goEdges, "unmeasured_go_edge_kinds": unmeasured, "outside_compiler_file_coverage": outside, "graph_edge_mapping_loss": loss, "graph_rows_outside_projection_scope": scopeExcluded, "graph_node_mapping_loss": nodeLoss, "assignment_node_mapping": assignmentNodes, "func_value_calls_as_references": funcValues, "mapped_graph_nodes": len(mapping), "ambiguous_external_aliases": ambiguousAliases, "compiler_unmeasured_kind_or_source": compilerExcluded}
 	rebuildJSON(t, filepath.Join(out, name+"-counts.json"), result)
 	return result
 }
+
+// rebuildFuncValueReferences relabels as a reference each compiler calls fact
+// that a Gortex reference names at the same source, file, line and target,
+// when the target is an in-repo function or method. The oracle maps every
+// *types.Func use to EdgeCalls, including a function or method passed as a
+// value, which Gortex stores as a reference. A fact that a Gortex call also
+// names stays a call. It returns the number of facts relabeled.
+func rebuildFuncValueReferences(heuristic, compiler []rebuildRelation, declared map[string]rebuildDeclaration) int {
+	type use struct {
+		kind                 graph.EdgeKind
+		source, file, target string
+		line                 int
+	}
+	key := func(r rebuildRelation, kind graph.EdgeKind) use {
+		return use{kind, r.Source, r.File, r.Target, r.Line}
+	}
+	named := map[use]bool{}
+	for _, h := range heuristic {
+		named[key(h, h.Kind)] = true
+	}
+	moved := 0
+	for i, c := range compiler {
+		kind := declared[c.Target].Kind
+		if c.Kind != graph.EdgeCalls || kind != string(graph.KindFunction) && kind != string(graph.KindMethod) {
+			continue
+		}
+		if named[key(c, graph.EdgeReferences)] && !named[key(c, graph.EdgeCalls)] {
+			compiler[i].Kind = graph.EdgeReferences
+			moved++
+		}
+	}
+	return moved
+}
+
 func rebuildCodeGraph(t *testing.T, path string) ([]*graph.Node, []*graph.Edge) {
 	t.Helper()
 	db, e := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro&immutable=1")
