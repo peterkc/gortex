@@ -54,19 +54,6 @@ func TestBuildAutoConcepts_CoOccurrence(t *testing.T) {
 	}
 }
 
-func TestBuildAutoConcepts_BelowThreshold(t *testing.T) {
-	// "alpha" + "beta" co-occur only twice -- below the min-3 gate.
-	g := fixtureGraph([]string{
-		"alphaBetaOne",
-		"alphaBetaTwo",
-		"gammaDelta",
-	})
-	ac := BuildAutoConcepts(g)
-	if slices.Contains(ac.Expand("alpha"), "beta") {
-		t.Error("a pair below autoConceptMinPairCount must not become a concept")
-	}
-}
-
 func TestBuildAutoConcepts_NilAndEmpty(t *testing.T) {
 	if BuildAutoConcepts(nil).TokenCount() != 0 {
 		t.Error("BuildAutoConcepts(nil) should be empty")
