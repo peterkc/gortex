@@ -601,3 +601,72 @@ func TestNestedWalksCrossAModuleOutsideTheBuild(t *testing.T) {
 	require.Equal(t, 1, full.Compiler.NestedModulesLoaded)
 	require.Equal(t, 4, full.Compiler.NestedModulesSkipped, "loose, unreq, third and third/other")
 }
+
+// Round 4.
+
+// Given a go.work at the load directory that uses ./_tools/x, when the build
+// list is read and the full pass runs, then the member is in the build and
+// its file gets rows: only replace targets under an ignored directory are
+// left out.
+func TestGoWorkMemberUnderAnIgnoredDirectoryLoads(t *testing.T) {
+	root := resolvedTempDir(t)
+	writeGoMod(t, root, "example.com/host")
+	writeFile(t, root, "host.go", "package host\n\ntype H struct{}\n\nvar V = H{}\n")
+	writeFile(t, root, "go.work", "go 1.21\n\nuse (\n\t.\n\t./_tools/x\n)\n")
+	writeGoMod(t, filepath.Join(root, "_tools/x"), "example.com/x")
+	writeFile(t, root, "_tools/x/x.go", "package x\n\ntype X struct{}\n\nvar V = X{}\n")
+	t.Setenv("GOWORK", "")
+	require.Equal(t, []string{"./_tools/x/..."}, findNestedBuildModules(root, nil, []string{}).patterns())
+
+	store := newFileBindingStore(graph.New())
+	result, err := newTestProvider(t).EnrichRepoContext(context.Background(), store, "", root, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"_tools/x/x.go", "host.go"}, store.files())
+	require.Equal(t, 1, result.Compiler.NestedModulesLoaded)
+}
+
+// Given no line-directive cache yet, when a nested-module refresh runs for a
+// file with a directive, then it scans the module and installs the result,
+// and a later warm-up does not replace it.
+func TestNestedLineDirectiveRefreshScansWithoutACache(t *testing.T) {
+	root := nestedBuildFixture(t)
+	gen := filepath.Join(root, "third/dep/gen.go")
+	writeFile(t, root, "third/dep/gen.go", "package dep\n\n//line gen.tmpl:1\nfunc Gen() int { return 1 }\n")
+	p := newTestProvider(t)
+	digest := goManifestDigest(root)
+	p.refreshNestedLineDirectives(root, digest, map[string]struct{}{gen: {}})
+	cached := func() map[string]map[string]struct{} {
+		p.scopeMu.Lock()
+		defer p.scopeMu.Unlock()
+		return p.checkoutCacheLocked(root, digest).lineFiles
+	}
+	require.Contains(t, cached(), "third/dep")
+
+	writeFile(t, root, "third/dep/gen.go", "package dep\n\nfunc Gen() int { return 1 }\n")
+	p.prewarmLineDirectives(root, digest)
+	require.Contains(t, cached(), "third/dep", "the warm-up does not replace the installed scan")
+}
+
+// Given a provider without tests and a filled line-directive cache, when a
+// nested handle carries a _test.go of the replace target that gained a
+// directive, then the next use/use.go pass stays handle-rooted: test files
+// are not loaded, so their directives are not recorded.
+func TestNestedLineDirectiveRefreshSkipsTestFiles(t *testing.T) {
+	root := nestedBuildFixture(t)
+	scope := semantic.CheckoutCompilerScope{HandleRoots: true}
+	p := newTestProvider(t)
+	first, err := runCheckoutScope(t, p, useHandleGraph(), root, scope)
+	require.NoError(t, err)
+	require.Equal(t, semantic.CompilerScopeHandleRoots, first.Compiler.Scope)
+
+	writeFile(t, root, "third/dep/dep_test.go", "package dep\n\n//line gen.tmpl:1\nfunc helper() int { return 1 }\n")
+	handle := graph.New()
+	handle.AddNode(&graph.Node{ID: "third/dep/dep_test.go", Kind: graph.KindFile, Name: "dep_test.go", FilePath: "third/dep/dep_test.go", StartLine: 1, EndLine: 4, Language: "go"})
+	nested, err := runCheckoutScope(t, p, handle, root, scope)
+	require.NoError(t, err)
+	require.Equal(t, semantic.CompilerScopeReasonNestedModule, nested.Compiler.ScopeReason)
+
+	last, err := runCheckoutScope(t, p, useHandleGraph(), root, scope)
+	require.NoError(t, err)
+	require.Equal(t, semantic.CompilerScopeHandleRoots, last.Compiler.Scope)
+}

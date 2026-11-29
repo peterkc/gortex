@@ -78,7 +78,7 @@ type CompilerLoadStats struct {
 	// because the main module's build does; NestedModulesSkipped counts the
 	// others, which no pass loads. NestedModulesSkipped is a lower bound: the
 	// walk visits at most 2048 directories, skips dependency and fixture
-	// trees, and does not descend into a skipped module unless an included
+	// trees, and does not descend into a module it finds, unless an included
 	// one lies below it.
 	NestedModulesLoaded  int `json:"nested_modules_loaded,omitempty"`
 	NestedModulesSkipped int `json:"nested_modules_skipped,omitempty"`

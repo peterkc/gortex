@@ -122,20 +122,13 @@ func (m nestedBuildModules) contains(loadDir, dir string) bool {
 func findNestedBuildModules(loadDir string, overlay map[string][]byte, env []string) nestedBuildModules {
 	modules := nestedBuildModules{}
 	canonicalLoadDir := pathkey.CanonicalPath(loadDir)
-	// below returns dir spelled under loadDir, or "" when dir is loadDir,
-	// lies outside it, or lies under a directory "./..." ignores (testdata,
-	// vendor, "_" or "." prefixed), whose files no checkout pass loads. Both
-	// sides are canonical, so a path through a symlink still names the
-	// directory it reaches.
+	// below returns dir spelled under loadDir, or "" when dir is loadDir or
+	// lies outside it. Both sides are canonical, so a path through a symlink
+	// still names the directory it reaches.
 	below := func(dir string) string {
 		rel, err := filepath.Rel(canonicalLoadDir, pathkey.CanonicalPath(dir))
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return ""
-		}
-		for _, segment := range strings.Split(filepath.ToSlash(rel), "/") {
-			if goToolIgnoredSegment(segment) {
-				return ""
-			}
 		}
 		return filepath.Join(loadDir, rel)
 	}
@@ -227,7 +220,7 @@ func findNestedBuildModules(loadDir string, overlay map[string][]byte, env []str
 		}
 		dir := manifestDir(in.dir, rep.New.Path)
 		key := below(dir)
-		if key == "" || !manifestExists(filepath.Join(dir, "go.mod"), overlay) {
+		if key == "" || ignoredBelow(key, loadDir) || !manifestExists(filepath.Join(dir, "go.mod"), overlay) {
 			continue
 		}
 		if _, member := modules[key]; !member {
@@ -235,6 +228,21 @@ func findNestedBuildModules(loadDir string, overlay map[string][]byte, env []str
 		}
 	}
 	return modules
+}
+
+// ignoredBelow reports whether the directory dir below loadDir lies under a
+// directory "./..." ignores (testdata, vendor, "_" or "." prefixed). A
+// replace target there is left out of the build: no checkout pass loads its
+// files, so loading it on the full and partial passes would make their edges
+// differ. A go.work member there stays: the go command loads it by its
+// directory pattern.
+func ignoredBelow(dir, loadDir string) bool {
+	for _, segment := range strings.Split(filepath.ToSlash(relativePath(dir, loadDir)), "/") {
+		if goToolIgnoredSegment(segment) {
+			return true
+		}
+	}
+	return false
 }
 
 // manifestDir resolves a directory a go.mod or go.work names, relative to

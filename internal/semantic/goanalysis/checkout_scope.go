@@ -291,7 +291,7 @@ func (p *Provider) lineDirectiveDirs(loadDir, digest string, handleAbs map[strin
 	if entry.lineFiles == nil {
 		entry.lineFiles = p.scanLineDirectives(loadDir, build)
 	} else {
-		refreshLineFiles(entry.lineFiles, loadDir, handleAbs)
+		refreshLineFiles(entry.lineFiles, loadDir, handleAbs, p.includeTest)
 	}
 	out := make([]string, 0, len(entry.lineFiles))
 	for dir := range entry.lineFiles {
@@ -304,20 +304,29 @@ func (p *Provider) lineDirectiveDirs(loadDir, digest string, handleAbs map[strin
 // refreshNestedLineDirectives refreshes the cached line-directive files of
 // a handle whose files in build nested modules made the pass load the whole
 // module: lineDirectiveDirs never sees those files, and a later handle-rooted
-// pass reads the cache. Without a cache for digest there is nothing to keep
-// current; the first scan reads every file.
+// pass reads the cache. Without a cache for digest it scans the module now,
+// as lineDirectiveDirs does on its first call, so a warm-up scan that
+// started before the edit (prewarmLineDirectives) is discarded rather than
+// installed.
 func (p *Provider) refreshNestedLineDirectives(loadDir, digest string, files map[string]struct{}) {
 	p.scopeMu.Lock()
 	defer p.scopeMu.Unlock()
-	if entry := p.scopeCache[loadDir]; entry != nil && entry.digest == digest && entry.lineFiles != nil {
-		refreshLineFiles(entry.lineFiles, loadDir, files)
+	entry := p.checkoutCacheLocked(loadDir, digest)
+	if entry.lineFiles == nil {
+		entry.lineFiles = p.scanLineDirectives(loadDir, findNestedBuildModules(loadDir, nil, nil))
+		return
 	}
+	refreshLineFiles(entry.lineFiles, loadDir, files, p.includeTest)
 }
 
 // refreshLineFiles rereads the absolute files in lineFiles, the cached
-// directive files by module-relative directory.
-func refreshLineFiles(lineFiles map[string]map[string]struct{}, loadDir string, files map[string]struct{}) {
+// directive files by module-relative directory. Without includeTest a
+// _test.go file is never recorded, as scanLineDirectives records none.
+func refreshLineFiles(lineFiles map[string]map[string]struct{}, loadDir string, files map[string]struct{}, includeTest bool) {
 	for abs := range files {
+		if !includeTest && strings.HasSuffix(abs, "_test.go") {
+			continue
+		}
 		rel, err := filepath.Rel(loadDir, abs)
 		if err != nil {
 			continue

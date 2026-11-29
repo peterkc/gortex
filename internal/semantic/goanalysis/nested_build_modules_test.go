@@ -358,16 +358,19 @@ func TestPlanHandleRootsNestedBuildModule(t *testing.T) {
 	require.Contains(t, strings.Join(scopeOutput(t, graph.New(), p), "\n"), "binding third/dep/dep.go:6:b=Box")
 }
 
-// Given a nested module inside another nested module, when the nested
-// module directories are listed, then the walk stops at the outer one; past
+// Given a nested module inside another nested module, and modules under
+// node_modules and third_party, when the nested module directories are
+// listed, then the walk stops at the outer one and skips both trees; past
 // moduleProbeBudget directories it stops and reports the truncation.
 func TestNestedModuleDirsStopsAtModulesAndBudget(t *testing.T) {
 	root := resolvedTempDir(t)
 	writeGoMod(t, root, "example.com/host")
 	writeGoMod(t, filepath.Join(root, "a"), "example.com/a")
 	writeGoMod(t, filepath.Join(root, "a/b"), "example.com/b")
+	writeGoMod(t, filepath.Join(root, "node_modules/x"), "example.com/nm")
+	writeGoMod(t, filepath.Join(root, "third_party/x"), "example.com/tp")
 	dirs, truncated := nestedModuleDirs(root, nil)
-	require.Equal(t, []string{filepath.Join(root, "a")}, dirs)
+	require.Equal(t, []string{filepath.Join(root, "a")}, dirs, "dependency trees are not walked")
 	require.False(t, truncated)
 
 	for i := range moduleProbeBudget {
