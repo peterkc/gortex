@@ -53,6 +53,7 @@ edge {"from":"parity.go::UserCtrl.Create#param:ctx","to":"unresolved::Context","
 edge {"from":"parity.go::UserCtrl.Create#param:req","to":"parity.go::UserCtrl.Create","kind":"param_of","file_path":"parity.go","line":29,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:req","to":"unresolved::CreateReq","kind":"typed_as","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":null}
 edge {"from":"parity.go::entry","to":"parity.go::entry#local:ch@+3","kind":"returns_to","file_path":"parity.go","line":38,"origin":"ast_inferred","confidence":0,"meta":{"call_line":38,"callee_target":"unresolved::make","return_position":0,"returns_to_call":true}}
+edge {"from":"parity.go::entry","to":"parity.go::entry#param:conn","kind":"reads","file_path":"parity.go","line":43,"confidence":0,"meta":{"local_scope":"bound:param"}}
 edge {"from":"parity.go::entry","to":"unresolved::*.NewServer","kind":"calls","file_path":"parity.go","line":42,"confidence":0,"meta":{"return_usage":"argument"}}
 edge {"from":"parity.go::entry","to":"unresolved::Box","kind":"references","file_path":"parity.go","line":37,"origin":"ast_resolved","confidence":0,"meta":{"ref_context":"generic_arg"}}
 edge {"from":"parity.go::entry","to":"unresolved::Item","kind":"references","file_path":"parity.go","line":37,"origin":"ast_resolved","confidence":0,"meta":{"ref_context":"generic_arg"}}
@@ -61,7 +62,6 @@ edge {"from":"parity.go::entry","to":"unresolved::Key","kind":"references","file
 edge {"from":"parity.go::entry","to":"unresolved::REQUEST_LIMIT","kind":"reads","file_path":"parity.go","line":41,"confidence":0,"meta":null}
 edge {"from":"parity.go::entry","to":"unresolved::UserCtrl","kind":"instantiates","file_path":"parity.go","line":42,"confidence":0,"meta":null}
 edge {"from":"parity.go::entry","to":"unresolved::activity","kind":"reads","file_path":"parity.go","line":41,"confidence":0,"meta":null}
-edge {"from":"parity.go::entry","to":"unresolved::conn","kind":"reads","file_path":"parity.go","line":43,"confidence":0,"meta":null}
 edge {"from":"parity.go::entry","to":"unresolved::extern::example.com/proto::NewUserServiceClient","kind":"calls","file_path":"parity.go","line":43,"confidence":0,"meta":{"arg_names":["conn"],"callee":"NewUserServiceClient","return_usage":"argument"}}
 edge {"from":"parity.go::entry","to":"unresolved::extern::example.com/proto::RegisterUserServiceServer","kind":"calls","file_path":"parity.go","line":42,"confidence":0,"meta":{"grpc_register_impl":"UserCtrl","grpc_register_service":"UserService","return_usage":"discarded"}}
 edge {"from":"parity.go::entry","to":"unresolved::fnvalue::activity","kind":"references","file_path":"parity.go","line":41,"origin":"speculative","confidence":0,"meta":{"fn_ref_lang":"go","fn_value_name":"activity","via":"callback_candidate"}}
