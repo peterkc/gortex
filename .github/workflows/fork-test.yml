@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Check the top commit and read the package list
         id: parse
@@ -162,6 +162,38 @@ jobs:
             echo
             jq -r '.[] | "- Run filter `\(if .run == "" then "(all tests)" else .run end)`: `\(.pkgs | join(" "))`"' <<<"$groups"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Report only, never a failure (adopted from land): tests that H
+      # deletes or skips compared with its merge-base with fork main, so a
+      # reviewer sees a weakened test. Moves between files of one package
+      # are not counted.
+      - name: Report deleted and skipped tests
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags origin main
+          head="$(git rev-parse HEAD^)"
+          base="$(git merge-base "$head" origin/main)"
+          mapfile -t dirs < <(git diff --name-only "$base" "$head" -- '*_test.go' | xargs -r -n1 dirname | sort -u)
+          funcs() { git grep -h -oE '^func (Test|Fuzz|Example)[A-Za-z0-9_]*' "$1" -- ":(glob)$2/*_test.go" 2>/dev/null | sed 's/^func //' | sort -u || true; }
+          deleted=() skips=()
+          for d in "${dirs[@]}"; do
+            while IFS= read -r t; do [[ -n "$t" ]] && deleted+=("$d: $t"); done < <(comm -23 <(funcs "$base" "$d") <(funcs "$head" "$d"))
+          done
+          mapfile -t gone < <(git diff --diff-filter=D --name-only "$base" "$head" -- '*_test.go')
+          mapfile -t skips < <(git diff -U0 "$base" "$head" -- '*_test.go' |
+            awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/ && /\.Skip(f|Now)?\(/{sub(/^\+[[:space:]]*/,""); print f ": " $0}')
+          {
+            echo
+            echo "#### Test changes against fork main (merge-base \`${base:0:12}\`)"
+            echo
+            echo "Deleted test functions: ${#deleted[@]}. Deleted test files: ${#gone[@]}. Added skips: ${#skips[@]}."
+            for x in "${deleted[@]:0:50}"; do echo "- deleted \`$x\`"; done
+            for x in "${gone[@]:0:50}"; do echo "- deleted file \`$x\`"; done
+            for x in "${skips[@]:0:50}"; do echo "- skip \`$x\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( ${#deleted[@]} + ${#gone[@]} + ${#skips[@]} > 0 )); then
+            echo "::warning::H deletes ${#deleted[@]} test functions and ${#gone[@]} test files and adds ${#skips[@]} skips against fork main (see the summary)"
+          fi
 
   test:
     needs: plan
