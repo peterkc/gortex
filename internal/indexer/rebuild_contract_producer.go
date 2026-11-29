@@ -22,7 +22,9 @@ func (r rebuildContractReceiptReader) withRebuildContractSources(ctx context.Con
 	use func(read func(func(contracts.Contract) error) error) error,
 ) (store_pebble.RebuildContractSourceStats, error) {
 	return store_pebble.WithRebuildContractSources(ctx, lease, spillAt, func(add func(contracts.Contract) error) error {
-		return r.visitLateContractSourcesAtParseCut(ctx, b.RebuildView(), root, add)
+		return w3ProductRun("captureLateContractSources", func() error {
+			return r.visitLateContractSourcesAtParseCut(ctx, b.RebuildView(), root, add)
+		})
 	}, use)
 }
 
@@ -46,13 +48,17 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 	}
 	r.proofCache = &rebuildContractReceiptCache{}
 	return b.WithRebuildContractRecords(ctx, func(records *store_pebble.RebuildContractRecords) error {
-		if err := source(func(c contracts.Contract) error {
-			return records.Add(store_pebble.RebuildContractRecord{Contract: c})
+		if err := w3ProductRun("replayContractSources", func() error {
+			return source(func(c contracts.Contract) error {
+				return records.Add(store_pebble.RebuildContractRecord{Contract: c})
+			})
 		}); err != nil {
 			return err
 		}
 		return records.WithContractSelection(func(s *store_pebble.RebuildContractSelection) error {
-			return records.WithContractOutput(func(add func(store_pebble.RebuildContractBatch) error) error {
+			return records.WithContractOutput(func(add func(store_pebble.RebuildContractBatch) error) (captureErr error) {
+				stop := w3ProductStage("captureContractOutput")
+				defer func() { captureErr = stop(captureErr) }()
 				if err := r.idx.appendRebuildDIContracts(records); err != nil {
 					return err
 				}
@@ -73,6 +79,9 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 					return err
 				}
 				if err := s.FreezeCompleteIDs(); err != nil {
+					return err
+				}
+				if err := w3ProductContractIDs("late-complete-ids", s.CompleteIDs()); err != nil {
 					return err
 				}
 				if err := compareRebuildContractIDs(ctx, orderedEarlyContractIDs(early), s.CompleteIDs()); err != nil {
@@ -110,6 +119,9 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				}
 				return err
 			}, func(batches iter.Seq2[store_pebble.RebuildContractBatch, error], coverage store_pebble.ContractCoverage) error {
+				if err := w3ProductContractIDs("late-selected-ids", s.SelectedIDs()); err != nil {
+					return err
+				}
 				active, attempted := true, false
 				var sealErr error
 				preflight := func(yield func(store_pebble.RebuildContractBatch, error) bool) {
@@ -189,6 +201,9 @@ func (r rebuildContractReceiptReader) captureRebuildContractRows(ctx context.Con
 					return err
 				}
 				batch.Nodes = []*graph.Node{contractGraphNode(c, owner != "")}
+			}
+			if err := w3ProductContractFacts("record-election", map[string]any{"record":c, "meta_types":store_pebble.W3ProductMetaTypes(c.Meta), "owner":owner, "winner":winner, "keep":keep}); err != nil {
+				return err
 			}
 			selected, err := selection.Selected(c.ID)
 			if err != nil {
