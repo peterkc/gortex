@@ -1311,6 +1311,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	// still precede Gin metadata, type references and GoFrame routes.
 	root.WithScratch(func() {
 		work := collectGoTailWork(root, src, result, filePath, funcRanges)
+		work.referenceScope.imports = imports
 		captureValueRefCandidatesWithGoWork(result, root, filePath, src, &work)
 		captureFnValueCandidatesWithGoWork(result, root, filePath, src, &work)
 

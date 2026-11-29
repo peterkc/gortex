@@ -124,9 +124,19 @@ func legacyGoFnValueCapture(result *parser.ExtractionResult, root *sitter.Node, 
 	}
 	lang, fileID := "", ""
 	funcs := map[string]bool{}
+	imports := map[string]string{} // alias → path, from the import nodes
 	for _, n := range result.Nodes {
 		if n == nil || n.FilePath != filePath {
 			continue
+		}
+		if n.Kind == graph.KindImport {
+			alias, _ := n.Meta["alias"].(string)
+			if alias == "" {
+				alias = n.Name
+			}
+			if path, _ := n.Meta["path"].(string); alias != "_" && alias != "." {
+				imports[alias] = path
+			}
 		}
 		if n.Kind == graph.KindFile {
 			if lang == "" {
@@ -232,10 +242,51 @@ func legacyGoFnValueCapture(result *parser.ExtractionResult, root *sitter.Node, 
 			return
 		}
 		seen[key] = true
+		importPath := ""
+		if ungated && n.Type() == "selector_expression" {
+			importPath = goQualifierImport(n, imports, src)
+		}
 		cands = append(cands, FnValueCandidate{
 			FromID: fromID, Name: name, FilePath: filePath, Line: line,
-			Form: spec.fnRefForm(n), Lang: lang, Ungated: ungated,
+			Form: spec.fnRefForm(n), Lang: lang, Ungated: ungated, ImportPath: importPath,
 		})
 	})
 	EmitFnValueCandidates(result, cands)
+}
+
+// A qualified function value records the import path its qualifier names:
+// an explicit or default import alias does, a variable or a local that
+// shadows an alias does not.
+func TestGoFnValueCapture_QualifierImportPath(t *testing.T) {
+	const source = `package p
+import (
+	"example.com/m/sub"
+	alt "example.com/m/other"
+)
+func Register(fn any) {}
+func F(x T) {
+	Register(sub.Shared)
+	Register(alt.Helper)
+	Register(x.Field)
+}
+func G() {
+	sub := T{}
+	Register(sub.Shared)
+}
+`
+	result, err := NewGoExtractor().Extract("p.go", []byte(source))
+	require.NoError(t, err)
+	defer result.ReleaseTree()
+	got := map[string]any{}
+	for _, edge := range result.Edges {
+		if edge.Meta["via"] == fnValueCandidateVia {
+			got[edge.From+" "+edge.Meta["fn_value_name"].(string)] = edge.Meta["fn_value_import"]
+		}
+	}
+	require.Equal(t, map[string]any{
+		"p.go::F Shared": "example.com/m/sub",
+		"p.go::F Helper": "example.com/m/other",
+		"p.go::F Field":  nil,
+		"p.go::G Shared": nil,
+	}, got)
 }

@@ -34,6 +34,7 @@ type goReferenceScope struct {
 	lang, fileID      string
 	functions, values map[string]bool
 	ranges            []funcRange
+	imports           map[string]string // import alias → import path
 }
 
 func collectGoTailWork(root *sitter.Node, src []byte, result *parser.ExtractionResult, filePath string, ranges []funcRange) goTailWork {
