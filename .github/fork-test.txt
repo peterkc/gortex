@@ -1,0 +1,8 @@
+# fork-test runtime check for w3 variant u5-product-controls (gtx-2xj.46), base 4d4ddb0fd5ee868e65b657efd2e27ef56ff11fe4, patch u5-product-controls.patch
+# env-free invocations: product-c5-facts; receiver-ceiling (whole test: -list cannot match a /subtest filter);
+# rank product arm as a plain test without W3 env (whole test, report full/default)
+pkg ./internal/indexer ^(TestW3C5FactsControls|TestRebuildReceiverMutationsRefusesAndCleans)$
+pkg ./internal/graph/store_pebble ^TestRebuildSearchStageMatchesLegacySeal$
+race false
+os ubuntu-24.04
+os ubuntu-24.04-arm
