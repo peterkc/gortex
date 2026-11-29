@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -31,6 +32,8 @@ import (
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 	"github.com/zzet/gortex/internal/platform"
+	"github.com/zzet/gortex/internal/query"
+	"github.com/zzet/gortex/internal/semantic"
 	_ "modernc.org/sqlite"
 )
 
@@ -41,7 +44,23 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 // SavedGraph, with SavedOracle, names a directory holding the
 // gortex-nodes.jsonl and gortex-edges.jsonl of an earlier saved-oracle run;
 // the run classifies that graph instead of indexing (measurement changes only).
-type rebuildOptions struct{ Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string }
+// Provider, with SavedOracle and no SavedGraph, also runs the go-types
+// provider at full scope on the indexed graph (off by default).
+// ExpectUsageReferences fails a saved-oracle run whose find_usages-view
+// reference precision or recall differs from these counts' by more than
+// rebuildUsageTolerance.
+type rebuildOptions struct {
+	Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string
+	Provider                                                              bool
+	ExpectUsageReferences                                                 *rebuildCounts
+}
+
+// rebuildUsageTolerance is the allowed gap between a run's find_usages-view
+// reference precision or recall and ExpectUsageReferences: 0.001 is 0.1
+// percentage points. The Python replay is harness-exact, so the expected gap
+// is zero; the margin only absorbs rounding in the recorded expectation.
+const rebuildUsageTolerance = 0.001
+
 type rebuildRelation struct {
 	Kind    graph.EdgeKind `json:"kind"`
 	Source  string         `json:"source"`
@@ -177,6 +196,95 @@ func rebuildSort(rs []rebuildRelation) {
 }
 func rebuildSupported(k graph.EdgeKind) bool {
 	return k == graph.EdgeCalls || k == graph.EdgeReferences || k == graph.EdgeImplements
+}
+
+// rebuildUsageKinds is the Go-relevant part of query.isUsageEdgeKind
+// (internal/query/engine.go:2147), the edge kinds find_usages returns. The
+// rest of that set (imports, re-exports, DI, config and infrastructure kinds)
+// never lands on a Go declaration. The control
+// "find-usages-kinds-match-query" checks this copy against the query.
+var rebuildUsageKinds = map[graph.EdgeKind]bool{
+	graph.EdgeCalls: true, graph.EdgeReferences: true, graph.EdgeInstantiates: true,
+	graph.EdgeReturns: true, graph.EdgeTypedAs: true, graph.EdgeReads: true, graph.EdgeWrites: true,
+	graph.EdgeImplements: true, graph.EdgeExtends: true, graph.EdgeComposes: true,
+}
+
+// rebuildUsageEdges is the find_usages view of edges: calls stay calls and
+// every other usage kind counts as a reference, whatever its target kind.
+// The comparison is per site, so a wrong target of a reads or writes edge
+// counts against precision just as a right one counts toward recall. Other
+// kinds pass through unchanged and stay unmeasured. The input edges are not
+// changed.
+func rebuildUsageEdges(edges []*graph.Edge) []*graph.Edge {
+	out := make([]*graph.Edge, 0, len(edges))
+	for _, e := range edges {
+		if e.Kind == graph.EdgeCalls || e.Kind == graph.EdgeReferences || !rebuildUsageKinds[e.Kind] {
+			out = append(out, e)
+			continue
+		}
+		c := *e
+		c.Kind = graph.EdgeReferences
+		out = append(out, &c)
+	}
+	return out
+}
+
+// rebuildTargetGroup puts a relation target in "local_param" (a local or
+// parameter declaration) or "package_level" (any other declaration, or an
+// external ext:: target). It returns "" for a target that is neither.
+func rebuildTargetGroup(target string, declared map[string]rebuildDeclaration) string {
+	d, ok := declared[target]
+	switch {
+	case ok && (d.Kind == "local" || d.Kind == "param"):
+		return "local_param"
+	case ok || strings.HasPrefix(target, "ext::"):
+		return "package_level"
+	default:
+		return ""
+	}
+}
+
+// rebuildRate is a kind's counts with precision agree/(agree+different+
+// heuristic-only) and recall agree/(agree+different+compiler-only); a rate
+// whose denominator is zero is 0.
+type rebuildRate struct {
+	rebuildCounts
+	Precision float64 `json:"precision"`
+	Recall    float64 `json:"recall"`
+}
+
+func rebuildRateOf(c rebuildCounts) rebuildRate {
+	r := rebuildRate{rebuildCounts: c}
+	if n := c.Agree + c.DifferentTarget + c.HeuristicOnly; n > 0 {
+		r.Precision = float64(c.Agree) / float64(n)
+	}
+	if n := c.Agree + c.DifferentTarget + c.CompilerOnly; n > 0 {
+		r.Recall = float64(c.Agree) / float64(n)
+	}
+	return r
+}
+
+// rebuildReferenceSplit compares the reference relations of each target
+// group on their own, with the same per-site comparison as rebuildCompare.
+// A target in neither group is left out of both.
+func rebuildReferenceSplit(h, c []rebuildRelation, declared map[string]rebuildDeclaration) map[string]rebuildRate {
+	out := map[string]rebuildRate{}
+	for _, group := range []string{"package_level", "local_param"} {
+		var hg, cg []rebuildRelation
+		for _, r := range h {
+			if r.Kind == graph.EdgeReferences && rebuildTargetGroup(r.Target, declared) == group {
+				hg = append(hg, r)
+			}
+		}
+		for _, r := range c {
+			if r.Kind == graph.EdgeReferences && rebuildTargetGroup(r.Target, declared) == group {
+				cg = append(cg, r)
+			}
+		}
+		counts, _ := rebuildCompare(hg, cg)
+		out[group] = rebuildRateOf(counts[graph.EdgeReferences])
+	}
+	return out
 }
 
 // These definitions come only from compiler AST/objects, not graph survival.
@@ -373,6 +481,9 @@ func (*T) Ping() {}
 		a := rebuildRelation{Target: "ext::go:fmt::Println", Aliases: []string{"stdlib::fmt::Println", ""}}
 		aliases, ambiguous := rebuildExternalAliases([]rebuildRelation{a, a})
 		require.Equal(t, "ext::go:fmt::Println", aliases["stdlib::fmt::Println"])
+		// An edge the provider writes to the compiler's own external node
+		// names the same target as the fact.
+		require.Equal(t, "ext::go:fmt::Println", aliases["ext::go:fmt::Println"])
 		require.NotContains(t, aliases, "")
 		require.Empty(t, ambiguous)
 		b := a
@@ -380,6 +491,7 @@ func (*T) Ping() {}
 		aliases, ambiguous = rebuildExternalAliases([]rebuildRelation{a, b})
 		require.NotContains(t, aliases, "stdlib::fmt::Println")
 		require.True(t, ambiguous["stdlib::fmt::Println"])
+		require.Equal(t, "different-package::Println", aliases["different-package::Println"])
 		result["external-alias-unique-or-rejected"] = true
 	})
 	t.Run("file-class-precedence", func(t *testing.T) {
@@ -445,7 +557,113 @@ func (*T) Ping() {}
 		require.Equal(t, graph.EdgeCalls, compiler[3].Kind)
 		result["function-value-reference-matches-calls-fact"] = true
 	})
+	t.Run("find-usages-kinds-match-query", func(t *testing.T) {
+		// Given one edge of each copied usage kind, and of the kinds
+		// find_usages leaves out, into one symbol.
+		excluded := []graph.EdgeKind{graph.EdgeArgOf, graph.EdgeValueFlow, graph.EdgeAccessesField, graph.EdgeMemberOf}
+		kinds := append([]graph.EdgeKind(nil), excluded...)
+		for kind := range rebuildUsageKinds {
+			kinds = append(kinds, kind)
+		}
+		target := &graph.Node{ID: "p.go::T", Name: "T", Kind: graph.KindType, FilePath: "p.go", Language: "go"}
+		nodes, edges := []*graph.Node{target}, []*graph.Edge{}
+		for i, kind := range kinds {
+			caller := &graph.Node{ID: "p.go::caller_" + string(kind), Name: "caller_" + string(kind), Kind: graph.KindFunction, FilePath: "p.go", Language: "go"}
+			nodes = append(nodes, caller)
+			edges = append(edges, &graph.Edge{From: caller.ID, To: target.ID, Kind: kind, FilePath: "p.go", Line: i + 1})
+		}
+		g := graph.New()
+		g.AddBatch(nodes, edges)
+		// When find_usages answers for the symbol.
+		got := map[graph.EdgeKind]bool{}
+		for _, e := range query.NewEngine(g).FindUsages(target.ID).Edges {
+			got[e.Kind] = true
+		}
+		// Then it returns exactly the copied kinds.
+		for _, kind := range kinds {
+			require.Equal(t, rebuildUsageKinds[kind], got[kind], "find_usages and rebuildUsageKinds disagree on %s", kind)
+		}
+		result["find-usages-kinds-match-query"] = len(rebuildUsageKinds)
+	})
+	t.Run("usage-view-counts-every-usage-kind-both-ways", func(t *testing.T) {
+		// Given a function that reads field F (the graph names field G),
+		// writes local x (right), and carries arg_of and accesses_field
+		// edges, which find_usages leaves out.
+		decl := func(name, kind string, line, end int) rebuildDeclaration {
+			return rebuildDeclaration{ID: fmt.Sprintf("go:a.go:%d:2:%s", line, name), File: "a.go", Name: name, Kind: kind, Line: line, StartLine: line, EndLine: end}
+		}
+		caller, f, g, x := decl("Caller", "function", 3, 10), decl("F", "field", 12, 12), decl("G", "field", 13, 13), decl("x", "local", 4, 4)
+		node := func(id string, d rebuildDeclaration, kind graph.NodeKind) *graph.Node {
+			return &graph.Node{ID: id, Name: d.Name, Kind: kind, FilePath: "a.go", Language: "go", StartLine: d.StartLine, EndLine: d.EndLine}
+		}
+		nodes := []*graph.Node{node("a.go::Caller", caller, graph.KindFunction), node("a.go::S.F", f, graph.KindField), node("a.go::S.G", g, graph.KindField), node("a.go::Caller::x", x, graph.KindLocal)}
+		edge := func(kind graph.EdgeKind, to string, line int) *graph.Edge {
+			return &graph.Edge{From: "a.go::Caller", To: to, Kind: kind, FilePath: "a.go", Line: line}
+		}
+		edges := []*graph.Edge{edge(graph.EdgeReads, "a.go::S.G", 5), edge(graph.EdgeWrites, "a.go::Caller::x", 6), edge(graph.EdgeAccessesField, "a.go::S.F", 5), edge(graph.EdgeArgOf, "a.go::Caller::x", 7)}
+		fact := func(target string, line int) rebuildRelation {
+			return rebuildRelation{Kind: graph.EdgeReferences, Source: caller.ID, File: "a.go", Line: line, Target: target}
+		}
+		compiler := []rebuildRelation{fact(f.ID, 5), fact(x.ID, 6)}
+		// When the find_usages view of those edges is classified.
+		view := rebuildUsageEdges(edges)
+		got := rebuildClassify(t, "usage-control", t.TempDir(), nodes, view, []rebuildDeclaration{caller, f, g, x}, map[string]bool{"a.go": true}, compiler)
+		// Then the wrong read counts against precision and the right
+		// write toward recall, each in its target group, the excluded
+		// kinds count nowhere, and the input edges keep their kinds.
+		require.Equal(t, rebuildCounts{Agree: 1, DifferentTarget: 1}, got["counts"].(map[graph.EdgeKind]rebuildCounts)[graph.EdgeReferences])
+		require.Equal(t, map[string]rebuildRate{
+			"package_level": rebuildRateOf(rebuildCounts{DifferentTarget: 1}),
+			"local_param":   rebuildRateOf(rebuildCounts{Agree: 1}),
+		}, got["references_split"])
+		require.Equal(t, []graph.EdgeKind{graph.EdgeReads, graph.EdgeWrites, graph.EdgeAccessesField, graph.EdgeArgOf}, []graph.EdgeKind{edges[0].Kind, edges[1].Kind, edges[2].Kind, edges[3].Kind})
+		result["usage-view-counts-every-usage-kind-both-ways"] = true
+	})
+	t.Run("reference-split-by-target-group", func(t *testing.T) {
+		// Given references at three sites into fields, locals, params,
+		// an external symbol and an unknown target.
+		declared := map[string]rebuildDeclaration{"F": {ID: "F", Kind: "field"}, "G": {ID: "G", Kind: "field"}, "L": {ID: "L", Kind: "local"}, "P": {ID: "P", Kind: "param"}}
+		rel := func(line int, target string) rebuildRelation {
+			return rebuildRelation{Kind: graph.EdgeReferences, Source: "S", File: "a.go", Line: line, Target: target}
+		}
+		h := []rebuildRelation{rel(1, "F"), rel(1, "L"), rel(1, "unknown::y"), rel(2, "ext::go:fmt::X")}
+		c := []rebuildRelation{rel(1, "G"), rel(1, "L"), rel(3, "P")}
+		// When each group is compared on its own.
+		got := rebuildReferenceSplit(h, c, declared)
+		// Then a field miss is a different target, an extra external is
+		// heuristic-only, a missed param is compiler-only, and the
+		// unknown target counts in neither group.
+		require.Equal(t, map[string]rebuildRate{
+			"package_level": rebuildRateOf(rebuildCounts{DifferentTarget: 1, HeuristicOnly: 1}),
+			"local_param":   rebuildRateOf(rebuildCounts{Agree: 1, CompilerOnly: 1}),
+		}, got)
+		require.Equal(t, 1.0, got["local_param"].Precision)
+		require.Equal(t, 0.5, got["local_param"].Recall)
+		result["reference-split-by-target-group"] = true
+	})
+	t.Run("largest-packages-rank", func(t *testing.T) {
+		// Given package a whose test variant repeats x.go, and packages b
+		// and c, where a and c tie once x.go counts once.
+		pkgs := []rebuildCoveragePackage{
+			{Path: "m/a", CompiledFiles: []string{"/r/a/x.go", "/r/a/y.go"}},
+			{Path: "m/a", CompiledFiles: []string{"/r/a/x.go", "/r/a/x_test.go"}},
+			{Path: "m/c", CompiledFiles: []string{"/r/c/w.go"}},
+			{Path: "m/b", CompiledFiles: []string{"/r/b/z.go"}},
+		}
+		sizes := map[string]int64{"/r/a/x.go": 100, "/r/a/y.go": 50, "/r/a/x_test.go": 30, "/r/b/z.go": 200, "/r/c/w.go": 180}
+		// When the two largest are chosen.
+		got := rebuildLargestPackages(pkgs, sizes, 2)
+		// Then b comes first and a wins the tie with c by path.
+		require.Equal(t, []rebuildPackageSize{{Path: "m/b", Bytes: 200, Files: 1}, {Path: "m/a", Bytes: 180, Files: 3}}, got)
+		result["largest-packages-rank"] = true
+	})
 	return result
+}
+
+// TestRebuildAccuracyControls runs the harness controls on their small
+// fixtures, without the corpus.
+func TestRebuildAccuracyControls(t *testing.T) {
+	rebuildControls(t)
 }
 
 func rebuildNodeKind(k string) string {
@@ -606,9 +824,18 @@ func rebuildInventory(nodes []*graph.Node, edges []*graph.Edge) map[string]any {
 	}
 	return map[string]any{"nodes": len(nodes), "edges": len(edges), "node_kinds": nodeKinds, "edge_kinds": edgeKinds, "nodes_by_file_class_kind": nodeClass, "edges_by_source_endpoint_file_class_kind": edgeClass, "edges_by_endpoint_class_kind": endpointClass, "go_nodes": goNodes, "go_source_edges": goEdges, "both_go_endpoint_edges": bothGo}
 }
+
+// rebuildExternalAliases maps each resolver stub name of an external
+// compiler target to that target when the name is unique, and each external
+// target to itself, so an edge the provider wrote to the compiler's own
+// external node names the same target as the fact.
 func rebuildExternalAliases(facts []rebuildRelation) (map[string]string, map[string]bool) {
 	targets := map[string]map[string]bool{}
+	self := map[string]bool{}
 	for _, r := range facts {
+		if len(r.Aliases) > 0 {
+			self[r.Target] = true
+		}
 		for _, alias := range r.Aliases {
 			if alias == "" {
 				continue
@@ -628,6 +855,9 @@ func rebuildExternalAliases(facts []rebuildRelation) (map[string]string, map[str
 		for id := range ids {
 			aliases[alias] = id
 		}
+	}
+	for target := range self {
+		aliases[target] = target
 	}
 	return aliases, ambiguous
 }
@@ -734,7 +964,7 @@ func rebuildClassify(t *testing.T, name, out string, nodes []*graph.Node, edges 
 	require.Equal(t, len(compiler), len(c))
 	counts, duplicates := rebuildCompare(h, c)
 	inventory := rebuildInventory(nodes, edges)
-	result := map[string]any{"inventory": inventory, "counts": counts, "compared_heuristic_rows": len(h), "compared_compiler_rows": len(c), "duplicate_relation_rows": duplicates, "all_go_source_edge_rows": goEdges, "unmeasured_go_edge_kinds": unmeasured, "outside_compiler_file_coverage": outside, "graph_edge_mapping_loss": loss, "graph_rows_outside_projection_scope": scopeExcluded, "graph_node_mapping_loss": nodeLoss, "assignment_node_mapping": assignmentNodes, "func_value_calls_as_references": funcValues, "mapped_graph_nodes": len(mapping), "ambiguous_external_aliases": ambiguousAliases, "compiler_unmeasured_kind_or_source": compilerExcluded}
+	result := map[string]any{"inventory": inventory, "counts": counts, "rates": map[graph.EdgeKind]rebuildRate{graph.EdgeCalls: rebuildRateOf(counts[graph.EdgeCalls]), graph.EdgeReferences: rebuildRateOf(counts[graph.EdgeReferences])}, "references_split": rebuildReferenceSplit(h, c, declared), "compared_heuristic_rows": len(h), "compared_compiler_rows": len(c), "duplicate_relation_rows": duplicates, "all_go_source_edge_rows": goEdges, "unmeasured_go_edge_kinds": unmeasured, "outside_compiler_file_coverage": outside, "graph_edge_mapping_loss": loss, "graph_rows_outside_projection_scope": scopeExcluded, "graph_node_mapping_loss": nodeLoss, "assignment_node_mapping": assignmentNodes, "func_value_calls_as_references": funcValues, "mapped_graph_nodes": len(mapping), "ambiguous_external_aliases": ambiguousAliases, "compiler_unmeasured_kind_or_source": compilerExcluded}
 	rebuildJSON(t, filepath.Join(out, name+"-counts.json"), result)
 	return result
 }
@@ -772,6 +1002,48 @@ func rebuildFuncValueReferences(heuristic, compiler []rebuildRelation, declared 
 	return moved
 }
 
+// rebuildCoveragePackage is one package entry of the saved oracle's
+// compiler-coverage.json; test variants repeat the path.
+type rebuildCoveragePackage struct {
+	Path          string   `json:"path"`
+	CompiledFiles []string `json:"compiled_files"`
+}
+type rebuildPackageSize struct {
+	Path  string
+	Bytes int64
+	Files int
+}
+
+// rebuildLargestPackages ranks package paths by the bytes of their distinct
+// compiled Go files, test variants included (the provider loads them with
+// the package), largest first and by path on a tie, and returns the first n.
+func rebuildLargestPackages(pkgs []rebuildCoveragePackage, sizes map[string]int64, n int) []rebuildPackageSize {
+	files := map[string]map[string]bool{}
+	for _, p := range pkgs {
+		if files[p.Path] == nil {
+			files[p.Path] = map[string]bool{}
+		}
+		for _, f := range p.CompiledFiles {
+			files[p.Path][f] = true
+		}
+	}
+	out := make([]rebuildPackageSize, 0, len(files))
+	for path, set := range files {
+		size := rebuildPackageSize{Path: path, Files: len(set)}
+		for f := range set {
+			size.Bytes += sizes[f]
+		}
+		out = append(out, size)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Bytes != out[j].Bytes {
+			return out[i].Bytes > out[j].Bytes
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out[:min(n, len(out))]
+}
+
 // rebuildPackagesLoad is the provider's package loader for harness runs:
 // one build job, a read-only module graph, and the harness file in the
 // corpus overlaid with an ignored stub so the compiler does not see it.
@@ -781,6 +1053,133 @@ func rebuildPackagesLoad(root string) func(*packages.Config, ...string) ([]*pack
 		c.Overlay = map[string][]byte{filepath.Join(root, filepath.FromSlash(rebuildHarness)): []byte("//go:build ignore\n\npackage goanalysis\n")}
 		return packages.Load(c, patterns...)
 	}
+}
+
+// rebuildHeapPeak runs work while it samples the Go heap every 200ms, as
+// the run's own sampler does, and returns the largest HeapAlloc seen,
+// including one reading after work returns, and the number of samples.
+func rebuildHeapPeak(work func() error) (uint64, int, error) {
+	var peak uint64
+	samples := 0
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				peak = max(peak, m.HeapAlloc)
+				samples++
+			}
+		}
+	}()
+	stopped := false
+	finish := func() {
+		if !stopped {
+			stopped = true
+			close(stop)
+			<-done
+		}
+	}
+	defer finish() // also when work stops the test
+	err := work()
+	finish()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return max(peak, m.HeapAlloc), samples, err
+}
+
+// rebuildProviderRun runs the go-types provider at full scope on the indexed
+// graph through EnrichRepoContext, the entry the semantic manager calls for a
+// repository, and classifies the result in the find_usages view twice: the
+// provider's own edges (semantic_source go-types: the edges it added and the
+// heuristic edges it confirmed) and the whole graph after enrichment. It
+// records the pass's wall time, Go heap peak, process memory and graph
+// counts.
+func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, store graph.Store, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
+	t.Helper()
+	nodesBefore, edgesBefore := store.NodeCount(), store.EdgeCount()
+	runtime.GC()
+	debug.FreeOSMemory()
+	memBefore := platform.ReadProcessMemory()
+	var res *semantic.EnrichResult
+	start := time.Now()
+	peak, samples, err := rebuildHeapPeak(func() error {
+		var e error
+		res, e = provider.EnrichRepoContext(context.Background(), store, "", opts.Root, nil)
+		return e
+	})
+	wallNS := time.Since(start).Nanoseconds()
+	memAfter := platform.ReadProcessMemory()
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.False(t, res.Degraded, res.DegradedReason)
+	require.False(t, res.Partial, res.AbortReason)
+	nodes, edges := store.AllNodes(), store.AllEdges()
+	own := []*graph.Edge{}
+	ownKinds := map[graph.EdgeKind]int{}
+	for _, e := range edges {
+		if e.Meta["semantic_source"] == provider.Name() {
+			own = append(own, e)
+			ownKinds[e.Kind]++
+		}
+	}
+	require.NotEmpty(t, own, "zero provider edges is no work")
+	enriched := rebuildClassify(t, "enriched-usage", opts.Out, nodes, rebuildUsageEdges(edges), decls, covered, saved)
+	fromProvider := rebuildClassify(t, "provider-usage", opts.Out, nodes, rebuildUsageEdges(own), decls, covered, saved)
+	fmt.Printf("P0_PROVIDER wall_ns=%d added=%d confirmed=%d provider_edges=%d nodes=%d->%d edges=%d->%d\n", wallNS, res.EdgesAdded, res.EdgesConfirmed, len(own), nodesBefore, len(nodes), edgesBefore, len(edges))
+	fmt.Printf("P0_PROVIDER_USAGE %v\nP0_ENRICHED_USAGE %v\n", fromProvider["rates"], enriched["rates"])
+	return map[string]any{
+		"enrich_result": res, "wall_ns": wallNS, "peak_heap_alloc_sampled": peak, "heap_sample_count": samples,
+		"memory_before": memBefore, "memory_after": memAfter,
+		"nodes_before": nodesBefore, "edges_before": edgesBefore, "nodes_after": len(nodes), "edges_after": len(edges),
+		"provider_edges": len(own), "provider_edge_kinds": ownKinds,
+		"provider_usage": map[string]any{"rates": fromProvider["rates"], "references_split": fromProvider["references_split"]},
+		"enriched_usage": map[string]any{"rates": enriched["rates"], "references_split": enriched["references_split"]},
+	}
+}
+
+// rebuildPackageSamples loads each of the five largest packages on its own
+// through the provider's compiler load (the root package from source, its
+// dependencies from export data, test variants included) and records its Go
+// heap peak above the post-GC baseline. It is a sample for the daemon's
+// 1.5 GiB question, not a daemon RSS measurement.
+func rebuildPackageSamples(t *testing.T, provider *Provider, root string, pkgs []rebuildCoveragePackage) map[string]any {
+	t.Helper()
+	sizes := map[string]int64{}
+	for _, p := range pkgs {
+		for _, f := range p.CompiledFiles {
+			if _, ok := sizes[f]; ok {
+				continue
+			}
+			info, e := os.Stat(f)
+			require.NoError(t, e)
+			sizes[f] = info.Size()
+		}
+	}
+	rows := []map[string]any{}
+	for _, pkg := range rebuildLargestPackages(pkgs, sizes, 5) {
+		runtime.GC()
+		debug.FreeOSMemory()
+		var base runtime.MemStats
+		runtime.ReadMemStats(&base)
+		var program compilerProgram
+		start := time.Now()
+		peak, samples, e := rebuildHeapPeak(func() error {
+			var err error
+			program, err = provider.loadCompilerProgram(context.Background(), root, nil, pkg.Path)
+			return err
+		})
+		require.NoError(t, e)
+		rows = append(rows, map[string]any{"path": pkg.Path, "compiled_bytes": pkg.Bytes, "compiled_files": pkg.Files, "loaded_packages": program.packages, "load_ns": time.Since(start).Nanoseconds(), "heap_alloc_baseline": base.HeapAlloc, "peak_heap_alloc_sampled": peak, "peak_heap_above_baseline": peak - min(peak, base.HeapAlloc), "heap_sample_count": samples})
+		program = compilerProgram{}
+	}
+	return map[string]any{"kind": "sample: in-process Go heap above the post-GC baseline, 200ms sampling; not a daemon RSS", "packages": rows}
 }
 
 func rebuildCodeGraph(t *testing.T, path string) ([]*graph.Node, []*graph.Edge) {
@@ -820,6 +1219,7 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	data, e := os.ReadFile(*rebuildAccuracyConfig)
 	require.NoError(t, e)
 	require.NoError(t, json.Unmarshal(data, &opts))
+	require.False(t, opts.Provider && (opts.SavedOracle == "" || opts.SavedGraph != ""), "Provider needs SavedOracle and a fresh index (no SavedGraph)")
 	require.NoError(t, os.MkdirAll(opts.Out, 0700))
 	require.Equal(t, "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69", opts.InputCommit)
 	controlsStart := time.Now()
@@ -946,7 +1346,8 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	require.NoError(t, e)
 	require.NoError(t, json.Unmarshal(data, &decls))
 	var coverage struct {
-		Covered map[string]bool `json:"covered_files"`
+		Covered  map[string]bool          `json:"covered_files"`
+		Packages []rebuildCoveragePackage `json:"packages"`
 	}
 	data, e = os.ReadFile(filepath.Join(opts.SavedOracle, "compiler-coverage.json"))
 	require.NoError(t, e)
@@ -1023,8 +1424,29 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	}
 	withLocals := rebuildClassify(t, "gortex-localreads", opts.Out, nodes, localReads, decls, covered, saved)
 	fmt.Printf("P0_GORTEX_LOCALREADS_COUNTS relabeled=%d %v\n", relabeled, withLocals["counts"])
-	nodes, edges, localReads, byKind = nil, nil, nil, nil
+	localReads = nil
+	// Third view: the edge kinds find_usages returns (rebuildUsageEdges).
+	usage := rebuildClassify(t, "gortex-usage", opts.Out, nodes, rebuildUsageEdges(edges), decls, covered, saved)
+	fmt.Printf("P0_GORTEX_USAGE_RATES %v split=%v\n", usage["rates"], usage["references_split"])
+	if want := opts.ExpectUsageReferences; want != nil {
+		got := rebuildRateOf(usage["counts"].(map[graph.EdgeKind]rebuildCounts)[graph.EdgeReferences])
+		exp := rebuildRateOf(*want)
+		require.InDelta(t, exp.Precision, got.Precision, rebuildUsageTolerance, "find_usages reference precision vs ExpectUsageReferences")
+		require.InDelta(t, exp.Recall, got.Recall, rebuildUsageTolerance, "find_usages reference recall vs ExpectUsageReferences")
+	}
+	nodes, edges, byKind = nil, nil, nil
 	runtime.GC()
+	var providerRun map[string]any
+	if opts.Provider {
+		provider := NewProvider(ModeTypeCheck, true, zap.NewNop())
+		t.Cleanup(func() { require.NoError(t, provider.Close()) })
+		provider.packagesLoad = rebuildPackagesLoad(opts.Root)
+		providerRun = rebuildProviderRun(t, provider, opts, store, decls, covered, saved)
+		store = nil
+		runtime.GC()
+		providerRun["package_samples"] = rebuildPackageSamples(t, provider, opts.Root, coverage.Packages)
+		rebuildJSON(t, filepath.Join(opts.Out, "provider.json"), providerRun)
+	}
 	// The global linker's requests: unresolved:: targets the Go extractor
 	// emits, by edge kind, over every indexed Go file. local_scope counts
 	// the bind outcome the extractor recorded on reads of locals.
@@ -1055,5 +1477,5 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	var after runtime.MemStats
 	runtime.ReadMemStats(&after)
 	finishSampler()
-	rebuildJSON(t, filepath.Join(opts.Out, "execution.json"), map[string]any{"recipe": opts, "runtime": runtime.Version(), "elapsed_ns": time.Since(started).Nanoseconds(), "controls": controls, "controls_ns": controlsNS, "saved_oracle": opts.SavedOracle, "native_backend": "graph.New in-memory; not SQLite timing evidence", "native_index_ns": indexNS, "native_index_result": indexResult, "native_index_config": cfg, "semantic_manager": false, "memory_before": before, "memory_after": after, "peak_heap_alloc_sampled": *peakHeap, "heap_sample_count": *samples, "heap_sampler_ns": *sampleNS, "os_memory": platform.ReadProcessMemory()})
+	rebuildJSON(t, filepath.Join(opts.Out, "execution.json"), map[string]any{"recipe": opts, "runtime": runtime.Version(), "elapsed_ns": time.Since(started).Nanoseconds(), "controls": controls, "controls_ns": controlsNS, "saved_oracle": opts.SavedOracle, "native_backend": "graph.New in-memory; not SQLite timing evidence", "native_index_ns": indexNS, "native_index_result": indexResult, "native_index_config": cfg, "semantic_manager": false, "memory_before": before, "memory_after": after, "peak_heap_alloc_sampled": *peakHeap, "heap_sample_count": *samples, "heap_sampler_ns": *sampleNS, "os_memory": platform.ReadProcessMemory(), "provider_run": providerRun != nil})
 }
