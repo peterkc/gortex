@@ -722,10 +722,10 @@ func (r *FTSRanker) generationDocsFor(ctx context.Context, generation int64, war
 			r.mu.Unlock()
 		}
 		// Every document must tokenize exactly as FTS5 does. ASCII rows are
-		// tokenized here; a row with any other character gets SQLite's own
-		// terms for it (FTSTokenizer: FTS5's tokenizer on a private in-memory
-		// table), read once, with the generation. Without them the generation
-		// is refused and keeps the MATCH read.
+		// tokenized here; a row with any other character gets FTS5's own
+		// terms for it (FTSTokenizer: the store's port of FTS5's tokenizer),
+		// read once, with the generation. Without them the generation is
+		// refused and keeps the MATCH read.
 		refused := ""
 		if int64(len(rows)) > ftsDocsMaxGenerationRows {
 			refused = "too_many_rows"
