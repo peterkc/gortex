@@ -1045,11 +1045,13 @@ func TestRebuildRelationClosurePassRTKHook(t *testing.T) {
 				imp = crossPassImport(file.ID, "./missing")
 			}
 			held := crossPassFileNode("a-widgets/Comp.vue", "vue")
-			winner := closureFrameworkNode("a-widgets/ordinary.ts", "useGetQuery", "typescript", graph.KindFunction)
+			// RTK uses exact names. Avoid a React-shaped name so the combined
+			// selection tests the RTK projection rather than the React join.
+			winner := closureFrameworkNode("a-widgets/ordinary.ts", "fetchQuery", "typescript", graph.KindFunction)
 			// The Go hook isolates the RTK projection from the web guard join.
 			hookName := winner.Name
 			if tc.differentName {
-				hookName = "useOtherQuery"
+				hookName = "fetchOtherQuery"
 			}
 			hook := closureFrameworkNode("z-query/api.go", hookName, "go", graph.KindFunction)
 			hook.Meta = map[string]any{"rtk_generated_hook": tc.generated}
@@ -1058,7 +1060,9 @@ func TestRebuildRelationClosurePassRTKHook(t *testing.T) {
 			}
 			endpoint := closureFrameworkNode(hook.FilePath, "get", "typescript", graph.KindFunction)
 			endpoint.Meta = map[string]any{"rtk_endpoint": "get"}
-			carrier := crossPassCall(hook.FilePath, hook.ID, "unresolved::*.get")
+			// A bare unresolved carrier would label the hook file through
+			// GuardScope. RTK re-elects tagged carriers even when settled.
+			carrier := crossPassCall(hook.FilePath, hook.ID, endpoint.ID)
 			carrier.Meta = map[string]any{"via": rtkQueryVia, "rtk_endpoint": "get"}
 			call := crossPassCall(caller.FilePath, caller.ID, "unresolved::"+winner.Name)
 			if tc.tagged {
