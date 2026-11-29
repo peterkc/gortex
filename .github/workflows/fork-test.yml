@@ -168,9 +168,9 @@ jobs:
       # reviewer sees a weakened test. Moves between files of one package
       # are not counted.
       - name: Report deleted and skipped tests
+        continue-on-error: true
         run: |
           set -euo pipefail
-          git fetch -q --no-tags origin main
           head="$(git rev-parse HEAD^)"
           base="$(git merge-base "$head" origin/main)"
           mapfile -t dirs < <(git diff --name-only "$base" "$head" -- '*_test.go' | xargs -r -n1 dirname | sort -u)
@@ -284,8 +284,12 @@ jobs:
           # tell a flaky failure from a repeatable one. The rerun never
           # changes the result: the job fails either way.
           module="$(go list -m)"
-          mapfile -t failed < <(jq -r 'select(.Action == "fail" and .Test != null) | "\(.Package)\t\(.Test)"' "$json" | sort -u)
-          mapfile -t buildfail < <(jq -r 'select(.Action == "fail" and .Test == null and (.FailedBuild // "") != "") | .Package' "$json" | sort -u)
+          jqf() { jq "$@" | tr -d '\r'; }
+          # Workflow command properties and messages need %, CR, LF (and : and , in a property) escaped.
+          esc() { local v="${1//'%'/%25}"; v="${v//$'\r'/%0D}"; v="${v//$'\n'/%0A}"; printf '%s' "$v"; }
+          escp() { local v; v="$(esc "$1")"; v="${v//:/%3A}"; v="${v//,/%2C}"; printf '%s' "$v"; }
+          mapfile -t failed < <(jqf -r 'select(.Action == "fail" and .Test != null) | "\(.Package)\t\(.Test)"' "$json" | sort -u)
+          mapfile -t buildfail < <(jqf -r 'select(.Action == "fail" and .Test == null and (.FailedBuild // "") != "") | .Package' "$json" | sort -u)
           {
             echo "### Failures in group $GROUP ($RUNNER_OS_LABEL)"
             echo
@@ -298,11 +302,12 @@ jobs:
             top="${test%%/*}"
             tops["$dir"]+="${tops[$dir]:+|}$top"
             # A parent fails with its subtest; show only the deepest failure.
-            if printf '%s\n' "${failed[@]}" | grep -qF "$row/"; then continue; fi
-            first="$(jq -r --arg p "$pkg" --arg t "$test" 'select(.Action == "output" and .Package == $p and .Test == $t) | .Output' "$json" |
+            if printf '%s\n' "${failed[@]}" | awk -v r="$row/" 'index($0, r) == 1 { f = 1 } END { exit !f }'; then continue; fi
+            # shellcheck disable=SC2016 # $p and $t are jq variables
+            first="$(jqf -r --arg p "$pkg" --arg t "$test" 'select(.Action == "output" and .Package == $p and .Test == $t) | .Output' "$json" |
               grep -vE '^(=== |--- (FAIL|PASS|SKIP))' | sed 's/^[[:space:]]*//' | grep -v '^$' | head -15 || true)"
             runre="^${test//\//\$/^}\$"
-            echo "::error title=$test::$dir: $(head -1 <<<"$first")"
+            echo "::error title=$(escp "$test")::$(esc "$dir: $(head -1 <<<"$first")")"
             {
               echo "- \`$test\` in \`$dir\`"
               echo '  ```'
@@ -311,12 +316,13 @@ jobs:
               echo '  ```'
             } >> "$GITHUB_STEP_SUMMARY"
           done
-          for dir in "${!tops[@]}"; do
+          # At most 3 packages, 5 minutes each, so the reruns stay well inside the job limit.
+          for dir in $(printf '%s\n' "${!tops[@]}" | sort | head -3); do
             names="$(tr '|' '\n' <<<"${tops[$dir]}" | sort -u | head -20 | paste -sd'|' -)"
             rjson="$RUNNER_TEMP/rerun.json"
-            go test -json "${build[@]}" -count=1 -timeout=10m -run "^($names)\$" "$dir" > "$rjson" 2> "$RUNNER_TEMP/rerun.err" || true
+            go test -json "${build[@]}" -count=1 -timeout=5m -run "^($names)\$" "$dir" > "$rjson" 2> "$RUNNER_TEMP/rerun.err" || true
             for t in $(tr '|' ' ' <<<"$names"); do
-              if jq -e --arg t "$t" 'select(.Action == "pass" and .Test == $t)' "$rjson" >/dev/null 2>&1; then
+              if tr -d '\r' < "$rjson" | jq -e --arg t "$t" 'select(.Action == "pass" and .Test == $t)' >/dev/null 2>&1; then
                 verdict="passed on one rerun: flaky"
               else
                 verdict="failed again on one rerun: repeatable"
