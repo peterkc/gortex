@@ -403,9 +403,7 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		}
 		return nil
 	}
-	// Import/guard activation reaches a site's own files and these downstream
-	// candidates in the same step. Factory's outgoing row is a rebind to its
-	// terminal member even when the lookup walks conformance (chain_factory.go:94–108).
+	// One predicate feeds the initial-seed bridge and the Temporal file-token expansion.
 	temporalIncoming := func(e *graph.Edge, source *graph.Node, guardName string, emit store_pebble.RebuildRelationClosureEmit) error {
 		callee, _ := e.Meta["callee"].(string)
 		if temporalWrapperPresent && e.Kind == graph.EdgeCalls && source != nil && source.Language == "go" &&
@@ -414,6 +412,9 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		}
 		return nil
 	}
+	// Import/guard activation reaches a site's own files and these downstream
+	// candidates in the same step. Factory's outgoing row is a rebind to its
+	// terminal member even when the lookup walks conformance (chain_factory.go:94–108).
 	rules.SiteExpand = func(e *graph.Edge, source, target *graph.Node, expand store_pebble.RebuildRelationClosureExpand) error {
 		file := rebuildPassCallerFile(e, source)
 		if factory {
