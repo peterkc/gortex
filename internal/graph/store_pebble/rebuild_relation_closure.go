@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -32,6 +33,10 @@ type RebuildRelationClosureSeed func(RebuildRelationClosure, string, string) err
 // held seed meets a selected site's input cohort. It cannot elect a target.
 type RebuildRelationClosureBridge func(input RebuildRelationClosure, inputToken string, output RebuildRelationClosure, outputToken string) error
 
+// RebuildRelationClosureExpand records the ordinary candidate key of a live
+// site. Only a propagated pass-file token can activate it.
+type RebuildRelationClosureExpand func(fileToken string, output RebuildRelationClosure, outputToken string) error
+
 type RebuildRelationClosureRules struct {
 	Node func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error
 	Edge func(e *graph.Edge, source, target *graph.Node, held bool, emit RebuildRelationClosureEmit, seed RebuildRelationClosureSeed) error
@@ -41,6 +46,8 @@ type RebuildRelationClosureRules struct {
 	GuardEligible func(e *graph.Edge, source *graph.Node, mark func(string) error) error
 	// Optional: called once for a raw edge with selected first-recorder custody.
 	Bridge func(e *graph.Edge, source, target *graph.Node, bridge RebuildRelationClosureBridge) error
+	// Optional: records file-local output keys at selected first-recorder sites.
+	SiteExpand func(e *graph.Edge, source, target *graph.Node, expand RebuildRelationClosureExpand) error
 }
 
 type RebuildRelationClosureStats struct {
@@ -67,14 +74,15 @@ func (b *BuildStore) MarkRebuildRelationClosures(ctx context.Context, deferred [
 // deferred languages precede candidates. Pebble orders and deduplicates
 // both sides. One sequential read joins them without probing each name.
 const (
-	rebuildClosureColumn byte = 'z'
-	rebuildClosureResult byte = 'Z'
+	rebuildClosureColumn          byte = 'z'
+	rebuildClosureResult          byte = 'Z'
+	rebuildClosureExpansionColumn byte = 'x'
 )
 
 type rebuildClosureFile struct{ file, language string }
 
 func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules, stats *RebuildRelationClosureStats) (err error) {
-	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn} {
+	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn} {
 		occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(col, nil))
 		if err != nil {
 			return err
@@ -87,7 +95,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		return invalid("relation closure after the private cut")
 	}
 	defer func() {
-		for _, col := range []byte{rebuildClosureColumn, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn} {
+		for _, col := range []byte{rebuildClosureColumn, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn} {
 			p := rebuildHoldoutKey(col, nil)
 			err = errors.Join(err, b.pending.DeleteRange(p, prefixEnd(p), pebble.NoSync))
 		}
@@ -208,6 +216,11 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 						return err
 					}
 				}
+				if rules.SiteExpand != nil {
+					if err := rules.SiteExpand(e, source, target, b.recordRebuildRelationExpansion); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if source != nil {
@@ -271,6 +284,11 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 			return err
 		}
 	}
+	if rules.SiteExpand != nil {
+		if err := b.expandRebuildRelationSites(ctx); err != nil {
+			return err
+		}
+	}
 	stats.ProjectionTime = time.Since(projectStart)
 	for _, pass := range []struct {
 		kind  RebuildRelationClosure
@@ -296,6 +314,51 @@ func rebuildClosureGroup(kind RebuildRelationClosure, token string) []byte {
 	key := rebuildHoldoutKey(rebuildClosureColumn, []byte{byte(kind)})
 	digest := blake3.Sum256([]byte(token))
 	return append(key, digest[:]...)
+}
+
+const rebuildClosureFileTokenPrefix = "pass-file:"
+
+func (b *BuildStore) recordRebuildRelationExpansion(fileToken string, output RebuildRelationClosure, outputToken string) error {
+	if fileToken == "" || outputToken == "" {
+		return nil
+	}
+	body, ok := strings.CutPrefix(fileToken, rebuildClosureFileTokenPrefix)
+	pass, file, sep := strings.Cut(body, "\x00")
+	if !ok || !sep || pass == "" || file == "" {
+		return invalid("invalid relation closure file token")
+	}
+	if output < RebuildRelationName || output > RebuildRelationPass || strings.HasPrefix(outputToken, rebuildClosureFileTokenPrefix) {
+		return invalid("invalid relation closure expansion output")
+	}
+	from := rebuildClosureGroup(RebuildRelationPass, fileToken)[3:]
+	to := rebuildClosureGroup(output, outputToken)[3:]
+	return b.pending.Set(append(rebuildHoldoutKey(rebuildClosureExpansionColumn, from), to...), nil, pebble.NoSync)
+}
+
+// Read only the completed bridge outputs, never the ordinary join. Expanded
+// keys cannot become bridge inputs or activate another file expansion.
+func (b *BuildStore) expandRebuildRelationSites(ctx context.Context) error {
+	pairs := rebuildHoldoutKey(rebuildClosureExpansionColumn, nil)
+	return pendingVisit(ctx, b.pending, pairs, func(r row) error {
+		body := r.key[len(pairs):]
+		if len(body) != 2*rebuildClosureGroupBytes || len(r.value) != 0 {
+			return invalid("invalid relation closure expansion row")
+		}
+		from, to := body[:rebuildClosureGroupBytes], body[rebuildClosureGroupBytes:]
+		output := RebuildRelationClosure(to[0])
+		if RebuildRelationClosure(from[0]) != RebuildRelationPass || output < RebuildRelationName || output > RebuildRelationPass {
+			return invalid("invalid relation closure expansion kind")
+		}
+		prefix := rebuildHoldoutKey(rebuildClosurePropagatedColumn, from)
+		return pendingVisit(ctx, b.pending, prefix, func(r row) error {
+			language, rest, err := readKeyString(r.key[len(prefix):])
+			if err != nil || language == "" || len(rest) != 0 || len(r.value) != 0 {
+				return invalid("invalid relation closure expansion seed")
+			}
+			key := append(rebuildHoldoutKey(rebuildClosureColumn, to), 0)
+			return b.pending.Set(appendKeyString(key, language), nil, pebble.NoSync)
+		})
+	})
 }
 
 // Guard sites independently establish which candidate groups are eligible.

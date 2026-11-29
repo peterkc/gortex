@@ -334,3 +334,204 @@ func TestRebuildRelationClosureGuardRefusesMalformedEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildRelationClosureSiteExpansion(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind RebuildRelationClosure
+	}{
+		{"held import", RebuildRelationPath},
+		{"held guard", RebuildRelationGuardReexport},
+		{"unrelated held input", 0},
+		{"no held files", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			ctx := t.Context()
+			keep := func(string) (bool, error) { return true, nil }
+			add := func(file, lang, name string, sites ...string) {
+				t.Helper()
+				n := &graph.Node{ID: file + "::" + name, FilePath: file, Name: name, Kind: graph.KindFunction, Language: lang}
+				facts := ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: lang, Nodes: []*graph.Node{n}}
+				for i, site := range sites {
+					facts.Edges = append(facts.Edges, &graph.Edge{From: n.ID, To: "unresolved::" + site, Kind: graph.EdgeCalls, FilePath: file, Line: i + 1})
+				}
+				if RebuildLinkedExtractor(lang) {
+					require.NoError(t, b.AddParsedFileSelected("", facts, keep, true))
+				} else {
+					require.NoError(t, b.AddRebuildDeferredFile("", facts, keep))
+				}
+			}
+			add("caller.ts", "typescript", "Caller", "import", "site", "site")
+			add("elsewhere.ts", "typescript", "Elsewhere", "other", "later")
+			add("terminal.go", "go", "Terminal")
+			add("callback.ts", "typescript", "Callback")
+			add("two-hop.ts", "typescript", "TwoHop")
+			add("unrelated.ts", "typescript", "Unrelated")
+			var deferred []string
+			if tc.name != "no held files" {
+				add("held.py", "python", "Held", "held")
+				deferred = []string{"python"}
+			}
+			const fileToken = "pass-file:factory\x00caller.ts"
+			const otherToken = "pass-file:factory\x00elsewhere.ts"
+			calls := make(map[string]int)
+			rules := RebuildRelationClosureRules{
+				Node: func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error {
+					if n.Kind != graph.KindFunction {
+						return nil
+					}
+					if held {
+						switch tc.kind {
+						case RebuildRelationPath:
+							if err := emit(tc.kind, "A"); err != nil {
+								return err
+							}
+							return emit(tc.kind, "B")
+						case RebuildRelationGuardReexport:
+							return emit(tc.kind, RebuildRelationGuardScope)
+						}
+						return nil
+					}
+					if n.Name == "Callback" {
+						return emit(RebuildRelationName, n.Name)
+					}
+					return emit(RebuildRelationPass, n.Name)
+				},
+				Edge: func(e *graph.Edge, _, _ *graph.Node, held bool, emit RebuildRelationClosureEmit, _ RebuildRelationClosureSeed) error {
+					if !held && graph.UnresolvedName(e.To) == "site" {
+						return emit(RebuildRelationPass, fileToken)
+					}
+					return nil
+				},
+				Bridge: func(e *graph.Edge, _, _ *graph.Node, bridge RebuildRelationClosureBridge) error {
+					switch graph.UnresolvedName(e.To) {
+					case "import":
+						for _, token := range []string{"A", "B"} {
+							if err := bridge(RebuildRelationPath, token, RebuildRelationPass, fileToken); err != nil {
+								return err
+							}
+						}
+						return bridge(RebuildRelationGuardReexport, RebuildRelationGuardScope, RebuildRelationPass, fileToken)
+					case "later":
+						return bridge(RebuildRelationPass, "Terminal", RebuildRelationPass, "TwoHop")
+					}
+					return nil
+				},
+				SiteExpand: func(e *graph.Edge, _, _ *graph.Node, expand RebuildRelationClosureExpand) error {
+					site := graph.UnresolvedName(e.To)
+					calls[site]++
+					switch site {
+					case "site":
+						if err := expand(fileToken, RebuildRelationPass, "Terminal"); err != nil {
+							return err
+						}
+						return expand(fileToken, RebuildRelationName, "Callback")
+					case "other":
+						return expand(otherToken, RebuildRelationPass, "Unrelated")
+					case "held":
+						return expand(fileToken, RebuildRelationPass, "Unrelated")
+					}
+					return nil
+				},
+			}
+			stats, err := b.MarkRebuildRelationClosures(ctx, deferred, rules)
+			require.NoError(t, err)
+			if len(deferred) == 0 {
+				require.Empty(t, calls)
+				require.Zero(t, stats)
+				return
+			}
+			require.Equal(t, map[string]int{"import": 1, "site": 2, "other": 1, "later": 1}, calls)
+			var want []RebuildIsolationAffectedScope
+			if tc.kind != 0 {
+				require.EqualValues(t, 2, stats.Pass)
+				require.EqualValues(t, 1, stats.Name)
+				want = []RebuildIsolationAffectedScope{
+					{FilePath: "callback.ts", SupportedLanguage: "typescript", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
+					{FilePath: "caller.ts", SupportedLanguage: "typescript", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
+					{FilePath: "terminal.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
+				}
+			} else {
+				require.Zero(t, stats.Pass)
+				require.Zero(t, stats.Name)
+			}
+			occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(rebuildClosureExpansionColumn, nil))
+			require.NoError(t, err)
+			require.False(t, occupied)
+			require.NoError(t, b.IsolateRebuildLinks(ctx))
+			require.NoError(t, b.FinishRebuildRelationClosures(ctx))
+			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
+			require.NoError(t, b.CheckRebuildIsolationCoverage([]string{"python"}))
+			_, err = b.prepareIsolationScopes(ctx)
+			require.NoError(t, err)
+			var got []RebuildIsolationAffectedScope
+			require.NoError(t, pendingVisit(ctx, b.pending, []byte{familyIsolation}, func(r row) error {
+				scope, err := decodeIsolationScope(r.key, r.value)
+				if err == nil {
+					got = append(got, scope)
+				}
+				return err
+			}))
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+func TestRebuildRelationClosureSiteExpansionRefusesInvalidTokens(t *testing.T) {
+	const fileToken = "pass-file:factory\x00caller.ts"
+	for _, tc := range []struct {
+		name, input, output, want string
+		kind                      RebuildRelationClosure
+	}{
+		{"not file token", "ordinary", "Terminal", "invalid relation closure file token", RebuildRelationPass},
+		{"missing file", "pass-file:factory\x00", "Terminal", "invalid relation closure file token", RebuildRelationPass},
+		{"invalid kind", fileToken, "Terminal", "invalid relation closure expansion output", 0},
+		{"guard marker", fileToken, "Guard", "invalid relation closure expansion output", RebuildRelationGuardReexport},
+		{"file to file", fileToken, "pass-file:observer\x00elsewhere.ts", "invalid relation closure expansion output", RebuildRelationPass},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			err := b.withWrites(func() error {
+				return b.recordRebuildRelationExpansion(tc.input, tc.kind, tc.output)
+			})
+			require.ErrorContains(t, err, tc.want)
+			assertRebuildClosureRefused(t, b, err)
+		})
+	}
+}
+
+func TestRebuildRelationClosureSiteExpansionRefusesMalformedRows(t *testing.T) {
+	from := rebuildClosureGroup(RebuildRelationPass, "pass-file:factory\x00caller.ts")[3:]
+	to := rebuildClosureGroup(RebuildRelationName, "terminal")[3:]
+	pair := append(rebuildHoldoutKey(rebuildClosureExpansionColumn, from), to...)
+	propagated := rebuildHoldoutKey(rebuildClosurePropagatedColumn, from)
+	propagated = propagated[:len(propagated):len(propagated)]
+	for _, tc := range []struct {
+		name, want string
+		key, value []byte
+		seed       bool
+	}{
+		{"short row", "invalid relation closure expansion row", pair[:len(pair)-1], nil, false},
+		{"row value", "invalid relation closure expansion row", pair, []byte{1}, false},
+		{"input kind", "invalid relation closure expansion kind", append(rebuildHoldoutKey(rebuildClosureExpansionColumn, append([]byte{0}, from[1:]...)), to...), nil, false},
+		{"output kind", "invalid relation closure expansion kind", append(rebuildHoldoutKey(rebuildClosureExpansionColumn, from), append([]byte{0}, to[1:]...)...), nil, false},
+		{"short seed", "invalid relation closure expansion seed", propagated, nil, true},
+		{"empty seed", "invalid relation closure expansion seed", keyStrings(propagated, ""), nil, true},
+		{"trailing seed", "invalid relation closure expansion seed", keyStrings(propagated, "python", "extra"), nil, true},
+		{"seed value", "invalid relation closure expansion seed", keyStrings(propagated, "python"), []byte{1}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			if tc.seed {
+				require.NoError(t, b.pending.Set(pair, nil, pebble.NoSync))
+			}
+			require.NoError(t, b.pending.Set(tc.key, tc.value, pebble.NoSync))
+			err := b.withWrites(func() error {
+				return b.expandRebuildRelationSites(t.Context())
+			})
+			require.ErrorContains(t, err, tc.want)
+			assertRebuildClosureRefused(t, b, err)
+		})
+	}
+}
