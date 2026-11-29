@@ -850,3 +850,40 @@ func TestLSPHotPath_BulkDeferRespectsKindGate(t *testing.T) {
 	assert.Equal(t, 1, helper.calls, "deferred batch attempted the bind")
 	assert.True(t, graph.IsUnresolvedTarget(callEdge.To), "kind-gated LSP answer must leave the edge unresolved")
 }
+
+// Given a read edge carrying a heuristic confidence and label, when the LSP
+// binds it to a method (promoting it to a reference), then the label is
+// recomputed for the edge's final kind at the LSP confidence instead of
+// keeping the heuristic label.
+func TestLSPHotPath_BindRelabelsConfidence(t *testing.T) {
+	g := graph.New()
+	g.AddNode(&graph.Node{ID: "src/routes.go", Kind: graph.KindFile, Name: "routes.go", FilePath: "src/routes.go", Language: "go"})
+	g.AddNode(&graph.Node{ID: "src/handler.go", Kind: graph.KindFile, Name: "handler.go", FilePath: "src/handler.go", Language: "go"})
+	g.AddNode(&graph.Node{ID: "src/routes.go::RegisterRoutes", Kind: graph.KindFunction, Name: "RegisterRoutes", FilePath: "src/routes.go", Language: "go"})
+	g.AddNode(&graph.Node{
+		ID: "src/handler.go::Handler.HandleHealth", Kind: graph.KindMethod, Name: "HandleHealth",
+		FilePath: "src/handler.go", StartLine: 42, EndLine: 45, Language: "go",
+	})
+	readEdge := &graph.Edge{
+		From: "src/routes.go::RegisterRoutes", To: "unresolved::*.HandleHealth",
+		Kind: graph.EdgeReads, FilePath: "src/routes.go", Line: 10,
+		Confidence: 0.45, ConfidenceLabel: graph.ConfidenceLabelFor(graph.EdgeReads, 0.45),
+	}
+	g.AddEdge(readEdge)
+	helper := &fakeLSPHelper{
+		exts: []string{".go"},
+		defs: map[lspKey]lspAnswer{
+			{path: "src/routes.go", line: 10, name: "HandleHealth"}: {defPath: "src/handler.go", defLine: 42},
+		},
+	}
+	r := New(g)
+	r.SetLSPHelper(helper)
+
+	stats := r.ResolveFile("src/routes.go")
+
+	require.Equal(t, 1, stats.Resolved)
+	require.Equal(t, graph.EdgeReferences, readEdge.Kind)
+	assert.Equal(t, 1.0, readEdge.Confidence)
+	assert.Equal(t, graph.ConfidenceLabelFor(graph.EdgeReferences, 1.0), readEdge.ConfidenceLabel)
+	assert.NotEqual(t, graph.ConfidenceLabelFor(graph.EdgeReads, 0.45), readEdge.ConfidenceLabel)
+}
