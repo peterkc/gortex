@@ -100,8 +100,9 @@ func rebuildRelationGuardEdge(emit store_pebble.RebuildRelationClosureEmit, e *g
 		if e.Kind != graph.EdgeImports && e.Kind != graph.EdgeReExports {
 			return nil
 		}
-		// Native reachability can traverse foreign barrels. There is no
-		// pre-cut proof that a different repository cannot reach one.
+		// Imports feed their own caller's reachability; they can also be
+		// attributed to held endpoints. Re-exports can traverse foreign
+		// barrels. Before the cut we conservatively activate across repos.
 		return emit(store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope)
 	}
 	repo, name, receiver, role, _ := rebuildGuardSite(e, source)

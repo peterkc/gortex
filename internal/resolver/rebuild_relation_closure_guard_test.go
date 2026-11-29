@@ -276,3 +276,52 @@ func TestRebuildRelationClosureGuardForeignBarrelType(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildRelationClosureGuardEmittedJS(t *testing.T) {
+	selection, err := NewFrameworkSynthesizerSelection(nil)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		written, source string
+	}{
+		{".js", ".ts"},
+		{".js", ".d.ts"},
+		{".jsx", ".tsx"},
+		{".mjs", ".mts"},
+		{".cjs", ".cts"},
+	} {
+		t.Run(tc.written+"/"+tc.source, func(t *testing.T) {
+			for _, heldPoint := range []bool{true, false} {
+				name, want := "unrelated held file", ""
+				file := "r/other/held" + tc.source
+				if heldPoint {
+					name, want = "held emitted source", "json"
+					file = "r/lib/pkg/index" + tc.source
+				}
+				t.Run(name, func(t *testing.T) {
+					caller := guardClosureNode("r", "r/app/main.ts", "Use", "typescript", graph.KindFunction)
+					third := guardClosureNode("r", "r/impl/target.ts", "foo", "typescript", graph.KindMethod)
+					unrelated := guardClosureNode("r", "r/impl/other.ts", "other", "typescript", graph.KindMethod)
+					point := guardClosureNode("r", file, "held", "json", graph.KindFile)
+					spec := "../lib/pkg/index" + tc.written
+					imp := &graph.Edge{From: caller.ID, To: "unresolved::import::" + spec, Kind: graph.EdgeImports, FilePath: caller.FilePath, Line: 1}
+					native := resolveJSTSImportTarget(func(id string) *graph.Node {
+						if id == point.ID {
+							return point
+						}
+						return nil
+					}, nil, caller.FilePath, spec)
+					if heldPoint {
+						require.Equal(t, point.ID, native)
+					} else {
+						require.Empty(t, native)
+					}
+					snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), closureFrameworkFacts(caller, imp, guardClosureCall(caller, "foo", "")),
+						closureFrameworkFacts(point), closureFrameworkFacts(third), closureFrameworkFacts(unrelated))
+					requireFrameworkClosure(t, snap, caller, want)
+					requireFrameworkClosure(t, snap, third, want)
+					requireFrameworkClosure(t, snap, unrelated, "")
+				})
+			}
+		})
+	}
+}
