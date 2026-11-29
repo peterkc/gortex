@@ -289,8 +289,17 @@ func ObserveRebuildHeldHostTargets(ctx context.Context, view store_pebble.Rebuil
 				if err := dirs.VisitExactDirectory(ctx, spec, visitFile); err != nil {
 					return err
 				}
-				if err := dirs.VisitLastDirectoryComponent(ctx, lastPathComponent(spec), visitFile); err != nil {
+				last := lastPathComponent(spec)
+				if err := dirs.VisitLastDirectoryComponent(ctx, last, visitFile); err != nil {
 					return err
+				}
+				// The last-component index omits one-component directories.
+				// A held site has no native election proof; include that exact
+				// bucket too, as native's unindexed suffix scan can reach it.
+				if last != "" && last != spec {
+					if err := dirs.VisitExactDirectory(ctx, last, visitFile); err != nil {
+						return err
+					}
 				}
 			}
 			// Normally this node is an external contract, not a supported
