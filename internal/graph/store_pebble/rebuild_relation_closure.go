@@ -272,9 +272,8 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		}
 		// Only a checked held file's own import can be exempt. Other
 		// recorders and unknown callers keep the original activation.
-		ownHeldImport := e.Kind == graph.EdgeImports && source != nil && source.Kind == graph.KindFile &&
-			source.ID != "" && source.ID == source.FilePath && source.FilePath == e.FilePath && source.FilePath == string(receipt) &&
-			sourceHeld != "" && sourceHeld == receiptLanguage && !RebuildLinkedExtractor(sourceHeld)
+		ownHeldImport := source != nil && source.Kind == graph.KindFile && source.ID == source.FilePath &&
+			source.FilePath == e.FilePath && source.FilePath == string(receipt) && sourceHeld == receiptLanguage
 		var seededImport bool
 		projectHeld := func(language string) RebuildRelationClosureEmit {
 			emit := project(language)
