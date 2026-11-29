@@ -24,9 +24,15 @@ type RebuildRelationClosureEmit func(RebuildRelationClosure, string) error
 
 type RebuildRelationClosureSeed func(RebuildRelationClosure, string, string) error
 
+// RebuildRelationClosureBridge nominates output candidates when an initial
+// held seed meets a selected site's input cohort. It cannot elect a target.
+type RebuildRelationClosureBridge func(input RebuildRelationClosure, inputToken string, output RebuildRelationClosure, outputToken string) error
+
 type RebuildRelationClosureRules struct {
 	Node func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error
 	Edge func(e *graph.Edge, source, target *graph.Node, held bool, emit RebuildRelationClosureEmit, seed RebuildRelationClosureSeed) error
+	// Optional: called once for a raw edge with selected first-recorder custody.
+	Bridge func(e *graph.Edge, source, target *graph.Node, bridge RebuildRelationClosureBridge) error
 }
 
 type RebuildRelationClosureStats struct {
@@ -60,8 +66,7 @@ const (
 type rebuildClosureFile struct{ file, language string }
 
 func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules, stats *RebuildRelationClosureStats) (err error) {
-	prefix := rebuildHoldoutKey(rebuildClosureColumn, nil)
-	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult} {
+	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn} {
 		occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(col, nil))
 		if err != nil {
 			return err
@@ -73,7 +78,12 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 	if b.rebuildLinksIsolated {
 		return invalid("relation closure requires empty pre-cut scratch")
 	}
-	defer func() { err = errors.Join(err, b.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync)) }()
+	defer func() {
+		for _, col := range []byte{rebuildClosureColumn, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn} {
+			p := rebuildHoldoutKey(col, nil)
+			err = errors.Join(err, b.pending.DeleteRange(p, prefixEnd(p), pebble.NoSync))
+		}
+	}()
 	seed := func(kind RebuildRelationClosure, token, language string) error {
 		if token == "" || language == "" {
 			return nil
@@ -169,6 +179,11 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 					return err
 				}
 				files = append(files, file)
+				if rules.Bridge != nil {
+					if err := rules.Bridge(e, source, target, b.recordRebuildRelationBridge); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if source != nil {
@@ -219,6 +234,11 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 			return err
 		}
 		if err := seed(RebuildRelationPath, "unproved-import-path", language); err != nil {
+			return err
+		}
+	}
+	if rules.Bridge != nil {
+		if err := b.propagateRebuildRelationBridges(ctx); err != nil {
 			return err
 		}
 	}
