@@ -1392,3 +1392,92 @@ func TestRebuildRelationClosurePassMacroBodyMainWinner(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
+	for _, tc := range []struct {
+		name, heldType, want string
+		wrappers             int
+		enabled, alias       bool
+	}{
+		{"direct registered name", "TB", "python", 2, true, false},
+		{"registered alias", "TB", "python", 2, true, true},
+		{"one wrapper, same output", "TB", "", 1, true, false},
+		{"no live Temporal stamps", "TB", "", 0, true, true},
+		{"unrelated held type", "Other", "", 2, true, false},
+		{"Temporal disabled", "TB", "", 2, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := closureFrameworkNode("app/use.go", "Use", "go", graph.KindFunction)
+			file := crossPassFileNode(caller.FilePath, caller.Language)
+			method := closureFrameworkNode("wrappers/method.go", "Log", "go", graph.KindMethod)
+			method.Meta = map[string]any{"receiver": "Runner"}
+			free := closureFrameworkNode("wrappers/free.go", "Log", "go", graph.KindFunction)
+			first := closureFrameworkNode("handlers/first.go", "FirstActivity", "go", graph.KindFunction)
+			secondName, secondArg := "Second", "Second"
+			if tc.alias {
+				secondName, secondArg = "SecondActivity", "SecondAlias"
+			}
+			second := closureFrameworkNode("handlers/second.go", secondName, "go", graph.KindFunction)
+			register := closureFrameworkNode("worker/register.go", "Register", "go", graph.KindFunction)
+			reg := crossPassCall(register.FilePath, register.ID, "unresolved::extern::go.temporal.io/sdk/worker::RegisterActivity")
+			reg.Meta = map[string]any{"via": "temporal.register", "temporal_kind": "activity", "temporal_name": second.Name, "temporal_registered_name": secondArg}
+			held := closureFrameworkNode("legacy/type.py", tc.heldType, "python", graph.KindType)
+			call := crossPassCall(caller.FilePath, caller.ID, "unresolved::*.Log")
+			call.Meta = map[string]any{"callee": "Log", "receiver_type": "TB", "arg_names": []string{first.Name, secondArg}}
+			wrapperFacts := func(n *graph.Node, pos int, enabled bool) store_pebble.ParseFacts {
+				if !enabled {
+					return closureFrameworkFacts(n)
+				}
+				if n.Meta == nil {
+					n.Meta = map[string]any{}
+				}
+				param := &graph.Node{ID: n.ID + "#param:name", Name: "name", Kind: graph.KindParam,
+					Language: n.Language, FilePath: n.FilePath, Meta: map[string]any{"position": pos}}
+				n.Meta["temporal_wrapper_kind"] = "activity"
+				n.Meta["temporal_wrapper_param"] = param.Name
+				stub := rebuildTemporalOracleStub(n.FilePath, n.ID, param.Name)
+				stub.Meta["temporal_name_param"] = param.Name
+				return rebuildEventFacts(n.FilePath, n.Language, []*graph.Node{n, param}, stub)
+			}
+			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, call),
+				wrapperFacts(method, 0, tc.wrappers >= 1), wrapperFacts(free, 1, tc.wrappers == 2),
+				closureFrameworkFacts(first), closureFrameworkFacts(second), closureFrameworkFacts(held)}
+			if tc.wrappers > 0 {
+				facts = append(facts, closureFrameworkFacts(register, reg))
+			}
+			var passes []string
+			if tc.enabled {
+				passes = []string{SynthTemporalStub}
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(crossPassSelection(t, passes...), nil), facts...)
+			requireFrameworkClosure(t, snap, second, tc.want)
+			for _, includeHeld := range []bool{false, true} {
+				native := crossPassNative(facts, includeHeld)
+				_, err := New(native).ResolveAllContext(t.Context())
+				require.NoError(t, err)
+				keep := includeHeld && tc.heldType == "TB"
+				target := call.To
+				if keep {
+					target = method.ID
+				}
+				crossPassRequireTarget(t, native, caller.ID, graph.EdgeCalls, target)
+				if tc.enabled {
+					ResolveTemporalCalls(native)
+				}
+				var got, want []string
+				for _, e := range native.GetOutEdges(caller.ID) {
+					if e.Meta["via"] == "temporal.stub" {
+						got = append(got, e.To)
+					}
+				}
+				if tc.enabled && tc.wrappers >= 1 {
+					want = append(want, first.ID)
+					if tc.wrappers == 2 && !keep {
+						want = append(want, second.ID)
+					}
+				}
+				require.ElementsMatch(t, want, got)
+			}
+		})
+	}
+}
