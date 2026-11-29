@@ -347,6 +347,7 @@ type goDeferredValueSel struct {
 type goDeferredValueIdent struct {
 	name string
 	line int
+	node *sitter.Node // the identifier, for the local-scope check
 }
 
 func (e *GoExtractor) Extract(filePath string, src []byte) (*parser.ExtractionResult, error) {
@@ -776,6 +777,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			valueIdents = append(valueIdents, goDeferredValueIdent{
 				name: m.Captures["identarg.name"].Text,
 				line: list.StartLine + 1,
+				node: m.Captures["identarg.name"].Node,
 			})
 
 		case m.Captures["fieldval.elem"] != nil:
@@ -783,6 +785,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			fieldValIdents = append(fieldValIdents, goDeferredValueIdent{
 				name: m.Captures["fieldval.value"].Text,
 				line: elem.StartLine + 1,
+				node: m.Captures["fieldval.value"].Node,
 			})
 
 		case m.Captures["fieldstr.elem"] != nil:
@@ -850,6 +853,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			valueIdents = append(valueIdents, goDeferredValueIdent{
 				name: m.Captures["retident.name"].Text,
 				line: list.StartLine + 1,
+				node: m.Captures["retident.name"].Node,
 			})
 		}
 	})
@@ -898,6 +902,13 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		callerID := findEnclosingFunc(funcRanges, c.line)
 		if callerID == "" {
 			continue
+		}
+		// A call of a local func value (a parameter or variable) has no
+		// graph target.
+		if !c.isSelector {
+			if _, local := goLocalDeclOf(goCallCallee(c.callNode), src); local {
+				continue
+			}
 		}
 		// gRPC client-stub call: `pkg.New<Service>Client(conn).Method(...)`
 		// (inline chain) or `stub.Method(...)` where `stub` came from a
@@ -1186,33 +1197,42 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	}
 
 	// Bare identifier in arg position: funcName as a value.
-	for _, v := range valueIdents {
+	// A read of a local binds to the node of its declaration; without one it
+	// keeps the unresolved:: target. Meta "local_scope" records which.
+	binder := newGoLocalBinder(filePath, result.Nodes)
+	emitValueIdent := func(v goDeferredValueIdent) {
 		if isGoBuiltinOrKeyword(v.name) {
-			continue
+			return
 		}
 		callerID := findEnclosingFunc(funcRanges, v.line)
 		if callerID == "" {
 			callerID = filePath
 		}
-		result.Edges = append(result.Edges, &graph.Edge{
+		edge := &graph.Edge{
 			From: callerID, To: "unresolved::" + v.name,
 			Kind: graph.EdgeReads, FilePath: filePath, Line: v.line,
-		})
+		}
+		if d, local := goLocalDeclOf(v.node, src); local {
+			captured := ""
+			if d.captured {
+				captured = "/captured"
+			}
+			if id, missing := binder.bind(v.name, d); id != "" {
+				edge.To = id
+				edge.Meta = map[string]any{"local_scope": "bound:" + d.kind + captured}
+			} else {
+				edge.Meta = map[string]any{"local_scope": "fallback:" + missing + captured}
+			}
+		}
+		result.Edges = append(result.Edges, edge)
+	}
+	for _, v := range valueIdents {
+		emitValueIdent(v)
 	}
 
 	// Bare identifier as struct field value: &X{RunE: runClean}
 	for _, v := range fieldValIdents {
-		if isGoBuiltinOrKeyword(v.name) {
-			continue
-		}
-		callerID := findEnclosingFunc(funcRanges, v.line)
-		if callerID == "" {
-			callerID = filePath
-		}
-		result.Edges = append(result.Edges, &graph.Edge{
-			From: callerID, To: "unresolved::" + v.name,
-			Kind: graph.EdgeReads, FilePath: filePath, Line: v.line,
-		})
+		emitValueIdent(v)
 	}
 
 	// Selector as struct field value: {Handler: h.handleHealth}
