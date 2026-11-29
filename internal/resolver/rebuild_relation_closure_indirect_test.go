@@ -608,26 +608,7 @@ func TestRebuildRelationClosureObserverIndirectRegistrar(t *testing.T) {
 					native.AddEdge(&e)
 				}
 			}
-			// Run the Pebble receiver fixpoint on the settled rows. Each receiver
-			// type has a single package; all callees are named non-stdlib methods.
-			b := openRebuildGRPCBuild(t)
-			b.AddBatch(native.AllNodes(), native.AllEdges())
-			access := false
-			_, err := b.RebuildView().VisitReceiverMutations(t.Context(), t.TempDir(), 1<<20, store_pebble.ReceiverMutationRules{
-				OwnerKey: func(_ string, owner string) string { return owner },
-				BareCallName: func(id string) string {
-					t.Fatalf("unexpected unnamed callee %q", id)
-					return ""
-				},
-				IsStdlibMutator: func(string) bool { return false },
-			}, func(e *graph.Edge) error {
-				if e.From == reg.ID && e.To == field.ID && e.Kind == graph.EdgeAccessesField {
-					access = true
-				}
-				native.AddEdge(e)
-				return nil
-			})
-			require.NoError(t, err)
+			access := addObserverTestReceiverMutations(t, native, reg, field)
 			require.Equal(t, tc.access, access)
 			ResolveObserverChannelCalls(native)
 			require.Equal(t, tc.called, observerChannelEdgeBetween(native, disp.ID, cb.ID) != nil)
@@ -647,6 +628,97 @@ func TestRebuildRelationClosureObserverIndirectRegistrar(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRebuildRelationClosureObserverIndirectDispatcher(t *testing.T) {
+	for _, registration := range []string{"name", "id", "none"} {
+		t.Run(registration, func(t *testing.T) {
+			reg := closureFrameworkNode("bus/reg.go", "Subscribe", "go", graph.KindFunction)
+			disp := closureFrameworkNode("bus/dispatch.go", "Notify", "go", graph.KindMethod)
+			helper := closureFrameworkNode("bus/helper.go", "drain", "go", graph.KindMethod)
+			field := closureFrameworkNode("bus/field.go", "listeners", "go", graph.KindField)
+			for _, n := range []*graph.Node{disp, helper, field} {
+				n.Meta = map[string]any{"receiver": "Bus"}
+			}
+			cb := closureFrameworkNode("handler/callback.go", "Handle", "go", graph.KindFunction)
+			caller := closureFrameworkNode("app/wire.vue", "Wire", "vue", graph.KindFunction)
+			edge := func(from *graph.Node, to string, kind graph.EdgeKind) *graph.Edge {
+				return &graph.Edge{From: from.ID, To: to, Kind: kind, FilePath: from.FilePath, Line: 4}
+			}
+			self := edge(disp, helper.ID, graph.EdgeCalls)
+			self.Meta = map[string]any{"recv_self": true}
+			wire := closureFrameworkFacts(caller)
+			if registration != "none" {
+				to := "unresolved::" + reg.Name
+				if registration == "id" {
+					to = reg.ID
+				}
+				wire.Edges = []*graph.Edge{edge(caller, to, graph.EdgeCalls), edge(caller, "unresolved::"+cb.Name, graph.EdgeReferences)}
+			}
+			facts := []store_pebble.ParseFacts{
+				closureFrameworkFacts(reg, edge(reg, field.ID, graph.EdgeWrites)), closureFrameworkFacts(disp, self),
+				closureFrameworkFacts(helper, edge(helper, field.ID, graph.EdgeWrites)), closureFrameworkFacts(field), closureFrameworkFacts(cb), wire,
+			}
+			native := graph.New()
+			for _, f := range facts {
+				native.AddBatch(f.Nodes, nil)
+			}
+			r := New(native)
+			for _, f := range facts {
+				for _, raw := range f.Edges {
+					e := *raw
+					if graph.UnresolvedName(e.To) != "" {
+						r.resolveEdge(&e, &ResolveStats{})
+					}
+					native.AddEdge(&e)
+				}
+			}
+			// The registrar's settled write gives a direct capability. Only the
+			// receiver fixpoint can supply the dispatcher's access to listeners.
+			native.AddEdge(edge(reg, field.ID, graph.EdgeAccessesField))
+			require.True(t, addObserverTestReceiverMutations(t, native, disp, field))
+			ResolveObserverChannelCalls(native)
+			require.Equal(t, registration != "none", observerChannelEdgeBetween(native, disp.ID, cb.ID) != nil)
+
+			scopes, _ := sealRebuildIndirectClosure(t, facts, SynthObserverChannel)
+			for _, n := range []*graph.Node{disp, cb} {
+				if registration == "none" {
+					require.NoError(t, scopes(n.Language, n.FilePath))
+				} else {
+					requireIndirectScope(t, scopes, n.FilePath, n.Language, "vue", "held-scope")
+				}
+			}
+			if registration == "name" {
+				disabled, _ := sealRebuildIndirectClosure(t, facts, SynthGRPCStub)
+				require.NoError(t, disabled(disp.Language, disp.FilePath))
+				require.NoError(t, disabled(cb.Language, cb.FilePath))
+			}
+		})
+	}
+}
+
+// Both fixtures use unique receiver owners and named, non-stdlib callees.
+func addObserverTestReceiverMutations(t *testing.T, native *graph.Graph, method, field *graph.Node) bool {
+	t.Helper()
+	b := openRebuildGRPCBuild(t)
+	b.AddBatch(native.AllNodes(), native.AllEdges())
+	access := false
+	_, err := b.RebuildView().VisitReceiverMutations(t.Context(), t.TempDir(), 1<<20, store_pebble.ReceiverMutationRules{
+		OwnerKey: func(_ string, owner string) string { return owner },
+		BareCallName: func(id string) string {
+			t.Fatalf("unexpected unnamed callee %q", id)
+			return ""
+		},
+		IsStdlibMutator: func(string) bool { return false },
+	}, func(e *graph.Edge) error {
+		if e.From == method.ID && e.To == field.ID && e.Kind == graph.EdgeAccessesField {
+			access = true
+		}
+		native.AddEdge(e)
+		return nil
+	})
+	require.NoError(t, err)
+	return access
 }
 
 func TestRebuildRelationClosureObserverReceiverMutationInputs(t *testing.T) {

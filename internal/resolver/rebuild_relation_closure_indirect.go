@@ -101,7 +101,13 @@ func rebuildObserverNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.
 		}
 	}
 	if frameworkObserverRole(n)&frameworkObserverDispatcherRole != 0 {
-		// AccessesField may only be synthesized after the raw projection.
+		// A receiver method can gain its only field access through a helper.
+		// A held registration already seeds the callback-count key.
+		if n.Kind == graph.KindMethod && nodeReceiverType(n) != "" {
+			if err := emit(kind, rebuildObserverCallbackCount); err != nil {
+				return err
+			}
+		}
 		return emit(kind, rebuildObserverDispatchers+n.WorkspaceID)
 	}
 	return nil

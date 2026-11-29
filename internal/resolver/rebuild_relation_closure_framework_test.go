@@ -789,6 +789,8 @@ func TestRebuildFrameworkClosureTemporalObserverRegistration(t *testing.T) {
 		wantNativeCall  bool
 	}{
 		{"singular", "held literal", true, true, true, true, true},
+		{"alias", "held alias", true, true, true, true, true},
+		{"alias", "no alias", false, true, true, false, false},
 		{"plural", "held literal", true, true, true, true, true},
 		{"convention", "held literal", true, true, true, true, true},
 		{"signature", "held literal displaces registrar", true, true, true, true, false},
@@ -809,10 +811,12 @@ func TestRebuildFrameworkClosureTemporalObserverRegistration(t *testing.T) {
 			selection, err := NewFrameworkSynthesizerSelection(passes)
 			require.NoError(t, err)
 			regName, stubName := "Subscribe", "ChannelName"
-			if tc.form == "convention" {
+			switch tc.form {
+			case "alias":
+				stubName = "ALIAS"
+			case "convention":
 				regName = "OnMessageActivity"
-			}
-			if tc.form == "signature" {
+			case "signature":
 				stubName = regName
 			}
 			reg := closureFrameworkNode("bus/subscribe.go", regName, "go", graph.KindFunction)
@@ -830,7 +834,7 @@ func TestRebuildFrameworkClosureTemporalObserverRegistration(t *testing.T) {
 			facts := []store_pebble.ParseFacts{closureFrameworkFacts(caller, stub, ref), closureFrameworkFacts(field),
 				closureFrameworkFacts(disp, access(disp)), closureFrameworkFacts(callback)}
 			switch tc.form {
-			case "singular":
+			case "singular", "alias":
 				facts = append(facts, closureFrameworkFacts(worker, closureTemporalRegister(worker, "activity", regName)),
 					closureFrameworkFacts(reg, access(reg)))
 			case "plural":
@@ -850,7 +854,16 @@ func TestRebuildFrameworkClosureTemporalObserverRegistration(t *testing.T) {
 				facts = append(facts, closureFrameworkFacts(reg, access(reg)))
 			}
 			constant := closureFrameworkNode("legacy/Config.java", "UnrelatedJava", "java", graph.KindVariable)
-			if tc.held {
+			if tc.form == "alias" {
+				realConst := closureFrameworkNode("worker/constant.go", "REAL", "go", graph.KindConstant)
+				terminal := closureFrameworkFacts(realConst)
+				terminal.Constants = []graph.ConstantValueRow{{NodeID: realConst.ID, FilePath: realConst.FilePath, Value: regName}}
+				facts = append(facts, terminal)
+				constant = closureFrameworkNode(constant.FilePath, stubName, "java", graph.KindConstant)
+				if tc.held {
+					constant.Meta = map[string]any{"const_ref": realConst.Name}
+				}
+			} else if tc.held {
 				constant = closureFrameworkNode(constant.FilePath, stubName, "java", graph.KindConstant)
 				constant.Meta = map[string]any{"value": literal}
 			}
@@ -866,6 +879,7 @@ func TestRebuildFrameworkClosureTemporalObserverRegistration(t *testing.T) {
 			native := graph.New()
 			for _, f := range facts {
 				native.AddBatch(f.Nodes, f.Edges)
+				require.NoError(t, native.BulkSetConstantValues("", f.Constants))
 			}
 			if tc.temp {
 				ResolveTemporalCalls(native)
