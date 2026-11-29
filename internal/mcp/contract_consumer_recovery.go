@@ -10,6 +10,28 @@ import (
 	"github.com/zzet/gortex/internal/viewmetrics"
 )
 
+// openServedPredecessorBinding opens the predecessor binding for a consumer
+// that serves it in place of the current inputs' analysis. It loads the
+// registry now; the request reuses that load. An owner the earlier payload
+// names whose source the current inputs no longer have (it moved since) is
+// staleness of the predecessor, not an integrity failure: the binding is
+// refused with ErrContractProjectionStale, so the consumer answers as when no
+// predecessor exists. Every other checked failure stays sticky on the
+// binding. A cohort that is the current arrival (the wait's Seq check) uses
+// openContractPredecessorBinding directly: there a missing owner source
+// remains a refusal.
+func (s *Server) openServedPredecessorBinding(ctx context.Context, selected *graphview.RepoView, checkout string, repos []string, actor indexer.ContractActor) (*contractAnalysisContext, *indexer.ContractPublishedCohort, error) {
+	binding, proof, err := s.openContractPredecessorBinding(ctx, selected, checkout, repos, actor)
+	if err != nil {
+		return binding, proof, err
+	}
+	if _, loadErr := binding.loadRegistry(ctx); errors.Is(loadErr, graph.ErrContractOwnerSourceMissing) {
+		binding.close()
+		return nil, nil, graph.ErrContractProjectionStale
+	}
+	return binding, proof, nil
+}
+
 // openContractPredecessorBinding first honors owned coordinator metadata. Only
 // its explicit absence permits one-moved physical provenance recovery; a known
 // invalid/retired predecessor cannot silently select a different historical key.
