@@ -33,12 +33,12 @@ func rebuildRelationDeferred(census *rebuildExtractorCensus, classifications map
 // input check aborts instead of supplying fallback coverage.
 func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, census *rebuildExtractorCensus,
 	deferred []string, repoPrefix string,
-) func(string, string) ([]string, []string, bool, error) {
+) func(string, string) (resolver.RebuildRelationImportVariants, []string, bool, error) {
 	var newNpm func() *rebuildNpmLookup
 	var ns *rebuildResolverNamespace
 	var aliases rebuildTSAliasConfigs
 	var nativeNpm, selectedNpm *rebuildNpmLookup
-	return func(file, spec string) (variants, languages []string, proved bool, err error) {
+	return func(file, spec string) (variants resolver.RebuildRelationImportVariants, languages []string, proved bool, err error) {
 		caller := census.originByGraphPath[file]
 		id := census.byPath[caller]
 		heldCaller := !rebuildLinkedExtractor(id)
@@ -47,21 +47,21 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 			unknown = []string{id}
 		}
 		if caller == "" || job.witness.FrozenInputs == (store_pebble.HeadDigest{}) {
-			return nil, unknown, false, ctx.Err()
+			return variants, unknown, false, ctx.Err()
 		}
 		if ns == nil {
 			digest := rebuildDigest(job.witness.FrozenInputs)
 			_, aliases, err = openRebuildResolverConfigFacts(ctx, job.workDir, digest)
 			if err != nil {
-				return nil, nil, false, err
+				return resolver.RebuildRelationImportVariants{}, nil, false, err
 			}
 			checked, manifests, followed, err := openRebuildNpmManifestFacts(ctx, job.workDir, digest)
 			if err != nil {
-				return nil, nil, false, err
+				return resolver.RebuildRelationImportVariants{}, nil, false, err
 			}
 			glob, err := newRebuildWorkspaceGlob(ctx, checked)
 			if err != nil {
-				return nil, nil, false, err
+				return resolver.RebuildRelationImportVariants{}, nil, false, err
 			}
 			ns = checked
 			newNpm = func() *rebuildNpmLookup {
@@ -73,9 +73,9 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 			if raw == "" {
 				return
 			}
-			variants = append(variants, raw)
+			variants.Paths = append(variants.Paths, raw)
 			if repoPrefix != "" {
-				variants = append(variants, path.Join(repoPrefix, raw))
+				variants.Paths = append(variants.Paths, path.Join(repoPrefix, raw))
 			}
 		}
 		note := func(id string) {
@@ -117,7 +117,7 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 					nativeNpm = newNpm()
 					return variants, unknown, false, nil
 				}
-				return nil, nil, false, err
+				return resolver.RebuildRelationImportVariants{}, nil, false, err
 			}
 			var selected string
 			if !heldCaller {
@@ -127,13 +127,14 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 						selectedNpm = newNpm()
 						return variants, unknown, false, nil
 					}
-					return nil, nil, false, err
+					return resolver.RebuildRelationImportVariants{}, nil, false, err
 				}
 			}
 			for _, rewrite := range []string{native, selected} {
 				if rewrite == "" || rewrite == spec {
 					continue
 				}
+				variants.NpmRewrites = append(variants.NpmRewrites, rewrite)
 				add(rewrite)
 				module, _, _ := strings.Cut(rewrite, "::")
 				if known, err := alias(module); err != nil || !known {

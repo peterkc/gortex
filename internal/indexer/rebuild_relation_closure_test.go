@@ -97,7 +97,8 @@ func TestRebuildRelationImportObserverAliasProof(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.proved, proved)
-			require.Equal(t, tc.variants, variants)
+			require.Equal(t, tc.variants, variants.Paths)
+			require.Empty(t, variants.NpmRewrites, "TS paths are not npm rewrites")
 			require.Equal(t, tc.languages, languages)
 		})
 	}
@@ -158,14 +159,15 @@ func TestRebuildRelationImportObserverNpmProof(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.proved, proved)
-			require.Equal(t, tc.variants, variants)
+			require.Equal(t, tc.variants, variants.Paths)
+			require.Equal(t, tc.variants, variants.NpmRewrites)
 			require.Equal(t, tc.languages, languages)
 			if !tc.proved {
 				// Unproved ancestry must not poison a later caller.
 				variants, languages, proved, err = observe(caller, spec)
 				require.NoError(t, err)
 				require.True(t, proved)
-				require.Equal(t, []string{"./packages/member", "remote"}, variants)
+				require.Equal(t, []string{"./packages/member", "remote"}, variants.Paths)
 				require.Equal(t, []string{"custom"}, languages)
 			}
 		})

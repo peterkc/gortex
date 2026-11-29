@@ -24,10 +24,10 @@ func TestRebuildRelationClosureNamesAndPathVariants(t *testing.T) {
 		seeded[key] = true
 		return nil
 	}
-	rules := RebuildRelationClosureRules(AllFrameworkSynthesizers(), func(file, spec string) ([]string, []string, bool, error) {
+	rules := RebuildRelationClosureRules(AllFrameworkSynthesizers(), func(file, spec string) (RebuildRelationImportVariants, []string, bool, error) {
 		require.Equal(t, "caller.ts", file)
 		require.Equal(t, "pkg", spec)
-		return []string{"first/entry.json", "keep/entry.ts"}, []string{"json"}, true, nil
+		return RebuildRelationImportVariants{Paths: []string{"first/entry.json", "keep/entry.ts"}}, []string{"json"}, true, nil
 	})
 	require.NoError(t, rules.Edge(&graph.Edge{From: "caller.ts", To: "unresolved::import::pkg", FilePath: "caller.ts", Kind: graph.EdgeImports}, nil, nil, false, emit, seed))
 	for _, key := range []string{"entry\x00pkg", "spec\x00first/entry.json", "spec\x00keep/entry.ts"} {
