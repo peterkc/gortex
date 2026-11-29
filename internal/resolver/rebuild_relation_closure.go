@@ -338,14 +338,13 @@ func rebuildRelationPathFile(emit store_pebble.RebuildRelationClosureEmit, n *gr
 	return nil
 }
 
-// An explicit emitted JS suffix also probes its TypeScript source counterparts.
-// Use the same ordered extension list as probeJSTSFile, without voting.
-func rebuildRelationEmittedSourceKeys(keys []string, module string) []string {
-	ext := jsTSExt(module)
-	base := strings.TrimSuffix(module, ext)
-	for _, sourceExt := range jsTSEmittedSourceExts[ext] {
-		keys = append(keys, rebuildRelationPathKey("spec", base+sourceExt))
-	}
+// Record every native file probe. Returning no node preserves the complete
+// candidate sequence without electing a point from the pre-cut graph.
+func rebuildRelationPointKeys(keys []string, stem string) []string {
+	probeJSTSFile(func(id string) *graph.Node {
+		keys = append(keys, rebuildRelationPathKey("spec", id))
+		return nil
+	}, stem)
 	return keys
 }
 
@@ -382,7 +381,7 @@ func rebuildRelationImportKeys(e *graph.Edge, observedImport rebuildRelationImpo
 	}
 	if imported && isJSTSPath(caller) {
 		rawModule, _ := splitImportSpecSymbol(spec)
-		keys = rebuildRelationEmittedSourceKeys(keys, expandJSTSSpecifier(nil, caller, rawModule))
+		keys = rebuildRelationPointKeys(keys, expandJSTSSpecifier(nil, caller, rawModule))
 	}
 	if imported && role == "entry" && observedImport != nil {
 		variants, languages, proved, err := observedImport(caller, spec)
@@ -395,7 +394,7 @@ func rebuildRelationImportKeys(e *graph.Edge, observedImport rebuildRelationImpo
 		}
 		for _, variant := range variants.Paths {
 			module, _ := splitImportSpecSymbol(variant)
-			keys = rebuildRelationEmittedSourceKeys(keys, module)
+			keys = rebuildRelationPointKeys(keys, module)
 			keys = append(keys,
 				rebuildRelationPathKey("spec", variant),
 				rebuildRelationPathKey("spec", strings.TrimSuffix(variant, path.Ext(variant))),

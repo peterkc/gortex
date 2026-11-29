@@ -283,8 +283,11 @@ func TestRebuildRelationClosureGuardEmittedJS(t *testing.T) {
 	for _, tc := range []struct {
 		written, source string
 	}{
+		{"", ".d.ts"},
+		{"", "/index.d.ts"},
 		{".js", ".ts"},
 		{".js", ".d.ts"},
+		{".js", ".js.d.ts"},
 		{".jsx", ".tsx"},
 		{".mjs", ".mts"},
 		{".cjs", ".cts"},
