@@ -35,6 +35,18 @@ func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, 
 	if !frameworks {
 		return nil
 	}
+	if rebuildRelationGinCallable(n) {
+		if held && n.Name != "" {
+			if err := emit(store_pebble.RebuildRelationName, rebuildRelationGinHandlerKey(n.Name)); err != nil {
+				return err
+			}
+		}
+		if !held && ginMiddlewareDispatcher(n) {
+			if err := emit(store_pebble.RebuildRelationPass, rebuildRelationGinDispatcher); err != nil {
+				return err
+			}
+		}
+	}
 	if err := rebuildRelationFrameworkCompetitors(emit, n); err != nil {
 		return err
 	}
@@ -302,8 +314,30 @@ func rebuildRelationTags(emit store_pebble.RebuildRelationClosureEmit, meta map[
 	return nil
 }
 
-// Framework-specific projections are filled by the framework closure owner.
-func rebuildRelationFrameworkNodeBridge(_ *graph.Node, _ store_pebble.RebuildRelationClosureBridge) error {
+const rebuildRelationGinDispatcher = "gin-dispatcher"
+
+func rebuildRelationGinCallable(n *graph.Node) bool {
+	return n.Kind == graph.KindFunction || n.Kind == graph.KindMethod
+}
+
+func rebuildRelationGinHandlerKey(name string) string {
+	return "gin-handler:" + name
+}
+
+// Native collects exact handler names from registrar nodes, not their edges.
+// Seed only the dispatcher cohort, which owns the resulting call's FilePath.
+func rebuildRelationFrameworkNodeBridge(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
+	if !rebuildRelationGinCallable(n) {
+		return nil
+	}
+	for _, name := range ginHandlerNames(n.Meta["gin_handlers"]) {
+		if name == "" {
+			continue
+		}
+		if err := bridge(store_pebble.RebuildRelationName, rebuildRelationGinHandlerKey(name), store_pebble.RebuildRelationPass, rebuildRelationGinDispatcher); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

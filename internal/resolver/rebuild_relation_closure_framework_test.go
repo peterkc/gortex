@@ -246,3 +246,55 @@ func TestRebuildFrameworkClosureStrictFamily(t *testing.T) {
 	requireFrameworkClosure(t, snap, site, "java")
 	requireFrameworkClosure(t, snap, other, "")
 }
+
+func TestRebuildFrameworkClosureGinDispatcher(t *testing.T) {
+	for _, tc := range []struct {
+		name, registered string
+		handlerKind      graph.NodeKind
+		enabled, hit     bool
+	}{
+		{"held callable", "HandleOrder", graph.KindFunction, true, true},
+		{"different handler name", "handleOrder", graph.KindFunction, true, false},
+		{"not a callable", "HandleOrder", graph.KindType, true, false},
+		{"disabled", "HandleOrder", graph.KindFunction, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dispatcher := closureFrameworkNode("router/dispatch.go", "Next", "go", graph.KindMethod)
+			dispatcher.WorkspaceID = "app"
+			dispatcher.Meta = map[string]any{"gin_dispatcher": true}
+			registrar := closureFrameworkNode("routes/register.go", "Register", "go", graph.KindFunction)
+			registrar.WorkspaceID = "routes"
+			registrar.Meta = map[string]any{"gin_handlers": []string{tc.registered}}
+			handler := closureFrameworkNode("legacy/orders.py", "HandleOrder", "python", tc.handlerKind)
+			handler.WorkspaceID = dispatcher.WorkspaceID
+			other := closureFrameworkNode("misc/unrelated.go", "Unrelated", "go", graph.KindFunction)
+			native := graph.New()
+			native.AddBatch([]*graph.Node{dispatcher, registrar, handler, other}, nil)
+			if tc.hit {
+				require.Equal(t, 1, ResolveGinMiddlewareCalls(native))
+				edges := native.GetOutEdges(dispatcher.ID)
+				require.Len(t, edges, 1)
+				require.Equal(t, handler.ID, edges[0].To)
+				require.Equal(t, dispatcher.FilePath, edges[0].FilePath)
+			} else {
+				require.Zero(t, ResolveGinMiddlewareCalls(native))
+				require.Empty(t, native.GetOutEdges(dispatcher.ID))
+			}
+			pass := SynthGinMiddleware
+			if !tc.enabled {
+				pass = SynthGRPCStub
+			}
+			selection, err := NewFrameworkSynthesizerSelection([]string{pass})
+			require.NoError(t, err)
+			// The native pass reads registration metadata even with no raw edges.
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), closureFrameworkFacts(dispatcher),
+				closureFrameworkFacts(registrar), closureFrameworkFacts(handler), closureFrameworkFacts(other))
+			want := ""
+			if tc.enabled && tc.hit {
+				want = "python"
+			}
+			requireFrameworkClosure(t, snap, dispatcher, want)
+			requireFrameworkClosure(t, snap, other, "")
+		})
+	}
+}
