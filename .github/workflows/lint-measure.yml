@@ -1,0 +1,66 @@
+# Fork-only measurement, not for upstream (gtx-ugs).
+# The lint job of upstream ci.yml at 25b4fd32, verbatim except the setup-go
+# cache key (cache-dependency-path) and the golangci timeout. Run 1 is cold
+# and saves the cache; a rerun of the same run measures the warm cache.
+name: lint-measure
+
+on:
+  push:
+    branches: [exp/lint-cache-measure]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # Measured change: a lint-own build cache key (upstream's test job
+          # already separates its key with cache-dependency-path).
+          cache-dependency-path: |
+            go.sum
+            .golangci.yaml
+
+      - name: Cgo aliasing flags
+        run: sh scripts/check-cgo-flags.sh
+
+      - name: CI test layout
+        run: go run ./scripts/ci-test --check-workflow .github/workflows/ci.yml
+
+      - name: Verify edit-loop checker and admitted regression seeds
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+          GOTOOLCHAIN: local
+        run: |
+          # Keep the regex end anchor literal through Bash and Make.
+          make test "PKGS=-count=1 -run '^TestEditLoopCommandRetainsActualRowsAndSeededBreaches\$\$' ./bench/check-budgets"
+          make test "PKGS=-count=1 -tags=gortex_edit_gate_seed -run '^(TestEditGateACKSeedRunsInsideActualAdmittedWrite|TestEditGateClosedSeedUsesRealAdmissionAndPauseCounter)\$\$' ./internal/mcp ./internal/graph/store_sqlite"
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.14.0
+          # 20m only so a cold run finishes and saves its cache; upstream uses 10m.
+          args: --timeout=20m
+
+      # goreleaser used to run `go mod tidy` as a release before-hook, which
+      # meant an untidy go.mod was silently rewritten inside the release
+      # container — the shipped binaries could be built against a module set
+      # no CI job had ever compiled. That hook is gone; tidiness is asserted
+      # here instead, on the PR that introduces the drift, and it FAILS rather
+      # than rewrites.
+      - name: go.mod is tidy
+        run: |
+          set -euo pipefail
+          go mod tidy
+          if ! git diff --exit-code --stat go.mod go.sum; then
+            echo "FATAL: go.mod/go.sum are not tidy — run \`go mod tidy\` and commit the result" >&2
+            exit 1
+          fi
