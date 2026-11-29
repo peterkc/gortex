@@ -22,9 +22,10 @@ name: fork-test
 #                   TestMain still run, no test function runs, and an empty
 #                   selection passes. No run line or package regex is allowed
 #                   with it.
-#   os <runner>     ubuntu-24.04 (default), macos-latest or windows-latest; repeatable
-#   race <bool>     true or false; default true; applies on Linux only, with the
-#                   SQLite race exclusions of ci.yml
+#   os <runner>     ubuntu-24.04 (default), ubuntu-24.04-arm (linux/arm64),
+#                   macos-latest or windows-latest; repeatable
+#   race <bool>     true or false; default true; applies on ubuntu-24.04 only,
+#                   with the SQLite race exclusions of ci.yml
 # Packages that share a filter form a group: one go test -list call and one
 # go test call each, groups one after another in the same job. Without
 # compile-only, the run fails when all groups together select no test, or when
@@ -106,7 +107,7 @@ jobs:
                 case "$value" in true|false) compile="$value" ;; *) echo "::error::compile-only must be true or false"; exit 1 ;; esac ;;
               os)
                 case "$value" in
-                  ubuntu-24.04|macos-latest|windows-latest) oses+=("$value") ;;
+                  ubuntu-24.04|ubuntu-24.04-arm|macos-latest|windows-latest) oses+=("$value") ;;
                   *) echo "::error::unsupported runner: $value"; exit 1 ;;
                 esac ;;
               race)
