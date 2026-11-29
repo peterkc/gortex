@@ -1,0 +1,6 @@
+# fork-test runtime check for w3 variant u5-native-controls (gtx-2xj.46), base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 2665e9fffeaf0483758bcd2594765526dff9994561f6fe025ce251b013817c74
+# env-free invocations only: native-stored-facts, native-status-codes (W3_OUT unset -> t.TempDir)
+pkg ./internal/indexer ^(TestW3NativeStoredFacts|TestW3NativeStatusCodes)$
+race false
+os ubuntu-24.04
+os ubuntu-24.04-arm
