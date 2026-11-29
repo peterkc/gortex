@@ -89,7 +89,7 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 					return err
 				}
 			}
-			return rebuildRelationFrameworkNode(emit, n, held, frameworks)
+			return rebuildRelationFrameworkNode(emit, n, held, selection)
 		},
 		Edge: func(e *graph.Edge, source, target *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit, seed store_pebble.RebuildRelationClosureSeed) error {
 			if err := rebuildRelationGuardEdge(emit, e, source, target, held); err != nil {
@@ -124,7 +124,7 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 			if err := rebuildRelationIndirectEdge(emit, e, source, target, held, selection); err != nil {
 				return err
 			}
-			return rebuildRelationFrameworkEdge(emit, e, source, target, held, frameworks)
+			return rebuildRelationFrameworkEdge(emit, e, source, target, held, selection)
 		},
 	}
 	if selection.allows(SynthGinMiddleware) {

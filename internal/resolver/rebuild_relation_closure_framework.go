@@ -31,8 +31,8 @@ func rebuildRelationFrameworkFile(emit store_pebble.RebuildRelationClosureEmit, 
 	return nil
 }
 
-func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held, frameworks bool) error {
-	if !frameworks {
+func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
+	if selection.none() {
 		return nil
 	}
 	if rebuildRelationGinCallable(n) {
@@ -113,8 +113,8 @@ func rebuildRelationFrameworkCompetitors(emit store_pebble.RebuildRelationClosur
 	return rebuildRelationScope(emit, "store-getter")(store_pebble.RebuildRelationName, binding)
 }
 
-func rebuildRelationFrameworkEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, target *graph.Node, held, frameworks bool) error {
-	if !frameworks {
+func rebuildRelationFrameworkEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, target *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
+	if selection.none() {
 		return nil
 	}
 	if err := rebuildRelationTags(rebuildRelationFrameworkNames(emit, held, false), e.Meta); err != nil {
