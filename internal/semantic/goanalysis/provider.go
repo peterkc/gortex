@@ -708,6 +708,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		if checkoutScope.HandleRoots {
 			roots = planHandleRoots(absRoot, loadDir, repoPrefix, handleFiles, checkoutScope)
 			compiler.ScopeReason = roots.reason
+			if roots.full && roots.reason == semantic.CompilerScopeReasonNestedModule {
+				p.refreshNestedLineDirectives(loadDir, goManifestDigest(loadDir), roots.handleAbs)
+			}
 		} else {
 			compiler.ScopeReason = semantic.CompilerScopeReasonDisabled
 		}

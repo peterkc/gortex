@@ -40,8 +40,9 @@ const (
 	// package is added to the roots (not a whole-module load).
 	CompilerScopeReasonLineDirective = "line_directive_outside_scope"
 	// CompilerScopeReasonNestedModule: a handle file belongs to a nested
-	// module the main module's build includes (a local replace target);
-	// the whole-module load loads it with the main module.
+	// module the main module's build includes (a local replace target), or
+	// a file of such a module carries a hand-written line directive; the
+	// whole-module load loads that module with the main module.
 	CompilerScopeReasonNestedModule = "scope_nested_module"
 	// CompilerScopeReasonScopedThenFull: the handle-rooted load failed or
 	// missed a root while its context was still live; the pass retried once
@@ -75,7 +76,10 @@ type CompilerLoadStats struct {
 	// NestedModulesLoaded counts the nested modules (directories below the
 	// module directory with their own go.mod) a whole-module load included
 	// because the main module's build does; NestedModulesSkipped counts the
-	// others, which no pass loads.
+	// others, which no pass loads. NestedModulesSkipped is a lower bound: the
+	// walk visits at most 2048 directories, skips dependency and fixture
+	// trees, and does not descend into a skipped module unless an included
+	// one lies below it.
 	NestedModulesLoaded  int `json:"nested_modules_loaded,omitempty"`
 	NestedModulesSkipped int `json:"nested_modules_skipped,omitempty"`
 	// Cache is the per-checkout closure and type-check state's work for this

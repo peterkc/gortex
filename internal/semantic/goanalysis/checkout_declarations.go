@@ -39,8 +39,8 @@ import (
 // types, constants and variables, methods and fields), and those are the
 // kinds the context-free ranks already classify.
 //
-// Only objects of the main module's own packages and of the nested modules
-// its build includes (nested) are mapped: a whole-module load loads those as
+// Only objects of the main modules' own packages and of the replace targets
+// the build includes (nested) are mapped: a whole-module load loads those as
 // roots and maps them, but does not map vendored or other modules'
 // declarations either (they go through the externals attribution). On a
 // handle-rooted load a nested module's package is a dependency; mapping it
@@ -58,20 +58,26 @@ func mapCheckoutContextDeclarations(
 	if reader == nil || fset == nil {
 		return 0
 	}
-	modulePath := ""
+	// Every main module: in workspace mode each go.work member is one.
+	mainModules := map[string]struct{}{}
 	for _, pkg := range pkgs {
 		if pkg == nil {
 			continue
 		}
-		if modulePath == "" && pkg.Module != nil && pkg.Module.Main {
-			modulePath = pkg.Module.Path
+		if pkg.Module != nil && pkg.Module.Main {
+			mainModules[pkg.Module.Path] = struct{}{}
 		}
 	}
-	if modulePath == "" {
+	if len(mainModules) == 0 {
 		return 0
 	}
 	owned := func(importPath string) bool {
-		return mainModulePackage(importPath, modulePath) || nested.ownsPackage(importPath)
+		for modulePath := range mainModules {
+			if mainModulePackage(importPath, modulePath) {
+				return true
+			}
+		}
+		return nested.ownsPackage(importPath)
 	}
 	type pendingDeclaration struct {
 		obj types.Object

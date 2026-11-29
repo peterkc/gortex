@@ -94,10 +94,11 @@ func TestCheckoutPassMapsNestedModuleDeclarations(t *testing.T) {
 	}
 }
 
-// Given a store holding this provider's former edge from Use to the external
-// node of Make (line 6) and another source's edge on the same caller, target
-// and kind (line 7), when the full pass runs over a Use that calls Make twice,
-// then only the provider's edge is removed, once, on both backends.
+// Given a store holding two of this provider's former edges from Use to the
+// external node of Make (lines 6 and 7) and another source's edge on the
+// same caller, target and kind (line 8), when the full pass runs over a Use
+// that calls Make twice, then both provider edges are removed, each once,
+// and the other source's edge stays, on both backends.
 func TestFullPassRemovesOnlyItsOwnFormerEdge(t *testing.T) {
 	for _, backend := range []struct {
 		name string
@@ -131,18 +132,20 @@ func Use() int {
 			g.AddEdge(&graph.Edge{From: "use/use.go::Use", To: stale, Kind: graph.EdgeCalls, FilePath: "use/use.go", Line: 6,
 				Confidence: 1.0, Origin: graph.OriginLSPResolved, Meta: map[string]any{"semantic_source": "go-types"}})
 			g.AddEdge(&graph.Edge{From: "use/use.go::Use", To: stale, Kind: graph.EdgeCalls, FilePath: "use/use.go", Line: 7,
+				Confidence: 1.0, Origin: graph.OriginLSPResolved, Meta: map[string]any{"semantic_source": "go-types"}})
+			g.AddEdge(&graph.Edge{From: "use/use.go::Use", To: stale, Kind: graph.EdgeCalls, FilePath: "use/use.go", Line: 8,
 				Confidence: 0.5, Origin: graph.OriginTextMatched, Meta: map[string]any{"semantic_source": "resolver"}})
 
 			result, err := newTestProvider(t).EnrichRepoContext(context.Background(), g, "", root, nil)
 			require.NoError(t, err)
-			require.Equal(t, 1, result.EdgesRefuted)
+			require.Equal(t, 2, result.EdgesRefuted)
 			var lines []int
 			for _, e := range g.GetOutEdges("use/use.go::Use") {
 				if e.To == stale {
 					lines = append(lines, e.Line)
 				}
 			}
-			require.Equal(t, []int{7}, lines, "the other source's edge stays")
+			require.Equal(t, []int{8}, lines, "the other source's edge stays")
 			require.Contains(t, outEdges(g, "use/use.go::Use", graph.EdgeCalls), "third/dep/dep.go::Make")
 		})
 	}
@@ -419,4 +422,182 @@ func TestFindNestedBuildModulesThroughASymlink(t *testing.T) {
 	for dir := range modules {
 		require.Equal(t, filepath.Join(root, "dep"), dir)
 	}
+}
+
+// Round 3.
+
+// genHandleGraph is the handle of a checkout pass that changed
+// third/dep/gen.go only.
+func genHandleGraph() *graph.Graph {
+	g := graph.New()
+	g.AddNode(&graph.Node{ID: "third/dep/gen.go", Kind: graph.KindFile, Name: "gen.go", FilePath: "third/dep/gen.go", StartLine: 1, EndLine: 4, Language: "go"})
+	g.AddNode(&graph.Node{ID: "third/dep/gen.go::Gen", Kind: graph.KindFunction, Name: "Gen", FilePath: "third/dep/gen.go", StartLine: 4, EndLine: 4, Language: "go"})
+	return g
+}
+
+// Given a provider whose line-directive cache was filled by an earlier
+// checkout pass, when a later handle carries the nested module's file
+// third/dep/gen.go after a directive was added to it (or removed), then the
+// next handle-rooted pass over use/use.go sees the change: the whole-module
+// load for the added directive, the handle roots after the removal.
+func TestCheckoutLineDirectiveCacheFollowsNestedFiles(t *testing.T) {
+	const withDirective = "package dep\n\n//line gen.tmpl:1\nfunc Gen() int { return 1 }\n"
+	const without = "package dep\n\n// Gen is generated.\nfunc Gen() int { return 1 }\n"
+	scope := semantic.CheckoutCompilerScope{HandleRoots: true}
+	for _, tc := range []struct {
+		name          string
+		before, after string
+		first, last   string
+	}{
+		{name: "added", before: without, after: withDirective, first: semantic.CompilerScopeHandleRoots, last: semantic.CompilerScopeFull},
+		{name: "removed", before: withDirective, after: without, first: semantic.CompilerScopeFull, last: semantic.CompilerScopeHandleRoots},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := nestedBuildFixture(t)
+			writeFile(t, root, "third/dep/gen.go", tc.before)
+			p := newTestProvider(t)
+			first, err := runCheckoutScope(t, p, useHandleGraph(), root, scope)
+			require.NoError(t, err)
+			require.Equal(t, tc.first, first.Compiler.Scope)
+
+			writeFile(t, root, "third/dep/gen.go", tc.after)
+			nested, err := runCheckoutScope(t, p, genHandleGraph(), root, scope)
+			require.NoError(t, err)
+			require.Equal(t, semantic.CompilerScopeReasonNestedModule, nested.Compiler.ScopeReason)
+
+			last, err := runCheckoutScope(t, p, useHandleGraph(), root, scope)
+			require.NoError(t, err)
+			require.Equal(t, tc.last, last.Compiler.Scope)
+		})
+	}
+}
+
+// Given a required module replaced by a directory "./..." ignores, when the
+// build list is read and the full pass runs, then the target is not in the
+// build: no pass loads it, so checkout and full passes agree.
+func TestReplaceTargetUnderAnIgnoredDirectoryIsOutsideTheBuild(t *testing.T) {
+	for _, dir := range []string{"_tools/dep", "testdata/dep", ".hidden/dep"} {
+		t.Run(dir, func(t *testing.T) {
+			root := nestedBuildFixture(t)
+			writeFile(t, root, "go.mod", "module example.com/host\n\ngo 1.21\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./"+dir+"\n")
+			writeGoMod(t, filepath.Join(root, dir), "example.com/dep")
+			writeFile(t, root, dir+"/dep.go", readFixture(t, root, "third/dep/dep.go"))
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "third")))
+			require.Empty(t, findNestedBuildModules(root, nil, []string{}).patterns())
+
+			store := newFileBindingStore(graph.New())
+			result, err := newTestProvider(t).EnrichRepoContext(context.Background(), store, "", root, nil)
+			require.NoError(t, err)
+			require.Zero(t, result.Compiler.NestedModulesLoaded)
+			require.NotContains(t, store.files(), dir+"/dep.go")
+		})
+	}
+}
+
+// A committed pass's overlay can hold a go.work and a vendor/modules.txt the
+// working copy lacks; both decide the build.
+func TestFindNestedBuildModulesReadsCommittedWorkspaceAndVendorFiles(t *testing.T) {
+	root := hostWithDep(t, "require example.com/dep v0.0.0", "replace example.com/dep => ./dep\n", "dep", "member")
+	work := map[string][]byte{filepath.Join(root, "go.work"): []byte("go 1.21\n\nuse (\n\t.\n\t./member\n)\n")}
+	require.Equal(t, []string{"example.com/dep/...", "./member/..."},
+		findNestedBuildModules(root, work, []string{}).patterns())
+
+	vendor := map[string][]byte{filepath.Join(root, "vendor", "modules.txt"): []byte("# example.com/dep v0.0.0 => ./dep\n")}
+	require.Empty(t, findNestedBuildModules(root, vendor, []string{}).patterns())
+	require.Equal(t, []string{"example.com/dep/..."}, findNestedBuildModules(root, nil, []string{}).patterns())
+}
+
+// A nested module whose go.mod only a committed pass's overlay holds still
+// bounds the partial pass's packages.
+func TestNestedModuleRootReadsTheOverlay(t *testing.T) {
+	root := resolvedTempDir(t)
+	writeGoMod(t, root, "example.com/host")
+	writeFile(t, root, "dep/sub/s.go", "package sub\n")
+	overlay := map[string][]byte{filepath.Join(root, "dep", "go.mod"): []byte("module example.com/dep\n\ngo 1.21\n")}
+	require.Equal(t, filepath.Join(root, "dep"), nestedModuleRoot(root, filepath.Join(root, "dep", "sub"), overlay))
+	require.Empty(t, nestedModuleRoot(root, filepath.Join(root, "dep", "sub"), nil))
+}
+
+// Vendor mode by default needs go 1.14 for a module and go 1.22 for a
+// workspace; a release-candidate go line parses.
+func TestFindNestedBuildModulesVendorByGoVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, goLine, work string
+		want               []string
+	}{
+		{name: "module go1.13", goLine: "1.13", want: []string{"example.com/dep/..."}},
+		{name: "module go1.22rc1", goLine: "1.22rc1"},
+		{name: "workspace go1.21", goLine: "1.21", work: "1.21", want: []string{"example.com/dep/...", "./member/..."}},
+		{name: "workspace go1.22", goLine: "1.21", work: "1.22", want: []string{"./member/..."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := resolvedTempDir(t)
+			writeFile(t, root, "go.mod", "module example.com/host\n\ngo "+tc.goLine+"\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep\n")
+			writeGoMod(t, filepath.Join(root, "dep"), "example.com/dep")
+			writeGoMod(t, filepath.Join(root, "member"), "example.com/member")
+			writeFile(t, root, "vendor/modules.txt", "# example.com/dep v0.0.0 => ./dep\n")
+			if tc.work != "" {
+				writeFile(t, root, "go.work", "go "+tc.work+"\n\nuse (\n\t.\n\t./member\n)\n")
+			}
+			require.ElementsMatch(t, tc.want, findNestedBuildModules(root, nil, []string{"GOFLAGS="}).patterns())
+		})
+	}
+}
+
+// Given a go.work whose member's module path sorts before the host's, when
+// a checkout pass maps the handle's uses through the layer below, then a
+// call into another host package keeps its in-repo edge: every main module
+// counts, not only the first one seen.
+func TestCheckoutPassMapsEveryWorkspaceModule(t *testing.T) {
+	root := resolvedTempDir(t)
+	writeGoMod(t, root, "example.com/zzz")
+	writeFile(t, root, "go.work", "go 1.21\n\nuse (\n\t.\n\t./member\n)\n")
+	writeGoMod(t, filepath.Join(root, "member"), "example.com/aaa")
+	writeFile(t, root, "member/m.go", "package aaa\n\nfunc M() int { return 1 }\n")
+	writeFile(t, root, "a/a.go", "package a\n\nimport (\n\t\"example.com/aaa\"\n\t\"example.com/zzz/b\"\n)\n\nfunc A() int {\n\treturn b.B() + aaa.M()\n}\n")
+	writeFile(t, root, "b/b.go", "package b\n\nfunc B() int { return 2 }\n")
+	handle := graph.New()
+	handle.AddNode(&graph.Node{ID: "a/a.go", Kind: graph.KindFile, Name: "a.go", FilePath: "a/a.go", StartLine: 1, EndLine: 10, Language: "go"})
+	handle.AddNode(&graph.Node{ID: "a/a.go::A", Kind: graph.KindFunction, Name: "A", FilePath: "a/a.go", StartLine: 8, EndLine: 10, Language: "go"})
+	reader := &recordingDeclarationReader{nodes: map[string][]*graph.Node{
+		"b/b.go": {
+			{ID: "b/b.go", Kind: graph.KindFile, Name: "b.go", FilePath: "b/b.go", StartLine: 1, EndLine: 3, Language: "go"},
+			{ID: "b/b.go::B", Kind: graph.KindFunction, Name: "B", FilePath: "b/b.go", StartLine: 3, EndLine: 3, Language: "go"},
+		},
+		"member/m.go": {
+			{ID: "member/m.go", Kind: graph.KindFile, Name: "m.go", FilePath: "member/m.go", StartLine: 1, EndLine: 3, Language: "go"},
+			{ID: "member/m.go::M", Kind: graph.KindFunction, Name: "M", FilePath: "member/m.go", StartLine: 3, EndLine: 3, Language: "go"},
+		},
+	}}
+	_, err := runCheckoutScope(t, newTestProvider(t), handle, root, semantic.CheckoutCompilerScope{HandleRoots: true, Declarations: reader})
+	require.NoError(t, err)
+	require.Equal(t, []string{"b/b.go::B", "member/m.go::M"}, outEdges(handle, "a/a.go::A", graph.EdgeCalls))
+}
+
+// Given a build module (third/dep) inside a nested module outside the build
+// (third), when the line-directive scan and the nested module walk run, then
+// they reach third/dep: its directive takes the whole-module load, a
+// directive in third itself adds nothing, and a module below third is
+// counted as skipped.
+func TestNestedWalksCrossAModuleOutsideTheBuild(t *testing.T) {
+	root := nestedBuildFixture(t)
+	writeGoMod(t, filepath.Join(root, "third"), "example.com/third")
+	writeFile(t, root, "third/t.go", "package third\n\n//line t.tmpl:1\nfunc T() int { return 1 }\n")
+	scope := semantic.CheckoutCompilerScope{HandleRoots: true}
+	result, err := runCheckoutScope(t, newTestProvider(t), useHandleGraph(), root, scope)
+	require.NoError(t, err)
+	require.Equal(t, semantic.CompilerScopeHandleRoots, result.Compiler.Scope, "a directive outside the build adds nothing")
+	require.Empty(t, result.Compiler.ScopeReason)
+
+	writeFile(t, root, "third/dep/gen.go", "package dep\n\n//line gen.tmpl:1\nfunc Gen() int { return 1 }\n")
+	result, err = runCheckoutScope(t, newTestProvider(t), useHandleGraph(), root, scope)
+	require.NoError(t, err)
+	require.Equal(t, semantic.CompilerScopeFull, result.Compiler.Scope)
+	require.Equal(t, semantic.CompilerScopeReasonNestedModule, result.Compiler.ScopeReason)
+
+	writeGoMod(t, filepath.Join(root, "third/other"), "example.com/other")
+	full, err := newTestProvider(t).EnrichRepoContext(context.Background(), nestedBuildGraph(), "", root, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, full.Compiler.NestedModulesLoaded)
+	require.Equal(t, 4, full.Compiler.NestedModulesSkipped, "loose, unreq, third and third/other")
 }
