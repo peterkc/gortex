@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"fmt"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
@@ -144,7 +146,10 @@ func (b *BuildStore) Publish(ctx context.Context) (err error) {
 	if err := b.writeRows(ctx, &gold); err != nil {
 		return err
 	}
-	if err := b.writeSymbols(ctx, &gold); err != nil {
+	ftsStarted := time.Now()
+	ftsErr := b.writeSymbols(ctx, &gold)
+	fmt.Printf("W1FTS write_symbols_ns=%d\n", time.Since(ftsStarted).Nanoseconds())
+	if err := ftsErr; err != nil {
 		return err
 	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyFileMeta, shingleRows}, func(r row) error {
