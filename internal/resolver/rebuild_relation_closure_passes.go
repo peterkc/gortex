@@ -5,12 +5,13 @@ import (
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
-// Cross-pass dependency table (native order: framework_synth.go:1136–1273).
+// Cross-pass dependency table (native order: framework_synth.go:1136–1283).
 //
 //	Producer                 Output consumed by later fallback
 //	Main + guard             settled/reverted Calls, References, MemberOf,
 //	                         hierarchy (resolver.go:4032–4040, 4205–4246;
-//	                         cross_pkg_guard.go:117–190): Observer, Factory, React, Macro.
+//	                         cross_pkg_guard.go:117–190): receiver mutation, Observer,
+//	                         Factory, React, Express, RTK Query and Macro.
 //	gRPC, Temporal           reindexed Calls (grpc_stub_calls.go:116–140;
 //	                         temporal_calls.go:550–570): Observer, residual Factory.
 //	Events                   added Calls (event_channel_calls.go:133–178): Observer.
@@ -19,13 +20,13 @@ import (
 //	ReactNative, pairing     Calls/References (react_native_bridge.go:63–107;
 //	                         react_native_native_pairing.go:64–109): Observer.
 //	Observer                 added Calls (observer_channel.go:160–175); no factory site.
-//	Later residual binders   reindex raw Calls/References: Factory (table below).
+//	Earlier framework rows   can settle frozen factory candidates (input table below).
 //	Gin                      only reads node declarations (gin_middleware.go:35–62).
 //	Events                   only reads Emits/ListensOn (event_channel_calls.go:73–100).
 //	Guard                    precedes frameworks (rebuild_link_main.go:158–167).
 //
 // Raw residual or settled-result consumers (49 native registrations audited,
-// 46 worker turns; see framework_synth.go:1136–1273 and rebuild_build_worker.go:656–1046):
+// 46 worker turns; see framework_synth.go:1136–1283 and rebuild_build_worker.go:656–1046):
 //
 //	Receiver mutation  Settled receiver calls → fields and method sources
 //	                   (internal/indexer/receiver_mutations.go:159–288).
@@ -52,7 +53,11 @@ import (
 // calls (csharp_iface_dispatch.go:116–175). No stock binding flip was established
 // for SetState target spelling (react_setstate.go:40–125), a Temporal wrapper
 // caller with no callee stamp (temporal_calls.go:283–301), or Django's descriptor
-// claimant (django_descriptor.go:31–116). Godot connections and Rust scope
+// claimant (django_descriptor.go:31–116). Non-path re-exports in configured
+// receipts can evade the Path marker (rebuild_relation_closure.go:143–148).
+// A propagated macro use can miss a body callee that main settles later;
+// stock C macro declarations are held, and expansion outputs cannot bridge.
+// Godot connections and Rust scope
 // have no rebuild turn (godot_scene_connections.go:34–95, rust_scope.go:71–156).
 //
 // Import and guard scope can activate a file token. A selected live call
@@ -214,40 +219,40 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 	const pass = store_pebble.RebuildRelationPass
 	nodeBridge, edgeBridge, edge := rules.NodeBridge, rules.Bridge, rules.Edge
 	macroPresent := false
-	{
-		node := rules.Node
-		rules.Node = func(n *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit) error {
-			if err := node(n, held, emit); err != nil {
+	node := rules.Node
+	rules.Node = func(n *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit) error {
+		if err := node(n, held, emit); err != nil {
+			return err
+		}
+		if macro && n.Kind == graph.KindMacro && functionLikeMacro(n) {
+			macroPresent = true
+		}
+		// The site already adds the suffix-stripped name when native
+		// queries it. Live candidates project only their primary name.
+		if react && !held && n.Name != "" && isConventionResolvable(n) {
+			if err := emit(store_pebble.RebuildRelationName, rebuildPassReactCandidate+"\x00"+n.Name); err != nil {
 				return err
 			}
-			if macro && n.Kind == graph.KindMacro && functionLikeMacro(n) {
-				macroPresent = true
+		}
+		if express && !held && n.Name != "" && isConventionResolvable(n) {
+			if err := emit(store_pebble.RebuildRelationName, rebuildPassExpressCandidate+"\x00"+n.Name); err != nil {
+				return err
 			}
-			// The site already adds the suffix-stripped name when native
-			// queries it. Live candidates project only their primary name.
-			if react && !held && n.Name != "" && isConventionResolvable(n) {
-				return emit(store_pebble.RebuildRelationName, rebuildPassReactCandidate+"\x00"+n.Name)
-			}
-			if express && !held && n.Name != "" && isConventionResolvable(n) {
-				if err := emit(store_pebble.RebuildRelationName, rebuildPassExpressCandidate+"\x00"+n.Name); err != nil {
+		}
+		if rtk && !held && n.Kind == graph.KindFunction && n.Name != "" {
+			if _, generated := rtkQueryNode(n); generated {
+				if err := emit(store_pebble.RebuildRelationName, rebuildPassRTKHook+n.WorkspaceID+"\x00"+n.Name); err != nil {
+					return err
+				}
+				if err := emit(store_pebble.RebuildRelationName, rebuildPassRTKHook+n.Name); err != nil {
 					return err
 				}
 			}
-			if rtk && !held && n.Kind == graph.KindFunction && n.Name != "" {
-				if _, generated := rtkQueryNode(n); generated {
-					if err := emit(store_pebble.RebuildRelationName, rebuildPassRTKHook+n.WorkspaceID+"\x00"+n.Name); err != nil {
-						return err
-					}
-					if err := emit(store_pebble.RebuildRelationName, rebuildPassRTKHook+n.Name); err != nil {
-						return err
-					}
-				}
-			}
-			if !held && n.Kind == graph.KindField && n.Name != "" && nodeReceiverType(n) != "" {
-				return emit(pass, rebuildPassMutation)
-			}
-			return nil
 		}
+		if !held && n.Kind == graph.KindField && n.Name != "" && nodeReceiverType(n) != "" {
+			return emit(pass, rebuildPassMutation)
+		}
+		return nil
 	}
 	observerPresent := false
 	if observer {
@@ -274,7 +279,7 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 			return nil
 		}
 	}
-	// Only unresolved mutation reads can change with a main or guard vote.
+	// Only unresolved mutation calls can change with a main or guard vote.
 	// The fixpoint can carry a vote through calls on fields of another owner.
 	mutationSite := func(e *graph.Edge, source, target *graph.Node) bool {
 		return e.Kind == graph.EdgeCalls && graph.IsUnresolvedTarget(e.To) && rebuildObserverMutationEdge(e, source, target)
@@ -490,6 +495,15 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 			return err
 		}
 		if macroPresent {
+			// An original held use can reach a body callee that main will
+			// settle later. Project the same candidate keys as a held site.
+			if key := rebuildPassMacroSource(e, source); key != "" && graph.IsUnresolvedTarget(e.To) {
+				if err := rebuildRelationSiteNames(func(kind store_pebble.RebuildRelationClosure, output string) error {
+					return bridge(pass, rebuildPassMacroBody+key, kind, output)
+				}, e, source, target, true, false); err != nil {
+					return err
+				}
+			}
 			if key := rebuildPassMacroSite(e, source, target); key != "" {
 				if err := bridge(pass, rebuildPassMacroUse+key, pass, rebuildPassMacroBody+key); err != nil {
 					return err
