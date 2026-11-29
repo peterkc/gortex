@@ -328,3 +328,52 @@ func TestRebuildRelationClosureGuardEmittedJS(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildRelationClosureGuardAliasPoint(t *testing.T) {
+	selection, err := NewFrameworkSynthesizerSelection(nil)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, heldFile, native, deferred string
+	}{
+		{"held declaration", "r/src/x.d.ts", "r/src/x.d.ts", "json"},
+		{"unrelated held file", "r/other/held.d.ts", "r/src/x/index.ts", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const spec, stem = "@/x", "r/src/x"
+			caller := guardClosureNode("r", "r/app/main.ts", "Use", "typescript", graph.KindFunction)
+			point := guardClosureNode("r", tc.heldFile, "held", "json", graph.KindFile)
+			alternate := guardClosureNode("r", "r/src/x/index.ts", "index", "typescript", graph.KindFile)
+			third := guardClosureNode("r", "r/impl/target.ts", "foo", "typescript", graph.KindMethod)
+			unrelated := guardClosureNode("r", "r/impl/other.ts", "other", "typescript", graph.KindMethod)
+			imp := &graph.Edge{From: caller.ID, To: "unresolved::import::" + spec, Kind: graph.EdgeImports, FilePath: caller.FilePath, Line: 1}
+			alias := func(file, raw string) string {
+				require.Equal(t, caller.FilePath, file)
+				require.Equal(t, spec, raw)
+				return stem
+			}
+			native := resolveJSTSImportTarget(func(id string) *graph.Node {
+				if id == point.ID {
+					return point
+				}
+				if id == alternate.ID {
+					return alternate
+				}
+				return nil
+			}, alias, caller.FilePath, spec)
+			require.Equal(t, tc.native, native)
+			// The alias's earlier existence probe can succeed on index.ts,
+			// without observing the held declaration the graph point probes first.
+			rules := RebuildRelationClosureRules(selection, func(file, raw string) (RebuildRelationImportVariants, []string, bool, error) {
+				require.Equal(t, caller.FilePath, file)
+				require.Equal(t, spec, raw)
+				return RebuildRelationImportVariants{Paths: []string{"src/x", stem}}, nil, true, nil
+			})
+			snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(caller, imp, guardClosureCall(caller, "foo", "")),
+				closureFrameworkFacts(point), closureFrameworkFacts(alternate), closureFrameworkFacts(third), closureFrameworkFacts(unrelated))
+			requireFrameworkClosure(t, snap, caller, tc.deferred)
+			requireFrameworkClosure(t, snap, alternate, tc.deferred)
+			requireFrameworkClosure(t, snap, third, tc.deferred)
+			requireFrameworkClosure(t, snap, unrelated, "")
+		})
+	}
+}
