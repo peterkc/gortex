@@ -108,10 +108,22 @@ func rebuildObserverNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.
 }
 
 func rebuildRelationObserverNodeBridge(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
-	if frameworkObserverRole(n) == 0 {
+	role := frameworkObserverRole(n)
+	if role == 0 {
 		return nil
 	}
 	const kind = store_pebble.RebuildRelationPass
+	// A receiver method can acquire its only field access through a helper.
+	// There is no raw field key to join on in that case.
+	if role&frameworkObserverRegistrarRole != 0 && n.Kind == graph.KindMethod && nodeReceiverType(n) != "" {
+		for _, key := range []string{
+			rebuildObserverHeldName + n.Name, rebuildObserverRegistrarID + n.ID, rebuildObserverRegistrarName + n.Name,
+		} {
+			if err := bridge(kind, key, kind, rebuildObserverEndpoints); err != nil {
+				return err
+			}
+		}
+	}
 	return bridge(kind, rebuildObserverHeldMutation, kind, rebuildObserverEndpoints)
 }
 
@@ -282,6 +294,15 @@ func rebuildRelationIndirectBridge(bridge store_pebble.RebuildRelationClosureBri
 		return nil
 	}
 	const kind = store_pebble.RebuildRelationPass
+	// Even a receiver-less winner can displace a mutating callee. Match its
+	// name at the receiver call, which can be inside a role-less helper.
+	if e.Kind == graph.EdgeCalls && rebuildObserverMutationEdge(e, source, target) {
+		if name := identifierFromTarget(graph.UnresolvedName(e.To)); name != "" {
+			if err := bridge(kind, rebuildObserverHeldName+name, kind, rebuildObserverEndpoints); err != nil {
+				return err
+			}
+		}
+	}
 	if e.Kind == graph.EdgeCalls && rebuildObserverRegistrarKey(e, target) != "" {
 		// The two rows can have different recorder custody at one native site.
 		if err := bridge(kind, rebuildObserverSiteKey(e), kind, rebuildObserverEndpoints); err != nil {

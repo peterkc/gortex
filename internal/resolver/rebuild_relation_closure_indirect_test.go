@@ -516,6 +516,139 @@ func TestRebuildRelationClosureObserverHeldReceiverMutation(t *testing.T) {
 	}
 }
 
+func TestRebuildRelationClosureObserverIndirectRegistrar(t *testing.T) {
+	for _, tc := range []struct {
+		name, held             string
+		noRole, access, called bool
+	}{
+		{"held registration ID", "id", false, true, true},
+		{"held registration name", "name", false, true, true},
+		{"held registrar winner", "registrar", false, true, false},
+		{"held helper callee winner", "callee", false, false, false},
+		{"no matching held input", "other", false, true, true},
+		{"no held input", "", false, true, true},
+		{"no observer role", "registrar", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			regName, dispName := "Subscribe", "Notify"
+			if tc.noRole {
+				regName, dispName = "Remember", "Traverse"
+			}
+			receiver := func(file, name, owner string, kind graph.NodeKind) *graph.Node {
+				n := closureFrameworkNode(file, name, "go", kind)
+				n.Meta = map[string]any{"receiver": owner}
+				return n
+			}
+			reg := receiver("bus/reg.go", regName, "Bus", graph.KindMethod)
+			helper := receiver("bus/helper.go", "stash", "Bus", graph.KindMethod)
+			field := receiver("bus/field.go", "callbacks", "Bus", graph.KindField)
+			disp := receiver("bus/dispatch.go", dispName, "Bus", graph.KindMethod)
+			push := receiver("queue/push.go", "Push", "Queue", graph.KindMethod)
+			item := receiver("queue/item.go", "item", "Queue", graph.KindField)
+			cb := rebuildEventNode("cb.go", "Handle", "go", "")
+			caller := rebuildEventNode("app/wire.go", "Wire", "go", "")
+			if tc.held == "id" || tc.held == "name" {
+				caller = rebuildEventNode("app/wire.vue", "Wire", "vue", "")
+			}
+			edge := func(from *graph.Node, to string, kind graph.EdgeKind) *graph.Edge {
+				return &graph.Edge{From: from.ID, To: to, Kind: kind, FilePath: from.FilePath, Line: 4}
+			}
+			self := edge(reg, helper.ID, graph.EdgeCalls)
+			self.Meta = map[string]any{"recv_self": true}
+			call := edge(helper, "unresolved::*.Push", graph.EdgeCalls)
+			call.Meta = map[string]any{"recv_field": field.Name, "receiver_type": "QueueAlias"}
+			register := edge(caller, "unresolved::"+reg.Name, graph.EdgeCalls)
+			if tc.held == "id" {
+				register.To = reg.ID
+			}
+			ref := edge(caller, "unresolved::"+cb.Name, graph.EdgeReferences)
+			facts := []store_pebble.ParseFacts{
+				closureFrameworkFacts(reg, self), closureFrameworkFacts(helper, call), closureFrameworkFacts(field),
+				closureFrameworkFacts(push, edge(push, item.ID, graph.EdgeWrites)), closureFrameworkFacts(item),
+				closureFrameworkFacts(disp, edge(disp, field.ID, graph.EdgeAccessesField)),
+				closureFrameworkFacts(caller, register, ref), closureFrameworkFacts(cb),
+			}
+			wantRegistrar, wantCallee := reg.ID, push.ID
+			var held *graph.Node
+			switch tc.held {
+			case "registrar":
+				held = closureFrameworkNode("app/winner.vue", reg.Name, "", graph.KindFunction)
+				wantRegistrar = held.ID
+			case "callee":
+				held = closureFrameworkNode("bus/winner.vue", push.Name, "", graph.KindMethod)
+				wantCallee = held.ID
+			case "other":
+				held = closureFrameworkNode("bus/winner.vue", "Pop", "", graph.KindMethod)
+			}
+			if held != nil {
+				// The Go lookup admits neutral nodes; custody uses the extractor.
+				facts = append(facts, rebuildEventFacts(held.FilePath, "vue", []*graph.Node{held}))
+			}
+
+			native := graph.New()
+			for _, f := range facts {
+				native.AddBatch(f.Nodes, nil)
+			}
+			r := New(native)
+			for _, f := range facts {
+				for _, raw := range f.Edges {
+					e := *raw
+					e.Meta = maps.Clone(raw.Meta)
+					if graph.UnresolvedName(e.To) != "" {
+						r.resolveEdge(&e, &ResolveStats{})
+					}
+					switch raw {
+					case register:
+						require.Equal(t, wantRegistrar, e.To)
+					case call:
+						require.Equal(t, wantCallee, e.To)
+					case ref:
+						require.Equal(t, cb.ID, e.To)
+					}
+					native.AddEdge(&e)
+				}
+			}
+			// Run the Pebble receiver fixpoint on the settled rows. Each receiver
+			// type has a single package; all callees are named non-stdlib methods.
+			b := openRebuildGRPCBuild(t)
+			b.AddBatch(native.AllNodes(), native.AllEdges())
+			access := false
+			_, err := b.RebuildView().VisitReceiverMutations(t.Context(), t.TempDir(), 1<<20, store_pebble.ReceiverMutationRules{
+				OwnerKey: func(_ string, owner string) string { return owner },
+				BareCallName: func(id string) string {
+					t.Fatalf("unexpected unnamed callee %q", id)
+					return ""
+				},
+				IsStdlibMutator: func(string) bool { return false },
+			}, func(e *graph.Edge) error {
+				if e.From == reg.ID && e.To == field.ID && e.Kind == graph.EdgeAccessesField {
+					access = true
+				}
+				native.AddEdge(e)
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.access, access)
+			ResolveObserverChannelCalls(native)
+			require.Equal(t, tc.called, observerChannelEdgeBetween(native, disp.ID, cb.ID) != nil)
+
+			scopes, _ := sealRebuildIndirectClosure(t, facts, SynthObserverChannel)
+			for _, n := range []*graph.Node{disp, cb} {
+				if tc.noRole || tc.held == "" || tc.held == "other" {
+					require.NoError(t, scopes(n.Language, n.FilePath))
+				} else {
+					requireIndirectScope(t, scopes, n.FilePath, n.Language, "vue", "held-scope")
+				}
+			}
+			if tc.held == "name" || tc.held == "callee" {
+				disabled, _ := sealRebuildIndirectClosure(t, facts, SynthGRPCStub)
+				require.NoError(t, disabled(disp.Language, disp.FilePath))
+				require.NoError(t, disabled(cb.Language, cb.FilePath))
+			}
+		})
+	}
+}
+
 func TestRebuildRelationClosureObserverReceiverMutationInputs(t *testing.T) {
 	selection, err := NewFrameworkSynthesizerSelection([]string{SynthObserverChannel})
 	require.NoError(t, err)
