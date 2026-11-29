@@ -1,0 +1,7 @@
+# fork-test compile-only for w3 variant seed-sqlite-w2check (gtx-2xj.46), base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch seed-sqlite-w2check.patch sha256 40a518d3002e85417203d13aa511bc6f96c83a26047a2323a5e759f557f9e74d
+pkg ./internal/graph/store_sqlite
+pkg ./w2check
+compile-only true
+race false
+os ubuntu-24.04
+os ubuntu-24.04-arm
