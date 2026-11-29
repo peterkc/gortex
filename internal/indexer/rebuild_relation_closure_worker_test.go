@@ -104,11 +104,12 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 		{
 			name: "held-only relative folder ends external",
 			files: map[string]string{
-				"importer.ts":        `import './widgets';`,
-				"widgets/Button.vue": `<template><div /></template>`,
+				// Native's last-component index excludes one-component directories.
+				"app/importer.ts":        `import './widgets';`,
+				"app/widgets/Button.vue": `<template><div /></template>`,
 			},
-			affected: []pair{{"importer.ts", "typescript", "vue"}},
-			outcomes: []edgeOutcome{{graph.EdgeImports, "importer.ts", "widgets/Button.vue", "external::./widgets"}},
+			affected: []pair{{"app/importer.ts", "typescript", "vue"}},
+			outcomes: []edgeOutcome{{graph.EdgeImports, "app/importer.ts", "app/widgets/Button.vue", "external::./widgets"}},
 		},
 		{
 			name:          "bare package has only a held entry file",
@@ -125,7 +126,7 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 			// entering the unsupported top-level web import-evidence tier.
 			name: "JSON-first alias changes the import and weak call",
 			files: map[string]string{
-				"app/importer.ts":   `import 'pkg';
+				"app/importer.ts": `import 'pkg';
 export function caller() { directoryCall(); }`,
 				"jsconfig.json":     `{"compilerOptions":{"paths":{"pkg":["first/entry.json","keep/entry.ts"]}}}`,
 				"first/entry.json":  `{}`,
@@ -147,7 +148,7 @@ export function caller() { directoryCall(); }`,
 		{
 			name: "live barrel re-exports a held component",
 			files: map[string]string{
-				"ui/caller.ts":          `import '../lib';
+				"ui/caller.ts": `import '../lib';
 export function caller() { componentCall(); }`,
 				"lib/index.ts":          `export { default as Foo } from '../components/Foo.vue';`,
 				"components/Foo.vue":    `<template><div /></template>`,
