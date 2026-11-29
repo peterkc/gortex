@@ -2,8 +2,10 @@ package goanalysis
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -73,6 +75,9 @@ func (s *fileBindingStore) files() []string {
 	slices.Sort(files)
 	return files
 }
+
+// replaced is the nested module of a replace target of path.
+func replaced(path string) nestedBuildModule { return nestedBuildModule{prefix: path, path: path} }
 
 // nestedBuildFixture is a module whose build includes the nested module
 // third/dep (a local replace target of a required module) and excludes two
@@ -286,23 +291,23 @@ func TestFindNestedBuildModules(t *testing.T) {
 	writeFile(t, root, "nomod/n.go", "package nomod\n")
 	join := func(name string) string { return filepath.Join(root, name) }
 
-	require.Equal(t, nestedBuildModules{join("dep"): "example.com/dep"}, findNestedBuildModules(root, nil, []string{}))
+	require.Equal(t, nestedBuildModules{join("dep"): replaced("example.com/dep")}, findNestedBuildModules(root, nil, []string{}))
 
 	writeFile(t, root, "go.work", "go 1.21\n\nuse (\n\t.\n\t./member\n)\n\nreplace example.com/dep => ./workdep\n")
-	require.Equal(t, nestedBuildModules{join("member"): "./member", join("workdep"): "example.com/dep"},
+	require.Equal(t, nestedBuildModules{join("member"): {prefix: "./member", path: "example.com/member"}, join("workdep"): replaced("example.com/dep")},
 		findNestedBuildModules(root, nil, []string{}))
-	require.Equal(t, nestedBuildModules{join("member"): "./member", join("workdep"): "example.com/dep"},
+	require.Equal(t, nestedBuildModules{join("member"): {prefix: "./member", path: "example.com/member"}, join("workdep"): replaced("example.com/dep")},
 		findNestedBuildModules(root, nil, []string{"GOWORK=" + join("go.work")}))
-	require.Equal(t, nestedBuildModules{join("dep"): "example.com/dep"},
+	require.Equal(t, nestedBuildModules{join("dep"): replaced("example.com/dep")},
 		findNestedBuildModules(root, nil, []string{"GOWORK=" + join("go.work"), "GOWORK=off"}), "the last GOWORK wins, as the go command sees it")
-	require.Equal(t, nestedBuildModules{join("dep"): "example.com/dep"},
+	require.Equal(t, nestedBuildModules{join("dep"): replaced("example.com/dep")},
 		findNestedBuildModules(root, nil, []string{"GOWORK=" + filepath.Join(t.TempDir(), "go.work")}), "another workspace file decides the build")
 
 	// A committed tree's go.mod comes from the overlay.
 	overlay := map[string][]byte{filepath.Join(root, "go.mod"): []byte("module example.com/host\n\ngo 1.21\n")}
 	require.Empty(t, findNestedBuildModules(root, overlay, []string{"GOWORK=off"}))
 
-	modules := nestedBuildModules{join("member"): "./member", join("workdep"): "example.com/dep"}
+	modules := nestedBuildModules{join("member"): {prefix: "./member", path: "example.com/member"}, join("workdep"): replaced("example.com/dep")}
 	require.Equal(t, []string{"./member/...", "example.com/dep/..."}, modules.patterns())
 	require.Equal(t, "./member/sub", modules.patternFor(root, join("member"), join("member/sub")))
 	require.Equal(t, "example.com/dep", modules.patternFor(root, join("workdep"), join("workdep")))
@@ -354,4 +359,23 @@ func TestPlanHandleRootsNestedBuildModule(t *testing.T) {
 	require.Equal(t, semantic.CompilerScopeFull, result.Compiler.Scope)
 	require.Equal(t, semantic.CompilerScopeReasonNestedModule, result.Compiler.ScopeReason)
 	require.Contains(t, strings.Join(scopeOutput(t, graph.New(), p), "\n"), "binding third/dep/dep.go:6:b=Box")
+}
+
+// Given a nested module inside another nested module, when the nested
+// module directories are listed, then the walk stops at the outer one; past
+// moduleProbeBudget directories it stops and reports the truncation.
+func TestNestedModuleDirsStopsAtModulesAndBudget(t *testing.T) {
+	root := resolvedTempDir(t)
+	writeGoMod(t, root, "example.com/host")
+	writeGoMod(t, filepath.Join(root, "a"), "example.com/a")
+	writeGoMod(t, filepath.Join(root, "a/b"), "example.com/b")
+	dirs, truncated := nestedModuleDirs(root)
+	require.Equal(t, []string{filepath.Join(root, "a")}, dirs)
+	require.False(t, truncated)
+
+	for i := range moduleProbeBudget {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "many", strconv.Itoa(i)), 0o755))
+	}
+	_, truncated = nestedModuleDirs(root)
+	require.True(t, truncated)
 }

@@ -718,14 +718,28 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		manifestDigest = goManifestDigest(loadDir)
 		// A package outside the handle's packages whose source carries a
 		// hand-written line directive may attribute positions to a handle
-		// file; the whole-module load scans it, so it joins the roots.
-		for _, dir := range p.lineDirectiveDirs(loadDir, manifestDigest, roots.handleAbs) {
+		// file; the whole-module load scans it, so it joins the roots. A
+		// package of a nested module the build includes cannot join them (a
+		// directory pattern does not name a replace target's package in
+		// module mode), so such a directive takes the whole-module load.
+		// A committed pass never plans handle roots: the working copy's
+		// manifests apply.
+		build := findNestedBuildModules(loadDir, nil, nil)
+		for _, dir := range p.lineDirectiveDirs(loadDir, manifestDigest, roots.handleAbs, build) {
+			if build.contains(loadDir, filepath.Join(loadDir, filepath.FromSlash(dir))) {
+				useHandleRoots = false
+				compiler.Scope = semantic.CompilerScopeFull
+				compiler.ScopeReason = semantic.CompilerScopeReasonNestedModule
+				break
+			}
 			before := len(roots.rootDirs)
 			roots.addDir(loadDir, dir)
 			if len(roots.rootDirs) != before {
 				compiler.ScopeReason = semantic.CompilerScopeReasonLineDirective
 			}
 		}
+	}
+	if useHandleRoots {
 		sort.Strings(roots.patterns)
 		if roots.empty() {
 			return p.finishEmptyCheckoutScope(g, absRoot, repoPrefix, handleFileList, compiler, start)
@@ -741,7 +755,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// load instead (scopedDepIndex), from the paths the roots actually use.
 	var wholeModule []string
 	if !useHandleRoots {
-		wholeModule = wholeModulePatterns(ctx, loadDir, compiler)
+		wholeModule = wholeModulePatterns(ctx, loadDir, compiler, p.logger)
 	}
 	var depIndex map[string]*packages.Package
 	if !goTypesNeedDepsClosure() && !useHandleRoots {
@@ -950,7 +964,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			useHandleRoots = false
 			compiler.Scope = semantic.CompilerScopeFull
 			compiler.ScopeReason = semantic.CompilerScopeReasonScopedThenFull
-			wholeModule = wholeModulePatterns(ctx, loadDir, compiler)
+			wholeModule = wholeModulePatterns(ctx, loadDir, compiler, p.logger)
 			program, err = p.loadCompilerProgram(ctx, loadDir, nil, wholeModule...)
 			compiler.Loads++
 			if err == nil && !goTypesNeedDepsClosure() {
@@ -1250,7 +1264,8 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// The reader is the layer below, not the handle, so no handle lock slice
 	// is taken for it; coverage stays the handle's own.
 	if checkoutPass && checkoutScope.Declarations != nil {
-		mapCheckoutContextDeclarations(pkgs, fset, passPaths, handleFiles, objToNode, checkoutScope.Declarations)
+		nested := findNestedBuildModules(loadDir, committedOverlay(ctx), committedEnv(ctx))
+		mapCheckoutContextDeclarations(pkgs, fset, passPaths, handleFiles, objToNode, checkoutScope.Declarations, nested)
 	}
 
 	refsStart := time.Now()
@@ -1359,6 +1374,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// types.Object, AST, or packages.Package.
 	applyStart := time.Now()
 	lastApplyLog := applyStart
+	externalWrites := externalWritesOfStaleEdges(usePlan.packages)
 	for pkgIndex, resolvedUses := range usePlan.packages {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1434,6 +1450,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 				var confirmedEdges []*graph.Edge
 				var newEdges []*graph.Edge
 				var staleEdges []*graph.Edge
+				staleSeen := map[*graph.Edge]struct{}{}
 				for _, use := range chunk {
 					// External: claim a resolver-stub edge if one exists, else add
 					// a fresh edge. Internal: confirm or add as before.
@@ -1467,9 +1484,15 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 					// retarget it, so a min_tier query still tells the two apart.
 					// This provider's own edge to the external node an earlier
 					// pass gave the target is replaced by the in-repo edge.
-					if use.staleExternalID != "" {
-						if stale := candidates.EndpointKind(use.callerID, use.staleExternalID, use.kind); stale != nil && stale.Meta["semantic_source"] == p.Name() {
-							staleEdges = append(staleEdges, stale)
+					// An external use of this pass may write that very edge: the
+					// external ID of a node-less object can equal the former one
+					// (two same-named fields of one package share it).
+					if use.staleExternalID != "" && !externalWrites[goUseEdge{use.callerID, use.staleExternalID, use.kind}] {
+						for _, stale := range candidates.EndpointKindEdges(use.callerID, use.staleExternalID, use.kind) {
+							if _, dup := staleSeen[stale]; !dup && stale.Meta["semantic_source"] == p.Name() {
+								staleSeen[stale] = struct{}{}
+								staleEdges = append(staleEdges, stale)
+							}
 						}
 					}
 					existing := candidates.EndpointKind(use.callerID, use.targetNodeID, use.kind)
@@ -1508,11 +1531,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 				confirmStart := time.Now()
 				persistConfirmedEdges(g, confirmedEdges)
 				applyConfirmDur += time.Since(confirmStart)
-				for _, stale := range staleEdges {
-					if semantic.RefuteEdge(g, stale) {
-						result.EdgesRefuted++
-					}
-				}
+				// Exact removal: another source's edge on the same caller,
+				// target and kind at another line stays.
+				result.EdgesRefuted += graph.RemoveEdgesExact(g, staleEdges)
 				return nil
 			}); err != nil {
 				return nil, err
@@ -2161,17 +2182,20 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 		directories[filepath.Dir(file)] = true
 	}
 	moduleDir := ""
-	var buildModules nestedBuildModules
 	if hasGoManifest(cfg.Dir) {
 		moduleDir = cfg.Dir
-		buildModules = findNestedBuildModules(moduleDir, cfg.Overlay, cfg.Env)
 	}
 	insideModule := func(path string) bool { return moduleDir != "" && relativePath(path, moduleDir) != "" }
+	// Read when the first nested module appears.
+	var buildModules nestedBuildModules
 	loadedModules, skippedModules := map[string]bool{}, map[string]bool{}
 	patterns := make([]string, 0, len(directories))
 	for directory := range directories {
 		if insideModule(directory) {
-			if root := nestedModuleRoot(moduleDir, directory); root != "" {
+			if root := nestedModuleRoot(moduleDir, directory, cfg.Overlay); root != "" {
+				if buildModules == nil {
+					buildModules = findNestedBuildModules(moduleDir, cfg.Overlay, cfg.Env)
+				}
 				if _, ok := buildModules[root]; ok {
 					loadedModules[root] = true
 					patterns = append(patterns, buildModules.patternFor(moduleDir, root, directory))
@@ -2642,6 +2666,38 @@ type resolvedGoUse struct {
 	// internal use to, when the target's module now loads as a nested module
 	// of the build (see formerExternalID); "" otherwise.
 	staleExternalID string
+}
+
+// goUseEdge is the caller, target and kind of a use's edge.
+type goUseEdge struct {
+	from, to string
+	kind     graph.EdgeKind
+}
+
+// externalWritesOfStaleEdges returns the stale external edges (see
+// resolvedGoUse.staleExternalID) that an external use of the same pass
+// writes, so the apply keeps them. It is empty unless a use has a stale edge.
+func externalWritesOfStaleEdges(packages [][]resolvedGoUse) map[goUseEdge]bool {
+	written := map[goUseEdge]bool{}
+	for _, uses := range packages {
+		for _, use := range uses {
+			if use.staleExternalID != "" {
+				written[goUseEdge{use.callerID, use.staleExternalID, use.kind}] = false
+			}
+		}
+	}
+	if len(written) == 0 {
+		return written
+	}
+	for _, uses := range packages {
+		for _, use := range uses {
+			edge := goUseEdge{use.callerID, use.targetNodeID, use.kind}
+			if _, stale := written[edge]; stale && use.external != nil {
+				written[edge] = true
+			}
+		}
+	}
+	return written
 }
 
 // projectGoUsesAndReleaseCompilerState creates a stack boundary around the last
@@ -3181,10 +3237,12 @@ func inferEdgeKindFromObj(obj types.Object) graph.EdgeKind {
 }
 
 // nestedModuleRoot returns the nearest directory from dir up to, but not
-// including, moduleDir that carries a go.mod or go.work, or "".
-func nestedModuleRoot(moduleDir, dir string) string {
+// including, moduleDir that carries a go.mod (in overlay, else on disk), or
+// "". A go.work alone does not start a module: "./..." and planHandleRoots
+// cross it too.
+func nestedModuleRoot(moduleDir, dir string, overlay map[string][]byte) string {
 	for dir != moduleDir && relativePath(dir, moduleDir) != "" {
-		if hasGoManifest(dir) {
+		if manifestExists(filepath.Join(dir, "go.mod"), overlay) {
 			return dir
 		}
 		parent := filepath.Dir(dir)

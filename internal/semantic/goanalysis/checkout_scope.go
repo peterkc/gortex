@@ -108,6 +108,7 @@ func planHandleRoots(absRoot, loadDir, repoPrefix string, files map[string]struc
 	// Read only when a handle file sits under a nested module. A committed
 	// pass never plans handle roots, so the working copy's manifests apply.
 	var buildModules nestedBuildModules
+	nestedBuild := false
 	plan := handleRootPlan{rootDirs: map[string]struct{}{}, handleAbs: map[string]struct{}{}}
 	dirs := map[string]struct{}{}
 	for graphPath := range files {
@@ -141,12 +142,17 @@ func planHandleRoots(absRoot, loadDir, repoPrefix string, files map[string]struc
 				buildModules = findNestedBuildModules(loadDir, nil, nil)
 			}
 			if _, ok := buildModules[filepath.Join(loadDir, filepath.FromSlash(module))]; ok {
-				return handleRootPlan{full: true, reason: semantic.CompilerScopeReasonNestedModule}
+				// Return after the loop: an unmappable path in a later file
+				// still decides the reason, whatever the map order.
+				nestedBuild = true
 			}
 			continue
 		}
 		dirs[dir] = struct{}{}
 		plan.handleAbs[filepath.Join(loadDir, filepath.FromSlash(rel))] = struct{}{}
+	}
+	if nestedBuild {
+		return handleRootPlan{full: true, reason: semantic.CompilerScopeReasonNestedModule}
 	}
 	for dir := range dirs {
 		plan.addDir(loadDir, dir)
@@ -272,14 +278,15 @@ func hasLineDirective(src []byte) bool {
 
 // lineDirectiveDirs returns the module-relative directories holding a source
 // file with a hand-written line directive. The first call per manifest digest
-// walks the module (skipping what "./..." skips); later calls refresh only the
+// walks the module (skipping what "./..." skips) and the nested modules of
+// build, which the whole-module load also loads; later calls refresh only the
 // handle's files, which are exactly the files that changed since the parent.
-func (p *Provider) lineDirectiveDirs(loadDir, digest string, handleAbs map[string]struct{}) []string {
+func (p *Provider) lineDirectiveDirs(loadDir, digest string, handleAbs map[string]struct{}, build nestedBuildModules) []string {
 	p.scopeMu.Lock()
 	defer p.scopeMu.Unlock()
 	entry := p.checkoutCacheLocked(loadDir, digest)
 	if entry.lineFiles == nil {
-		entry.lineFiles = p.scanLineDirectives(loadDir)
+		entry.lineFiles = p.scanLineDirectives(loadDir, build)
 	} else {
 		for abs := range handleAbs {
 			rel, err := filepath.Rel(loadDir, abs)
@@ -312,7 +319,7 @@ func (p *Provider) lineDirectiveDirs(loadDir, digest string, handleAbs map[strin
 	return out
 }
 
-func (p *Provider) scanLineDirectives(loadDir string) map[string]map[string]struct{} {
+func (p *Provider) scanLineDirectives(loadDir string, build nestedBuildModules) map[string]map[string]struct{} {
 	found := map[string]map[string]struct{}{}
 	_ = filepath.WalkDir(loadDir, func(abs string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -326,7 +333,10 @@ func (p *Provider) scanLineDirectives(loadDir string) map[string]map[string]stru
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if goToolIgnoredSegment(name) || fileExists(filepath.Join(abs, "go.mod")) {
+			if goToolIgnoredSegment(name) {
+				return fs.SkipDir
+			}
+			if _, included := build[abs]; !included && fileExists(filepath.Join(abs, "go.mod")) {
 				return fs.SkipDir
 			}
 			return nil

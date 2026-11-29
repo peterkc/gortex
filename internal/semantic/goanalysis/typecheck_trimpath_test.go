@@ -101,7 +101,9 @@ func TestCheckoutTrimmedDeclarationFilesRequireListedCheckoutIdentity(t *testing
 	foreign := &packages.Package{PkgPath: "example.com/scope/other", Dir: outside,
 		GoFiles: []string{filepath.Join(outside, "impl.go")}}
 	pkg := &packages.Package{Imports: map[string]*packages.Package{"owned": owned, "foreign": foreign}}
-	aliases := checkoutTrimmedDeclarationFiles([]*packages.Package{pkg}, root, "example.com/scope")
+	aliases := checkoutTrimmedDeclarationFiles([]*packages.Package{pkg}, root, func(importPath string) bool {
+		return mainModulePackage(importPath, "example.com/scope")
+	})
 	require.Equal(t, map[string]string{"example.com/scope/impl/impl.go": "impl/impl.go"}, aliases,
 		"only exact listed Go files acquire an alias; generated, unknown and outside paths remain unavailable")
 }

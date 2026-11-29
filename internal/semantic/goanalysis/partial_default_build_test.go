@@ -69,7 +69,7 @@ func TestLoadFilePackagesFollowsTheDefaultBuild(t *testing.T) {
 // ordinary package still loads and the call succeeds; the broken module's
 // file gets no package. The main build does not include the broken module,
 // so it is never loaded.
-func TestLoadFilePackagesIsolatesABrokenNestedModule(t *testing.T) {
+func TestLoadFilePackagesSkipsABrokenModuleOutsideTheBuild(t *testing.T) {
 	root := resolvedTempDir(t)
 	writeGoMod(t, root, "example.com/partial")
 	writeFile(t, root, "alpha/a.go", "package alpha\ntype A struct{}\n")

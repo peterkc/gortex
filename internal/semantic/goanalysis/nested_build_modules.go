@@ -5,13 +5,15 @@ import (
 	"go/types"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"go.uber.org/zap"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
 
+	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/semantic"
 )
 
@@ -25,17 +27,42 @@ import (
 // build list, so the full and the partial pass type-check them the same way
 // and their objects share one universe with the main module's. A nested
 // module outside the build list is not loaded by either pass.
+//
+// The build list is read from the manifests, not computed. Known limits:
+//   - required versions are the go.mod require lines, not the versions
+//     minimal version selection (or workspace MVS) picks, so a versioned
+//     replace matches only the version a manifest names;
+//   - only a go.work at the load directory is read: with GOWORK unset or
+//     "auto" the go command also finds one in a parent directory, and a
+//     GOWORK or GOFLAGS set with `go env -w` is not seen;
+//   - GOFLAGS=-modfile is not honored: the load directory's go.mod is read;
+//   - a replace target in a directory "./..." ignores (testdata, vendor, "_"
+//     or "." prefixed) still loads by its module path.
+//
+// internal/indexer/go_module_replacements.go reads go.mod replaces too. It
+// stays separate: it maps replaces of every tracked repository onto tracked
+// directories for the resolver, from the working copy only, while this reader
+// follows the go command's view of one load directory (go.work, GOWORK,
+// GOFLAGS, vendor mode and a committed pass's overlay).
+
+// nestedBuildModule is one nested module the load directory's build includes.
+type nestedBuildModule struct {
+	// prefix names its packages from the load directory: "./dir" for a
+	// go.work member, the module path for a replace target.
+	prefix string
+	// path is its module path.
+	path string
+}
 
 // nestedBuildModules maps the absolute directory of each nested module the
-// load directory's build includes to the prefix that names its packages from
-// the load directory: "./dir" for a go.work member, the module path for a
-// replace target.
-type nestedBuildModules map[string]string
+// load directory's build includes, spelled below the load directory as the
+// caller spells it, to the module.
+type nestedBuildModules map[string]nestedBuildModule
 
 // patternFor returns the go/packages pattern of the package in the absolute
 // directory pkgDir of the nested module at moduleDir, from loadDir.
 func (m nestedBuildModules) patternFor(loadDir, moduleDir, pkgDir string) string {
-	prefix := m[moduleDir]
+	prefix := m[moduleDir].prefix
 	if strings.HasPrefix(prefix, "./") {
 		return "./" + relativePath(pkgDir, loadDir)
 	}
@@ -55,9 +82,32 @@ func (m nestedBuildModules) patterns() []string {
 	sort.Strings(dirs)
 	patterns := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
-		patterns = append(patterns, m[dir]+"/...")
+		patterns = append(patterns, m[dir].prefix+"/...")
 	}
 	return patterns
+}
+
+// ownsPackage reports whether importPath is a package of one of the modules.
+func (m nestedBuildModules) ownsPackage(importPath string) bool {
+	for _, module := range m {
+		if module.path != "" && mainModulePackage(importPath, module.path) {
+			return true
+		}
+	}
+	return false
+}
+
+// contains reports whether the absolute directory dir lies in one of the
+// modules, below loadDir.
+func (m nestedBuildModules) contains(loadDir, dir string) bool {
+	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+		if rel := relativePath(d, loadDir); rel == "" || rel == "." {
+			return false
+		}
+		if _, ok := m[d]; ok {
+			return true
+		}
+	}
 }
 
 // findNestedBuildModules reads the load directory's go.work (unless GOWORK
@@ -68,16 +118,27 @@ func (m nestedBuildModules) patterns() []string {
 // reports the error.
 func findNestedBuildModules(loadDir string, overlay map[string][]byte, env []string) nestedBuildModules {
 	modules := nestedBuildModules{}
+	canonicalLoadDir := pathkey.CanonicalPath(loadDir)
+	// below returns dir spelled under loadDir, or "" when dir is loadDir or
+	// lies outside it. Both sides are canonical, so a path through a symlink
+	// still names the directory it reaches.
+	below := func(dir string) string {
+		rel, err := filepath.Rel(canonicalLoadDir, pathkey.CanonicalPath(dir))
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return ""
+		}
+		return filepath.Join(loadDir, rel)
+	}
 	required := map[string]map[string]bool{} // module path -> required versions
 	type replaceIn struct {
 		dir     string
 		replace *modfile.Replace
 	}
 	var replaces []replaceIn
-	addModule := func(dir string) {
+	addModule := func(dir string) *modfile.File {
 		file := parseGoMod(filepath.Join(dir, "go.mod"), overlay)
 		if file == nil {
-			return
+			return nil
 		}
 		for _, req := range file.Require {
 			if required[req.Mod.Path] == nil {
@@ -88,8 +149,12 @@ func findNestedBuildModules(loadDir string, overlay map[string][]byte, env []str
 		for _, rep := range file.Replace {
 			replaces = append(replaces, replaceIn{dir, rep})
 		}
+		return file
 	}
-	if work := goWorkInEffect(loadDir, env); work != "" {
+	// The go version that turns on vendor mode by default: 1.14 for a module,
+	// 1.22 for a workspace.
+	goVersion, vendorSince := "", "v1.14"
+	if work := goWorkInEffect(loadDir, overlay, env); work != "" {
 		data, err := readGoManifest(work, overlay)
 		if err != nil {
 			return modules
@@ -98,11 +163,19 @@ func findNestedBuildModules(loadDir string, overlay map[string][]byte, env []str
 		if err != nil {
 			return modules
 		}
+		if wf.Go != nil {
+			goVersion = wf.Go.Version
+		}
+		vendorSince = "v1.22"
 		for _, use := range wf.Use {
 			dir := manifestDir(loadDir, use.Path)
-			addModule(dir)
-			if rel := relativePath(dir, loadDir); rel != "" && rel != "." {
-				modules[dir] = "./" + rel
+			file := addModule(dir)
+			if key := below(dir); key != "" {
+				module := nestedBuildModule{prefix: "./" + filepath.ToSlash(relativePath(key, loadDir))}
+				if file != nil && file.Module != nil {
+					module.path = file.Module.Mod.Path
+				}
+				modules[key] = module
 			}
 		}
 		// A go.work replace wins over the members' replaces of the same module.
@@ -118,8 +191,21 @@ func findNestedBuildModules(loadDir string, overlay map[string][]byte, env []str
 			}
 		}
 		replaces = workReplaces
-	} else {
-		addModule(loadDir)
+	} else if file := addModule(loadDir); file != nil && file.Go != nil {
+		goVersion = file.Go.Version
+	}
+	// In vendor mode the build reads replaced modules from vendor/, so no
+	// replace target directory is part of it.
+	if vendorMode(loadDir, goVersion, vendorSince, overlay, env) {
+		return modules
+	}
+	// A versioned replace of a required version wins over the module's
+	// versionless replace.
+	versioned := map[string]bool{}
+	for _, in := range replaces {
+		if rep := in.replace; rep.Old.Version != "" && required[rep.Old.Path][rep.Old.Version] {
+			versioned[rep.Old.Path] = true
+		}
 	}
 	for _, in := range replaces {
 		rep := in.replace
@@ -130,13 +216,16 @@ func findNestedBuildModules(loadDir string, overlay map[string][]byte, env []str
 		if len(versions) == 0 || (rep.Old.Version != "" && !versions[rep.Old.Version]) {
 			continue // not in the build list
 		}
-		dir := manifestDir(in.dir, rep.New.Path)
-		rel := relativePath(dir, loadDir)
-		if rel == "" || rel == "." || !fileExists(filepath.Join(dir, "go.mod")) {
+		if rep.Old.Version == "" && versioned[rep.Old.Path] {
 			continue
 		}
-		if _, member := modules[dir]; !member {
-			modules[dir] = rep.Old.Path
+		dir := manifestDir(in.dir, rep.New.Path)
+		key := below(dir)
+		if key == "" || !manifestExists(filepath.Join(dir, "go.mod"), overlay) {
+			continue
+		}
+		if _, member := modules[key]; !member {
+			modules[key] = nestedBuildModule{prefix: rep.Old.Path, path: rep.Old.Path}
 		}
 	}
 	return modules
@@ -152,19 +241,37 @@ func manifestDir(base, dir string) string {
 }
 
 // goWorkInEffect returns the go.work file at loadDir when the go command
-// reads it, or "".
-func goWorkInEffect(loadDir string, env []string) string {
+// reads it, or "". GOWORK "auto" is the same as unset.
+func goWorkInEffect(loadDir string, overlay map[string][]byte, env []string) string {
 	work := filepath.Join(loadDir, "go.work")
 	gowork, set := envLookup(env, "GOWORK")
 	switch {
 	case gowork == "off":
 		return ""
-	case set && gowork != "" && filepath.Clean(gowork) != work:
+	case set && gowork != "" && gowork != "auto" && filepath.Clean(gowork) != work:
 		return "" // another workspace file decides the build
-	case !fileExists(work):
+	case !manifestExists(work, overlay):
 		return ""
 	}
 	return work
+}
+
+// vendorMode reports whether the go command loads the build from vendor/:
+// GOFLAGS names -mod=vendor, or names no -mod while vendor/modules.txt exists
+// and the manifest's go version is at least since.
+func vendorMode(loadDir, goVersion, since string, overlay map[string][]byte, env []string) bool {
+	mode := ""
+	flags, _ := envLookup(env, "GOFLAGS")
+	for _, flag := range strings.Fields(flags) {
+		if value, ok := strings.CutPrefix(strings.TrimLeft(flag, "-"), "mod="); ok {
+			mode = value
+		}
+	}
+	if mode != "" {
+		return mode == "vendor"
+	}
+	return goVersion != "" && semver.Compare("v"+goVersion, since) >= 0 &&
+		manifestExists(filepath.Join(loadDir, "vendor", "modules.txt"), overlay)
 }
 
 // envLookup returns the last value of key in env, or the process's value when
@@ -180,6 +287,15 @@ func envLookup(env []string, key string) (string, bool) {
 		}
 	}
 	return value, found
+}
+
+// manifestExists reports whether file exists for the load: in the overlay of
+// a committed pass, else on disk.
+func manifestExists(file string, overlay map[string][]byte) bool {
+	if _, ok := overlay[file]; ok {
+		return true
+	}
+	return fileExists(file)
 }
 
 func readGoManifest(file string, overlay map[string][]byte) ([]byte, error) {
@@ -201,46 +317,60 @@ func parseGoMod(file string, overlay map[string][]byte) *modfile.File {
 	return parsed
 }
 
-// nestedModuleDirs returns every directory below loadDir that holds a go.mod,
+// nestedModuleDirs returns the directories below loadDir that hold a go.mod,
 // skipping what "./..." skips (testdata, vendor, "_" and "." prefixed
-// directories).
-func nestedModuleDirs(loadDir string) []string {
-	var dirs []string
+// directories) and not descending into a module it found. It visits at most
+// moduleProbeBudget directories; truncated reports that it stopped early.
+func nestedModuleDirs(loadDir string) (dirs []string, truncated bool) {
+	budget := moduleProbeBudget
 	_ = filepath.WalkDir(loadDir, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.IsDir() || p == loadDir {
 			return nil
 		}
-		if goToolIgnoredSegment(path.Base(filepath.ToSlash(p))) {
+		if goToolIgnoredSegment(entry.Name()) {
 			return filepath.SkipDir
 		}
+		if budget <= 0 {
+			truncated = true
+			return filepath.SkipAll
+		}
+		budget--
 		if fileExists(filepath.Join(p, "go.mod")) {
 			dirs = append(dirs, p)
+			return filepath.SkipDir
 		}
 		return nil
 	})
-	return dirs
+	return dirs, truncated
 }
 
 // wholeModulePatterns returns the patterns of a whole-module load from
 // loadDir: "./..." plus every package of the nested modules the build
 // includes. It records how many nested modules the load includes and skips
 // on compiler.
-func wholeModulePatterns(ctx context.Context, loadDir string, compiler *semantic.CompilerLoadStats) []string {
+func wholeModulePatterns(ctx context.Context, loadDir string, compiler *semantic.CompilerLoadStats, logger *zap.Logger) []string {
 	modules := findNestedBuildModules(loadDir, committedOverlay(ctx), committedEnv(ctx))
 	compiler.NestedModulesLoaded, compiler.NestedModulesSkipped = len(modules), 0
-	for _, dir := range nestedModuleDirs(loadDir) {
+	dirs, truncated := nestedModuleDirs(loadDir)
+	for _, dir := range dirs {
 		if _, ok := modules[dir]; !ok {
 			compiler.NestedModulesSkipped++
 		}
+	}
+	if truncated && logger != nil {
+		logger.Info("go-types: nested module count truncated; skipped modules are undercounted",
+			zap.String("module_dir", loadDir),
+			zap.Int("directory_budget", moduleProbeBudget))
 	}
 	return append([]string{"./..."}, modules.patterns()...)
 }
 
 // formerExternalID returns the external node ID a pass before nested modules
-// loaded gave obj, when obj belongs to a root package of a module outside the
-// main module: a replace target the build includes, which loaded only as a
-// dependency then. It returns "" for every other object, and without an
-// externals index (projection tests pass none).
+// loaded gave obj, when obj belongs to a package of a module outside the main
+// module: a replace target the build includes. That pass loaded the package
+// only as a dependency, as a handle-rooted checkout pass still does; a full
+// pass now loads it as a root. It returns "" for every other object, and
+// without an externals index (projection tests pass none).
 func formerExternalID(externals *externalsAttribution, obj types.Object) string {
 	if externals == nil || obj.Pkg() == nil {
 		return ""
