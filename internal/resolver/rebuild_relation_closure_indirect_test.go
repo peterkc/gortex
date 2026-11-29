@@ -17,11 +17,13 @@ func TestRebuildRelationClosureObserverChannel(t *testing.T) {
 		name                                      string
 		rawFieldKind                              graph.EdgeKind
 		unresolved, fieldPending, callbackPending bool
+		resolvedRegistrarField                    bool
 	}{
 		{name: "conditional resolved raw registration", rawFieldKind: graph.EdgeAccessesField},
 		{name: "stock shaped unresolved registrar", rawFieldKind: graph.EdgeReads, unresolved: true},
 		{name: "stock shaped field settles later", rawFieldKind: graph.EdgeReads, unresolved: true, fieldPending: true},
 		{name: "stock shaped registration and callback", rawFieldKind: graph.EdgeReads, unresolved: true, fieldPending: true, callbackPending: true},
+		{name: "resolved registrar field and pending dispatcher field", rawFieldKind: graph.EdgeReads, unresolved: true, fieldPending: true, callbackPending: true, resolvedRegistrarField: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := rebuildEventNode("reg.ts", "subscribe", "typescript", "registrar")
@@ -47,7 +49,7 @@ func TestRebuildRelationClosureObserverChannel(t *testing.T) {
 			}
 			access := func(n *graph.Node) *graph.Edge {
 				to := field.ID
-				if tc.fieldPending {
+				if tc.fieldPending && (n != reg || !tc.resolvedRegistrarField) {
 					to = "unresolved::*.listeners"
 				}
 				kind := tc.rawFieldKind
@@ -271,6 +273,182 @@ func TestRebuildRelationClosureObserverCallbackCap(t *testing.T) {
 			}
 			require.NoError(t, scopes(foreignDisp.Language, foreignDisp.FilePath))
 			require.NoError(t, scopes(unrelated.Language, unrelated.FilePath))
+		})
+	}
+}
+
+func TestRebuildRelationClosureObserverReferenceInputs(t *testing.T) {
+	selection, err := NewFrameworkSynthesizerSelection([]string{SynthObserverChannel})
+	require.NoError(t, err)
+	cb := rebuildEventNode("held.vue", "handle", "vue", "foreign")
+	reg := rebuildEventNode("reg.ts", "subscribe", "typescript", "local")
+	ref := &graph.Edge{From: "setup", To: cb.ID, Kind: graph.EdgeReads, FilePath: "a.ts", Line: 7}
+	var seeds []string
+	require.NoError(t, rebuildRelationIndirectEdge(func(_ store_pebble.RebuildRelationClosure, token string) error {
+		seeds = append(seeds, token)
+		return nil
+	}, ref, nil, cb, true, selection))
+	require.ElementsMatch(t, []string{rebuildObserverSiteKey(ref), rebuildObserverCallbackCount, rebuildObserverDispatchers + cb.WorkspaceID}, seeds)
+	for _, tc := range []struct {
+		name   string
+		edge   graph.Edge
+		input  string
+		joined bool
+	}{
+		{"same site", graph.Edge{From: ref.From, To: reg.ID, Kind: graph.EdgeCalls, FilePath: ref.FilePath, Line: ref.Line}, rebuildObserverSiteKey(ref), true},
+		{"different line", graph.Edge{From: ref.From, To: reg.ID, Kind: graph.EdgeCalls, FilePath: ref.FilePath, Line: ref.Line + 1}, rebuildObserverSiteKey(ref), false},
+		{"registrar winner", graph.Edge{From: reg.ID, To: "unresolved::*.listeners", Kind: graph.EdgeWrites}, rebuildObserverHeldName + reg.Name, true},
+		{"field winner", graph.Edge{From: reg.ID, To: "unresolved::*.listeners", Kind: graph.EdgeWrites}, rebuildObserverHeldName + "listeners", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			joined := false
+			require.NoError(t, rebuildRelationIndirectBridge(func(_ store_pebble.RebuildRelationClosure, input string, _ store_pebble.RebuildRelationClosure, output string) error {
+				if input == tc.input && output == rebuildObserverEndpoints {
+					joined = true
+				}
+				return nil
+			}, &tc.edge, reg, reg, selection))
+			require.Equal(t, tc.joined, joined)
+		})
+	}
+}
+
+func TestRebuildRelationClosureObserverHeldRegistrar(t *testing.T) {
+	for _, writes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("writes=%t", writes), func(t *testing.T) {
+			reg := rebuildEventNode("reg.vue", "subscribe", "vue", "local")
+			disp := rebuildEventNode("dispatch.ts", "notify", "typescript", "local")
+			other := rebuildEventNode("other.ts", "notify", "typescript", "local")
+			cb := rebuildEventNode("callback.ts", "handle", "typescript", "local")
+			caller := rebuildEventNode("setup.ts", "setup", "", "local")
+			field := closureFrameworkNode("channel.ts", "listeners", "typescript", graph.KindField)
+			read := func(n *graph.Node, name string) *graph.Edge {
+				return &graph.Edge{From: n.ID, To: "unresolved::*." + name, Kind: graph.EdgeReads, FilePath: n.FilePath}
+			}
+			registrar := closureFrameworkFacts(reg)
+			if writes {
+				registrar.Edges = []*graph.Edge{{From: reg.ID, To: "unresolved::*.listeners", Kind: graph.EdgeWrites, FilePath: reg.FilePath}}
+			}
+			call := &graph.Edge{From: caller.ID, To: "unresolved::subscribe", Kind: graph.EdgeCalls, FilePath: caller.FilePath, Line: 4}
+			ref := &graph.Edge{From: caller.ID, To: cb.ID, Kind: graph.EdgeReads, FilePath: caller.FilePath, Line: 4}
+			facts := []store_pebble.ParseFacts{registrar, closureFrameworkFacts(disp, read(disp, field.Name)),
+				closureFrameworkFacts(other, read(other, "otherListeners")), closureFrameworkFacts(field),
+				rebuildEventFacts(caller.FilePath, "typescript", []*graph.Node{caller}, call, ref), closureFrameworkFacts(cb)}
+			native := graph.New()
+			for _, f := range facts {
+				native.AddBatch(f.Nodes, nil)
+			}
+			settled := *call
+			New(native).resolveEdge(&settled, &ResolveStats{})
+			require.Equal(t, reg.ID, settled.To)
+			native.AddBatch(nil, []*graph.Edge{&settled, ref, {From: disp.ID, To: field.ID, Kind: graph.EdgeAccessesField}})
+			if writes {
+				native.AddEdge(&graph.Edge{From: reg.ID, To: field.ID, Kind: graph.EdgeAccessesField})
+				require.Equal(t, 1, ResolveObserverChannelCalls(native))
+				require.NotNil(t, observerChannelEdgeBetween(native, disp.ID, cb.ID))
+			} else {
+				require.Zero(t, ResolveObserverChannelCalls(native))
+			}
+			scopes, _ := sealRebuildIndirectClosure(t, facts, SynthObserverChannel)
+			for _, n := range []*graph.Node{cb, disp} {
+				if writes {
+					requireIndirectScope(t, scopes, n.FilePath, n.Language, "vue", "held-scope")
+				} else {
+					require.NoError(t, scopes(n.Language, n.FilePath))
+				}
+			}
+			require.NoError(t, scopes(other.Language, other.FilePath))
+		})
+	}
+}
+
+func TestRebuildRelationClosureObserverHeldReferenceWinner(t *testing.T) {
+	for _, tc := range []struct {
+		name, heldName string
+		kind           graph.NodeKind
+		rawID          bool
+		wantCalls      int
+	}{
+		{"held ID", "extra", graph.KindFunction, true, 0},
+		{"held name", "extra", graph.KindMethod, false, 0},
+		{"held type wins over function", "extra", graph.KindType, false, maxObserverCallbacksPerChannel},
+		{"no matching held input", "ordinary", graph.KindFunction, false, maxObserverCallbacksPerChannel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := rebuildEventNode("reg.ts", "subscribe", "typescript", "local")
+			disp := rebuildEventNode("disp.ts", "notify", "typescript", "local")
+			field := closureFrameworkNode(reg.FilePath, "listeners", reg.Language, graph.KindField)
+			unrelated := closureFrameworkNode("other.ts", "otherListeners", "typescript", graph.KindField)
+			// The effective extractor is selected. A neutral source node allows
+			// main to consider the Vue declaration in the same repo.
+			caller := rebuildEventNode("setup.ts", "setup", "", "local")
+			held := rebuildEventNode("held.vue", tc.heldName, "vue", "foreign")
+			held.Kind = tc.kind
+			access := func(n *graph.Node) *graph.Edge {
+				return &graph.Edge{From: n.ID, To: field.ID, Kind: graph.EdgeAccessesField, FilePath: n.FilePath}
+			}
+			facts := []store_pebble.ParseFacts{
+				rebuildEventFacts(reg.FilePath, reg.Language, []*graph.Node{reg, field}, access(reg)),
+				closureFrameworkFacts(disp, access(disp)), closureFrameworkFacts(held), closureFrameworkFacts(unrelated),
+			}
+			edges := []*graph.Edge{{From: caller.ID, To: reg.ID, Kind: graph.EdgeCalls, FilePath: caller.FilePath, Line: 5}}
+			ref := func(to string) *graph.Edge {
+				return &graph.Edge{From: caller.ID, To: to, Kind: graph.EdgeReferences, FilePath: caller.FilePath, Line: 5}
+			}
+			var callbacks []*graph.Node
+			for i := range maxObserverCallbacksPerChannel {
+				name := fmt.Sprintf("handle%d", i)
+				n := rebuildEventNode(name+".ts", name, "typescript", "local")
+				callbacks = append(callbacks, n)
+				facts = append(facts, closureFrameworkFacts(n))
+				to := n.ID
+				if i%2 == 0 {
+					to = "unresolved::" + n.Name
+				}
+				edges = append(edges, ref(to))
+			}
+			extra := ref("unresolved::extra")
+			if tc.rawID {
+				extra.To = held.ID
+			}
+			if held.Kind == graph.KindType {
+				// Without the held type main would bind this 41st callable.
+				facts = append(facts, closureFrameworkFacts(rebuildEventNode("extra.ts", "extra", "typescript", "foreign")))
+			}
+			edges = append(edges, extra)
+			facts = append(facts, rebuildEventFacts(caller.FilePath, "typescript", []*graph.Node{caller}, edges...))
+
+			native := graph.New()
+			for _, f := range facts {
+				native.AddBatch(f.Nodes, nil)
+			}
+			r := New(native)
+			for _, f := range facts {
+				for _, raw := range f.Edges {
+					e := *raw
+					if graph.UnresolvedName(e.To) != "" {
+						r.resolveEdge(&e, &ResolveStats{})
+					}
+					if raw == extra && held.Name == "extra" {
+						require.Equal(t, held.ID, e.To)
+					}
+					native.AddEdge(&e)
+				}
+			}
+			require.Equal(t, tc.wantCalls, ResolveObserverChannelCalls(native))
+			scopes, _ := sealRebuildIndirectClosure(t, facts, SynthObserverChannel)
+			for _, n := range append(callbacks, disp) {
+				if held.Name == "extra" {
+					requireIndirectScope(t, scopes, n.FilePath, n.Language, "vue", "held-scope")
+				} else {
+					require.NoError(t, scopes(n.Language, n.FilePath))
+				}
+			}
+			require.NoError(t, scopes(unrelated.Language, unrelated.FilePath))
+			if tc.name == "held name" {
+				disabled, _ := sealRebuildIndirectClosure(t, facts, SynthGRPCStub)
+				require.NoError(t, disabled(disp.Language, disp.FilePath))
+			}
 		})
 	}
 }

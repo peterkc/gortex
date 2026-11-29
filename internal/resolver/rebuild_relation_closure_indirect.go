@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -17,6 +18,9 @@ const (
 	rebuildObserverCallbacks     = "observer-channel:callbacks\x00"
 	rebuildObserverCallbackName  = "observer-channel:callback-name\x00"
 	rebuildObserverCallbackCount = "observer-channel:callback-count"
+	rebuildObserverHeldName      = "observer-channel:held-name\x00"
+	rebuildObserverSite          = "observer-channel:site\x00"
+	rebuildObserverEndpoints     = "observer-channel:endpoints"
 	rebuildObserverPendingRefs   = "observer-channel:pending-refs"
 	rebuildGodotSingleton        = "godot-autoload:singleton\x00"
 	rebuildGodotScript           = "godot-autoload:script\x00"
@@ -25,17 +29,9 @@ const (
 
 func rebuildRelationIndirectNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
 	const kind = store_pebble.RebuildRelationPass
-	if selection.allows(SynthObserverChannel) && !held && graph.ObserverCallable(n) {
-		if n.Name != "" {
-			if err := emit(kind, rebuildObserverCallbackName+n.Name); err != nil {
-				return err
-			}
-		}
-		if frameworkObserverRole(n)&frameworkObserverDispatcherRole != 0 {
-			// AccessesField may only be synthesized after the raw projection.
-			if err := emit(kind, rebuildObserverDispatchers+n.WorkspaceID); err != nil {
-				return err
-			}
+	if selection.allows(SynthObserverChannel) {
+		if err := rebuildObserverNode(emit, n, held); err != nil {
+			return err
 		}
 	}
 	if !selection.allows(SynthGodotAutoload) {
@@ -68,6 +64,39 @@ func rebuildRelationIndirectNode(emit store_pebble.RebuildRelationClosureEmit, n
 			return err
 		}
 		_, tail, _ = strings.Cut(tail, "/")
+	}
+	return nil
+}
+
+func rebuildObserverNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool) error {
+	const kind = store_pebble.RebuildRelationPass
+	if held {
+		switch n.Kind {
+		case graph.KindMethod, graph.KindFunction, graph.KindType, graph.KindInterface, graph.KindField:
+			// A type can win a References lookup before a callable; a field
+			// can win a member read before method-value resolution.
+			if n.Name != "" {
+				return emit(kind, rebuildObserverHeldName+n.Name)
+			}
+		}
+		return nil
+	}
+	if !graph.ObserverCallable(n) {
+		return nil
+	}
+	// A matched reference can change the cap for other, still pending callbacks.
+	// Their declarations and the dispatchers must join in the same bridge hop.
+	if err := emit(kind, rebuildObserverEndpoints); err != nil {
+		return err
+	}
+	if n.Name != "" {
+		if err := emit(kind, rebuildObserverCallbackName+n.Name); err != nil {
+			return err
+		}
+	}
+	if frameworkObserverRole(n)&frameworkObserverDispatcherRole != 0 {
+		// AccessesField may only be synthesized after the raw projection.
+		return emit(kind, rebuildObserverDispatchers+n.WorkspaceID)
 	}
 	return nil
 }
@@ -106,13 +135,18 @@ func rebuildRelationIndirectEdge(emit store_pebble.RebuildRelationClosureEmit, e
 			return emit(kind, rebuildObserverCallbackCount)
 		}
 	case graph.EdgeReads, graph.EdgeReferences:
+		if held && e.From != "" && (graph.ObserverCallable(target) || rebuildObserverUnresolvedCallback(e) != "") {
+			if err := emit(kind, rebuildObserverSiteKey(e)); err != nil {
+				return err
+			}
+		}
 		if e.From != "" && graph.ObserverCallable(target) {
+			if err := emit(kind, rebuildObserverCallbackCount); err != nil {
+				return err
+			}
 			if held {
 				// Use the callback workspace, not the registration caller's.
 				return emit(kind, rebuildObserverDispatchers+target.WorkspaceID)
-			}
-			if err := emit(kind, rebuildObserverCallbackCount); err != nil {
-				return err
 			}
 			return emit(kind, rebuildObserverCallbacks+target.WorkspaceID)
 		}
@@ -154,6 +188,10 @@ func rebuildRelationIndirectEdge(emit store_pebble.RebuildRelationClosureEmit, e
 		return emit(kind, rebuildObserverCallbacks+source.WorkspaceID)
 	}
 	return nil
+}
+
+func rebuildObserverSiteKey(e *graph.Edge) string {
+	return rebuildObserverSite + e.From + "\x00" + e.FilePath + "\x00" + strconv.Itoa(e.Line)
 }
 
 func rebuildObserverRegistrarKey(e *graph.Edge, target *graph.Node) string {
@@ -206,7 +244,16 @@ func rebuildRelationIndirectBridge(bridge store_pebble.RebuildRelationClosureBri
 		return nil
 	}
 	const kind = store_pebble.RebuildRelationPass
+	if e.Kind == graph.EdgeCalls && rebuildObserverRegistrarKey(e, target) != "" {
+		// The two rows can have different recorder custody at one native site.
+		if err := bridge(kind, rebuildObserverSiteKey(e), kind, rebuildObserverEndpoints); err != nil {
+			return err
+		}
+	}
 	if callback := rebuildObserverUnresolvedCallback(e); callback != "" {
+		if err := bridge(kind, rebuildObserverHeldName+callback, kind, rebuildObserverEndpoints); err != nil {
+			return err
+		}
 		// The callback count is global, even if a candidate cannot pair with
 		// the dispatcher. For an unresolved ref, only join its spelled name.
 		if err := bridge(kind, rebuildObserverCallbackCount, kind, rebuildObserverCallbackName+callback); err != nil {
@@ -216,10 +263,30 @@ func rebuildRelationIndirectBridge(bridge store_pebble.RebuildRelationClosureBri
 			return err
 		}
 	}
-	if !graph.ObserverCallable(source) || !observerRegistrarRe.MatchString(source.Name) {
+	if !graph.ObserverCallable(source) {
+		return nil
+	}
+	role := frameworkObserverRole(source)
+	if role == 0 {
 		return nil
 	}
 	field, name := rebuildObserverFields(e, target)
+	if field == "" && name == "" {
+		return nil
+	}
+	if e.Kind == graph.EdgeWrites && field == "" {
+		if err := bridge(kind, rebuildObserverHeldName+strings.TrimPrefix(name, rebuildObserverFieldName), kind, rebuildObserverEndpoints); err != nil {
+			return err
+		}
+	}
+	if role&frameworkObserverRegistrarRole == 0 {
+		return nil
+	}
+	// A held same-named registrar may take a live registration away from
+	// this channel even when it has no field access of its own.
+	if err := bridge(kind, rebuildObserverHeldName+source.Name, kind, rebuildObserverEndpoints); err != nil {
+		return err
+	}
 	for _, key := range []string{field, name} {
 		if key == "" {
 			continue
