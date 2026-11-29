@@ -38,8 +38,8 @@ class Bean {
 }
 class Client {
     @Value("${service.port}") int port;
-    public void aConsumer(Service service) {}
-    public void zConsumer(Service service) {}
+    public Client(Service service) {}
+    public Client(Service service, int count) {}
 }
 class Existing {
     public Existing(Service service) {}
@@ -86,11 +86,10 @@ class Service {}
 			if node.Kind == graph.KindMethod && node.Name == "alternate" {
 				alternate = node
 			}
-			if node.Kind == graph.KindMethod && enclosingClassID(node) == javaFile+"::Client" {
-				switch node.Name {
-				case "aConsumer":
+			if node.Kind == graph.KindMethod && node.Name == "Client.<init>" && enclosingClassID(node) == javaFile+"::Client" {
+				if node.ID == javaFile+"::Client.<init>" {
 					consumer = node
-				case "zConsumer":
+				} else {
 					laterConsumer = node
 				}
 			}
@@ -134,6 +133,10 @@ class Service {}
 	require.NotNil(t, laterConsumer)
 	require.Less(t, consumer.ID, laterConsumer.ID)
 	ref, _ := springBeanFromEdge(bean)
+	for _, method := range []*graph.Node{consumer, laterConsumer} {
+		params, _ := method.Meta["params_src"].(string)
+		require.Contains(t, javaIdentifierSet(params), ref.typeName, method.ID)
+	}
 	call := springBeanCall(javaFile+"::Client", ref)
 	keep, err = r.proveSpringBeanConsumer(ctx, view, consumer.ID, call)
 	require.NoError(t, err)
