@@ -39,6 +39,7 @@ func TestRebuildContractHeldSiblingShapeCoverage(t *testing.T) {
 			census := &rebuildExtractorCensus{byPath: map[string]string{}, originByGraphPath: map[string]string{}}
 			add := func(file, name string, kind graph.NodeKind, lang string, meta map[string]any) {
 				t.Helper()
+				census.admitted++
 				census.byPath[file], census.originByGraphPath[file] = lang, file
 				n := &graph.Node{ID: file + "::" + name, Name: name, Kind: kind, FilePath: file, Language: lang, StartLine: 1, Meta: meta}
 				if name == "Read" {
