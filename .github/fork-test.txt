@@ -1,0 +1,6 @@
+# fork-test compile-only for w3 variant u5-native-indexer (gtx-2xj.46), base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch u5-native-indexer.patch sha256 b98153fa851d7c06b59fefe4e404ce96d73964f1c87e289df2d77937a6e11d80
+pkg ./internal/indexer
+compile-only true
+race false
+os ubuntu-24.04
+os ubuntu-24.04-arm
