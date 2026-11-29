@@ -26,15 +26,15 @@ name: fork-test
 #                   macos-latest or windows-latest; repeatable
 #   race <bool>     true or false; default true; applies on ubuntu-24.04 only,
 #                   with the SQLite race exclusions of ci.yml
-# Packages that share a filter form a group: one go test -list call and one
-# go test call each, groups one after another in the same job. Without
-# compile-only, the run fails when all groups together select no test, or when
-# there is more than one group and one group's filter (other than ^$ or no
-# filter) selects no test. A group whose -list or
-# go test fails does not stop later groups; the step fails at the end. The
-# job's 45 minute limit covers all groups together, while each go test call
-# keeps -timeout=40m, so a hang in a later group can end at the job limit
-# without Go's timeout dump.
+# Packages that share a filter form a group. Each group runs in its own job
+# per runner, all in parallel, so a fast group reports without waiting for a
+# slow one: one go test -list call and one go test call per job. Without
+# compile-only, a group whose filter is not ^$ fails when it selects no test,
+# and a list whose groups are all ^$ is refused. Each job has a 45 minute
+# limit and each go test call keeps -timeout=40m.
+# The jobs restore one Go build and module cache per ref, runner, race mode
+# and go.sum. One job saves it, even when a test fails: the group with ./...
+# if there is one, otherwise the group with the most patterns.
 on:
   push:
     branches: ['ci/**']
@@ -61,6 +61,8 @@ jobs:
       groups: ${{ steps.parse.outputs.groups }}
       compile_only: ${{ steps.parse.outputs.compile_only }}
       race: ${{ steps.parse.outputs.race }}
+      matrix: ${{ steps.parse.outputs.matrix }}
+      saver: ${{ steps.parse.outputs.saver }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,12 +137,22 @@ jobs:
                   then map(if .run == $e.run then .pkgs += [$e.pkg] else . end)
                   else . + [{run: $e.run, pkgs: [$e.pkg]}] end)'
           )"
+          if [[ "$compile" != true ]] && jq -e 'all(.[]; .run == "^$")' <<<"$groups" >/dev/null; then
+            echo "::error::every group's filter is ^\$, so no test runs; use compile-only true for a compile check"; exit 1
+          fi
+          matrix="$(jq -cn --argjson os "$os_json" --argjson g "$groups" \
+            '{include: [$os[] as $o | range($g | length) as $i | {os: $o, group: $i}]}')"
+          # The cache saver: the group with ./..., else the one with the most patterns.
+          saver="$(jq -r '(map(.pkgs | index("./...") != null) | index(true)) //
+            (to_entries | max_by(.value.pkgs | length) | .key)' <<<"$groups")"
           {
             echo "head=$head"
             echo "os=$os_json"
             echo "groups=$groups"
             echo "compile_only=$compile"
             echo "race=$race"
+            echo "matrix=$matrix"
+            echo "saver=$saver"
           } >> "$GITHUB_OUTPUT"
           echo "Head under test (H): $head"
           {
@@ -153,12 +165,12 @@ jobs:
 
   test:
     needs: plan
+    name: test (${{ matrix.os }}, group ${{ matrix.group }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.plan.outputs.os) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -168,14 +180,38 @@ jobs:
           HEAD_UNDER_TEST: ${{ needs.plan.outputs.head }}
         run: 'echo "Head under test (H): $HEAD_UNDER_TEST"'
 
+      # setup-go's own cache saves only after a green job, and the first job
+      # to finish would win it. One job saves instead (see the header).
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Locate the Go caches
+        id: go-paths
+        shell: bash
+        run: |
+          {
+            echo "build=$(go env GOCACHE)"
+            echo "modules=$(go env GOMODCACHE)"
+            echo "version=$(go env GOVERSION)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-
 
       - name: go test
         shell: bash
         env:
           GROUPS_JSON: ${{ needs.plan.outputs.groups }}
+          GROUP: ${{ matrix.group }}
           COMPILE_ONLY: ${{ needs.plan.outputs.compile_only }}
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
         run: |
@@ -187,41 +223,29 @@ jobs:
           fi
           # jq.exe on Windows writes CRLF; strip CR from every jq output.
           jqr() { jq -r "$@" <<<"$GROUPS_JSON" | tr -d '\r'; }
-          ngroups="$(jqr length)"
+          run="$(jqr ".[$GROUP].run")"
+          mapfile -t pkgs < <(jqr ".[$GROUP].pkgs[]")
           # go test passes when -run matches nothing, so count the selected
           # tests first and refuse an empty selection unless compile-only.
-          total=0 failed=0 emptyown=0 listok=()
-          for ((i = 0; i < ngroups; i++)); do
-            run="$(jqr ".[$i].run")"
-            mapfile -t pkgs < <(jqr ".[$i].pkgs[]")
-            if ! listed="$(go test "${build[@]}" -list "${run:-.}" "${pkgs[@]}")"; then
-              echo "::error::group $((i + 1)): go test -list failed (no test runs for this group): ${pkgs[*]}"
-              failed=1 listok+=(0); continue
-            fi
-            listok+=(1)
-            n="$(grep -cE '^(Test|Example|Fuzz)' <<<"$listed" || true)"
-            echo "Group $((i + 1)): run filter '${run:-(all tests)}', ${n} selected, packages ${pkgs[*]}"
-            total=$((total + n))
-            if [[ "$COMPILE_ONLY" != "true" && "$n" -eq 0 && -n "$run" && "$run" != '^$' ]]; then
-              emptyown=1
-            fi
-          done
-          echo "Selected tests: $total"
-          if [[ "$COMPILE_ONLY" != "true" && "$failed" -eq 0 ]]; then
-            if [[ "$total" -eq 0 ]]; then
-              echo "::error::the package list and run filter select no tests"; exit 1
-            fi
-            if (( ngroups > 1 && emptyown )); then
-              echo "::error::a group's run filter selects no tests (see the Group lines)"; exit 1
-            fi
+          if ! listed="$(go test "${build[@]}" -list "${run:-.}" "${pkgs[@]}")"; then
+            echo "::error::group $GROUP: go test -list failed (no test runs for this group): ${pkgs[*]}"; exit 1
           fi
-          for ((i = 0; i < ngroups; i++)); do
-            [[ "${listok[$i]}" == 1 ]] || continue
-            run="$(jqr ".[$i].run")"
-            mapfile -t pkgs < <(jqr ".[$i].pkgs[]")
-            args=("${build[@]}" -count=1 -timeout=40m)
-            if [[ -n "$run" ]]; then args+=("-run=$run"); fi
-            echo "go test ${args[*]} ${pkgs[*]}"
-            go test "${args[@]}" "${pkgs[@]}" || failed=1
-          done
-          exit "$failed"
+          n="$(grep -cE '^(Test|Example|Fuzz)' <<<"$listed" || true)"
+          echo "Group $GROUP: run filter '${run:-(all tests)}', ${n} selected, packages ${pkgs[*]}"
+          if [[ "$COMPILE_ONLY" != "true" && "$n" -eq 0 && "$run" != '^$' ]]; then
+            echo "::error::group $GROUP: the run filter selects no tests"; exit 1
+          fi
+          args=("${build[@]}" -count=1 -timeout=40m)
+          if [[ -n "$run" ]]; then args+=("-run=$run"); fi
+          echo "go test ${args[*]} ${pkgs[*]}"
+          go test "${args[@]}" "${pkgs[@]}"
+
+      # Saved even after a test failure, so the next run on this ref is warm.
+      - name: Save the Go caches
+        if: ${{ !cancelled() && matrix.group == fromJSON(needs.plan.outputs.saver) && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
