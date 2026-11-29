@@ -170,6 +170,97 @@ func TestRebuildBuildChildStages(t *testing.T) {
 	}
 }
 
+func TestRunRebuildCheckoutManifestRefusalAfterRetention(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	root, src := rebuildInputFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.org/checkout\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "sample.go"), []byte("package checkout\nfunc Frozen() {}\n"), 0o600))
+	cfg := config.Default().Index
+	reg := parser.NewRegistry()
+	languages.RegisterAll(reg)
+	idx := New(graph.New(), reg, cfg, zap.NewNop())
+	t.Cleanup(idx.Close)
+	req := rebuildBuildRequest{
+		Root: root, ParseDir: t.TempDir(), ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
+		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"go": {1}},
+		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
+		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
+	}
+	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	args := []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}
+	leases := t.TempDir()
+	headDir := filepath.Join(t.TempDir(), "head")
+	refused := errors.New("test manifest publisher refusal")
+	var ref rebuildDigest
+	if !t.Run("refuse after retention", func(t *testing.T) {
+		h, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, h.Close()) })
+		var stages []store_pebble.Stage
+		err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe, args, leases, headDir,
+			func(ctx context.Context, offer store_pebble.StageTables) error {
+				stages = append(stages, offer.Witness.Stage)
+				require.Equal(t, store_pebble.StageManifest, offer.Witness.Stage)
+				ref = rebuildDigest(offer.Witness.FrozenInputs)
+				require.NotZero(t, ref)
+				// The fault must follow a successful retained-sidecar copy, not
+				// fail at the earlier retention boundary or after publication.
+				require.NoError(t, streamRebuildInputSidecar(retainedRebuildInputPath(headDir, ref), io.Discard, ref))
+				return refused
+			})
+		require.ErrorIs(t, err, refused)
+		require.Equal(t, []store_pebble.Stage{store_pebble.StageManifest}, stages)
+		entries, err := os.ReadDir(leases)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+		snap := h.OpenSnapshot()
+		defer func() { require.NoError(t, snap.Close()) }()
+		require.ErrorIs(t, snap.RequireStage(store_pebble.StageManifest), store_pebble.ErrNotPublished)
+	}) {
+		return
+	}
+
+	// Restart from the same on-disk head. A valid orphan sidecar is not a
+	// publication witness and cannot yield a recovery or checkpoint record.
+	h, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, h.Close()) })
+	require.NoError(t, streamRebuildInputSidecar(retainedRebuildInputPath(headDir, ref), io.Discard, ref))
+	w, record, err := h.ReconcilePublication(nil)
+	require.ErrorIs(t, err, store_pebble.ErrNotPublished)
+	require.Zero(t, w)
+	require.Zero(t, record)
+	checkpointLease := t.TempDir()
+	record, err = checkpointRebuildHead(ctx, h, headDir, checkpointLease, req.Incarnation, req.Witness.Profile)
+	require.ErrorIs(t, err, store_pebble.ErrNotPublished)
+	require.Zero(t, record)
+	_, err = os.Lstat(retainedRebuildInputPath(filepath.Join(checkpointLease, rebuildCheckpointName), ref))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	var stages []store_pebble.Stage
+	err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe, args, leases, headDir,
+		func(ctx context.Context, offer store_pebble.StageTables) error {
+			stages = append(stages, offer.Witness.Stage)
+			require.Equal(t, store_pebble.HeadDigest(ref), offer.Witness.FrozenInputs)
+			_, err := h.PublishStage(ctx, offer)
+			return err
+		})
+	require.NoError(t, err)
+	wantStages := store_pebble.CoreStages()
+	require.Equal(t, wantStages[:], stages)
+	w, record, err = h.ReconcilePublication(nil)
+	require.NoError(t, err)
+	require.Equal(t, store_pebble.StageSearch, w.Stage)
+	require.Equal(t, store_pebble.HeadDigest(ref), w.FrozenInputs)
+	require.Equal(t, w.Version(), record.Version)
+	require.NotZero(t, record.WitnessDigest)
+	resume := t.TempDir()
+	require.NoError(t, restoreRebuildInputSidecar(ctx, headDir, resume, rebuildDigest(w.FrozenInputs)))
+}
+
 func TestRebuildBuildPrivateCloneTail(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
