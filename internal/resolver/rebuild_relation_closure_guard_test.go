@@ -393,7 +393,6 @@ func TestRebuildRelationClosureGuardUnprovedBarrel(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			caller := guardClosureNode("r", "r/app/main.ts", "Use", "typescript", graph.KindFunction)
-			file := crossPassFileNode(caller.FilePath, caller.Language)
 			barrel := crossPassFileNode("r/lib/index.ts", "typescript")
 			carrier := crossPassFileNode("s/app/carrier.ts", "typescript")
 			decoy := guardClosureNode("s", "s/foreign/held.py", "Decoy", "python", graph.KindPackage)
@@ -401,7 +400,8 @@ func TestRebuildRelationClosureGuardUnprovedBarrel(t *testing.T) {
 			terminal.Meta = map[string]any{"receiver": "Final"}
 			unrelated := guardClosureNode("r", "r/factory/other.go", "Other", "go", graph.KindMethod)
 			unrelated.Meta = map[string]any{"receiver": "Final"}
-			imp := crossPassImport(file.ID, "../lib/index.ts")
+			imp := crossPassImport(caller.FilePath, "../lib/index.ts")
+			imp.From = caller.ID
 			export := crossPassImport(barrel.ID, "@barrel/target")
 			export.Kind = graph.EdgeReExports
 			observed := crossPassImport(carrier.ID, "@carrier/input")
@@ -411,6 +411,8 @@ func TestRebuildRelationClosureGuardUnprovedBarrel(t *testing.T) {
 			// A seen held receipt avoids the automatic GuardScope and
 			// link-chain census seeds, which otherwise mask this branch.
 			// Only the separate checked observation seeds unproved-import-path.
+			// Keep the caller declaration, not a KindFile at its path: a file
+			// node would join that broad Path cohort even for a proved barrel.
 			rules := RebuildRelationClosureRules(crossPassSelection(t, SynthFactoryChain), func(file, spec string) (RebuildRelationImportVariants, []string, bool, error) {
 				switch file {
 				case barrel.FilePath:
@@ -424,7 +426,7 @@ func TestRebuildRelationClosureGuardUnprovedBarrel(t *testing.T) {
 				return RebuildRelationImportVariants{}, nil, true, nil
 			})
 			snap := sealFrameworkClosure(t, rules,
-				rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, imp, call),
+				closureFrameworkFacts(caller, imp, call),
 				closureFrameworkFacts(barrel, export), closureFrameworkFacts(carrier, observed),
 				closureFrameworkFacts(decoy), closureFrameworkFacts(terminal), closureFrameworkFacts(unrelated))
 			requireFrameworkClosure(t, snap, caller, want)
