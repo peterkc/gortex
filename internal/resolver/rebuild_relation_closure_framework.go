@@ -379,14 +379,6 @@ func rebuildRelationTemporalRegisterKey(name string) string {
 	return "temporal-register-target:" + name
 }
 
-func rebuildRelationTemporalConstKey(name string) string {
-	return "temporal-const-name:" + name
-}
-
-func rebuildRelationTemporalConstValueKey(value string) string {
-	return "temporal-const-value:" + value
-}
-
 func rebuildRelationTemporalCandidate(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool) error {
 	const pass = store_pebble.RebuildRelationPass
 	if rebuildRelationTemporalTagged(n.Meta) {
@@ -396,16 +388,8 @@ func rebuildRelationTemporalCandidate(emit store_pebble.RebuildRelationClosureEm
 	}
 	if held && n.Name != "" {
 		c := projectTemporalConstCandidate(n)
-		if c.JavaLiteral != "" || c.Alias != "" {
-			if err := emit(store_pebble.RebuildRelationName, rebuildRelationTemporalConstKey(n.Name)); err != nil {
-				return err
-			}
-		}
 		if c.JavaLiteral != "" {
 			if err := emit(pass, rebuildRelationTemporalHeldConst); err != nil {
-				return err
-			}
-			if err := emit(store_pebble.RebuildRelationName, rebuildRelationTemporalConstValueKey(c.JavaLiteral)); err != nil {
 				return err
 			}
 		}
@@ -418,8 +402,7 @@ func rebuildRelationTemporalCandidate(emit store_pebble.RebuildRelationClosureEm
 	if n.Language != "go" || !rebuildRelationFrameworkCallable(n) || n.Name == "" {
 		return nil
 	}
-	if strings.HasSuffix(n.Name, "Activity") || strings.HasSuffix(n.Name, "Workflow") ||
-		n.Name[0] >= 'A' && n.Name[0] <= 'Z' && (signatureMatchesKind(n, "activity") || signatureMatchesKind(n, "workflow")) {
+	if rebuildRelationTemporalCallableFallback(n) {
 		if err := emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding); err != nil {
 			return err
 		}
@@ -428,6 +411,27 @@ func rebuildRelationTemporalCandidate(emit store_pebble.RebuildRelationClosureEm
 		return nil
 	}
 	return emit(store_pebble.RebuildRelationName, rebuildRelationTemporalRegisterKey(n.Name))
+}
+
+// Both callers establish a named Go callable before testing the fallback.
+func rebuildRelationTemporalCallableFallback(n *graph.Node) bool {
+	return strings.HasSuffix(n.Name, "Activity") || strings.HasSuffix(n.Name, "Workflow") ||
+		n.Name[0] >= 'A' && n.Name[0] <= 'Z' && (signatureMatchesKind(n, "activity") || signatureMatchesKind(n, "workflow"))
+}
+
+func rebuildRelationTemporalObserverNodeBridge(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
+	if n.Language == "go" && frameworkObserverRole(n)&frameworkObserverRegistrarRole != 0 && rebuildRelationTemporalCallableFallback(n) {
+		return rebuildRelationTemporalObserverBridge(bridge)
+	}
+	return nil
+}
+
+func rebuildRelationTemporalObserverBridge(bridge store_pebble.RebuildRelationClosureBridge) error {
+	const kind = store_pebble.RebuildRelationPass
+	if err := bridge(kind, rebuildRelationTemporalHeldConst, kind, rebuildObserverEndpoints); err != nil {
+		return err
+	}
+	return bridge(kind, rebuildRelationTemporalConstAlias, kind, rebuildObserverEndpoints)
 }
 
 func rebuildRelationTemporalTagged(meta map[string]any) bool {
@@ -500,14 +504,10 @@ func rebuildRelationFrameworkBridge(e *graph.Edge, _, _ *graph.Node, bridge stor
 		if symbol == "" {
 			return nil
 		}
-		defaultConst, _ := e.Meta["temporal_default_const"].(string)
-		for _, key := range []string{symbol, defaultConst} {
-			if key == "" {
-				continue
-			}
-			if err := bridge(name, rebuildRelationTemporalConstKey(key), pass, rebuildRelationTemporalForwarding); err != nil {
-				return err
-			}
+		// Wrapper synthesis, executor rewrites and aliases can introduce
+		// a dereference name that is absent from this raw call.
+		if err := bridge(pass, rebuildRelationTemporalHeldConst, pass, rebuildRelationTemporalForwarding); err != nil {
+			return err
 		}
 		return bridge(pass, rebuildRelationTemporalConstAlias, pass, rebuildRelationTemporalForwarding)
 	case "temporal.register":
@@ -522,11 +522,12 @@ func rebuildRelationFrameworkBridge(e *graph.Edge, _, _ *graph.Node, bridge stor
 				return err
 			}
 		}
-		canonical, _ := e.Meta["temporal_registered_name"].(string)
-		if canonical == "" {
-			canonical = symbol
+		plural, _ := e.Meta["temporal_register_plural"].(bool)
+		if plural || observerRegistrarRe.MatchString(symbol) {
+			// The initial seeds and endpoint projections are emitted only
+			// when their respective Temporal and observer passes are selected.
+			return rebuildRelationTemporalObserverBridge(bridge)
 		}
-		return bridge(name, rebuildRelationTemporalConstValueKey(canonical), name, targetKey)
 	}
 	return nil
 }

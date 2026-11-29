@@ -151,6 +151,11 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 				if err := rebuildRelationObserverNodeBridge(n, bridge); err != nil {
 					return err
 				}
+				if selection.allows(SynthTemporalStub) {
+					if err := rebuildRelationTemporalObserverNodeBridge(n, bridge); err != nil {
+						return err
+					}
+				}
 			}
 			if selection.allows(SynthGodotAutoload) {
 				return rebuildRelationGodotNodeBridge(n, bridge)

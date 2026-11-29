@@ -641,8 +641,8 @@ func TestRebuildFrameworkClosureTemporalHeldConst(t *testing.T) {
 	}{
 		{"dispatch name", "ChargeName", "", "java", "java", graph.KindConstant, true},
 		{"default constant", "Unknown", "ChargeName", "java", "java", graph.KindField, true},
-		{"registered alternate", "Unknown", "", "java", "", graph.KindConstant, true},
-		{"no registration or matching lookup", "Unknown", "", "", "", graph.KindConstant, false},
+		{"registered alternate without a stub", "", "", "java", "", graph.KindConstant, true},
+		{"no live Temporal facts", "", "", "", "", graph.KindConstant, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			constant := closureFrameworkNode("legacy/Config.java", "ChargeName", "java", tc.kind)
@@ -657,13 +657,15 @@ func TestRebuildFrameworkClosureTemporalHeldConst(t *testing.T) {
 			target := closureFrameworkNode("tasks/handler.go", "Handle", "go", graph.KindFunction)
 			other := closureFrameworkNode("tasks/signature.go", "Signature", "go", graph.KindFunction)
 			other.Meta = map[string]any{"signature": "(ctx context.Context) error"}
-			facts := []store_pebble.ParseFacts{closureFrameworkFacts(constant), closureFrameworkFacts(caller, stub),
-				closureFrameworkFacts(target), closureFrameworkFacts(other)}
+			facts := []store_pebble.ParseFacts{closureFrameworkFacts(constant), closureFrameworkFacts(target), closureFrameworkFacts(other)}
+			if tc.ref != "" {
+				facts = append(facts, closureFrameworkFacts(caller, stub))
+			}
 			if tc.register {
 				registrar := closureFrameworkNode("worker/setup.go", "Setup", "go", graph.KindFunction)
 				reg := closureTemporalRegister(registrar, "activity", target.Name)
 				reg.Meta["temporal_registered_name"] = "Charge"
-				if tc.name == "registered alternate" {
+				if tc.ref == "" {
 					reg.Meta["temporal_registered_name"] = "OtherName"
 				}
 				facts = append(facts, closureFrameworkFacts(registrar, reg))
@@ -677,11 +679,201 @@ func TestRebuildFrameworkClosureTemporalHeldConst(t *testing.T) {
 				native.AddBatch(f.Nodes, f.Edges)
 			}
 			ResolveTemporalCalls(native)
-			wantTarget := temporalStubPlaceholder("activity", tc.ref)
-			if tc.wantStub != "" {
-				wantTarget = target.ID
+			if tc.ref == "" {
+				require.Empty(t, native.GetOutEdges(caller.ID))
+			} else {
+				require.Equal(t, target.ID, native.GetOutEdges(caller.ID)[0].To)
 			}
-			require.Equal(t, wantTarget, native.GetOutEdges(caller.ID)[0].To)
+		})
+	}
+}
+
+func TestRebuildFrameworkClosureTemporalDereferenceInputs(t *testing.T) {
+	for _, route := range []string{"live alias", "held alias", "held alias register", "start", "wrapper", "executor"} {
+		for _, held := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/held=%t", route, held), func(t *testing.T) {
+				kind := "activity"
+				suffix := "Activity"
+				if route == "start" {
+					kind, suffix = "workflow", "Workflow"
+				}
+				if route == "held alias register" {
+					suffix = ""
+				}
+				target := closureFrameworkNode("tasks/target.go", "Charge"+suffix, "go", graph.KindFunction)
+				other := closureFrameworkNode("tasks/other.go", "Unrelated", "go", graph.KindFunction)
+				caller := closureFrameworkNode("worker/caller.go", "Call", "go", graph.KindFunction)
+				constant := closureFrameworkNode("legacy/Config.java", "REAL", "java", graph.KindConstant)
+				constant.Meta = map[string]any{"value": target.Name}
+				holdout := constant
+				if !held {
+					holdout = closureFrameworkNode(constant.FilePath, "UnrelatedJava", "java", graph.KindVariable)
+				}
+				facts := []store_pebble.ParseFacts{closureFrameworkFacts(holdout), closureFrameworkFacts(target), closureFrameworkFacts(other)}
+				stub := rebuildTemporalOracleStub(caller.FilePath, caller.ID, constant.Name)
+				var sidecars []graph.ConstantValueRow
+				switch route {
+				case "live alias", "held alias", "held alias register":
+					alias := closureFrameworkNode("worker/alias.go", "ALIAS", "go", graph.KindConstant)
+					alias.Meta = map[string]any{"const_ref": constant.Name}
+					if route == "live alias" {
+						facts = append(facts, closureFrameworkFacts(alias))
+					} else {
+						constant = closureFrameworkNode("worker/constant.go", "REAL", "go", graph.KindConstant)
+						alias = closureFrameworkNode(holdout.FilePath, "ALIAS", "java", graph.KindConstant)
+						if held {
+							alias.Meta = map[string]any{"const_ref": constant.Name}
+							facts[0] = closureFrameworkFacts(alias)
+						}
+						facts = append(facts, closureFrameworkFacts(constant))
+						sidecars = append(sidecars, graph.ConstantValueRow{NodeID: constant.ID, FilePath: constant.FilePath, Value: target.Name})
+						if route == "held alias register" {
+							registrar := closureFrameworkNode("worker/register.go", "Register", "go", graph.KindFunction)
+							facts = append(facts, closureFrameworkFacts(registrar, closureTemporalRegister(registrar, kind, target.Name)))
+						}
+					}
+					stub.Meta["temporal_name"] = alias.Name
+					stub.To = temporalStubPlaceholder(kind, alias.Name)
+					facts = append(facts, closureFrameworkFacts(caller, stub))
+				case "start":
+					stub.Meta["via"] = "temporal.start"
+					stub.Meta["temporal_kind"] = kind
+					stub.To = temporalStubPlaceholder(kind, constant.Name)
+					facts = append(facts, closureFrameworkFacts(caller, stub))
+				case "wrapper":
+					wrap := closureFrameworkNode("worker/wrap.go", "Wrap", "go", graph.KindFunction)
+					wrapperStub := rebuildTemporalOracleStub(wrap.FilePath, wrap.ID, "name")
+					wrapperStub.Meta["temporal_name_param"] = "name"
+					param := &graph.Node{ID: wrap.ID + "#param:name", Name: "name", Kind: graph.KindParam, FilePath: wrap.FilePath,
+						Language: wrap.Language, Meta: map[string]any{"position": 1}}
+					call := &graph.Edge{From: caller.ID, To: wrap.ID, Kind: graph.EdgeCalls, FilePath: caller.FilePath, Line: 5,
+						Meta: map[string]any{"arg_names": []string{"ctx", constant.Name}}}
+					facts = append(facts, rebuildEventFacts(wrap.FilePath, wrap.Language, []*graph.Node{wrap, param}, wrapperStub),
+						closureFrameworkFacts(caller, call))
+				case "executor":
+					stub.To = temporalStubPlaceholder(kind, "field")
+					stub.Meta["temporal_name"] = "field"
+					stub.Meta["temporal_name_field"] = "field"
+					stub.Meta["temporal_recv_type"] = "Executor"
+					factory := closureFrameworkNode("worker/factory.go", "New", "go", graph.KindFunction)
+					marker := &graph.Edge{From: factory.ID, To: "unresolved::Executor", Kind: graph.EdgeCalls, FilePath: factory.FilePath, Line: 5,
+						Meta: map[string]any{"via": "temporal.executor-field", "executor_type": "Executor", "executor_field": "field", "executor_value": constant.Name}}
+					facts = append(facts, closureFrameworkFacts(caller, stub), closureFrameworkFacts(factory, marker))
+				}
+				snap := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthTemporalStub), facts...)
+				want := ""
+				if held {
+					want = "java"
+				}
+				requireFrameworkClosure(t, snap, caller, want)
+				requireFrameworkClosure(t, snap, target, want)
+				requireFrameworkClosure(t, snap, other, "")
+
+				native := graph.New()
+				for _, f := range facts {
+					native.AddBatch(f.Nodes, f.Edges)
+				}
+				require.NoError(t, native.BulkSetConstantValues("", sidecars))
+				ResolveTemporalCalls(native)
+				require.Equal(t, held, slices.ContainsFunc(native.GetOutEdges(caller.ID), func(e *graph.Edge) bool { return e.To == target.ID }))
+			})
+		}
+	}
+}
+
+func TestRebuildFrameworkClosureTemporalObserverRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		form, name      string
+		held, obs, temp bool
+		wantScope       bool
+		wantNativeCall  bool
+	}{
+		{"singular", "held literal", true, true, true, true, true},
+		{"plural", "held literal", true, true, true, true, true},
+		{"convention", "held literal", true, true, true, true, true},
+		{"signature", "held literal displaces registrar", true, true, true, true, false},
+		{"signature", "no held input retains registrar", false, true, true, false, true},
+		{"singular", "no held input", false, true, true, false, false},
+		{"none", "no live Temporal provider", true, true, true, false, false},
+		{"singular", "observer disabled", true, false, true, false, false},
+		{"singular", "Temporal disabled", true, true, false, false, false},
+	} {
+		t.Run(tc.form+"/"+tc.name, func(t *testing.T) {
+			var passes []string
+			if tc.temp {
+				passes = append(passes, SynthTemporalStub)
+			}
+			if tc.obs {
+				passes = append(passes, SynthObserverChannel)
+			}
+			selection, err := NewFrameworkSynthesizerSelection(passes)
+			require.NoError(t, err)
+			regName, stubName := "Subscribe", "ChannelName"
+			if tc.form == "convention" {
+				regName = "OnMessageActivity"
+			}
+			if tc.form == "signature" {
+				stubName = regName
+			}
+			reg := closureFrameworkNode("bus/subscribe.go", regName, "go", graph.KindFunction)
+			disp := rebuildEventNode("bus/dispatch.go", "Notify", "go", "local")
+			callback := rebuildEventNode("handler/callback.go", "Handle", "go", "local")
+			field := closureFrameworkNode("bus/state.go", "listeners", "go", graph.KindField)
+			caller := closureFrameworkNode("app/event.go", "Run", "go", graph.KindFunction)
+			worker := closureFrameworkNode("worker/setup.go", "Setup", "go", graph.KindFunction)
+			stub := rebuildTemporalOracleStub(caller.FilePath, caller.ID, stubName)
+			ref := &graph.Edge{From: caller.ID, To: callback.ID, Kind: graph.EdgeReferences, FilePath: caller.FilePath, Line: stub.Line}
+			access := func(n *graph.Node) *graph.Edge {
+				return &graph.Edge{From: n.ID, To: field.ID, Kind: graph.EdgeAccessesField, FilePath: n.FilePath, Line: 2}
+			}
+			literal := regName
+			facts := []store_pebble.ParseFacts{closureFrameworkFacts(caller, stub, ref), closureFrameworkFacts(field),
+				closureFrameworkFacts(disp, access(disp)), closureFrameworkFacts(callback)}
+			switch tc.form {
+			case "singular":
+				facts = append(facts, closureFrameworkFacts(worker, closureTemporalRegister(worker, "activity", regName)),
+					closureFrameworkFacts(reg, access(reg)))
+			case "plural":
+				typ := closureFrameworkNode("bus/type.go", "Handlers", "go", graph.KindType)
+				reg.Kind = graph.KindMethod
+				member := &graph.Edge{From: reg.ID, To: typ.ID, Kind: graph.EdgeMemberOf, FilePath: reg.FilePath}
+				registration := closureTemporalRegister(worker, "activity", typ.Name)
+				registration.Meta["temporal_register_plural"] = true
+				facts = append(facts, closureFrameworkFacts(typ), closureFrameworkFacts(reg, member, access(reg)),
+					closureFrameworkFacts(worker, registration))
+			case "signature":
+				reg.Meta = map[string]any{"signature": "(ctx context.Context) error"}
+				alternate := closureFrameworkNode("tasks/activity.go", "ChargeActivity", "go", graph.KindFunction)
+				literal = alternate.Name
+				facts = append(facts, closureFrameworkFacts(reg, access(reg)), closureFrameworkFacts(alternate))
+			default:
+				facts = append(facts, closureFrameworkFacts(reg, access(reg)))
+			}
+			constant := closureFrameworkNode("legacy/Config.java", "UnrelatedJava", "java", graph.KindVariable)
+			if tc.held {
+				constant = closureFrameworkNode(constant.FilePath, stubName, "java", graph.KindConstant)
+				constant.Meta = map[string]any{"value": literal}
+			}
+			facts = append(facts, closureFrameworkFacts(constant))
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), facts...)
+			want := ""
+			if tc.wantScope {
+				want = "java"
+			}
+			requireFrameworkClosure(t, snap, disp, want)
+			requireFrameworkClosure(t, snap, callback, want)
+
+			native := graph.New()
+			for _, f := range facts {
+				native.AddBatch(f.Nodes, f.Edges)
+			}
+			if tc.temp {
+				ResolveTemporalCalls(native)
+			}
+			if tc.obs {
+				ResolveObserverChannelCalls(native)
+			}
+			require.Equal(t, tc.wantNativeCall, observerChannelEdgeBetween(native, disp.ID, callback.ID) != nil)
 		})
 	}
 }
