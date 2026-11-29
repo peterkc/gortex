@@ -11,13 +11,26 @@ import (
 func guardClosureRules() store_pebble.RebuildRelationClosureRules {
 	return store_pebble.RebuildRelationClosureRules{
 		Node: func(n *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit) error {
+			if held && n.Kind == graph.KindFile {
+				if err := rebuildRelationPathFile(emit, n, n.FilePath, held); err != nil {
+					return err
+				}
+			}
 			return rebuildRelationGuardNode(emit, n, held)
 		},
+		GuardEligible: rebuildRelationGuardEligible,
 		Edge: func(e *graph.Edge, source, target *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit, _ store_pebble.RebuildRelationClosureSeed) error {
 			return rebuildRelationGuardEdge(emit, e, source, target, held)
 		},
 		Bridge: func(e *graph.Edge, source, target *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
-			return rebuildRelationGuardBridge(bridge, e, source, target)
+			if err := rebuildRelationGuardBridge(bridge, e, source, target); err != nil {
+				return err
+			}
+			keys, _, unproved, err := rebuildRelationImportKeys(e, nil)
+			if err != nil {
+				return err
+			}
+			return rebuildRelationImportBridge(bridge, e, source, keys, unproved)
 		},
 	}
 }
@@ -86,7 +99,7 @@ func TestRebuildRelationClosureGuardBarrel(t *testing.T) {
 	}{
 		{"held deep reexport", "vue", "vue", false},
 		{"selected-only reexports", "typescript", "", false},
-		{"held endpoint on selected reexport", "typescript", "vue", true},
+		{"live unresolved reexport to held file", "typescript", "vue", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caller := guardClosureNode("r", "r/app/caller.ts", "Use", "typescript", graph.KindFunction)
@@ -101,12 +114,13 @@ func TestRebuildRelationClosureGuardBarrel(t *testing.T) {
 			wrongKind := guardClosureNode("r", "r/wrong/type.ts", "foo", "typescript", graph.KindType)
 			wrongLang := guardClosureNode("r", "r/wrong/lang.go", "foo", "go", graph.KindFunction)
 			wrongName := guardClosureNode("r", "r/wrong/name.ts", "other", "typescript", graph.KindFunction)
+			fileOnly := guardClosureNode("r", "r/wrong/only.ts", "foo", "typescript", graph.KindFile)
 			reexport := func(n *graph.Node, spec string) *graph.Edge {
 				return &graph.Edge{From: n.ID, To: "unresolved::import::" + spec, FilePath: n.FilePath, Line: 1, Kind: graph.EdgeReExports}
 			}
 			deepEdge := reexport(deep, "../impl/target")
 			if tc.endpoint {
-				deepEdge.To = unrelated.ID
+				deepEdge.To = "unresolved::import::../unrelated.vue"
 			}
 			deepFacts := rebuildEventFacts(deep.FilePath, tc.deepExtractor, []*graph.Node{deep}, deepEdge)
 			imp := &graph.Edge{From: caller.ID, To: "unresolved::import::../lib/index", Kind: graph.EdgeImports, FilePath: caller.FilePath, Line: 1}
@@ -116,13 +130,17 @@ func TestRebuildRelationClosureGuardBarrel(t *testing.T) {
 				closureFrameworkFacts(mid, reexport(mid, "./deep")), deepFacts,
 				closureFrameworkFacts(impl), closureFrameworkFacts(value), closureFrameworkFacts(unrelated),
 				closureFrameworkFacts(otherRepo, guardClosureCall(otherRepo, "foo", "")), closureFrameworkFacts(otherTarget),
-				closureFrameworkFacts(wrongKind), closureFrameworkFacts(wrongLang), closureFrameworkFacts(wrongName),
+				closureFrameworkFacts(wrongKind), closureFrameworkFacts(wrongLang), closureFrameworkFacts(wrongName), closureFrameworkFacts(fileOnly),
 			}
 			snap := sealFrameworkClosure(t, guardClosureRules(), facts...)
 			requireFrameworkClosure(t, snap, caller, tc.want)
 			requireFrameworkClosure(t, snap, impl, tc.want)
 			requireFrameworkClosure(t, snap, value, tc.want)
-			for _, n := range []*graph.Node{otherRepo, otherTarget, wrongKind, wrongLang, wrongName} {
+			// Foreign sites are intentionally no longer excluded when the
+			// global guard activation is present. Candidate names still gate.
+			requireFrameworkClosure(t, snap, otherRepo, tc.want)
+			requireFrameworkClosure(t, snap, otherTarget, tc.want)
+			for _, n := range []*graph.Node{wrongKind, wrongLang, wrongName, fileOnly} {
 				requireFrameworkClosure(t, snap, n, "")
 			}
 		})
@@ -149,21 +167,19 @@ func TestRebuildRelationClosureGuardAdmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := guardClosureCall(source, tc.to, "")
 			e.Origin, e.Kind = tc.origin, tc.kind
-			var projected, bridged bool
+			var projected, eligible bool
 			require.NoError(t, rebuildRelationGuardEdge(func(kind store_pebble.RebuildRelationClosure, token string) error {
 				if kind == store_pebble.RebuildRelationGuardReexport {
 					projected = true
 				}
 				return nil
 			}, e, source, nil, false))
-			require.NoError(t, rebuildRelationGuardBridge(func(in store_pebble.RebuildRelationClosure, token string, out store_pebble.RebuildRelationClosure, key string) error {
-				if in == store_pebble.RebuildRelationGuardReexport {
-					bridged = true
-				}
+			require.NoError(t, rebuildRelationGuardEligible(e, source, func(string) error {
+				eligible = true
 				return nil
-			}, e, source, nil))
+			}))
 			require.Equal(t, tc.want, projected)
-			require.Equal(t, tc.want, bridged)
+			require.Equal(t, tc.want, eligible)
 		})
 	}
 }
@@ -174,9 +190,9 @@ func TestRebuildRelationClosureGuardHeldReexportScope(t *testing.T) {
 		source, target *graph.Node
 		want           []string
 	}{
-		{"normal", &graph.Node{RepoPrefix: "r"}, nil, []string{"guard-reexport\x00r"}},
-		{"missing source", nil, nil, []string{"guard-reexport\x00"}},
-		{"cross repo", &graph.Node{RepoPrefix: "r"}, &graph.Node{RepoPrefix: "s"}, []string{"guard-reexport\x00r"}},
+		{"normal", &graph.Node{RepoPrefix: "r"}, nil, []string{store_pebble.RebuildRelationGuardScope}},
+		{"missing source", nil, nil, []string{store_pebble.RebuildRelationGuardScope}},
+		{"cross repo", &graph.Node{RepoPrefix: "r"}, &graph.Node{RepoPrefix: "s"}, []string{store_pebble.RebuildRelationGuardScope}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := &graph.Edge{From: "r/lib/index.ts", To: "unresolved::import::./impl", Kind: graph.EdgeReExports}
@@ -187,6 +203,76 @@ func TestRebuildRelationClosureGuardHeldReexportScope(t *testing.T) {
 				return nil
 			}, e, tc.source, tc.target, true))
 			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRebuildRelationClosureGuardImportOutcome(t *testing.T) {
+	selection, err := NewFrameworkSynthesizerSelection(nil)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, qual, want string
+		unknown          bool
+	}{
+		{"held import qualifier", "pkg", "python", false},
+		{"unrelated held qualifier", "other", "", false},
+		{"unproved alias", "other", "python", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := guardClosureNode("r", "r/app/main.ts", "Use", "typescript", graph.KindFunction)
+			callee := guardClosureNode("r", "r/lib/pkg/helpers.ts", "foo", "typescript", graph.KindMethod)
+			alternate := guardClosureNode("r", "r/lib/pkg/index.ts", "index", "typescript", graph.KindFile)
+			decoy := guardClosureNode("s", "s/foreign/decoy.py", "stub", "python", graph.KindPackage)
+			decoy.QualName = tc.qual
+			unrelated := guardClosureNode("r", "r/other.ts", "NotCalled", "typescript", graph.KindFunction)
+			imp := &graph.Edge{From: caller.ID, To: "unresolved::import::pkg", Kind: graph.EdgeImports, FilePath: caller.FilePath, Line: 1}
+			calls := 0
+			rules := RebuildRelationClosureRules(selection, func(file, spec string) (RebuildRelationImportVariants, []string, bool, error) {
+				calls++
+				require.Equal(t, caller.FilePath, file)
+				require.Equal(t, "pkg", spec)
+				if tc.unknown {
+					return RebuildRelationImportVariants{}, []string{"python"}, false, nil
+				}
+				return RebuildRelationImportVariants{}, nil, true, nil
+			})
+			snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(caller, imp, guardClosureCall(caller, "foo", "")),
+				closureFrameworkFacts(callee), closureFrameworkFacts(alternate), closureFrameworkFacts(decoy),
+				closureFrameworkFacts(unrelated))
+			require.Equal(t, 1, calls, "one checked observation per immutable raw edge")
+			requireFrameworkClosure(t, snap, caller, tc.want)
+			requireFrameworkClosure(t, snap, callee, tc.want)
+			requireFrameworkClosure(t, snap, unrelated, "")
+		})
+	}
+}
+
+func TestRebuildRelationClosureGuardForeignBarrelType(t *testing.T) {
+	caller := guardClosureNode("r", "r/ui/props.ts", "Props", "typescript", graph.KindInterface)
+	target := guardClosureNode("r", "r/models/state.ts", "AppState", "typescript", graph.KindType)
+	outer := guardClosureNode("s", "s/lib/index.ts", "index", "typescript", graph.KindFile)
+	deep := guardClosureNode("s", "s/lib/deep.vue", "deep", "vue", graph.KindFile)
+	unrelated := guardClosureNode("r", "r/models/unrelated.ts", "OtherState", "typescript", graph.KindType)
+	export := &graph.Edge{From: deep.ID, To: "unresolved::import::r/models/state", Kind: graph.EdgeReExports, FilePath: deep.FilePath, Line: 1}
+	hop := &graph.Edge{From: outer.ID, To: "unresolved::import::./deep.vue", Kind: graph.EdgeReExports, FilePath: outer.FilePath, Line: 1}
+	imp := &graph.Edge{From: caller.ID, To: "unresolved::import::s/lib/index", Kind: graph.EdgeImports, FilePath: caller.FilePath, Line: 1}
+	ref := &graph.Edge{From: caller.ID, To: "unresolved::AppState", Kind: graph.EdgeReferences, FilePath: caller.FilePath, Line: 2}
+	for _, reachable := range []bool{false, true} {
+		name := "unconnected foreign barrel conservatively activates"
+		if reachable {
+			name = "reachable foreign barrel"
+		}
+		t.Run(name, func(t *testing.T) {
+			var edges []*graph.Edge
+			if reachable {
+				edges = append(edges, imp)
+			}
+			edges = append(edges, ref)
+			snap := sealFrameworkClosure(t, guardClosureRules(), closureFrameworkFacts(caller, edges...),
+				closureFrameworkFacts(outer, hop), closureFrameworkFacts(deep, export), closureFrameworkFacts(target), closureFrameworkFacts(unrelated))
+			requireFrameworkClosure(t, snap, caller, "vue")
+			requireFrameworkClosure(t, snap, target, "vue")
+			requireFrameworkClosure(t, snap, unrelated, "")
 		})
 	}
 }

@@ -21,6 +21,9 @@ const (
 	RebuildRelationGuardReexport
 )
 
+// RebuildRelationGuardScope is the global import/re-export activation cohort.
+const RebuildRelationGuardScope = "guard-import-closure"
+
 type RebuildRelationClosureEmit func(RebuildRelationClosure, string) error
 
 type RebuildRelationClosureSeed func(RebuildRelationClosure, string, string) error
@@ -34,6 +37,8 @@ type RebuildRelationClosureRules struct {
 	Edge func(e *graph.Edge, source, target *graph.Node, held bool, emit RebuildRelationClosureEmit, seed RebuildRelationClosureSeed) error
 	// Optional: called once for a selected node outside the private holdout.
 	NodeBridge func(n *graph.Node, bridge RebuildRelationClosureBridge) error
+	// Optional: marks exact guard candidate cohorts from a selected raw site.
+	GuardEligible func(e *graph.Edge, source *graph.Node, mark func(string) error) error
 	// Optional: called once for a raw edge with selected first-recorder custody.
 	Bridge func(e *graph.Edge, source, target *graph.Node, bridge RebuildRelationClosureBridge) error
 }
@@ -193,6 +198,11 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 					return err
 				}
 				files = append(files, file)
+				if rules.GuardEligible != nil {
+					if err := rules.GuardEligible(e, source, b.recordRebuildGuardEligibility); err != nil {
+						return err
+					}
+				}
 				if rules.Bridge != nil {
 					if err := rules.Bridge(e, source, target, b.recordRebuildRelationBridge); err != nil {
 						return err
@@ -250,6 +260,11 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		if err := seed(RebuildRelationPath, "unproved-import-path", language); err != nil {
 			return err
 		}
+		if rules.GuardEligible != nil {
+			if err := seed(RebuildRelationGuardReexport, RebuildRelationGuardScope, language); err != nil {
+				return err
+			}
+		}
 	}
 	if rules.NodeBridge != nil || rules.Bridge != nil {
 		if err := b.propagateRebuildRelationBridges(ctx); err != nil {
@@ -283,10 +298,36 @@ func rebuildClosureGroup(kind RebuildRelationClosure, token string) []byte {
 	return append(key, digest[:]...)
 }
 
+// Guard sites independently establish which candidate groups are eligible.
+// A marker has no extractor or destination row and never enters propagation.
+func (b *BuildStore) recordRebuildGuardEligibility(token string) error {
+	if token == "" || token == RebuildRelationGuardScope {
+		return invalid("invalid relation guard eligibility token")
+	}
+	key := append(rebuildClosureGroup(RebuildRelationGuardReexport, token), 0)
+	return b.pending.Set(key, nil, pebble.NoSync)
+}
+
 func (b *BuildStore) applyRebuildRelationClosure(ctx context.Context, kind RebuildRelationClosure) (uint64, error) {
 	prefix := rebuildHoldoutKey(rebuildClosureColumn, []byte{byte(kind)})
-	var cohort [32]byte
-	var deferred []string
+	var cohort, guardGroup [32]byte
+	var deferred, activation []string
+	guard := kind == RebuildRelationGuardReexport
+	if guard {
+		group := rebuildClosureGroup(kind, RebuildRelationGuardScope)
+		guardGroup = [32]byte(group[len(prefix):])
+		seedPrefix := append(group, 0)
+		if err := pendingVisit(ctx, b.pending, seedPrefix, func(r row) error {
+			language, rest, err := readKeyString(r.key[len(seedPrefix):])
+			if err != nil || language == "" || len(rest) != 0 || len(r.value) != 0 {
+				return invalid("invalid relation guard activation seed")
+			}
+			activation = append(activation, language)
+			return nil
+		}); err != nil {
+			return 0, err
+		}
+	}
 	var count uint64
 	err := pendingVisit(ctx, b.pending, prefix, func(r row) error {
 		body := r.key[len(prefix):]
@@ -296,6 +337,16 @@ func (b *BuildStore) applyRebuildRelationClosure(ctx context.Context, kind Rebui
 		group := [32]byte(body[:len(cohort)])
 		if cohort != group {
 			cohort, deferred = group, deferred[:0]
+		}
+		if guard && body[len(cohort)] == 0 {
+			if group != guardGroup && (len(body) != len(cohort)+1 || len(r.value) != 0) {
+				return invalid("invalid relation guard eligibility marker")
+			}
+			// Global seeds were checked above; all other side-0 rows are
+			// selected-site markers, not language seeds. This joins two
+			// independent inputs, not another bridge propagation.
+			deferred = activation
+			return nil
 		}
 		first, rest, err := readKeyString(body[len(cohort)+1:])
 		if err != nil {

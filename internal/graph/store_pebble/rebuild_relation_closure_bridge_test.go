@@ -225,3 +225,34 @@ func TestRebuildRelationClosureBridgeRefusesMalformedRows(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildRelationClosureGuardRefusesMalformedEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, want string
+		key, value        []byte
+	}{
+		{name: "empty token", want: "invalid relation guard eligibility token"},
+		{name: "activation is not a site", token: RebuildRelationGuardScope, want: "invalid relation guard eligibility token"},
+		{name: "eligibility with language", key: keyStrings(append(rebuildClosureGroup(RebuildRelationGuardReexport, "candidate"), 0), "vue"), want: "invalid relation guard eligibility marker"},
+		{name: "eligibility with value", key: append(rebuildClosureGroup(RebuildRelationGuardReexport, "candidate"), 0), value: []byte{1}, want: "invalid relation guard eligibility marker"},
+		{name: "activation without language", key: append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0), want: "invalid relation guard activation seed"},
+		{name: "activation trailing language", key: keyStrings(append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0), "vue", "extra"), want: "invalid relation guard activation seed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			err := b.withWrites(func() error {
+				if tc.key == nil {
+					return b.recordRebuildGuardEligibility(tc.token)
+				}
+				if err := b.pending.Set(tc.key, tc.value, pebble.NoSync); err != nil {
+					return err
+				}
+				count, err := b.applyRebuildRelationClosure(t.Context(), RebuildRelationGuardReexport)
+				require.Zero(t, count)
+				return err
+			})
+			require.ErrorContains(t, err, tc.want)
+			assertRebuildClosureRefused(t, b, err)
+		})
+	}
+}

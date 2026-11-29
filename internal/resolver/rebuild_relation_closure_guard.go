@@ -15,10 +15,6 @@ func rebuildGuardCandidateKey(repo, language, role, name string) string {
 	return "guard-candidate\x00" + repo + "\x00" + language + "\x00" + role + "\x00" + name
 }
 
-func rebuildGuardReexportKey(repo string) string {
-	return "guard-reexport\x00" + repo
-}
-
 func rebuildRelationGuardNode(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool) error {
 	if n.Name == "" || len(withoutAttributedTerminals([]*graph.Node{n})) == 0 {
 		return nil
@@ -39,13 +35,15 @@ func rebuildRelationGuardNode(emit store_pebble.RebuildRelationClosureEmit, n *g
 				roles = append(roles, "java-bare")
 			}
 		}
+	} else if isTypeNodeKind(n.Kind) {
+		roles = append(roles, "type")
 	} else if (n.Kind == graph.KindVariable || n.Kind == graph.KindConstant) && n.ID == n.FilePath+"::"+n.Name && !graph.IsReExportNode(n) {
 		// The ordinary web call resolver can nominate a unique value callee.
 		roles = append(roles, "web-value")
 	}
 	for _, role := range roles {
 		kind := store_pebble.RebuildRelationName
-		if role == "callable" || role == "web-value" {
+		if role == "callable" || role == "web-value" || role == "type" {
 			kind = store_pebble.RebuildRelationGuardReexport
 		}
 		for _, language := range []string{n.Language, "*"} {
@@ -99,16 +97,12 @@ func rebuildGuardSite(e *graph.Edge, source *graph.Node) (repo, name, receiver, 
 
 func rebuildRelationGuardEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, _ *graph.Node, held bool) error {
 	if held {
-		if e.Kind != graph.EdgeReExports {
+		if e.Kind != graph.EdgeImports && e.Kind != graph.EdgeReExports {
 			return nil
 		}
-		// The raw source places the held re-export in its repository. A
-		// foreign destination alone does not make its repo a barrel owner.
-		repo := ""
-		if source != nil {
-			repo = source.RepoPrefix
-		}
-		return emit(store_pebble.RebuildRelationGuardReexport, rebuildGuardReexportKey(repo))
+		// Native reachability can traverse foreign barrels. There is no
+		// pre-cut proof that a different repository cannot reach one.
+		return emit(store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope)
 	}
 	repo, name, receiver, role, _ := rebuildGuardSite(e, source)
 	if name == "" {
@@ -119,12 +113,10 @@ func rebuildRelationGuardEdge(emit store_pebble.RebuildRelationClosureEmit, e *g
 			return err
 		}
 	}
-	return emit(store_pebble.RebuildRelationGuardReexport, rebuildGuardReexportKey(repo))
+	return emit(store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope)
 }
 
-// Each bridge starts at an original held seed, never a propagated one. This
-// nominates incoming rows for exact guard candidate names without following
-// re-export paths or modifying the live resolver's binding.
+// A held receiver type has a direct one-hop effect on the lone-member guard.
 func rebuildRelationGuardBridge(bridge store_pebble.RebuildRelationClosureBridge, e *graph.Edge, source, _ *graph.Node) error {
 	repo, name, receiver, role, languages := rebuildGuardSite(e, source)
 	if name == "" {
@@ -136,12 +128,29 @@ func rebuildRelationGuardBridge(bridge store_pebble.RebuildRelationClosureBridge
 				return err
 			}
 		}
-		input := rebuildGuardReexportKey(repo)
-		if err := bridge(store_pebble.RebuildRelationGuardReexport, input, store_pebble.RebuildRelationGuardReexport, rebuildGuardCandidateKey(repo, language, "callable", name)); err != nil {
+	}
+	return nil
+}
+
+// Eligibility is independent of held import activation. Only real selected
+// guard sites can nominate candidates by their native repo/language/name.
+func rebuildRelationGuardEligible(e *graph.Edge, source *graph.Node, mark func(string) error) error {
+	repo, name, _, _, languages := rebuildGuardSite(e, source)
+	if name == "" {
+		return nil
+	}
+	bare := !strings.HasPrefix(graph.UnresolvedName(e.To), "*.")
+	for _, language := range languages {
+		if err := mark(rebuildGuardCandidateKey(repo, language, "callable", name)); err != nil {
 			return err
 		}
-		if isJSTSPath(e.FilePath) && !strings.HasPrefix(graph.UnresolvedName(e.To), "*.") {
-			if err := bridge(store_pebble.RebuildRelationGuardReexport, input, store_pebble.RebuildRelationGuardReexport, rebuildGuardCandidateKey(repo, language, "web-value", name)); err != nil {
+		if bare && isJSTSPath(e.FilePath) {
+			if err := mark(rebuildGuardCandidateKey(repo, language, "web-value", name)); err != nil {
+				return err
+			}
+		}
+		if bare && e.Kind == graph.EdgeReferences {
+			if err := mark(rebuildGuardCandidateKey(repo, language, "type", name)); err != nil {
 				return err
 			}
 		}

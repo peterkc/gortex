@@ -26,6 +26,23 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 ) store_pebble.RebuildRelationClosureRules {
 	frameworks := !selection.none()
 	factoryChain := selection.allows(SynthFactoryChain)
+	// Mark scans each immutable raw edge once and calls Bridge before its
+	// Edge projections (including held endpoint attributions). Retain only
+	// that edge's keys so the checked config observer runs once per edge.
+	var last *graph.Edge
+	var keys, deferred []string
+	var unproved string
+	importKeys := func(e *graph.Edge) ([]string, []string, string, error) {
+		if e != last {
+			var err error
+			keys, deferred, unproved, err = rebuildRelationImportKeys(e, observedImport)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			last = e
+		}
+		return keys, deferred, unproved, nil
+	}
 	rules := store_pebble.RebuildRelationClosureRules{
 		Node: func(n *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit) error {
 			if err := rebuildRelationGuardNode(emit, n, held); err != nil {
@@ -57,13 +74,6 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 			}
 			if err := emit(store_pebble.RebuildRelationPath, rebuildRelationPathKey("spec", n.QualName)); err != nil {
 				return err
-			}
-			if !held && n.Kind == graph.KindContract {
-				if module, ok := strings.CutPrefix(n.ID, "dep::"); ok {
-					if err := emit(store_pebble.RebuildRelationPath, rebuildRelationDepKey(n.RepoPrefix, module)); err != nil {
-						return err
-					}
-				}
 			}
 			// Native method/return/hierarchy readers follow edges beyond the
 			// declaration that originated the lookup. Keep typed participants
@@ -98,7 +108,11 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 			if err := rebuildRelationSiteNames(emit, e, source, target, held, frameworks); err != nil {
 				return err
 			}
-			if err := rebuildRelationImport(emit, seed, e, held, observedImport); err != nil {
+			keys, deferred, unproved, err := importKeys(e)
+			if err != nil {
+				return err
+			}
+			if err := rebuildRelationImport(emit, seed, keys, deferred, unproved, held); err != nil {
 				return err
 			}
 			switch e.Kind {
@@ -127,6 +141,7 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 			return rebuildRelationFrameworkEdge(emit, e, source, target, held, selection)
 		},
 	}
+	rules.GuardEligible = rebuildRelationGuardEligible
 	if selection.allows(SynthGinMiddleware) {
 		rules.NodeBridge = rebuildRelationFrameworkNodeBridge
 	}
@@ -134,7 +149,11 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 		if err := rebuildRelationGuardBridge(bridge, e, source, target); err != nil {
 			return err
 		}
-		if err := rebuildRelationImportBridge(bridge, e, source, observedImport); err != nil {
+		keys, _, unproved, err := importKeys(e)
+		if err != nil {
+			return err
+		}
+		if err := rebuildRelationImportBridge(bridge, e, source, keys, unproved); err != nil {
 			return err
 		}
 		if frameworks {
@@ -307,18 +326,18 @@ func rebuildRelationPathFile(emit store_pebble.RebuildRelationClosureEmit, n *gr
 }
 
 func rebuildRelationImportKeys(e *graph.Edge, observedImport rebuildRelationImportObserver) (
-	keys, deferred, modules []string, unproved string, err error,
+	keys, deferred []string, unproved string, err error,
 ) {
 	name := graph.UnresolvedName(e.To)
 	spec, imported := strings.CutPrefix(name, "import::")
 	if !imported && e.Kind != graph.EdgeImports {
-		return nil, nil, nil, "", nil
+		return nil, nil, "", nil
 	}
 	if !imported {
 		spec = e.To
 	}
 	if spec == "" {
-		return nil, nil, nil, "", nil
+		return nil, nil, "", nil
 	}
 	caller := jsTSImportCallerFile(e)
 	role := "dir"
@@ -337,14 +356,12 @@ func rebuildRelationImportKeys(e *graph.Edge, observedImport rebuildRelationImpo
 		rebuildRelationPathKey(role, module),
 		rebuildRelationPathKey(role, path.Base(module)),
 	}
-	modules = []string{spec}
 	if imported && role == "entry" && observedImport != nil {
 		variants, languages, proved, err := observedImport(caller, spec)
 		if err != nil {
-			return nil, nil, nil, "", err
+			return nil, nil, "", err
 		}
 		deferred = languages
-		modules = append(modules, variants.NpmRewrites...)
 		for _, rewrite := range variants.NpmRewrites {
 			keys = append(keys, rebuildRelationPathKey("spec", npmPackagePrefix(rewrite)))
 		}
@@ -367,21 +384,17 @@ func rebuildRelationImportKeys(e *graph.Edge, observedImport rebuildRelationImpo
 			}
 		}
 	}
-	return keys, deferred, modules, unproved, nil
+	return keys, deferred, unproved, nil
 }
 
 func rebuildRelationImport(emit store_pebble.RebuildRelationClosureEmit, seed store_pebble.RebuildRelationClosureSeed,
-	e *graph.Edge, held bool, observedImport rebuildRelationImportObserver,
+	keys, deferred []string, unproved string, held bool,
 ) error {
-	keys, deferred, _, unproved, err := rebuildRelationImportKeys(e, observedImport)
-	if err != nil {
-		return err
-	}
 	if held {
 		deferred = nil
 	}
 	if unproved != "" {
-		keys = append(keys, unproved)
+		keys = append(slices.Clone(keys), unproved)
 	}
 	for _, key := range keys {
 		if err := emit(store_pebble.RebuildRelationPath, key); err != nil {
@@ -396,57 +409,37 @@ func rebuildRelationImport(emit store_pebble.RebuildRelationClosureEmit, seed st
 	return nil
 }
 
-func rebuildRelationDepKey(repo, module string) string {
-	return rebuildRelationPathKey("dep:"+repo, module)
-}
-
 func rebuildRelationImportBridge(bridge store_pebble.RebuildRelationClosureBridge, e *graph.Edge, source *graph.Node,
-	observedImport rebuildRelationImportObserver,
+	keys []string, unproved string,
 ) error {
+	const kind = store_pebble.RebuildRelationPath
+	if e.Kind == graph.EdgeImports || e.Kind == graph.EdgeReExports {
+		// An original held import key can change the guard's reachable
+		// directories in any repo. Its global activation is a single
+		// output, separate from the independent candidate eligibility join.
+		for _, key := range keys {
+			if err := bridge(kind, key, store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope); err != nil {
+				return err
+			}
+		}
+		if err := bridge(kind, unproved, store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope); err != nil {
+			return err
+		}
+	}
 	if source == nil || (source.Language != "go" && source.Language != "typescript" && source.Language != "javascript") ||
-		isGodotResPlaceholder(e.To) || isLuaRequireEdge(e) || rebuildMainBatchFamily(e, graph.UnresolvedName(e.To)) != "import" {
+		rebuildMainBatchFamily(e, graph.UnresolvedName(e.To)) != "import" {
 		return nil
 	}
-	keys, _, modules, _, err := rebuildRelationImportKeys(e, observedImport)
-	if err != nil {
-		return err
-	}
-	// Cover each reachable outcome of this one site, not global fallback
-	// cohorts or the output of a second bridge. Deduplicate repeated paths.
+	// Relate concrete alternate outcomes of this site. Do not mutate the
+	// keys shared with its later Edge projections or bridge unproved paths.
+	keys = slices.Clone(keys)
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	const kind = store_pebble.RebuildRelationPath
 	for _, input := range keys {
-		if input == "" {
-			continue
-		}
 		for _, output := range keys {
 			if err := bridge(kind, input, kind, output); err != nil {
 				return err
 			}
-		}
-	}
-	// The dependency fallback addresses exact contract IDs in the caller
-	// repo. Mirror the native bounded prefix candidates, not all contracts.
-	for _, module := range modules {
-		left := rebuildDepImportProbeBytes
-		for module != "" {
-			left -= len("dep::") + len(module)
-			if left < 0 {
-				break // live election owns a dependency probe budget refusal
-			}
-			if !strings.Contains(module, "::") {
-				for _, input := range keys {
-					if err := bridge(kind, input, kind, rebuildRelationDepKey(source.RepoPrefix, module)); err != nil {
-						return err
-					}
-				}
-			}
-			slash := strings.LastIndexByte(module, '/')
-			if slash < 0 {
-				break
-			}
-			module = module[:slash]
 		}
 	}
 	return nil
