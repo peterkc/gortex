@@ -3,6 +3,7 @@ package resolver
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -336,7 +337,12 @@ func TestRebuildRelationClosurePassImportFileScope(t *testing.T) {
 			temporal := closureFrameworkNode("unrelated/temporal.ts", "dispatch", "typescript", graph.KindFunction)
 			temporalCall := &graph.Edge{From: temporal.ID, To: "unresolved::extern::pkg::someCall", Kind: graph.EdgeCalls, FilePath: temporal.FilePath,
 				Meta: map[string]any{"arg_names": []string{"symbol"}}}
-			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, imp, regCall),
+			activity := closureFrameworkNode("task/activity.go", "Charge", "go", graph.KindFunction)
+			stub := crossPassCall(caller.FilePath, caller.ID, activity.ID)
+			stub.Line++
+			stub.Meta = map[string]any{"via": "temporal.stub", "temporal_kind": "activity", "temporal_name": activity.Name}
+			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, imp, regCall, stub),
+				closureFrameworkFacts(activity),
 				closureFrameworkFacts(reg), closureFrameworkFacts(factory, factoryCall),
 				rebuildEventFacts(observer.FilePath, observer.Language, []*graph.Node{observer, otherReg}, observerCall), closureFrameworkFacts(temporal, temporalCall)}
 			if tc.held {
@@ -350,6 +356,7 @@ func TestRebuildRelationClosurePassImportFileScope(t *testing.T) {
 			// The importer is already a path candidate; its registrar endpoint
 			// proves that the additional pass-local projection was consumed.
 			requireFrameworkClosure(t, snap, reg, tc.want)
+			requireFrameworkClosure(t, snap, activity, tc.want)
 			requireFrameworkClosure(t, snap, factory, "")
 			requireFrameworkClosure(t, snap, observer, "")
 			requireFrameworkClosure(t, snap, temporal, "")
@@ -362,7 +369,7 @@ func TestRebuildRelationClosurePassTemporalMainWrapper(t *testing.T) {
 		name, heldName, via, param, want string
 		enabled                          bool
 	}{
-		{"live wrapper", "winner", "temporal.stub", "name", "vue", true},
+		{"live wrapper", "winner", "temporal.stub", "name", "", true},
 		{"stub without name parameter", "winner", "temporal.stub", "", "", true},
 		{"start is not wrapper", "winner", "temporal.start", "name", "", true},
 		{"different name", "other", "temporal.stub", "name", "", true},
@@ -377,8 +384,8 @@ func TestRebuildRelationClosurePassTemporalMainWrapper(t *testing.T) {
 			caller := closureFrameworkNode("other/caller.ts", "entry", "typescript", graph.KindFunction)
 			call := &graph.Edge{From: caller.ID, To: "unresolved::Wrap", Kind: graph.EdgeCalls, FilePath: caller.FilePath,
 				Meta: map[string]any{"arg_names": []string{"symbol"}}}
-			// A neutral held type carries only the original main/guard name
-			// key, not a Temporal stamp, caller, constant or Go callable seed.
+			// Main changing the outgoing stub's target alone does not make
+			// the wrapper's callers a held Temporal cohort (R30-MG-3).
 			held := closureFrameworkNode("widgets/Component.vue", tc.heldName, "", graph.KindType)
 			var passes []string
 			if tc.enabled {
@@ -388,6 +395,358 @@ func TestRebuildRelationClosurePassTemporalMainWrapper(t *testing.T) {
 				rebuildEventFacts(wrapper.FilePath, wrapper.Language, []*graph.Node{wrapper, param}, stub),
 				closureFrameworkFacts(caller, call), rebuildEventFacts(held.FilePath, "vue", []*graph.Node{held}))
 			requireFrameworkClosure(t, snap, caller, tc.want)
+		})
+	}
+}
+
+func crossPassFileNode(file, language string) *graph.Node {
+	return &graph.Node{ID: file, Name: file, FilePath: file, Language: language, Kind: graph.KindFile}
+}
+
+func crossPassImport(file, spec string) *graph.Edge {
+	return &graph.Edge{From: file, To: "unresolved::import::" + spec, Kind: graph.EdgeImports, FilePath: file}
+}
+
+func crossPassCall(file, from, to string) *graph.Edge {
+	return &graph.Edge{From: from, To: to, Kind: graph.EdgeCalls, FilePath: file, Line: 4}
+}
+
+func crossPassRequireTarget(t *testing.T, g *graph.Graph, from string, kind graph.EdgeKind, want string) {
+	t.Helper()
+	var targets []string
+	for _, e := range g.GetOutEdges(from) {
+		if e.Kind == kind {
+			targets = append(targets, e.To)
+		}
+	}
+	require.Equal(t, []string{want}, targets)
+}
+
+func TestRebuildRelationClosurePassImportFactory(t *testing.T) {
+	caller := closureFrameworkNode("app/site.ts", "wire", "typescript", graph.KindFunction)
+	file := crossPassFileNode(caller.FilePath, caller.Language)
+	imp := crossPassImport(file.ID, "../widgets/Comp.vue")
+	held := crossPassFileNode("widgets/Comp.vue", "vue")
+	web := closureFrameworkNode("widgets/w.ts", "Run", "typescript", graph.KindMethod)
+	web.Meta = map[string]any{"receiver": "Widget"}
+	seed := closureFrameworkNode("factory/make.go", "Make", "go", graph.KindFunction)
+	seed.Meta = map[string]any{"return_type": "Base"}
+	next := closureFrameworkNode("factory/next.go", "Next", "go", graph.KindMethod)
+	next.Meta = map[string]any{"receiver": "Base", "return_type": "Final"}
+	run := closureFrameworkNode("factory/run.go", "Run", "go", graph.KindMethod)
+	run.Meta = map[string]any{"receiver": "Final"}
+	unrelated := closureFrameworkNode("factory/other.go", "Other", "go", graph.KindMethod)
+	unrelated.Meta = map[string]any{"receiver": "Final"}
+	call := crossPassCall(caller.FilePath, caller.ID, "unresolved::*.Run")
+	call.Meta = map[string]any{"receiver_expr": "Make().Next()"}
+	for _, tc := range []struct {
+		name, want   string
+		cut, enabled bool
+	}{
+		{"held import", "vue", false, true},
+		{"no held file", "", true, true},
+		{"factory disabled", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, imp, call),
+				closureFrameworkFacts(web), closureFrameworkFacts(seed), closureFrameworkFacts(next), closureFrameworkFacts(run), closureFrameworkFacts(unrelated)}
+			if !tc.cut {
+				facts = append(facts, closureFrameworkFacts(held))
+			}
+			var passes []string
+			if tc.enabled {
+				passes = []string{SynthFactoryChain}
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(crossPassSelection(t, passes...), nil), facts...)
+			requireFrameworkClosure(t, snap, run, tc.want)
+			requireFrameworkClosure(t, snap, unrelated, "")
+			for _, includeHeld := range []bool{false, true} {
+				native := crossPassNative(facts, includeHeld)
+				_, err := New(native).ResolveAllContext(t.Context())
+				require.NoError(t, err)
+				full := includeHeld && !tc.cut
+				first := call.To
+				if full {
+					crossPassRequireTarget(t, native, file.ID, graph.EdgeImports, held.ID)
+					first = web.ID
+				}
+				crossPassRequireTarget(t, native, caller.ID, graph.EdgeCalls, first)
+				if tc.enabled {
+					ResolveFactoryChains(native)
+					if !full {
+						first = run.ID
+					}
+				}
+				crossPassRequireTarget(t, native, caller.ID, graph.EdgeCalls, first)
+			}
+		})
+	}
+}
+
+func TestRebuildRelationClosurePassImportObserver(t *testing.T) {
+	method := func(file, name, owner string, kind graph.NodeKind) *graph.Node {
+		n := closureFrameworkNode(file, name, "typescript", kind)
+		n.Meta = map[string]any{"receiver": owner}
+		return n
+	}
+	helper := method("app/stash.ts", "stash", "Bus", graph.KindMethod)
+	reg := method("app/reg.ts", "subscribe", "Bus", graph.KindMethod)
+	field := method("app/field.ts", "callbacks", "Bus", graph.KindField)
+	disp := method("out/notify.ts", "notify", "Bus", graph.KindMethod)
+	push := method("widgets/push.ts", "PushEntry", "Queue", graph.KindMethod)
+	item := method("widgets/item.ts", "entries", "Queue", graph.KindField)
+	cb := closureFrameworkNode("app/handler.ts", "handle", "typescript", graph.KindFunction)
+	caller := closureFrameworkNode("app/wire.ts", "wire", "typescript", graph.KindFunction)
+	file := crossPassFileNode(helper.FilePath, helper.Language)
+	imp := crossPassImport(file.ID, "../widgets/Comp.vue")
+	held := crossPassFileNode("widgets/Comp.vue", "vue")
+	call := crossPassCall(helper.FilePath, helper.ID, "unresolved::*.PushEntry")
+	call.Meta = map[string]any{"recv_field": field.Name}
+	self := crossPassCall(reg.FilePath, reg.ID, helper.ID)
+	self.Meta = map[string]any{"recv_self": true}
+	write := &graph.Edge{From: push.ID, To: item.ID, Kind: graph.EdgeWrites, FilePath: push.FilePath, Line: 4}
+	access := &graph.Edge{From: disp.ID, To: field.ID, Kind: graph.EdgeAccessesField, FilePath: disp.FilePath, Line: 4}
+	ref := &graph.Edge{From: caller.ID, To: cb.ID, Kind: graph.EdgeReferences, FilePath: caller.FilePath, Line: 4}
+	for _, tc := range []struct {
+		name, want   string
+		cut, enabled bool
+	}{
+		{"held import", "vue", false, true},
+		{"no held file", "", true, true},
+		{"observer disabled", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, helper}, imp, call),
+				closureFrameworkFacts(reg, self), closureFrameworkFacts(field), closureFrameworkFacts(disp, access),
+				closureFrameworkFacts(push, write), closureFrameworkFacts(item), closureFrameworkFacts(cb),
+				closureFrameworkFacts(caller, crossPassCall(caller.FilePath, caller.ID, reg.ID), ref)}
+			if !tc.cut {
+				facts = append(facts, closureFrameworkFacts(held))
+			}
+			var passes []string
+			if tc.enabled {
+				passes = []string{SynthObserverChannel}
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(crossPassSelection(t, passes...), nil), facts...)
+			requireFrameworkClosure(t, snap, disp, tc.want)
+			requireFrameworkClosure(t, snap, cb, tc.want)
+			for _, includeHeld := range []bool{false, true} {
+				native := crossPassNative(facts, includeHeld)
+				_, err := New(native).ResolveAllContext(t.Context())
+				require.NoError(t, err)
+				full := includeHeld && !tc.cut
+				target := call.To
+				if full {
+					crossPassRequireTarget(t, native, file.ID, graph.EdgeImports, held.ID)
+					target = push.ID
+				}
+				crossPassRequireTarget(t, native, helper.ID, graph.EdgeCalls, target)
+				crossPassAddReceiverMutations(t, native)
+				if tc.enabled {
+					ResolveObserverChannelCalls(native)
+				}
+				require.Equal(t, full && tc.enabled, observerChannelEdgeBetween(native, disp.ID, cb.ID) != nil)
+			}
+		})
+	}
+}
+
+func crossPassAddReceiverMutations(t *testing.T, native *graph.Graph) {
+	t.Helper()
+	b := openRebuildGRPCBuild(t)
+	b.AddBatch(native.AllNodes(), native.AllEdges())
+	_, err := b.RebuildView().VisitReceiverMutations(t.Context(), t.TempDir(), 1<<20, store_pebble.ReceiverMutationRules{
+		OwnerKey: func(id, owner string) string {
+			if owner == "" {
+				return ""
+			}
+			file, _, _ := strings.Cut(id, "::")
+			if i := strings.LastIndexByte(file, '/'); i >= 0 {
+				return file[:i] + "\x00" + owner
+			}
+			return "\x00" + owner
+		},
+		BareCallName:    func(id string) string { return laravelSimpleName(id) },
+		IsStdlibMutator: func(string) bool { return false },
+	}, func(e *graph.Edge) error {
+		native.AddEdge(e)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestRebuildRelationClosurePassImportReact(t *testing.T) {
+	caller := closureFrameworkNode("app/site.tsx", "view", "typescript", graph.KindFunction)
+	file := crossPassFileNode(caller.FilePath, caller.Language)
+	imp := crossPassImport(file.ID, "../widgets/Comp.vue")
+	held := crossPassFileNode("widgets/Comp.vue", "vue")
+	plain := closureFrameworkNode("widgets/auth.ts", "AuthContext", "typescript", graph.KindFunction)
+	context := closureFrameworkNode("lib/context/auth.ts", "Auth", "typescript", graph.KindFunction)
+	other := closureFrameworkNode("lib/context/other.ts", "AuthProvider", "typescript", graph.KindFunction)
+	call := crossPassCall(caller.FilePath, caller.ID, "unresolved::AuthContext")
+	for _, tc := range []struct {
+		name, want   string
+		cut, enabled bool
+	}{
+		{"held import", "vue", false, true},
+		{"no held file", "", true, true},
+		{"React disabled", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, imp, call),
+				closureFrameworkFacts(plain), closureFrameworkFacts(context), closureFrameworkFacts(other)}
+			if !tc.cut {
+				facts = append(facts, closureFrameworkFacts(held))
+			}
+			var passes []string
+			if tc.enabled {
+				passes = []string{SynthReactResolve}
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(crossPassSelection(t, passes...), nil), facts...)
+			requireFrameworkClosure(t, snap, context, tc.want)
+			requireFrameworkClosure(t, snap, other, "")
+			for _, includeHeld := range []bool{false, true} {
+				native := crossPassNative(facts, includeHeld)
+				_, err := New(native).ResolveAllContext(t.Context())
+				require.NoError(t, err)
+				full := includeHeld && !tc.cut
+				want := call.To
+				if full {
+					want = plain.ID
+				}
+				crossPassRequireTarget(t, native, caller.ID, graph.EdgeCalls, want)
+				if tc.enabled {
+					ResolveReactHooksContext(native)
+					if !full {
+						want = context.ID
+					}
+				}
+				crossPassRequireTarget(t, native, caller.ID, graph.EdgeCalls, want)
+			}
+		})
+	}
+}
+
+func TestRebuildRelationClosurePassHeldMacroUse(t *testing.T) {
+	for _, tc := range []struct {
+		name, macroName, callerRepo, kind, want string
+		body, enabled                           bool
+	}{
+		{"same repo", "APPLY", "r", "function", "c", true, true},
+		{"different name", "OTHER", "r", "function", "", true, true},
+		{"different repo", "APPLY", "s", "function", "", true, true},
+		{"object-like", "APPLY", "r", "object", "", true, true},
+		{"no body", "APPLY", "r", "function", "", false, true},
+		{"macro disabled", "APPLY", "r", "function", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			macro := closureFrameworkNode("r/c/apply.c", tc.macroName, "c", graph.KindMacro)
+			macro.RepoPrefix = "r"
+			macro.Meta = map[string]any{"macro_kind": tc.kind}
+			callee := closureFrameworkNode(macro.FilePath, "handle", "c", graph.KindFunction)
+			callee.RepoPrefix = macro.RepoPrefix
+			caller := closureFrameworkNode(tc.callerRepo+"/go/site.go", "Site", "go", graph.KindFunction)
+			caller.RepoPrefix = tc.callerRepo
+			var body []*graph.Edge
+			if tc.body {
+				body = []*graph.Edge{crossPassCall(macro.FilePath, macro.ID, "unresolved::handle")}
+			}
+			call := crossPassCall(caller.FilePath, caller.ID, "unresolved::APPLY")
+			facts := []store_pebble.ParseFacts{closureFrameworkFacts(caller, call),
+				rebuildEventFacts(macro.FilePath, macro.Language, []*graph.Node{macro, callee}, body...)}
+			var passes []string
+			if tc.enabled {
+				passes = []string{SynthMacroExpansion}
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(crossPassSelection(t, passes...), nil), facts...)
+			requireFrameworkClosure(t, snap, caller, tc.want)
+			for _, includeHeld := range []bool{false, true} {
+				native := crossPassNative(facts, includeHeld)
+				_, err := New(native).ResolveAllContext(t.Context())
+				require.NoError(t, err)
+				crossPassRequireTarget(t, native, caller.ID, graph.EdgeCalls, call.To)
+				if tc.body && includeHeld {
+					crossPassRequireTarget(t, native, macro.ID, graph.EdgeCalls, callee.ID)
+				}
+				if tc.enabled {
+					ResolveMacroExpansionCalls(native)
+				}
+				want := []string{call.To}
+				if includeHeld && tc.want != "" {
+					want = append(want, callee.ID)
+				}
+				var got []string
+				for _, e := range native.GetOutEdges(caller.ID) {
+					if e.Kind == graph.EdgeCalls {
+						got = append(got, e.To)
+					}
+				}
+				require.ElementsMatch(t, want, got)
+			}
+		})
+	}
+}
+
+func TestRebuildRelationClosurePassImportMacro(t *testing.T) {
+	caller := closureFrameworkNode("app/site.ts", "wire", "typescript", graph.KindFunction)
+	file := crossPassFileNode(caller.FilePath, caller.Language)
+	imp := crossPassImport(file.ID, "../widgets/Comp.vue")
+	held := crossPassFileNode("widgets/Comp.vue", "vue")
+	plain := closureFrameworkNode("widgets/apply.ts", "APPLY", "typescript", graph.KindFunction)
+	macro := closureFrameworkNode("macros/apply.ts", "APPLY", "c", graph.KindMacro)
+	macro.Meta = map[string]any{"macro_kind": "function"}
+	callee := closureFrameworkNode("body/handler.go", "Handle", "go", graph.KindFunction)
+	body := crossPassCall(macro.FilePath, macro.ID, callee.ID)
+	call := crossPassCall(caller.FilePath, caller.ID, "unresolved::APPLY")
+	for _, tc := range []struct {
+		name, want   string
+		cut, enabled bool
+	}{
+		{"held import", "vue", false, true},
+		{"no held file", "", true, true},
+		{"macro disabled", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A selected receipt keeps the function-like macro and its body
+			// on both sides. Stock C custody is tested separately above.
+			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, imp, call),
+				closureFrameworkFacts(plain), closureFrameworkFacts(callee), rebuildEventFacts(macro.FilePath, "typescript", []*graph.Node{macro}, body)}
+			if !tc.cut {
+				facts = append(facts, closureFrameworkFacts(held))
+			}
+			var passes []string
+			if tc.enabled {
+				passes = []string{SynthMacroExpansion}
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(crossPassSelection(t, passes...), nil), facts...)
+			requireFrameworkClosure(t, snap, callee, tc.want)
+			for _, includeHeld := range []bool{false, true} {
+				native := crossPassNative(facts, includeHeld)
+				_, err := New(native).ResolveAllContext(t.Context())
+				require.NoError(t, err)
+				full := includeHeld && !tc.cut
+				want := call.To
+				if full {
+					want = plain.ID
+				}
+				crossPassRequireTarget(t, native, caller.ID, graph.EdgeCalls, want)
+				if tc.enabled {
+					ResolveMacroExpansionCalls(native)
+				}
+				var expanded []*graph.Edge
+				for _, e := range native.GetOutEdges(caller.ID) {
+					if e.Kind == graph.EdgeCalls && e.Meta["via"] == macroExpansionVia {
+						expanded = append(expanded, e)
+					}
+				}
+				if tc.enabled && !full {
+					require.Len(t, expanded, 1)
+					require.Equal(t, callee.ID, expanded[0].To)
+					require.Equal(t, call.Line, expanded[0].Line)
+				} else {
+					require.Empty(t, expanded)
+				}
+			}
 		})
 	}
 }
