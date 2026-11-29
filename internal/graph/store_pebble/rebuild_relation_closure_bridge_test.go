@@ -226,6 +226,81 @@ func TestRebuildRelationClosureBridgeRefusesMalformedRows(t *testing.T) {
 	}
 }
 
+func TestRebuildRelationClosureGuardNoSeenFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seen bool
+		want []RebuildIsolationAffectedScope
+	}{
+		{
+			name: "unseen deferred language",
+			want: []RebuildIsolationAffectedScope{
+				{FilePath: "eligible.ts", SupportedLanguage: "typescript", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
+			},
+		},
+		{name: "seen without activation", seen: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			ctx := t.Context()
+			keep := func(string) (bool, error) { return true, nil }
+			for _, n := range []*graph.Node{
+				{ID: "eligible.ts::Eligible", FilePath: "eligible.ts", Name: "Eligible", Kind: graph.KindFunction, Language: "typescript"},
+				{ID: "unmarked.ts::Unmarked", FilePath: "unmarked.ts", Name: "Unmarked", Kind: graph.KindFunction, Language: "typescript"},
+			} {
+				facts := ParseFacts{File: graph.FileMetaRow{FilePath: n.FilePath, NodeCount: 1}, EffectiveLanguage: n.Language, Nodes: []*graph.Node{n}}
+				if n.Name == "Eligible" {
+					facts.Edges = []*graph.Edge{{From: n.ID, To: "unresolved::Eligible", Kind: graph.EdgeCalls, FilePath: n.FilePath, Line: 1}}
+				}
+				require.NoError(t, b.AddParsedFileSelected("", facts, keep, true))
+			}
+			// The deferred census includes python even when no held input wins.
+			held := ParseFacts{File: graph.FileMetaRow{FilePath: "held.py"}, EffectiveLanguage: "python"}
+			if tc.seen {
+				held.Nodes = []*graph.Node{{ID: "held.py", FilePath: "held.py", Kind: graph.KindFile, Language: "python"}}
+				held.File.NodeCount = len(held.Nodes)
+			}
+			require.NoError(t, b.AddRebuildDeferredFile("", held, keep))
+			var sites int
+			rules := RebuildRelationClosureRules{
+				Node: func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error {
+					if !held && n.Kind == graph.KindFunction {
+						return emit(RebuildRelationGuardReexport, n.Name)
+					}
+					return nil
+				},
+				Edge: func(*graph.Edge, *graph.Node, *graph.Node, bool, RebuildRelationClosureEmit, RebuildRelationClosureSeed) error {
+					return nil
+				},
+				GuardEligible: func(e *graph.Edge, _ *graph.Node, mark func(string) error) error {
+					sites++
+					return mark(graph.UnresolvedName(e.To))
+				},
+			}
+			deferred := []string{"python"}
+			stats, err := b.MarkRebuildRelationClosures(ctx, deferred, rules)
+			require.NoError(t, err)
+			require.Equal(t, 1, sites)
+			require.EqualValues(t, len(tc.want), stats.GuardReexport)
+			require.NoError(t, b.IsolateRebuildLinks(ctx))
+			require.NoError(t, b.FinishRebuildRelationClosures(ctx))
+			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
+			require.NoError(t, b.CheckRebuildIsolationCoverage(deferred))
+			_, err = b.prepareIsolationScopes(ctx)
+			require.NoError(t, err)
+			var got []RebuildIsolationAffectedScope
+			require.NoError(t, pendingVisit(ctx, b.pending, []byte{familyIsolation}, func(r row) error {
+				scope, err := decodeIsolationScope(r.key, r.value)
+				if err == nil {
+					got = append(got, scope)
+				}
+				return err
+			}))
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestRebuildRelationClosureGuardRefusesMalformedEligibility(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, want string
@@ -237,6 +312,8 @@ func TestRebuildRelationClosureGuardRefusesMalformedEligibility(t *testing.T) {
 		{name: "eligibility with value", key: append(rebuildClosureGroup(RebuildRelationGuardReexport, "candidate"), 0), value: []byte{1}, want: "invalid relation guard eligibility marker"},
 		{name: "activation without language", key: append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0), want: "invalid relation guard activation seed"},
 		{name: "activation trailing language", key: keyStrings(append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0), "vue", "extra"), want: "invalid relation guard activation seed"},
+		{name: "activation empty language", key: keyStrings(append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0), ""), want: "invalid relation guard activation seed"},
+		{name: "activation with value", key: keyStrings(append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0), "vue"), value: []byte{1}, want: "invalid relation guard activation seed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBuild(t, FullProfile)
@@ -252,6 +329,7 @@ func TestRebuildRelationClosureGuardRefusesMalformedEligibility(t *testing.T) {
 				return err
 			})
 			require.ErrorContains(t, err, tc.want)
+			require.ErrorIs(t, err, errInvalidRecord)
 			assertRebuildClosureRefused(t, b, err)
 		})
 	}
