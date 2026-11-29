@@ -45,13 +45,19 @@ function caller() { this.$store.dispatch('auth/login'); }
 	type pair struct {
 		file, supported, deferred string
 	}
+	type edgeOutcome struct {
+		kind                 graph.EdgeKind
+		from, native, frozen string
+	}
 	for _, tc := range []struct {
-		name         string
-		files        map[string]string
-		coarse       []pair // no other observer should subsume these triples
-		affected     []pair // an exact observer may already label these triples
-		complete     []string
-		typedReceipt bool // stock TS free functions do not stamp return_type
+		name          string
+		files         map[string]string
+		coarse        []pair // no other observer should subsume these triples
+		affected      []pair // an exact observer may already label these triples
+		complete      []string
+		outcomes      []edgeOutcome
+		deferredIndex bool // exact basename owned by a deferred extractor
+		typedReceipt  bool // stock TS free functions do not stamp return_type
 	}{
 		{
 			name: "held typed use behind barrel and other native lookup kinds",
@@ -94,6 +100,66 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 			},
 			coarse:   []pair{{"widgets/util.js", "javascript", "vue"}},
 			affected: []pair{{"importer.ts", "typescript", "vue"}},
+		},
+		{
+			name: "held-only relative folder ends external",
+			files: map[string]string{
+				"importer.ts":        `import './widgets';`,
+				"widgets/Button.vue": `<template><div /></template>`,
+			},
+			affected: []pair{{"importer.ts", "typescript", "vue"}},
+			outcomes: []edgeOutcome{{graph.EdgeImports, "importer.ts", "widgets/Button.vue", "external::./widgets"}},
+		},
+		{
+			name:          "bare package has only a held entry file",
+			deferredIndex: true,
+			files: map[string]string{
+				"importer.ts":      `import 'pkg';`,
+				"lib/pkg/index.ts": `{}`,
+			},
+			affected: []pair{{"importer.ts", "typescript", "json"}},
+			outcomes: []edgeOutcome{{graph.EdgeImports, "importer.ts", "lib/pkg/index.ts", "external::pkg"}},
+		},
+		{
+			// A class method can be elected by the bare-name fallback without
+			// entering the unsupported top-level web import-evidence tier.
+			name: "JSON-first alias changes the import and weak call",
+			files: map[string]string{
+				"app/importer.ts":   `import 'pkg';
+export function caller() { directoryCall(); }`,
+				"jsconfig.json":     `{"compilerOptions":{"paths":{"pkg":["first/entry.json","keep/entry.ts"]}}}`,
+				"first/entry.json":  `{}`,
+				"keep/entry.ts":     `export const selected = 1;`,
+				"lib/pkg/index.ts":  `export const nativeEntry = 1;`,
+				"lib/pkg/helper.ts": `export class DirectoryHelper { directoryCall() {} }`,
+			},
+			affected: []pair{
+				{"app/importer.ts", "typescript", "json"},
+				{"keep/entry.ts", "typescript", "json"},
+				{"lib/pkg/index.ts", "typescript", "json"},
+				{"lib/pkg/helper.ts", "typescript", "json"},
+			},
+			outcomes: []edgeOutcome{
+				{graph.EdgeImports, "app/importer.ts", "lib/pkg/index.ts", "keep/entry.ts"},
+				{graph.EdgeCalls, "app/importer.ts::caller", "lib/pkg/helper.ts::DirectoryHelper.directoryCall", "unresolved::directoryCall"},
+			},
+		},
+		{
+			name: "live barrel re-exports a held component",
+			files: map[string]string{
+				"ui/caller.ts":          `import '../lib';
+export function caller() { componentCall(); }`,
+				"lib/index.ts":          `export { default as Foo } from '../components/Foo.vue';`,
+				"components/Foo.vue":    `<template><div /></template>`,
+				"components/helpers.ts": `export class ComponentHelper { componentCall() {} }`,
+			},
+			affected: []pair{
+				{"ui/caller.ts", "typescript", "vue"},
+				{"components/helpers.ts", "typescript", "vue"},
+			},
+			outcomes: []edgeOutcome{
+				{graph.EdgeCalls, "ui/caller.ts::caller", "components/helpers.ts::ComponentHelper.componentCall", "unresolved::componentCall"},
+			},
 		},
 		{
 			name:   "live Vuex dispatch only held action",
@@ -140,6 +206,27 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 			cfg := config.Default().Index
 			reg := parser.NewRegistry()
 			languages.RegisterAll(reg)
+			if tc.deferredIndex {
+				// The owner admits index.ts as JSON by exact basename. The
+				// child uses the registered JSON extractor for that input ID.
+				reg.Register(rebuildDeferredIndexExtractor{languages.NewJSONExtractor()})
+				lang, ok := reg.DetectLanguage("lib/pkg/index.ts")
+				require.True(t, ok)
+				require.Equal(t, "json", lang)
+			}
+			if _, ok := tc.files["held.sh"]; ok {
+				for _, file := range []string{"held.sh", "held.py"} {
+					lang, ok := reg.DetectLanguage(file)
+					require.True(t, ok, file)
+					ext, ok := reg.GetByLanguage(lang)
+					require.True(t, ok, lang)
+					res, err := ext.Extract(file, []byte(tc.files[file]))
+					require.NoError(t, err)
+					require.True(t, slices.ContainsFunc(res.Edges, func(e *graph.Edge) bool {
+						return e.Kind == graph.EdgeCalls && e.To == "unresolved::shellCall"
+					}), file+": extractor did not emit the call")
+				}
+			}
 			if _, ok := tc.files["barrel.ts"]; ok {
 				res, err := languages.NewVueExtractor().Extract("Foo.vue", []byte(tc.files["Foo.vue"]))
 				require.NoError(t, err)
@@ -181,12 +268,15 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 						e.Meta["vuex_key"] == "auth/login" && e.Meta["vuex_kind"] == "action"
 				}), "extractor did not stamp dispatch placeholder")
 			}
+			if len(tc.outcomes) != 0 {
+				t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", "0")
+			}
 			idx := New(graph.New(), reg, cfg, zap.NewNop())
 			t.Cleanup(idx.Close)
 			req := rebuildBuildRequest{
 				Root: root, ParseDir: t.TempDir(), ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
 				Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{
-					"typescript": {1}, "javascript": {2}, "vue": {3}, "bash": {4}, "python": {5},
+					"typescript": {1}, "javascript": {2}, "vue": {3}, "bash": {4}, "python": {5}, "json": {6},
 				},
 				Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
 				Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
@@ -275,6 +365,39 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 			s := h.OpenSnapshot()
 			defer func() { require.NoError(t, s.Close()) }()
 			require.NoError(t, s.RequireStage(store_pebble.StageSearch))
+			if tc.deferredIndex {
+				entry := s.GetNode("lib/pkg/index.ts")
+				require.NotNil(t, entry)
+				require.Equal(t, "json", entry.Language)
+			}
+			if len(tc.outcomes) != 0 {
+				nativeIdx := New(graph.New(), reg, cfg, zap.NewNop())
+				t.Cleanup(nativeIdx.Close)
+				_, err := nativeIdx.IndexCtx(ctx, root)
+				require.NoError(t, err)
+				native := nativeIdx.Graph()
+				for _, want := range tc.outcomes {
+					targets := func(edges []*graph.Edge) []string {
+						var found []string
+						for _, e := range edges {
+							if e.Kind == want.kind {
+								found = append(found, e.To)
+							}
+						}
+						return found
+					}
+					require.Equal(t, []string{want.native}, targets(native.GetOutEdges(want.from)), "native: %s", want.from)
+					require.Equal(t, []string{want.frozen}, targets(s.GetOutEdges(want.from)), "frozen: %s", want.from)
+					if want.kind == graph.EdgeCalls {
+						require.True(t, slices.ContainsFunc(native.GetOutEdges(want.from), func(e *graph.Edge) bool {
+							return e.Kind == graph.EdgeCalls && e.To == want.native && e.Origin == graph.OriginTextMatched
+						}), "native did not keep the weak bind: %s", want.from)
+						require.True(t, slices.ContainsFunc(s.GetOutEdges(want.from), func(e *graph.Edge) bool {
+							return e.Kind == graph.EdgeCalls && e.To == want.frozen && e.Meta["guard_reverted"] == true
+						}), "frozen guard did not revert the bind: %s", want.from)
+					}
+				}
+			}
 			if factoryID != "" {
 				factory := s.GetNode(factoryID)
 				require.NotNil(t, factory)
