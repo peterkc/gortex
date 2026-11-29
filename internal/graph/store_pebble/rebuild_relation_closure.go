@@ -49,6 +49,8 @@ type RebuildRelationClosureRules struct {
 	// Optional: records (pass-file token -> ordinary output key) pairs at selected
 	// first-recorder sites. The token should name the site's caller file.
 	SiteExpand func(e *graph.Edge, source, target *graph.Node, expand RebuildRelationClosureExpand) error
+	// Optional: records Path keys at selected first-recorder ReExports only.
+	GuardReexportPath func(e *graph.Edge, mark func(string) error) error
 }
 
 type RebuildRelationClosureStats struct {
@@ -78,12 +80,13 @@ const (
 	rebuildClosureColumn          byte = 'z'
 	rebuildClosureResult          byte = 'Z'
 	rebuildClosureExpansionColumn byte = 'x'
+	rebuildClosureReexportColumn  byte = 'X'
 )
 
 type rebuildClosureFile struct{ file, language string }
 
 func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules, stats *RebuildRelationClosureStats) (err error) {
-	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn} {
+	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn, rebuildClosureReexportColumn} {
 		occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(col, nil))
 		if err != nil {
 			return err
@@ -96,7 +99,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		return invalid("relation closure after the private cut")
 	}
 	defer func() {
-		for _, col := range []byte{rebuildClosureColumn, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn} {
+		for _, col := range []byte{rebuildClosureColumn, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn, rebuildClosureReexportColumn} {
 			p := rebuildHoldoutKey(col, nil)
 			err = errors.Join(err, b.pending.DeleteRange(p, prefixEnd(p), pebble.NoSync))
 		}
@@ -217,6 +220,11 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 						return err
 					}
 				}
+				if rules.GuardReexportPath != nil && e.Kind == graph.EdgeReExports {
+					if err := rules.GuardReexportPath(e, b.recordRebuildGuardReexportPath); err != nil {
+						return err
+					}
+				}
 				if rules.SiteExpand != nil {
 					if err := rules.SiteExpand(e, source, target, b.recordRebuildRelationExpansion); err != nil {
 						return err
@@ -280,6 +288,11 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 			}
 		}
 	}
+	if rules.GuardReexportPath != nil {
+		if err := b.seedRebuildGuardReexportPaths(ctx); err != nil {
+			return err
+		}
+	}
 	if rules.NodeBridge != nil || rules.Bridge != nil {
 		if err := b.propagateRebuildRelationBridges(ctx); err != nil {
 			return err
@@ -315,6 +328,37 @@ func rebuildClosureGroup(kind RebuildRelationClosure, token string) []byte {
 	key := rebuildHoldoutKey(rebuildClosureColumn, []byte{byte(kind)})
 	digest := blake3.Sum256([]byte(token))
 	return append(key, digest[:]...)
+}
+
+// A selected re-export can change the guard's reachable directories for
+// arbitrarily distant importers. Its original Path hits are guard inputs.
+func (b *BuildStore) recordRebuildGuardReexportPath(token string) error {
+	if token == "" {
+		return nil
+	}
+	group := rebuildClosureGroup(RebuildRelationPath, token)[3:]
+	return b.pending.Set(rebuildHoldoutKey(rebuildClosureReexportColumn, group), nil, pebble.NoSync)
+}
+
+// Run before the bridge scan: only original Path seeds can activate the
+// global guard input. The output is a different kind, not a Path input.
+func (b *BuildStore) seedRebuildGuardReexportPaths(ctx context.Context) error {
+	markers := rebuildHoldoutKey(rebuildClosureReexportColumn, nil)
+	return pendingVisit(ctx, b.pending, markers, func(r row) error {
+		group := r.key[len(markers):]
+		if len(group) != rebuildClosureGroupBytes || RebuildRelationClosure(group[0]) != RebuildRelationPath || len(r.value) != 0 {
+			return invalid("invalid relation guard re-export path row")
+		}
+		prefix := append(rebuildHoldoutKey(rebuildClosureColumn, group), 0)
+		return pendingVisit(ctx, b.pending, prefix, func(r row) error {
+			language, rest, err := readKeyString(r.key[len(prefix):])
+			if err != nil || language == "" || len(rest) != 0 || len(r.value) != 0 {
+				return invalid("invalid relation guard re-export path seed")
+			}
+			key := append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0)
+			return b.pending.Set(appendKeyString(key, language), nil, pebble.NoSync)
+		})
+	})
 }
 
 const rebuildClosureFileTokenPrefix = "pass-file:"

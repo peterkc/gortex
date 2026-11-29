@@ -19,6 +19,13 @@ func guardClosureRules() store_pebble.RebuildRelationClosureRules {
 			return rebuildRelationGuardNode(emit, n, held)
 		},
 		GuardEligible: rebuildRelationGuardEligible,
+		GuardReexportPath: func(e *graph.Edge, mark func(string) error) error {
+			keys, _, unproved, err := rebuildRelationImportKeys(e, nil)
+			if err != nil {
+				return err
+			}
+			return rebuildRelationGuardReexportPaths(mark, keys, unproved)
+		},
 		Edge: func(e *graph.Edge, source, target *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit, _ store_pebble.RebuildRelationClosureSeed) error {
 			return rebuildRelationGuardEdge(emit, e, source, target, held)
 		},

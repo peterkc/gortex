@@ -140,6 +140,13 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 		},
 	}
 	rules.GuardEligible = rebuildRelationGuardEligible
+	rules.GuardReexportPath = func(e *graph.Edge, mark func(string) error) error {
+		keys, _, unproved, err := importKeys(e)
+		if err != nil {
+			return err
+		}
+		return rebuildRelationGuardReexportPaths(mark, keys, unproved)
+	}
 	if selection.allows(SynthGinMiddleware) || selection.allows(SynthGodotAutoload) || selection.allows(SynthObserverChannel) {
 		rules.NodeBridge = func(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
 			if selection.allows(SynthGinMiddleware) {
@@ -441,14 +448,23 @@ func rebuildRelationImport(emit store_pebble.RebuildRelationClosureEmit, seed st
 	return nil
 }
 
+func rebuildRelationGuardReexportPaths(mark func(string) error, keys []string, unproved string) error {
+	for _, key := range keys {
+		if err := mark(key); err != nil {
+			return err
+		}
+	}
+	return mark(unproved)
+}
+
 func rebuildRelationImportBridge(bridge store_pebble.RebuildRelationClosureBridge, e *graph.Edge, source *graph.Node,
 	keys []string, unproved string,
 ) error {
 	const kind = store_pebble.RebuildRelationPath
-	if e.Kind == graph.EdgeImports || e.Kind == graph.EdgeReExports {
-		// An original held import key can change the guard's reachable
-		// directories in any repo. Its global activation is a single
-		// output, separate from the independent candidate eligibility join.
+	if e.Kind == graph.EdgeImports {
+		// An original held import key can change this caller's guard.
+		// Re-exports instead seed GuardScope before the bridge scan,
+		// since their reachable importers need not belong to this file.
 		for _, key := range keys {
 			if err := bridge(kind, key, store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope); err != nil {
 				return err

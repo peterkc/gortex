@@ -106,6 +106,7 @@ func TestRebuildRelationClosuresLifecycleRefuses(t *testing.T) {
 		{"occupied y", rebuildClosureBridgeColumn, "relation closure scratch occupied"},
 		{"occupied Y", rebuildClosurePropagatedColumn, "relation closure scratch occupied"},
 		{"occupied x", rebuildClosureExpansionColumn, "relation closure scratch occupied"},
+		{"occupied X", rebuildClosureReexportColumn, "relation closure scratch occupied"},
 		{"after cut", 0, "relation closure after the private cut"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -560,3 +560,147 @@ func TestRebuildRelationClosureSiteExpansionRefusesMalformedRows(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildRelationClosureGuardReexportPath(t *testing.T) {
+	for _, tc := range []struct {
+		name, heldKey string
+		kind          graph.EdgeKind
+		want          uint64
+	}{
+		{"selected re-export", "B", graph.EdgeReExports, 1},
+		{"direct import", "B", graph.EdgeImports, 0},
+		{"propagated path", "A", graph.EdgeReExports, 0},
+		{"unrelated held path", "C", graph.EdgeReExports, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			ctx := t.Context()
+			keep := func(string) (bool, error) { return true, nil }
+			add := func(file, lang, name string, kind graph.EdgeKind) {
+				t.Helper()
+				n := &graph.Node{ID: file + "::" + name, FilePath: file, Name: name, Kind: graph.KindFunction, Language: lang}
+				facts := ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: lang, Nodes: []*graph.Node{n}}
+				if kind != "" {
+					facts.Edges = []*graph.Edge{{From: n.ID, To: "unresolved::import::B", Kind: kind, FilePath: file, Line: 1}}
+				}
+				if RebuildLinkedExtractor(lang) {
+					require.NoError(t, b.AddParsedFileSelected("", facts, keep, true))
+				} else {
+					require.NoError(t, b.AddRebuildDeferredFile("", facts, keep))
+				}
+			}
+			add("barrel.ts", "typescript", "Barrel", tc.kind)
+			add("caller.ts", "typescript", "Caller", graph.EdgeCalls)
+			add("terminal.go", "go", "Terminal", "")
+			add("held.py", "python", "Held", graph.EdgeReExports)
+			fileToken := RebuildRelationFileToken("factory", "caller.ts")
+			var sites []string
+			rules := RebuildRelationClosureRules{
+				Node: func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error {
+					if held {
+						return emit(RebuildRelationPath, tc.heldKey)
+					}
+					if n.Name == "Terminal" {
+						return emit(RebuildRelationPass, n.Name)
+					}
+					return nil
+				},
+				Edge: func(*graph.Edge, *graph.Node, *graph.Node, bool, RebuildRelationClosureEmit, RebuildRelationClosureSeed) error {
+					return nil
+				},
+				GuardReexportPath: func(e *graph.Edge, mark func(string) error) error {
+					sites = append(sites, e.FilePath)
+					for _, key := range []string{"", "B", "B"} {
+						if err := mark(key); err != nil {
+							return err
+						}
+					}
+					return nil
+				},
+				Bridge: func(e *graph.Edge, _, _ *graph.Node, bridge RebuildRelationClosureBridge) error {
+					switch e.Kind {
+					case graph.EdgeReExports:
+						return bridge(RebuildRelationPath, "A", RebuildRelationPath, "B")
+					case graph.EdgeImports:
+						return bridge(RebuildRelationPath, "B", RebuildRelationGuardReexport, RebuildRelationGuardScope)
+					case graph.EdgeCalls:
+						return bridge(RebuildRelationGuardReexport, RebuildRelationGuardScope, RebuildRelationPass, fileToken)
+					}
+					return nil
+				},
+				SiteExpand: func(e *graph.Edge, _, _ *graph.Node, expand RebuildRelationClosureExpand) error {
+					if e.Kind == graph.EdgeCalls {
+						return expand(fileToken, RebuildRelationPass, "Terminal")
+					}
+					return nil
+				},
+			}
+			stats, err := b.MarkRebuildRelationClosures(ctx, []string{"python"}, rules)
+			require.NoError(t, err)
+			if tc.kind == graph.EdgeReExports {
+				require.Equal(t, []string{"barrel.ts"}, sites)
+			} else {
+				require.Empty(t, sites)
+			}
+			require.Equal(t, tc.want, stats.Pass)
+			occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(rebuildClosureReexportColumn, nil))
+			require.NoError(t, err)
+			require.False(t, occupied)
+			require.NoError(t, b.IsolateRebuildLinks(ctx))
+			require.NoError(t, b.FinishRebuildRelationClosures(ctx))
+			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
+			require.NoError(t, b.CheckRebuildIsolationCoverage([]string{"python"}))
+			_, err = b.prepareIsolationScopes(ctx)
+			require.NoError(t, err)
+			var got []RebuildIsolationAffectedScope
+			require.NoError(t, pendingVisit(ctx, b.pending, []byte{familyIsolation}, func(r row) error {
+				scope, err := decodeIsolationScope(r.key, r.value)
+				if err == nil {
+					got = append(got, scope)
+				}
+				return err
+			}))
+			if tc.want != 0 {
+				require.Equal(t, []RebuildIsolationAffectedScope{{FilePath: "terminal.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-scope", Count: 1}}, got)
+			} else {
+				require.Empty(t, got)
+			}
+		})
+	}
+}
+
+func TestRebuildRelationClosureGuardReexportPathRefusesMalformedRows(t *testing.T) {
+	group := rebuildClosureGroup(RebuildRelationPath, "B")[3:]
+	marker := rebuildHoldoutKey(rebuildClosureReexportColumn, group)
+	seed := append(rebuildHoldoutKey(rebuildClosureColumn, group), 0)
+	seed = seed[:len(seed):len(seed)]
+	for _, tc := range []struct {
+		name, want string
+		key, value []byte
+		seed       bool
+	}{
+		{"short marker", "invalid relation guard re-export path row", marker[:len(marker)-1], nil, false},
+		{"marker kind", "invalid relation guard re-export path row", rebuildHoldoutKey(rebuildClosureReexportColumn, rebuildClosureGroup(RebuildRelationName, "B")[3:]), nil, false},
+		{"marker value", "invalid relation guard re-export path row", marker, []byte{1}, false},
+		{"short seed", "invalid relation guard re-export path seed", seed, nil, true},
+		{"empty seed", "invalid relation guard re-export path seed", keyStrings(seed, ""), nil, true},
+		{"trailing seed", "invalid relation guard re-export path seed", keyStrings(seed, "python", "extra"), nil, true},
+		{"seed value", "invalid relation guard re-export path seed", keyStrings(seed, "python"), []byte{1}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			if tc.seed {
+				require.NoError(t, b.pending.Set(marker, nil, pebble.NoSync))
+			}
+			require.NoError(t, b.pending.Set(tc.key, tc.value, pebble.NoSync))
+			err := b.withWrites(func() error {
+				return b.seedRebuildGuardReexportPaths(t.Context())
+			})
+			require.ErrorContains(t, err, tc.want)
+			occupied, seedErr := rebuildGuardHasPrefix(t.Context(), b.pending, append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0))
+			require.NoError(t, seedErr)
+			require.False(t, occupied)
+			assertRebuildClosureRefused(t, b, err)
+		})
+	}
+}
