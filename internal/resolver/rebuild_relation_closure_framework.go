@@ -35,20 +35,27 @@ func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, 
 	if selection.none() {
 		return nil
 	}
-	if rebuildRelationGinCallable(n) {
+	if selection.allows(SynthGinMiddleware) && rebuildRelationFrameworkCallable(n) {
 		if held && n.Name != "" {
 			if err := emit(store_pebble.RebuildRelationName, rebuildRelationGinHandlerKey(n.Name)); err != nil {
 				return err
 			}
 		}
-		if !held && ginMiddlewareDispatcher(n) {
-			if err := emit(store_pebble.RebuildRelationPass, rebuildRelationGinDispatcher); err != nil {
+		// A held registered name can affect any eligible callable through
+		// the shared cap, not just its dispatcher or same-named candidates.
+		if !held {
+			if err := emit(store_pebble.RebuildRelationPass, rebuildRelationGinFanout); err != nil {
 				return err
 			}
 		}
 	}
-	if err := rebuildRelationFrameworkCompetitors(emit, n); err != nil {
+	if err := rebuildRelationFrameworkCompetitors(emit, n, selection); err != nil {
 		return err
+	}
+	if selection.allows(SynthTemporalStub) {
+		if err := rebuildRelationTemporalCandidate(emit, n, held); err != nil {
+			return err
+		}
 	}
 	// KindPackage also participates in the native convention name index.
 	if n.Kind == graph.KindPackage && isConventionResolvable(n) {
@@ -81,27 +88,40 @@ func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, 
 
 // Native any-language indexes can choose a different live candidate when a
 // held competitor is missing. The exact-name join does not require a site.
-func rebuildRelationFrameworkCompetitors(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node) error {
-	switch n.Kind {
-	case graph.KindVariable, graph.KindConstant, graph.KindFunction, graph.KindType:
-		if n.Name != "" {
+func rebuildRelationFrameworkCompetitors(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, selection FrameworkSynthesizerSelection) error {
+	if selection.allows(SynthNgRxEffect) {
+		switch n.Kind {
+		case graph.KindVariable, graph.KindConstant, graph.KindFunction, graph.KindType:
 			if err := rebuildRelationScope(emit, "ngrx-action:"+n.WorkspaceID)(store_pebble.RebuildRelationName, n.Name); err != nil {
 				return err
 			}
 		}
 	}
 	if isConventionResolvable(n) {
-		keys := rebuildRelationScope(emit, "convention-candidate")
-		if err := keys(store_pebble.RebuildRelationName, n.Name); err != nil {
-			return err
-		}
-		for _, suffix := range []string{"Middleware", "Context", "Provider"} {
-			for _, name := range dirConventionNames(n.Name, suffix)[1:] {
+		if selection.allows(SynthExpressResolve) {
+			keys := rebuildRelationScope(emit, "express-convention-candidate")
+			for _, name := range dirConventionNames(n.Name, "Middleware") {
 				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
 					return err
 				}
 			}
 		}
+		if selection.allows(SynthReactResolve) {
+			keys := rebuildRelationScope(emit, "react-convention-candidate")
+			for _, name := range dirConventionNames(n.Name, "Context") {
+				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
+					return err
+				}
+			}
+			for _, name := range dirConventionNames(n.Name, "Provider")[1:] {
+				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !selection.allows(SynthStoreFactory) {
+		return nil
 	}
 	binding, _ := storeFactoryAction(n)
 	switch n.Kind {
@@ -116,6 +136,11 @@ func rebuildRelationFrameworkCompetitors(emit store_pebble.RebuildRelationClosur
 func rebuildRelationFrameworkEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, target *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
 	if selection.none() {
 		return nil
+	}
+	if selection.allows(SynthTemporalStub) {
+		if err := rebuildRelationTemporalSite(emit, e, source, target, held); err != nil {
+			return err
+		}
 	}
 	if err := rebuildRelationTags(rebuildRelationFrameworkNames(emit, held, false), e.Meta); err != nil {
 		return err
@@ -314,9 +339,9 @@ func rebuildRelationTags(emit store_pebble.RebuildRelationClosureEmit, meta map[
 	return nil
 }
 
-const rebuildRelationGinDispatcher = "gin-dispatcher"
+const rebuildRelationGinFanout = "gin-fanout"
 
-func rebuildRelationGinCallable(n *graph.Node) bool {
+func rebuildRelationFrameworkCallable(n *graph.Node) bool {
 	return n.Kind == graph.KindFunction || n.Kind == graph.KindMethod
 }
 
@@ -325,22 +350,120 @@ func rebuildRelationGinHandlerKey(name string) string {
 }
 
 // Native collects exact handler names from registrar nodes, not their edges.
-// Seed only the dispatcher cohort, which owns the resulting call's FilePath.
+// A match activates the whole callable cohort because the cap is shared.
 func rebuildRelationFrameworkNodeBridge(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
-	if !rebuildRelationGinCallable(n) {
+	if !rebuildRelationFrameworkCallable(n) {
 		return nil
 	}
 	for _, name := range ginHandlerNames(n.Meta["gin_handlers"]) {
 		if name == "" {
 			continue
 		}
-		if err := bridge(store_pebble.RebuildRelationName, rebuildRelationGinHandlerKey(name), store_pebble.RebuildRelationPass, rebuildRelationGinDispatcher); err != nil {
+		if err := bridge(store_pebble.RebuildRelationName, rebuildRelationGinHandlerKey(name), store_pebble.RebuildRelationPass, rebuildRelationGinFanout); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func rebuildRelationFrameworkBridge(_ *graph.Edge, _, _ *graph.Node, _ store_pebble.RebuildRelationClosureBridge) error {
+const (
+	rebuildRelationTemporalForwarding = "temporal-forwarding"
+	rebuildRelationTemporalHeldCaller = "temporal-held-caller"
+)
+
+func rebuildRelationTemporalRegisterKey(name string) string {
+	return "temporal-register-target:" + name
+}
+
+func rebuildRelationTemporalCandidate(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool) error {
+	if held && rebuildRelationTemporalTagged(n.Meta) {
+		return emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding)
+	}
+	if n.Language != "go" || !rebuildRelationFrameworkCallable(n) || n.Name == "" {
+		return nil
+	}
+	if strings.HasSuffix(n.Name, "Activity") || strings.HasSuffix(n.Name, "Workflow") ||
+		n.Name[0] >= 'A' && n.Name[0] <= 'Z' && (signatureMatchesKind(n, "activity") || signatureMatchesKind(n, "workflow")) {
+		if err := emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding); err != nil {
+			return err
+		}
+	}
+	if held {
+		return nil
+	}
+	return emit(store_pebble.RebuildRelationName, rebuildRelationTemporalRegisterKey(n.Name))
+}
+
+func rebuildRelationTemporalTagged(meta map[string]any) bool {
+	if via, _ := meta["via"].(string); strings.HasPrefix(via, "temporal.") {
+		return true
+	}
+	for key := range meta {
+		if strings.HasPrefix(key, "temporal_") {
+			return true
+		}
+	}
+	return false
+}
+
+func rebuildRelationTemporalSite(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, target *graph.Node, held bool) error {
+	if e.Kind == graph.EdgeCalls && e.From != "" {
+		if rebuildRelationTemporalTagged(e.Meta) {
+			return emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding)
+		}
+		// The wrapper pass reads ordinary callers with a usable arg_names
+		// position. The raw graph cannot prove the eventual wrapper position.
+		var count int
+		switch a := e.Meta["arg_names"].(type) {
+		case []string:
+			count = len(a)
+		case []any:
+			count = len(a)
+		}
+		for pos := range count {
+			if argNameAt(e, pos) != "" {
+				if held {
+					return emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalHeldCaller)
+				}
+				return emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding)
+			}
+		}
+	}
+	if !held && e.Kind == graph.EdgeMemberOf && source != nil && source.Language == "go" && source.Kind == graph.KindMethod && isExportedGoName(source.Name) {
+		name := graph.UnresolvedName(e.To)
+		if name == "" {
+			name = identifierFromTarget(e.To)
+		}
+		if target != nil {
+			name = target.Name
+		}
+		if name != "" {
+			return emit(store_pebble.RebuildRelationName, rebuildRelationTemporalRegisterKey(name))
+		}
+	}
 	return nil
+}
+
+func rebuildRelationFrameworkBridge(e *graph.Edge, _, _ *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
+	if e.Kind != graph.EdgeCalls || e.From == "" {
+		return nil
+	}
+	kind, _ := e.Meta["temporal_kind"].(string)
+	if e.Meta["via"] == "temporal.stub" {
+		param, _ := e.Meta["temporal_name_param"].(string)
+		if param != "" && kind != "" {
+			return bridge(store_pebble.RebuildRelationPass, rebuildRelationTemporalHeldCaller,
+				store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding)
+		}
+		return nil
+	}
+	if e.Meta["via"] != "temporal.register" {
+		return nil
+	}
+	name, _ := e.Meta["temporal_name"].(string)
+	if name == "" || kind == "" {
+		return nil
+	}
+	return bridge(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding,
+		store_pebble.RebuildRelationName, rebuildRelationTemporalRegisterKey(name))
 }

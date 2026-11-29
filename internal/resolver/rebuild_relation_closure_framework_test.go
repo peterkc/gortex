@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -85,19 +86,26 @@ func requireFrameworkClosure(t *testing.T, snap *store_pebble.Snapshot, n *graph
 	}}, partial.Affected)
 }
 
+func frameworkClosureRulesFor(t *testing.T, pass string) store_pebble.RebuildRelationClosureRules {
+	t.Helper()
+	selection, err := NewFrameworkSynthesizerSelection([]string{pass})
+	require.NoError(t, err)
+	return RebuildRelationClosureRules(selection, nil)
+}
+
 func TestRebuildFrameworkClosureCompetingDeclarations(t *testing.T) {
 	for _, tc := range []struct {
-		name, heldName, heldFile, language, liveName, to string
-		heldKind, liveKind                               graph.NodeKind
-		edgeKind                                         graph.EdgeKind
-		meta                                             map[string]any
+		name, pass, heldName, heldFile, language, liveName, to string
+		heldKind, liveKind                                     graph.NodeKind
+		edgeKind                                               graph.EdgeKind
+		meta                                                   map[string]any
 	}{
-		{"ngrx", "LoadUsers", "api/events.py", "python", "LoadUsers", "unresolved::*.LoadUsers", graph.KindType, graph.KindVariable, graph.EdgeCalls,
+		{"ngrx", SynthNgRxEffect, "LoadUsers", "api/events.py", "python", "LoadUsers", "unresolved::*.LoadUsers", graph.KindType, graph.KindVariable, graph.EdgeCalls,
 			map[string]any{"via": ngrxEffectVia, "ngrx_action": "LoadUsers"}},
-		{"express", "auth", "api/middleware/legacy.py", "python", "authMiddleware", "unresolved::authMiddleware", graph.KindFunction, graph.KindFunction, graph.EdgeCalls,
+		{"express", SynthExpressResolve, "auth", "api/middleware/legacy.py", "python", "authMiddleware", "unresolved::authMiddleware", graph.KindFunction, graph.KindFunction, graph.EdgeCalls,
 			map[string]any{"express_handler_ref": true, "express_ref_name": "authMiddleware"}},
-		{"react member head", "AuthContext", "api/context/legacy.vue", "vue", "AuthContext", "unresolved::AuthContext.Provider", graph.KindType, graph.KindType, graph.EdgeRendersChild, nil},
-		{"react suffix and package", "Auth", "api/context/legacy.rb", "ruby", "AuthProvider", "unresolved::AuthProvider", graph.KindPackage, graph.KindType, graph.EdgeRendersChild, nil},
+		{"react member head", SynthReactResolve, "AuthContext", "api/context/legacy.vue", "vue", "AuthContext", "unresolved::AuthContext.Provider", graph.KindType, graph.KindType, graph.EdgeRendersChild, nil},
+		{"react suffix and package", SynthReactResolve, "Auth", "api/context/legacy.rb", "ruby", "AuthProvider", "unresolved::AuthProvider", graph.KindPackage, graph.KindType, graph.EdgeRendersChild, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caller := closureFrameworkNode("site/consumer.tsx", "Render", "typescript", graph.KindFunction)
@@ -105,7 +113,7 @@ func TestRebuildFrameworkClosureCompetingDeclarations(t *testing.T) {
 			held := closureFrameworkNode(tc.heldFile, tc.heldName, tc.language, tc.heldKind)
 			other := closureFrameworkNode("other/clean.ts", "Clean", "typescript", graph.KindFunction)
 			site := &graph.Edge{From: caller.ID, To: tc.to, FilePath: caller.FilePath, Kind: tc.edgeKind, Meta: tc.meta}
-			rules := RebuildRelationClosureRules(AllFrameworkSynthesizers(), nil)
+			rules := frameworkClosureRulesFor(t, tc.pass)
 			snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(caller, site), closureFrameworkFacts(live), closureFrameworkFacts(held), closureFrameworkFacts(other))
 			requireFrameworkClosure(t, snap, caller, tc.language)
 			requireFrameworkClosure(t, snap, live, tc.language)
@@ -122,7 +130,7 @@ func TestRebuildFrameworkClosureTemporalAnnotation(t *testing.T) {
 			held := closureFrameworkNode("ledger/Charge.java", "pay", "java", graph.KindMethod)
 			anno := &graph.Node{ID: annotation, Name: "Annotation", Kind: graph.KindType, Language: "java", FilePath: held.FilePath}
 			e := &graph.Edge{From: held.ID, To: anno.ID, Kind: graph.EdgeAnnotated, FilePath: held.FilePath, Meta: map[string]any{"args": `name = "ChargeCard"`}}
-			rules := RebuildRelationClosureRules(AllFrameworkSynthesizers(), nil)
+			rules := frameworkClosureRulesFor(t, SynthTemporalStub)
 			snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(caller, rebuildTemporalOracleStub(caller.FilePath, caller.ID, "ChargeCard")),
 				closureFrameworkFacts(other), rebuildEventFacts(held.FilePath, held.Language, []*graph.Node{held, anno}, e))
 			want := ""
@@ -139,13 +147,18 @@ func TestRebuildFrameworkClosureLaravelListenMap(t *testing.T) {
 	provider := closureFrameworkNode("api/Provider.php", "Provider", "php", graph.KindType)
 	provider.Meta = map[string]any{"laravel_listen_map": `App\Paid=>App\Audit;App\Refunded=>App\Refund`}
 	listener := closureFrameworkNode("listeners/audit.ts", "Audit", "typescript", graph.KindType)
-	handle := closureFrameworkNode(listener.FilePath, "handle", "typescript", graph.KindMethod)
+	handle := closureFrameworkNode("callbacks/handle.go", "handle", "go", graph.KindMethod)
+	handle.Meta = map[string]any{"receiver": "Audit"}
 	other := closureFrameworkNode("other/control.ts", "Control", "typescript", graph.KindFunction)
-	member := &graph.Edge{From: handle.ID, To: listener.ID, FilePath: listener.FilePath, Kind: graph.EdgeMemberOf}
-	rules := RebuildRelationClosureRules(AllFrameworkSynthesizers(), nil)
+	// Keep the Go MemberOf endpoint spelling. The resolved type is owned by
+	// another file, so the class's declaration key cannot label handle.go.
+	listener.ID = handle.FilePath + "::Audit"
+	member := &graph.Edge{From: handle.ID, To: listener.ID, FilePath: handle.FilePath, Kind: graph.EdgeMemberOf}
+	rules := frameworkClosureRulesFor(t, SynthLaravelEvent)
 	snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(provider), closureFrameworkFacts(other),
-		rebuildEventFacts(listener.FilePath, listener.Language, []*graph.Node{listener, handle}, member))
+		closureFrameworkFacts(listener), closureFrameworkFacts(handle, member))
 	requireFrameworkClosure(t, snap, listener, "php")
+	requireFrameworkClosure(t, snap, handle, "php")
 	requireFrameworkClosure(t, snap, other, "")
 }
 
@@ -168,7 +181,7 @@ func TestRebuildFrameworkClosureVuexProducerFacts(t *testing.T) {
 				action.Meta = held.Meta
 				facts = append(facts, closureFrameworkFacts(action))
 			}
-			rules := RebuildRelationClosureRules(AllFrameworkSynthesizers(), nil)
+			rules := frameworkClosureRulesFor(t, SynthVuexDispatch)
 			snap := sealFrameworkClosure(t, rules, facts...)
 			requireFrameworkClosure(t, snap, caller, "vue")
 			if live {
@@ -181,15 +194,15 @@ func TestRebuildFrameworkClosureVuexProducerFacts(t *testing.T) {
 
 func TestRebuildFrameworkClosureReducerSites(t *testing.T) {
 	for _, tc := range []struct {
-		name, heldName, target string
-		heldKind               graph.NodeKind
-		heldMeta, callMeta     map[string]any
+		name, pass, heldName, target string
+		heldKind                     graph.NodeKind
+		heldMeta, callMeta           map[string]any
 	}{
-		{"redux thunk dispatch", "load", "unresolved::*.load", graph.KindFunction,
+		{"redux thunk dispatch", SynthReduxThunk, "load", "unresolved::*.load", graph.KindFunction,
 			map[string]any{"redux_thunk": "load"}, map[string]any{"via": reduxThunkVia, "thunk_dispatch": "load"}},
-		{"express class", "UsersController", "unresolved::list", graph.KindType,
+		{"express class", SynthExpressResolve, "UsersController", "unresolved::list", graph.KindType,
 			nil, map[string]any{"express_handler_ref": true, "express_ref_class": "UsersController", "express_ref_method": "list"}},
-		{"store getter", "useCart", "unresolved::*.checkout", graph.KindVariable,
+		{"store getter", SynthStoreFactory, "useCart", "unresolved::*.checkout", graph.KindVariable,
 			nil, map[string]any{"via": storeFactoryVia, "store_binding": "useCart", "store_action": "checkout"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,7 +217,7 @@ func TestRebuildFrameworkClosureReducerSites(t *testing.T) {
 				action.Meta = map[string]any{"store_factory": "useCart", "store_member": "checkout"}
 				facts = append(facts, closureFrameworkFacts(action))
 			}
-			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(AllFrameworkSynthesizers(), nil), facts...)
+			snap := sealFrameworkClosure(t, frameworkClosureRulesFor(t, tc.pass), facts...)
 			requireFrameworkClosure(t, snap, caller, "vue")
 			if tc.name == "store getter" {
 				requireFrameworkClosure(t, snap, action, "vue")
@@ -222,7 +235,7 @@ func TestRebuildFrameworkClosureSQLFunction(t *testing.T) {
 	}
 	first := closureFrameworkNode("queries/first.sql", "charge", "sql", graph.KindFunction)
 	second := closureFrameworkNode("db/second.sql", "charge", "sql", graph.KindFunction)
-	snap := sealFrameworkClosure(t, RebuildRelationClosureRules(AllFrameworkSynthesizers(), nil),
+	snap := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthSQLCallsite),
 		closureFrameworkFacts(caller, call(caller, "charge")), closureFrameworkFacts(other, call(other, "refund")), closureFrameworkFacts(first), closureFrameworkFacts(second))
 	requireFrameworkClosure(t, snap, caller, "sql")
 	requireFrameworkClosure(t, snap, other, "")
@@ -241,7 +254,7 @@ func TestRebuildFrameworkClosureStrictFamily(t *testing.T) {
 	ref := func(n *graph.Node) *graph.Edge {
 		return &graph.Edge{From: n.ID, To: "unresolved::Other", FilePath: n.FilePath, Kind: graph.EdgeReferences}
 	}
-	snap := sealFrameworkClosure(t, RebuildRelationClosureRules(AllFrameworkSynthesizers(), nil),
+	snap := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthGRPCStub),
 		closureFrameworkFacts(site, ref(site)), closureFrameworkFacts(other, ref(other)), closureFrameworkFacts(held))
 	requireFrameworkClosure(t, snap, site, "java")
 	requireFrameworkClosure(t, snap, other, "")
@@ -294,7 +307,180 @@ func TestRebuildFrameworkClosureGinDispatcher(t *testing.T) {
 				want = "python"
 			}
 			requireFrameworkClosure(t, snap, dispatcher, want)
+			requireFrameworkClosure(t, snap, other, want)
+		})
+	}
+}
+
+func TestRebuildFrameworkClosureNgRxConstantWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name, workspace, pass, want string
+	}{
+		{"same workspace", "app", SynthNgRxEffect, "java"},
+		{"other workspace", "external", SynthNgRxEffect, ""},
+		{"disabled", "app", SynthGRPCStub, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := closureFrameworkNode("legacy/Events.java", "LoadUsers", "java", graph.KindConstant)
+			held.WorkspaceID = tc.workspace
+			live := closureFrameworkNode("state/actions.ts", "LoadUsers", "typescript", graph.KindVariable)
+			live.WorkspaceID = "app"
+			selection, err := NewFrameworkSynthesizerSelection([]string{tc.pass})
+			require.NoError(t, err)
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), closureFrameworkFacts(live), closureFrameworkFacts(held))
+			requireFrameworkClosure(t, snap, live, tc.want)
+		})
+	}
+}
+
+func TestRebuildFrameworkClosureTemporalForwarding(t *testing.T) {
+	for _, tc := range []struct {
+		name, pass string
+		stub       bool
+		want       string
+	}{
+		{"held forwarding stub", SynthTemporalStub, true, "java"},
+		{"held ordinary call without live wrapper", SynthTemporalStub, false, ""},
+		{"disabled", SynthGRPCStub, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := closureFrameworkNode("legacy/Dispatch.java", "Wrap", "java", graph.KindFunction)
+			middle := closureFrameworkNode("step/helper.go", "Forward", "go", graph.KindFunction)
+			outer := closureFrameworkNode("workflow/start.go", "Run", "go", graph.KindFunction)
+			activity := closureFrameworkNode("tasks/charge.go", "ChargeActivity", "go", graph.KindFunction)
+			registered := closureFrameworkNode("tasks/register.go", "explicit", "go", graph.KindFunction)
+			registrar := closureFrameworkNode("worker/setup.go", "Setup", "go", graph.KindFunction)
+			reg := &graph.Edge{From: registrar.ID, To: "unresolved::extern::go.temporal.io/sdk/worker::RegisterActivity",
+				Kind: graph.EdgeCalls, FilePath: registrar.FilePath, Line: 5,
+				Meta: map[string]any{"via": "temporal.register", "temporal_kind": "activity", "temporal_name": registered.Name}}
+			other := closureFrameworkNode("control/none.go", "Unrelated", "go", graph.KindFunction)
+			param := func(n *graph.Node, name string) *graph.Node {
+				return &graph.Node{ID: n.ID + "#param:" + name, Name: name, Kind: graph.KindParam,
+					Language: n.Language, FilePath: n.FilePath, Meta: map[string]any{"position": 1}}
+			}
+			call := func(from, to *graph.Node, arg string) *graph.Edge {
+				return &graph.Edge{From: from.ID, To: "unresolved::" + to.Name, Kind: graph.EdgeCalls, FilePath: from.FilePath, Line: 5,
+					Meta: map[string]any{"callee": to.Name, "arg_names": []string{"ctx", arg}}}
+			}
+			pInner, pMiddle := param(inner, "name"), param(middle, "forwarded")
+			first, second := call(middle, inner, pMiddle.Name), call(outer, middle, activity.Name)
+			innerFacts := rebuildEventFacts(inner.FilePath, inner.Language, []*graph.Node{inner, pInner},
+				&graph.Edge{From: inner.ID, To: "unresolved::helper", Kind: graph.EdgeCalls, FilePath: inner.FilePath, Line: 7,
+					Meta: map[string]any{"callee": "helper", "arg_names": []string{pInner.Name}}})
+			native := graph.New()
+			native.AddBatch([]*graph.Node{inner, middle, outer, activity, pInner, pMiddle}, []*graph.Edge{first, second})
+			if tc.stub {
+				stub := rebuildTemporalOracleStub(inner.FilePath, inner.ID, pInner.Name)
+				stub.Meta["temporal_name_param"] = pInner.Name
+				innerFacts.Edges = append(innerFacts.Edges, stub)
+				native.AddEdge(stub)
+			}
+			selection, err := NewFrameworkSynthesizerSelection([]string{tc.pass})
+			require.NoError(t, err)
+			facts := []store_pebble.ParseFacts{innerFacts,
+				rebuildEventFacts(middle.FilePath, middle.Language, []*graph.Node{middle, pMiddle}, first),
+				closureFrameworkFacts(outer, second), closureFrameworkFacts(activity), closureFrameworkFacts(other), closureFrameworkFacts(registered)}
+			if tc.stub {
+				facts = append(facts, closureFrameworkFacts(registrar, reg))
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), facts...)
+			requireFrameworkClosure(t, snap, registered, tc.want)
+			if tc.stub {
+				requireFrameworkClosure(t, snap, registrar, tc.want)
+			}
+			requireFrameworkClosure(t, snap, middle, tc.want)
+			requireFrameworkClosure(t, snap, outer, tc.want)
+			requireFrameworkClosure(t, snap, activity, tc.want)
 			requireFrameworkClosure(t, snap, other, "")
+			// Prove the ordinary calls suffice for native's two forwarding hops.
+			ResolveTemporalCalls(native)
+			require.Equal(t, tc.stub, slices.ContainsFunc(native.GetOutEdges(outer.ID), func(e *graph.Edge) bool {
+				return e.To == activity.ID && e.Meta["temporal_via_wrapper"] == middle.Name
+			}))
+		})
+	}
+}
+
+func TestRebuildFrameworkClosureGinCapBoundary(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		name := "unregistered held callable"
+		if registered {
+			name = "held registered callable crosses cap"
+		}
+		t.Run(name, func(t *testing.T) {
+			dispatcher := closureFrameworkNode("router/dispatch.go", "Next", "go", graph.KindMethod)
+			dispatcher.Meta = map[string]any{"gin_dispatcher": true}
+			registrar := closureFrameworkNode("routes/register.go", "Register", "go", graph.KindFunction)
+			held := closureFrameworkNode("legacy/early.py", "AEarly", "python", graph.KindFunction)
+			first := closureFrameworkNode("last/alpha.go", "ZBoundary", "go", graph.KindFunction)
+			last := closureFrameworkNode("last/zeta.go", "ZBoundary", "go", graph.KindFunction)
+			var names []string
+			var fillers []*graph.Node
+			for i := range ginFanoutCap - 2 {
+				name := fmt.Sprintf("H%03d", i)
+				names = append(names, name)
+				fillers = append(fillers, closureFrameworkNode("fill/bulk.go", name, "go", graph.KindFunction))
+			}
+			names = append(names, last.Name)
+			if registered {
+				names = append(names, held.Name)
+			}
+			registrar.Meta = map[string]any{"gin_handlers": names}
+			native := graph.New()
+			native.AddBatch([]*graph.Node{dispatcher, registrar, first, last, held}, nil)
+			native.AddBatch(fillers, nil)
+			require.Equal(t, ginFanoutCap, ResolveGinMiddlewareCalls(native))
+			require.Equal(t, !registered, slices.ContainsFunc(native.GetOutEdges(dispatcher.ID), func(e *graph.Edge) bool {
+				return e.To == last.ID
+			}))
+			snap := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthGinMiddleware), closureFrameworkFacts(dispatcher),
+				closureFrameworkFacts(registrar), closureFrameworkFacts(held), closureFrameworkFacts(first), closureFrameworkFacts(last),
+				rebuildEventFacts("fill/bulk.go", "go", fillers))
+			want := ""
+			if registered {
+				want = "python"
+			}
+			requireFrameworkClosure(t, snap, dispatcher, want)
+			requireFrameworkClosure(t, snap, first, want)
+			requireFrameworkClosure(t, snap, last, want)
+		})
+	}
+}
+
+func TestRebuildFrameworkClosureTemporalHeldCallerBridge(t *testing.T) {
+	for _, tc := range []struct {
+		name, want        string
+		heldCall, wrapper bool
+	}{
+		{"held caller and live wrapper", "java", true, true},
+		{"held caller without wrapper", "", true, false},
+		{"live wrapper without held caller", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := closureFrameworkNode("legacy/Entry.java", "Entry", "java", graph.KindFunction)
+			wrap := closureFrameworkNode("worker/wrap.go", "Wrap", "go", graph.KindFunction)
+			caller := closureFrameworkNode("worker/start.go", "Start", "go", graph.KindFunction)
+			activity := closureFrameworkNode("tasks/work.go", "ChargeActivity", "go", graph.KindFunction)
+			heldFacts := closureFrameworkFacts(held)
+			if tc.heldCall {
+				heldFacts.Edges = []*graph.Edge{{From: held.ID, To: "unresolved::Wrap", Kind: graph.EdgeCalls,
+					FilePath: held.FilePath, Line: 2, Meta: map[string]any{"arg_names": []string{"ctx", activity.Name}}}}
+			}
+			wrapFacts := closureFrameworkFacts(wrap)
+			if tc.wrapper {
+				stub := rebuildTemporalOracleStub(wrap.FilePath, wrap.ID, "name")
+				stub.Meta["temporal_name_param"] = "name"
+				param := &graph.Node{ID: wrap.ID + "#param:name", Name: "name", Kind: graph.KindParam,
+					Language: wrap.Language, FilePath: wrap.FilePath, Meta: map[string]any{"position": 1}}
+				wrapFacts = rebuildEventFacts(wrap.FilePath, wrap.Language, []*graph.Node{wrap, param}, stub)
+			}
+			// A different call target isolates the pass token from raw name joins.
+			call := &graph.Edge{From: caller.ID, To: "unresolved::OtherHelper", Kind: graph.EdgeCalls, FilePath: caller.FilePath, Line: 1,
+				Meta: map[string]any{"callee": "OtherHelper", "arg_names": []string{"ctx", activity.Name}}}
+			snap := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthTemporalStub), heldFacts,
+				wrapFacts, closureFrameworkFacts(caller, call), closureFrameworkFacts(activity))
+			requireFrameworkClosure(t, snap, caller, tc.want)
+			requireFrameworkClosure(t, snap, activity, tc.want)
 		})
 	}
 }
