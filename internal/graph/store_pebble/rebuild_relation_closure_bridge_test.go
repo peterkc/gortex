@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 )
@@ -163,4 +164,64 @@ func TestRebuildRelationClosureNodeBridgeOneHop(t *testing.T) {
 	require.Equal(t, []RebuildIsolationAffectedScope{
 		{FilePath: "alternate.ts", SupportedLanguage: "typescript", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
 	}, got)
+}
+
+func TestRebuildRelationClosureBridgeRefusesInvalidKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		input, output RebuildRelationClosure
+	}{
+		{"invalid input", 0, RebuildRelationName},
+		{"invalid output", RebuildRelationName, RebuildRelationGuardReexport + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			err := b.withWrites(func() error {
+				return b.recordRebuildRelationBridge(tc.input, "from", tc.output, "to")
+			})
+			require.ErrorContains(t, err, "invalid relation closure bridge kind")
+			assertRebuildClosureRefused(t, b, err)
+		})
+	}
+}
+
+func TestRebuildRelationClosureBridgeRefusesMalformedRows(t *testing.T) {
+	from := rebuildClosureGroup(RebuildRelationName, "from")[3:]
+	to := rebuildClosureGroup(RebuildRelationPath, "to")[3:]
+	pair := append(rebuildHoldoutKey(rebuildClosureBridgeColumn, from), to...)
+	seed := append(rebuildHoldoutKey(rebuildClosureColumn, from), 0)
+	seed = seed[:len(seed):len(seed)]
+	propagated := rebuildHoldoutKey(rebuildClosurePropagatedColumn, to)
+	propagated = propagated[:len(propagated):len(propagated)]
+	for _, tc := range []struct {
+		name, want string
+		key, value []byte
+		bridge     bool
+	}{
+		{"short bridge", "invalid relation closure bridge row", pair[:len(pair)-1], nil, false},
+		{"bridge value", "invalid relation closure bridge row", pair, []byte{1}, false},
+		{"bridge kind", "invalid relation closure bridge kind", append(rebuildHoldoutKey(rebuildClosureBridgeColumn, append([]byte{0}, from[1:]...)), to...), nil, false},
+		{"short seed", "invalid relation closure bridge seed", seed, nil, true},
+		{"empty seed", "invalid relation closure bridge seed", keyStrings(seed, ""), nil, true},
+		{"trailing seed", "invalid relation closure bridge seed", keyStrings(seed, "python", "extra"), nil, true},
+		{"seed value", "invalid relation closure bridge seed", keyStrings(seed, "python"), []byte{1}, true},
+		{"short propagated", "invalid propagated relation closure row", propagated, nil, false},
+		{"propagated value", "invalid propagated relation closure row", keyStrings(propagated, "python"), []byte{1}, false},
+		{"propagated kind", "invalid propagated relation closure row", keyStrings(rebuildHoldoutKey(rebuildClosurePropagatedColumn, append([]byte{0}, to[1:]...)), "python"), nil, false},
+		{"empty propagated", "invalid propagated relation closure language", keyStrings(propagated, ""), nil, false},
+		{"trailing propagated", "invalid propagated relation closure language", keyStrings(propagated, "python", "extra"), nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			if tc.bridge {
+				require.NoError(t, b.pending.Set(pair, nil, pebble.NoSync))
+			}
+			require.NoError(t, b.pending.Set(tc.key, tc.value, pebble.NoSync))
+			err := b.withWrites(func() error {
+				return b.propagateRebuildRelationBridges(t.Context())
+			})
+			require.ErrorContains(t, err, tc.want)
+			assertRebuildClosureRefused(t, b, err)
+		})
+	}
 }
