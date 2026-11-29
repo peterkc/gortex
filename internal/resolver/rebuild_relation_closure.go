@@ -128,10 +128,8 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 					return err
 				}
 			}
-			if factoryChain && !held {
-				if err := rebuildRelationFactorySite(e, func(input, _ string) error {
-					return emit(store_pebble.RebuildRelationName, input)
-				}); err != nil {
+			if factoryChain {
+				if err := rebuildRelationFactoryEdge(emit, e, target, held); err != nil {
 					return err
 				}
 			}
