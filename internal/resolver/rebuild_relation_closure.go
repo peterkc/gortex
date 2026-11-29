@@ -28,6 +28,9 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 	factoryChain := selection.allows(SynthFactoryChain)
 	rules := store_pebble.RebuildRelationClosureRules{
 		Node: func(n *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit) error {
+			if err := rebuildRelationGuardNode(emit, n, held); err != nil {
+				return err
+			}
 			if err := rebuildRelationIndirectNode(emit, n, held, selection); err != nil {
 				return err
 			}
@@ -89,6 +92,9 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 			return rebuildRelationFrameworkNode(emit, n, held, frameworks)
 		},
 		Edge: func(e *graph.Edge, source, target *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit, seed store_pebble.RebuildRelationClosureSeed) error {
+			if err := rebuildRelationGuardEdge(emit, e, source, target, held); err != nil {
+				return err
+			}
 			if err := rebuildRelationSiteNames(emit, e, source, target, held, frameworks); err != nil {
 				return err
 			}
@@ -125,6 +131,9 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 		rules.NodeBridge = rebuildRelationFrameworkNodeBridge
 	}
 	rules.Bridge = func(e *graph.Edge, source, target *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
+		if err := rebuildRelationGuardBridge(bridge, e, source, target); err != nil {
+			return err
+		}
 		if err := rebuildRelationImportBridge(bridge, e, source, observedImport); err != nil {
 			return err
 		}

@@ -15,7 +15,7 @@ const (
 )
 
 func validRebuildClosureKind(kind RebuildRelationClosure) bool {
-	return kind >= RebuildRelationName && kind <= RebuildRelationPass
+	return kind >= RebuildRelationName && kind <= RebuildRelationGuardReexport
 }
 
 func (b *BuildStore) recordRebuildRelationBridge(input RebuildRelationClosure, inputToken string, output RebuildRelationClosure, outputToken string) error {

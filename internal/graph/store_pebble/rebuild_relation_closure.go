@@ -18,6 +18,7 @@ const (
 	RebuildRelationName RebuildRelationClosure = iota + 1
 	RebuildRelationPath
 	RebuildRelationPass
+	RebuildRelationGuardReexport
 )
 
 type RebuildRelationClosureEmit func(RebuildRelationClosure, string) error
@@ -38,9 +39,9 @@ type RebuildRelationClosureRules struct {
 }
 
 type RebuildRelationClosureStats struct {
-	Name, Path, Pass             uint64
-	NameTime, PathTime, PassTime time.Duration
-	ProjectionTime               time.Duration
+	Name, Path, Pass, GuardReexport                 uint64
+	NameTime, PathTime, PassTime, GuardReexportTime time.Duration
+	ProjectionTime                                  time.Duration
 }
 
 // MarkRebuildRelationClosures observes the raw FileGraph before the private
@@ -264,6 +265,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		{RebuildRelationName, &stats.Name, &stats.NameTime},
 		{RebuildRelationPath, &stats.Path, &stats.PathTime},
 		{RebuildRelationPass, &stats.Pass, &stats.PassTime},
+		{RebuildRelationGuardReexport, &stats.GuardReexport, &stats.GuardReexportTime},
 	} {
 		start := time.Now()
 		count, err := b.applyRebuildRelationClosure(ctx, pass.kind)
