@@ -61,12 +61,12 @@ import { User } from './barrel';
 const u: User = loadUser();
 function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 </script>`,
-				"barrel.ts": `export { User } from './types/user';`,
+				"barrel.ts":     `export { User } from './types/user';`,
 				"types/user.ts": `export interface User { name: string }`,
-				"run.ts": `export function run() {}`,
-				"getter.ts": `export const useStore = 1;`,
-				"api.ts": `export class Api {}`,
-				"wrong.ts": `export function WrongKind() {}`,
+				"run.ts":        `export function run() {}`,
+				"getter.ts":     `export const useStore = 1;`,
+				"api.ts":        `export class Api {}`,
+				"wrong.ts":      `export function WrongKind() {}`,
 			},
 			coarse: []pair{
 				{"types/user.ts", "typescript", "vue"},
@@ -79,8 +79,8 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 		{
 			name: "unclassified caller and classified negative control",
 			files: map[string]string{
-				"held.sh": "#!/bin/bash\nlaunch_shell() { shellCall; }\n",
-				"held.py": "def launch_python():\n    shellCall()\n",
+				"held.sh":  "#!/bin/bash\nlaunch_shell() { shellCall; }\n",
+				"held.py":  "def launch_python():\n    shellCall()\n",
 				"shell.ts": `export function shellCall() {}`,
 			},
 			coarse: []pair{{"shell.ts", "typescript", "bash"}},
@@ -88,20 +88,20 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 		{
 			name: "relative directory includes a held candidate",
 			files: map[string]string{
-				"importer.ts": `import './widgets';`,
+				"importer.ts":        `import './widgets';`,
 				"widgets/Button.vue": `<template><div /></template>`,
-				"widgets/util.js": `export function utility() {}`,
+				"widgets/util.js":    `export function utility() {}`,
 			},
-			coarse: []pair{{"widgets/util.js", "javascript", "vue"}},
+			coarse:   []pair{{"widgets/util.js", "javascript", "vue"}},
 			affected: []pair{{"importer.ts", "typescript", "vue"}},
 		},
 		{
-			name: "live Vuex dispatch only held action",
-			files: map[string]string{"App.vue": vuexHeld, "dispatch.ts": vuexCaller},
+			name:   "live Vuex dispatch only held action",
+			files:  map[string]string{"App.vue": vuexHeld, "dispatch.ts": vuexCaller},
 			coarse: []pair{{"dispatch.ts", "typescript", "vue"}},
 		},
 		{
-			name: "live Vuex dispatch live and held actions",
+			name:  "live Vuex dispatch live and held actions",
 			files: map[string]string{"App.vue": vuexHeld, "dispatch.ts": vuexCaller, "actions.ts": vuexLive},
 			coarse: []pair{
 				{"dispatch.ts", "typescript", "vue"},
@@ -109,21 +109,21 @@ function visit(x: any) { x.run(); useStore(); new Api(); new WrongKind(); }
 			},
 		},
 		{
-			name: "held factory return reaches a live method",
+			name:         "held factory return reaches a live method",
 			typedReceipt: true,
 			files: map[string]string{
-				"Foo.vue": `<script lang="ts">export function useStore() { throw Error(); }</script>`,
-				"a.ts": `export function caller() { useStore().run(); }`,
+				"Foo.vue":  `<script lang="ts">export function useStore() { throw Error(); }</script>`,
+				"a.ts":     `export function caller() { useStore().run(); }`,
 				"store.ts": `export class Store { run() {} another() {} }`,
 			},
-			coarse: []pair{{"store.ts", "typescript", "vue"}},
+			coarse:   []pair{{"store.ts", "typescript", "vue"}},
 			affected: []pair{{"a.ts", "typescript", "vue"}},
 		},
 		{
 			name: "held factory without return does not reach live method",
 			files: map[string]string{
-				"Foo.vue": `<script lang="ts">export function useStore() { throw Error(); }</script>`,
-				"a.ts": `export function caller() { useStore().run(); }`,
+				"Foo.vue":  `<script lang="ts">export function useStore() { throw Error(); }</script>`,
+				"a.ts":     `export function caller() { useStore().run(); }`,
 				"store.ts": `export class Store { run() {} another() {} }`,
 			},
 			complete: []string{"store.ts"},

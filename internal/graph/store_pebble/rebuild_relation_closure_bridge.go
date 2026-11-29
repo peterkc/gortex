@@ -11,7 +11,7 @@ import (
 const (
 	rebuildClosureBridgeColumn     byte = 'y'
 	rebuildClosurePropagatedColumn byte = 'Y'
-	rebuildClosureGroupBytes           = 33
+	rebuildClosureGroupBytes            = 33
 )
 
 func validRebuildClosureKind(kind RebuildRelationClosure) bool {
