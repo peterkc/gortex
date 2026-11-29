@@ -78,6 +78,46 @@ func TestNameOnlyWithhold_AmbiguousFnValueCandidate(t *testing.T) {
 	assert.Equal(t, "AMBIGUOUS", candidate.Meta[metaNameOnlyWithheld])
 }
 
+// importedPackageGraph is a caller in pkgA whose file imports pkgB, which holds
+// the only function named process; the candidate is the qualified value at
+// line 7, with its qualifier's import path when the qualifier names an import.
+func importedPackageGraph(importPath string) (*graph.Graph, *graph.Edge) {
+	g := graph.New()
+	g.AddNode(&graph.Node{ID: "pkgA/a.go", Kind: graph.KindFile, FilePath: "pkgA/a.go", Language: "go"})
+	g.AddNode(&graph.Node{ID: "pkgA/a.go::run", Kind: graph.KindFunction, Name: "run", FilePath: "pkgA/a.go", Language: "go"})
+	g.AddNode(&graph.Node{ID: "pkgB/b.go", Kind: graph.KindFile, FilePath: "pkgB/b.go", Language: "go"})
+	g.AddNode(&graph.Node{ID: "pkgB/b.go::process", Kind: graph.KindFunction, Name: "process", FilePath: "pkgB/b.go", Language: "go"})
+	g.AddEdge(&graph.Edge{From: "pkgA/a.go", To: "pkgB/b.go", Kind: graph.EdgeImports, FilePath: "pkgA/a.go", Line: 3})
+	candidate := ungatedFnValueCandidateEdge("pkgA/a.go::run", "process", "pkgA/a.go", 7)
+	if importPath != "" {
+		candidate.Meta["fn_value_import"] = importPath
+	}
+	g.AddEdge(candidate)
+	return g, candidate
+}
+
+// `Register(pkgB.process)`, whose qualifier is the import alias of the
+// target's package, lands even at the AMBIGUOUS tier: the qualifier names the
+// package.
+func TestNameOnlyWithhold_AmbiguousFnValueQualifiedByImportLands(t *testing.T) {
+	g, candidate := importedPackageGraph("example.com/m/pkgB")
+
+	assert.Equal(t, 1, ResolveFnValueCallbacks(g))
+	require.NotNil(t, boundCallbackEdge(g, "pkgA/a.go::run", "pkgB/b.go::process"))
+	assert.Nil(t, candidate.Meta[metaNameOnlyWithheld])
+}
+
+// `x.process`, a field or method value on a variable, in a file that imports
+// a package with a same-named function stays withheld: the import alone is a
+// coincidence of names.
+func TestNameOnlyWithhold_AmbiguousFnValueUnqualifiedImportStaysWithheld(t *testing.T) {
+	g, candidate := importedPackageGraph("")
+
+	assert.Equal(t, 0, ResolveFnValueCallbacks(g))
+	assert.Nil(t, boundCallbackEdge(g, "pkgA/a.go::run", "pkgB/b.go::process"))
+	assert.Equal(t, "AMBIGUOUS", candidate.Meta[metaNameOnlyWithheld])
+}
+
 // Controls: an ast_inferred reference without a confidence label (an
 // interface-dispatch method value) still binds and is promoted to a
 // reference, and a text_matched call (calls are out of scope) still binds.

@@ -59,6 +59,9 @@ type FnValueCandidate struct {
 	// SkipGate marks a curated-HOF string callable that bypasses the same-file
 	// gate and resolves by a repo-wide unique-or-drop rule.
 	SkipGate bool
+	// ImportPath is, for a Go qualified value `pkg.F`, the import path that
+	// the qualifier pkg names in the file, or "" when pkg is no import alias.
+	ImportPath string
 }
 
 // captureFnValueCandidates records a function-as-value candidate for every
@@ -90,9 +93,10 @@ func captureFnValueCandidatesWithGoWork(result *parser.ExtractionResult, root *s
 	var lang, fileID string
 	var funcs map[string]bool
 	var funcRanges []funcRange
+	var imports map[string]string
 	if goWork != nil {
 		scope := goWork.referenceScope
-		lang, fileID, funcs, funcRanges = scope.lang, scope.fileID, scope.functions, scope.ranges
+		lang, fileID, funcs, funcRanges, imports = scope.lang, scope.fileID, scope.functions, scope.ranges, scope.imports
 	} else {
 		lang, fileID = "", ""
 		funcs = map[string]bool{}
@@ -219,6 +223,10 @@ func captureFnValueCandidatesWithGoWork(result *parser.ExtractionResult, root *s
 			}
 			ungated = true
 		}
+		importPath := ""
+		if ungated && fact != nil && fact.kind == "selector_expression" {
+			importPath = goQualifierImport(fact.node, imports, src)
+		}
 		if fnRefStartsCall(spec, n, src) {
 			return // callee of a call (incl. tagged template), not a value use
 		}
@@ -243,7 +251,7 @@ func captureFnValueCandidatesWithGoWork(result *parser.ExtractionResult, root *s
 		seen[key] = true
 		cands = append(cands, FnValueCandidate{
 			FromID: fromID, Name: name, FilePath: filePath, Line: line,
-			Form: spec.fnRefForm(n), Lang: lang, Ungated: ungated,
+			Form: spec.fnRefForm(n), Lang: lang, Ungated: ungated, ImportPath: importPath,
 		})
 	}
 	if goWork == nil {
@@ -255,6 +263,27 @@ func captureFnValueCandidatesWithGoWork(result *parser.ExtractionResult, root *s
 		}
 	}
 	EmitFnValueCandidates(result, cands)
+}
+
+// goQualifierImport returns the import path that the operand of the Go
+// selector sel names when the operand is an import alias of the file (explicit
+// or default) and no local declaration shadows it, else "".
+func goQualifierImport(sel *sitter.Node, imports map[string]string, src []byte) string {
+	if sel == nil || len(imports) == 0 {
+		return ""
+	}
+	op := sel.ChildByFieldName("operand")
+	if op == nil || op.Type() != "identifier" {
+		return ""
+	}
+	importPath := imports[op.Content(src)]
+	if importPath == "" {
+		return ""
+	}
+	if _, local := goLocalDeclOf(op, src); local {
+		return ""
+	}
+	return importPath
 }
 
 // byteAfterIdentStartsCall reports whether the first non-whitespace byte at or
@@ -303,6 +332,9 @@ func EmitFnValueCandidates(result *parser.ExtractionResult, cands []FnValueCandi
 		}
 		if c.SkipGate {
 			meta["skip_gate"] = true
+		}
+		if c.ImportPath != "" {
+			meta["fn_value_import"] = c.ImportPath
 		}
 		result.Edges = append(result.Edges, &graph.Edge{
 			From:     c.FromID,

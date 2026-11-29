@@ -155,6 +155,7 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 	// negative lookups to one bounded store query per distinct global name.
 	nameMemo := make(map[string][]*graph.Node)
 	prefetchCertainFnValueNames(g, candidates, nameMemo)
+	imports := newImportEvidence(g)
 	for _, edge := range candidates {
 		name, _ := edge.Meta[metaFnValueName].(string)
 		// Resolution scope depends on the captured form. A special form's
@@ -209,9 +210,12 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 			}
 			// A same-repository reference only an ambiguous name match supports
 			// stays out of the graph; the candidate placeholder records the
-			// label instead. Cross-repository landings are unmeasured.
+			// label instead. Cross-repository landings are unmeasured, and a
+			// qualifier that names the target's imported package is evidence
+			// beyond the name.
 			if label := graph.ConfidenceLabelFor(graph.EdgeReferences, conf); label == "AMBIGUOUS" &&
-				sameRepoNodes(g, edge.From, target) && withholdNameOnlyReference(edge, label) {
+				sameRepoNodes(g, edge.From, target) && !imports.qualifierNames(edge, target) &&
+				withholdNameOnlyReference(edge, label) {
 				continue
 			}
 			meta := map[string]any{
