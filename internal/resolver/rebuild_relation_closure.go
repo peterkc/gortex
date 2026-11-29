@@ -16,7 +16,7 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 	observedImport func(file, spec string) (variants, deferred []string, proved bool, err error),
 ) store_pebble.RebuildRelationClosureRules {
 	frameworks := !selection.none()
-	return store_pebble.RebuildRelationClosureRules{
+	rules := store_pebble.RebuildRelationClosureRules{
 		Node: func(n *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit) error {
 			if n.Kind == graph.KindFile {
 				file := n.FilePath
@@ -86,6 +86,13 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 			return rebuildRelationFrameworkEdge(emit, e, source, target, held, frameworks)
 		},
 	}
+	if selection.allows(SynthGinMiddleware) {
+		rules.NodeBridge = rebuildRelationFrameworkNodeBridge
+	}
+	if frameworks {
+		rules.Bridge = rebuildRelationFrameworkBridge
+	}
+	return rules
 }
 
 func rebuildRelationNames(emit store_pebble.RebuildRelationClosureEmit, values ...string) error {

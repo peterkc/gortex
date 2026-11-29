@@ -31,6 +31,8 @@ type RebuildRelationClosureBridge func(input RebuildRelationClosure, inputToken 
 type RebuildRelationClosureRules struct {
 	Node func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error
 	Edge func(e *graph.Edge, source, target *graph.Node, held bool, emit RebuildRelationClosureEmit, seed RebuildRelationClosureSeed) error
+	// Optional: called once for a selected node outside the private holdout.
+	NodeBridge func(n *graph.Node, bridge RebuildRelationClosureBridge) error
 	// Optional: called once for a raw edge with selected first-recorder custody.
 	Bridge func(e *graph.Edge, source, target *graph.Node, bridge RebuildRelationClosureBridge) error
 }
@@ -142,7 +144,18 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		if file == "" && n.Kind == graph.KindFile {
 			file = n.ID
 		}
-		return rules.Node(n, false, project("", file))
+		if err := rules.Node(n, false, project("", file)); err != nil {
+			return err
+		}
+		if rules.NodeBridge == nil {
+			return nil
+		}
+		// The raw node family also contains held winners until the cut.
+		held, err := pendingGet(b.pending, rebuildHoldoutKey('l', pendingNodeKey(n.ID)), copyValue)
+		if err != nil || held != nil {
+			return err
+		}
+		return rules.NodeBridge(n, b.recordRebuildRelationBridge)
 	}); err != nil {
 		return err
 	}
@@ -237,7 +250,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 			return err
 		}
 	}
-	if rules.Bridge != nil {
+	if rules.NodeBridge != nil || rules.Bridge != nil {
 		if err := b.propagateRebuildRelationBridges(ctx); err != nil {
 			return err
 		}

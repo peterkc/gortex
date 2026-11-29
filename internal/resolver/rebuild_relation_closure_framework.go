@@ -301,3 +301,12 @@ func rebuildRelationTags(emit store_pebble.RebuildRelationClosureEmit, meta map[
 	}
 	return nil
 }
+
+// Framework-specific projections are filled by the framework closure owner.
+func rebuildRelationFrameworkNodeBridge(_ *graph.Node, _ store_pebble.RebuildRelationClosureBridge) error {
+	return nil
+}
+
+func rebuildRelationFrameworkBridge(_ *graph.Edge, _, _ *graph.Node, _ store_pebble.RebuildRelationClosureBridge) error {
+	return nil
+}
