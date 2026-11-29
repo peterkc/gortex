@@ -271,6 +271,10 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 		}
 		return binding.TypeID, binding.Repeated, err
 	}
+	var responseName string
+	if rt, _ := c.Meta["response_type"].(string); rt == "" {
+		responseName = contractResponseVarName(c)
+	}
 	typeID, repeated, err := planContractResponse(c, lookup)
 	if err != nil {
 		return err
@@ -298,6 +302,16 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 		}
 	}
 	slices.Sort(siblingLangs)
+	var envelopeMissLangs []string
+	if !changed {
+		for _, name := range envelopeNames {
+			for _, lang := range affected[name] {
+				if !slices.Contains(envelopeMissLangs, lang) {
+					envelopeMissLangs = append(envelopeMissLangs, lang)
+				}
+			}
+		}
+	}
 	return records.UpdateByID(c.ID, func(item *store_pebble.RebuildContractRecord) (bool, error) {
 		if !contractReturnPatchTarget(item.Contract, c) {
 			return false, nil
@@ -317,9 +331,25 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 			}
 			item.ShapeDependencies[field] = langs
 		}
+		var coverageChanged bool
+		addMissDependency := func(field, id string, langs []string) {
+			if !strings.Contains(id, "::") {
+				return
+			}
+			for _, lang := range langs {
+				if !slices.Contains(item.ShapeDependencies[field], lang) {
+					setDependency(field, append(item.ShapeDependencies[field], lang))
+					coverageChanged = true
+				}
+			}
+		}
 		if typeID != "" {
-			setDependency("response_type", affected[contractResponseVarName(c)])
+			setDependency("response_type", affected[responseName])
 			applyContractResponse(&item.Contract, typeID, repeated)
+		} else {
+			// Native can overwrite this sibling even though the isolated binding missed.
+			id, _ := item.Meta["response_type"].(string)
+			addMissDependency("response_type", id, affected[responseName])
 		}
 		if changed {
 			for field := range item.ShapeDependencies {
@@ -336,7 +366,17 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 				setDependency(field, langs)
 			}
 			applyContractEnvelope(&item.Contract, env, fullyTyped)
+		} else if len(envelopeMissLangs) != 0 {
+			// Native replaces the entire sibling envelope if even one row resolves.
+			prior, _ := item.Meta["response_envelope"].([]map[string]any)
+			for i, row := range prior {
+				id, _ := row["type"].(string)
+				if !source.BodyUnproved && slices.ContainsFunc(env, func(row map[string]any) bool { return row["type"] == id }) {
+					continue // already typed in the replacement envelope
+				}
+				addMissDependency(rebuildEnvelopeShapeField(i), id, envelopeMissLangs)
+			}
 		}
-		return typeID != "" || changed, nil
+		return typeID != "" || changed || coverageChanged, nil
 	})
 }
