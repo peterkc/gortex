@@ -1,0 +1,5 @@
+# smoke test of fork-test 312bdc68 (summary, flaky rerun, test-change report)
+pkg ./internal/forkcismoke
+pkg ./internal/search ^TestBuildAutoConcepts
+pkg ./... ^$
+race false
