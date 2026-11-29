@@ -216,12 +216,18 @@ func TestRebuildFrozenLinkCandidatePresence(t *testing.T) {
 func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 	ctx := t.Context()
 	const caller = "caller.ts"
-	const target = "target.ts"
-	const held = "target.js"
+	const target = "targét.ts"
+	const rawTarget = "targe\u0301t.ts"
+	const held = "targét.js"
 	const unrelated = "unrelated.ts"
 	build, lease := openRebuildTestFileStore(t)
-	classifications := map[string]rebuildClassificationFact{target: {Language: "typescript", Size: 513, MaxFileSize: 512}}
-	require.True(t, classifications[target].sizeSkipped())
+	// The checked skip uses a raw path distinct from its graph key, so a
+	// direct classifications[file] lookup cannot mask a broken origin lookup.
+	classifications := map[string]rebuildClassificationFact{rawTarget: {Language: "typescript", Size: 513, MaxFileSize: 512}}
+	require.True(t, classifications[rawTarget].sizeSkipped())
+	census := &rebuildExtractorCensus{byPath: map[string]string{}, byID: map[string]uint64{}, originByGraphPath: map[string]string{}}
+	require.NoError(t, recordRebuildGraphPath(census.originByGraphPath, rawTarget))
+	require.Equal(t, rawTarget, census.originByGraphPath[target])
 	var manifestFiles []store_pebble.ManifestFile
 	for _, file := range []string{caller, target, held, unrelated} {
 		language := "typescript"
@@ -231,16 +237,20 @@ func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 		if file == target {
 			// A checked skip has a node and classification, but no admitted
 			// parse leaf or parsed metadata row in the Manifest.
-			n := rebuildCheckedSkipNode(file, classifications[file])
+			n := rebuildCheckedSkipNode(rawTarget, classifications[rawTarget])
 			require.NotNil(t, n)
 			require.NoError(t, build.AddRebuildSelectedSkip(n))
 			continue
 		}
+		require.NoError(t, recordRebuildGraphPath(census.originByGraphPath, file))
+		census.admitted++
+		census.byPath[file] = language
+		census.byID[language]++
 		manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: language})
 		n := &graph.Node{ID: file, FilePath: file, Kind: graph.KindFile, Language: language}
 		facts := store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: language, Nodes: []*graph.Node{n}}
 		if file == caller {
-			facts.Edges = []*graph.Edge{{From: caller, To: "unresolved::import::./target.js", Kind: graph.EdgeImports, FilePath: caller, Line: 1}}
+			facts.Edges = []*graph.Edge{{From: caller, To: "unresolved::import::./" + held, Kind: graph.EdgeImports, FilePath: caller, Line: 1}}
 		}
 		if file == held {
 			facts.Nodes = append(facts.Nodes, &graph.Node{ID: "nonfile.ts", Name: "Nonfile", FilePath: held, Kind: graph.KindFunction, Language: "vue"})
@@ -273,7 +283,6 @@ func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 	lang, err = rebuildHeldImportPoint(ctx, view, "nonfile.ts", false)
 	require.NoError(t, err)
 	require.Equal(t, "vue", lang)
-	census := &rebuildExtractorCensus{byPath: map[string]string{caller: "typescript", unrelated: "typescript"}}
 	opts := rebuildTestLinkOptions(t)
 	opts.ScratchParent = lease
 	require.NoError(t, resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
@@ -304,6 +313,11 @@ func TestRebuildImportIsolationCheckedSkip(t *testing.T) {
 	var missing *store_pebble.ErrLinksNotAvailable
 	require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{target}), &missing)
 	require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: target, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1}}, missing.Affected)
+	require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, nil), &missing)
+	require.ElementsMatch(t, []store_pebble.RebuildIsolationAffectedScope{
+		{FilePath: caller, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1},
+		{FilePath: target, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1},
+	}, missing.Affected)
 	require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{unrelated}))
 }
 
@@ -455,6 +469,231 @@ func TestRebuildHeldHostMissingIncoming(t *testing.T) {
 				require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{"unrelated.ts"}))
 			}
 			require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"go"}, []string{"other.go"}))
+		})
+	}
+}
+
+func TestRebuildHeldHostFrozenNpmGuards(t *testing.T) {
+	const workspaceFile = "packages/member/entry.ts"
+	const undeclared = "local/index.ts"
+	const declared = "remote/index.ts"
+	const contract = "sdk.ts"
+	const prefix = "package.ts"
+	const scoped = "lib/tool/run.ts"
+	const wrongDir = "wrong/run.ts"
+	const ignored = "ignored.ts"
+	const goFile = "other.go"
+	const deferred = "custom"
+	for _, tc := range []struct {
+		name, host string
+		sites      []graph.Edge
+		exact      []string
+		coarse     bool
+	}{
+		{
+			name: "checked workspace and dependency facts", host: "custom.ts",
+			sites: []graph.Edge{
+				{Kind: graph.EdgeImports, To: "unresolved::import::pkg/entry"},
+				{Kind: graph.EdgeImports, To: "unresolved::import::local"},
+				{Kind: graph.EdgeImports, To: "unresolved::import::remote"},
+				{Kind: graph.EdgeImports, To: "unresolved::import::example.test/sdk/tool"},
+				{Kind: graph.EdgeImports, To: "unresolved::import::alias/sub"},
+				{Kind: graph.EdgeCalls, To: "unresolved::extern::example.test/tool::Run"},
+				{Kind: graph.EdgeTests, To: "unresolved::import::./ignored"},
+			},
+			exact: []string{workspaceFile, undeclared, contract, prefix, scoped},
+		},
+		{
+			name: "unproved rewrite marks one coarse scope including Go", host: "app/custom.ts",
+			sites: []graph.Edge{
+				{Kind: graph.EdgeImports, To: "unresolved::import::unknown-one"},
+				{Kind: graph.EdgeImports, To: "unresolved::import::unknown-two"},
+			},
+			coarse: true,
+		},
+		{
+			name: "unproved external check cannot exclude directory", host: "app/nested/custom.ts",
+			sites: []graph.Edge{{Kind: graph.EdgeImports, To: "unresolved::import::alias/remote"}},
+			exact: []string{declared, prefix},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			build, _ := openRebuildTestFileStore(t)
+			boundary := []rebuildNamespaceRow{
+				{"package.json", rebuildNamespaceRegular},
+				{"packages", rebuildNamespaceDirectory},
+				{"packages/member", rebuildNamespaceDirectory},
+				{"packages/member/package.json", rebuildNamespaceRegular},
+				{workspaceFile, rebuildNamespaceRegular},
+				{"packages/member", rebuildNamespaceCloseExact},
+				{"packages", rebuildNamespaceCloseExact},
+				{"app", rebuildNamespaceDirectory},
+				{"app/nested", rebuildNamespaceDirectory},
+				{"app/nested/package.json", rebuildNamespaceRegular},
+				{"local", rebuildNamespaceDirectory},
+				{undeclared, rebuildNamespaceRegular},
+				{"local", rebuildNamespaceCloseExact},
+				{"remote", rebuildNamespaceDirectory},
+				{declared, rebuildNamespaceRegular},
+				{"remote", rebuildNamespaceCloseExact},
+				{"lib", rebuildNamespaceDirectory},
+				{"lib/tool", rebuildNamespaceDirectory},
+				{scoped, rebuildNamespaceRegular},
+				{"lib/tool", rebuildNamespaceCloseExact},
+				{"lib", rebuildNamespaceCloseExact},
+				{"wrong", rebuildNamespaceDirectory},
+				{wrongDir, rebuildNamespaceRegular},
+				{"wrong", rebuildNamespaceCloseExact},
+				{contract, rebuildNamespaceRegular},
+				{prefix, rebuildNamespaceRegular},
+				{ignored, rebuildNamespaceRegular},
+				{goFile, rebuildNamespaceRegular},
+			}
+			census := &rebuildExtractorCensus{byPath: map[string]string{}, byID: map[string]uint64{}, originByGraphPath: map[string]string{}}
+			var manifestFiles []store_pebble.ManifestFile
+			live := []string{workspaceFile, undeclared, declared, contract, prefix, scoped, wrongDir, ignored, goFile}
+			keep := func(string) (bool, error) { return true, nil }
+			for _, file := range append([]string{tc.host}, live...) {
+				language := "typescript"
+				switch file {
+				case tc.host:
+					language = deferred
+				case goFile:
+					language = "go"
+				}
+				require.NoError(t, recordRebuildGraphPath(census.originByGraphPath, file))
+				census.admitted++
+				census.byPath[file] = language
+				census.byID[language]++
+				manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: language})
+				nodes := []*graph.Node{{ID: file, FilePath: file, Kind: graph.KindFile, Language: language}}
+				switch file {
+				case contract:
+					nodes = append(nodes, &graph.Node{ID: "dep::example.test/sdk", Name: "example.test/sdk", FilePath: file, Kind: graph.KindContract, Language: "contract"})
+				case prefix:
+					nodes = append(nodes, &graph.Node{ID: file + "::pkg", Name: "pkg", QualName: "@scope/actual", FilePath: file, Kind: graph.KindPackage, Language: language})
+				case scoped, wrongDir:
+					nodes = append(nodes, &graph.Node{ID: file + "::Run", Name: "Run", FilePath: file, Kind: graph.KindFunction, Language: language})
+				}
+				facts := store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: len(nodes)}, EffectiveLanguage: language, Nodes: nodes}
+				if file == tc.host {
+					for i, site := range tc.sites {
+						site.From, site.FilePath, site.Line = file, file, i+1
+						facts.Edges = append(facts.Edges, &site)
+					}
+					require.NoError(t, build.AddRebuildDeferredFile("", facts, keep))
+				} else {
+					require.NoError(t, build.AddParsedFileSelected("", facts, keep, true))
+				}
+			}
+			boundary = append(boundary,
+				rebuildNamespaceRow{tc.host, rebuildNamespaceRegular},
+				rebuildNamespaceRow{"app/nested", rebuildNamespaceCloseExact},
+				// Proves config walk order, but not exact absence of app/package.json.
+				rebuildNamespaceRow{"app", rebuildNamespaceClose},
+				rebuildNamespaceRow{".", rebuildNamespaceCloseExact},
+			)
+			left := int64(rebuildCppRawLimit)
+			lease, digest := writeRebuildNpmCodecTestSidecar(t, boundary,
+				rebuildNpmCodecTestRow(t, "package.json", `{"workspaces":["packages/*"],"dependencies":{"remote":"^1.0.0","alias":"npm:@scope/actual@1"}}`, &left),
+				rebuildNpmCodecTestRow(t, "packages/member/package.json", `{"name":"pkg"}`, &left),
+				rebuildNpmCodecTestRow(t, "app/nested/package.json", `{"dependencies":{"alias":"npm:@scope/actual@1"}}`, &left),
+			)
+			manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), manifestFiles, store_pebble.Witness{
+				Stage: store_pebble.StageManifest, Profile: store_pebble.FullProfile, Input: store_pebble.HeadDigest{1}, Recipe: store_pebble.HeadDigest{2},
+				FrozenInputs: store_pebble.HeadDigest(digest),
+			}, rebuildTestIncarnation)
+			require.NoError(t, err)
+			head, err := store_pebble.OpenHead(filepath.Join(t.TempDir(), "head"), rebuildTestIncarnation, store_pebble.FullProfile)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, head.Close()) })
+			_, err = head.PublishStage(ctx, manifest)
+			require.NoError(t, err)
+			files, err := build.PrepareFileGraph(ctx, t.TempDir(), manifest.Witness, rebuildTestIncarnation)
+			require.NoError(t, err)
+			base, err := build.RetainFileGraph(ctx, files)
+			require.NoError(t, err)
+			_, err = head.PublishStage(ctx, files)
+			require.NoError(t, err)
+			require.NoError(t, build.IsolateRebuildLinks(ctx))
+			require.NoError(t, runRebuildFrozenMain(ctx, lease, digest, build, census, nil, rebuildTestLinkOptions(t), false))
+			view := build.RebuildView()
+			for _, file := range live {
+				n, err := view.Node(ctx, file)
+				require.NoError(t, err)
+				require.NotNil(t, n, file)
+			}
+			var edges []*graph.Edge
+			require.NoError(t, view.VisitEdges(ctx, func(e *graph.Edge) error {
+				edges = append(edges, e)
+				return nil
+			}))
+			require.Empty(t, edges, "held sites must not create live edges")
+			require.NoError(t, build.RestoreRebuildDeclarations(ctx))
+			require.NoError(t, build.CheckRebuildIsolationCoverage([]string{deferred}))
+			relations, err := build.PrepareRelations(ctx, t.TempDir(), base, nil)
+			require.NoError(t, err)
+			_, err = head.PublishStage(ctx, relations)
+			require.NoError(t, err)
+			snap := head.OpenSnapshot()
+			defer func() { require.NoError(t, snap.Close()) }()
+			paths, cause := tc.exact, "held-endpoint"
+			if tc.coarse {
+				paths, cause = live, "npm-candidate"
+			}
+			var want []store_pebble.RebuildIsolationAffectedScope
+			for _, file := range paths {
+				want = append(want, store_pebble.RebuildIsolationAffectedScope{
+					FilePath: file, SupportedLanguage: census.byPath[file], DeferredLanguage: deferred, Cause: cause, Count: 1,
+				})
+			}
+			var missing *store_pebble.ErrLinksNotAvailable
+			require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript", "go"}, nil), &missing)
+			require.ElementsMatch(t, want, missing.Affected)
+		})
+	}
+}
+
+func TestRebuildHeldHostAliasGuards(t *testing.T) {
+	config, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{
+		"@alias":["util.ts"],"@unlisted":["open/missing.ts"],"@invalid":["../escape.ts"]}}}`))
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, caller, spec string
+		stem               string
+		missingConfig      bool
+	}{
+		{name: "skip node_modules ancestry", caller: "node_modules/pkg/Host.vue", spec: "@alias", stem: "util"},
+		{name: "unclosed ancestor", caller: "open/Host.vue", spec: "@alias"},
+		{name: "config name is a directory", caller: "closed/Host.vue", spec: "@alias", stem: "util"},
+		{name: "unproved config", caller: "Host.vue", spec: "@alias", missingConfig: true},
+		{name: "unproved candidate", caller: "Host.vue", spec: "@unlisted"},
+		{name: "nonportable candidate", caller: "Host.vue", spec: "@invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var ns rebuildResolverNamespace
+			for _, row := range []rebuildNamespaceRow{
+				{"tsconfig.json", rebuildNamespaceRegular},
+				{"util.ts", rebuildNamespaceRegular},
+				{"node_modules", rebuildNamespaceDirectory},
+				{"open", rebuildNamespaceDirectory},
+				{"closed", rebuildNamespaceDirectory},
+				{"closed/jsconfig.json", rebuildNamespaceDirectory},
+				{"closed", rebuildNamespaceCloseExact},
+				{".", rebuildNamespaceCloseExact},
+			} {
+				require.NoError(t, ns.add(row))
+			}
+			require.NoError(t, ns.freeze())
+			aliases := rebuildTSAliasConfigs{"jsconfig.json": {}}
+			if !tc.missingConfig {
+				aliases["tsconfig.json"] = rebuildTSAliasFact{Config: config}
+			}
+			stem, known, err := resolveRebuildHeldHostAlias(&ns, aliases, tc.caller, tc.spec)
+			require.NoError(t, err)
+			require.Equal(t, tc.stem, stem)
+			require.Equal(t, tc.stem != "", known)
 		})
 	}
 }

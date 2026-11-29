@@ -808,14 +808,22 @@ func TestRebuildImportPostDirectoryRefusals(t *testing.T) {
 func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 	const caller = "app/main.ts"
 	const unrelated = "other.ts"
+	const heldFile = "held/pkg.vue"
+	const dependency = "dep::example.test/sdk"
+	const prefix = "@scope/actual"
 	for _, tc := range []struct {
 		name, spec, alias, npm, target, cause string
-		pointHeld                             bool
+		destination                           string // non-file outcome; empty uses target
+		pointHeld, ambiguous                  bool
 	}{
 		{name: "alias to npm point", spec: "pkg", npm: "./target", target: "app/target.ts", cause: "ts-alias"},
 		{name: "alias to directory", spec: "pkg", alias: "held/pkg.vue", target: "lib/pkg/index.ts", cause: "ts-alias", pointHeld: true},
 		{name: "relative to qualified name", spec: "./missing.vue", target: "lib/answer.ts", cause: "held-endpoint", pointHeld: true},
 		{name: "npm to directory", spec: "pkg", npm: "real", target: "lib/real/index.ts", cause: "npm-candidate"},
+		{name: "dependency contract", spec: "example.test/sdk/tool", alias: heldFile, destination: dependency, cause: "ts-alias", pointHeld: true},
+		{name: "npm package prefix", spec: "alias/sub", alias: heldFile, npm: prefix + "/sub", target: "lib/package.ts", cause: "ts-alias", pointHeld: true},
+		{name: "ambiguous", spec: "contested", alias: heldFile, destination: "unresolved::import::contested", cause: "ts-alias", pointHeld: true, ambiguous: true},
+		{name: "external", spec: "missing", alias: heldFile, destination: "external::missing", cause: "ts-alias", pointHeld: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -826,10 +834,22 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 			const incarnation = "0198abcd-0123-7abc-8def-0123456789ab"
 			var files []store_pebble.ManifestFile
 			var edges []*graph.Edge
-			for _, file := range []string{caller, tc.target, unrelated} {
+			live := []string{caller, unrelated}
+			if tc.target != "" {
+				live = append(live, tc.target)
+			}
+			if tc.ambiguous {
+				live = append(live, "first/candidate.ts", "second/candidate.ts")
+			}
+			for _, file := range live {
 				n := rebuildImportTestNode(file, "", "", "", "typescript", graph.KindFile)
-				if tc.name == "relative to qualified name" && file == tc.target {
+				switch {
+				case tc.name == "relative to qualified name" && file == tc.target:
 					n.QualName = tc.spec
+				case tc.name == "npm package prefix" && file == tc.target:
+					n.QualName = prefix
+				case tc.ambiguous && file != caller && file != unrelated:
+					n.QualName, n.RepoPrefix = tc.spec, filepath.Dir(file)
 				}
 				facts := store_pebble.ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: "typescript", Nodes: []*graph.Node{n}}
 				if file == caller {
@@ -840,6 +860,17 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 				}
 				require.NoError(t, b.AddParsedFile("", facts))
 				files = append(files, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: "typescript"})
+			}
+			if tc.pointHeld {
+				file := tc.alias
+				if file == "" {
+					file = "app/missing.vue"
+				}
+				n := rebuildImportTestNode(file, "", "", "", "vue", graph.KindFile)
+				require.NoError(t, b.AddRebuildDeferredFile("", store_pebble.ParseFacts{
+					File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, EffectiveLanguage: "vue", Nodes: []*graph.Node{n},
+				}, func(string) (bool, error) { return true, nil }))
+				files = append(files, store_pebble.ManifestFile{Path: file, Kind: 'f', Language: "vue"})
 			}
 			manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), files, store_pebble.Witness{
 				Stage: store_pebble.StageManifest, Profile: store_pebble.FullProfile, Input: store_pebble.HeadDigest{1}, Recipe: store_pebble.HeadDigest{2},
@@ -857,6 +888,10 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 			_, err = head.PublishStage(ctx, graphStage)
 			require.NoError(t, err)
 			require.NoError(t, b.IsolateRebuildLinks(ctx))
+			if tc.destination == dependency {
+				b.AddNode(&graph.Node{ID: dependency, Name: dependency, QualName: dependency, Kind: graph.KindContract, Language: "contract"})
+			}
+			var events []string
 			in := RebuildMainInputs{
 				PathAlias: func(_, module string) (string, string, error) {
 					if module == tc.spec && tc.cause == "ts-alias" {
@@ -874,15 +909,20 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 					return tc.npm, "", nil
 				},
 				HeldImportPoint: func(id string, file bool) (string, error) {
-					if tc.pointHeld && file && (id == tc.alias || id == "app/missing.vue") {
-						return "vue", nil
+					language, kind, err := b.RebuildView().RebuildHeldImportPoint(ctx, id)
+					if file && kind != graph.KindFile {
+						return "", err
 					}
-					return "", nil
+					return language, err
 				},
 				MarkImportIsolation: func(recordingFile, event, targetFile, held, cause string) error {
 					require.Equal(t, caller, recordingFile)
 					require.Equal(t, tc.target, targetFile)
+					events = append(events, event)
 					for _, file := range []string{recordingFile, targetFile} {
+						if file == "" {
+							continue
+						}
 						scope := store_pebble.RebuildIsolationAffectedScope{FilePath: file, SupportedLanguage: "typescript", DeferredLanguage: held, Cause: cause}
 						for range 2 { // replaying the same site must not inflate the count
 							if err := b.MarkRebuildIsolationAffected(ctx, scope, event); err != nil {
@@ -896,10 +936,16 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 				DependencyContractsReady: true,
 			}
 			require.NoError(t, runRebuildMain(ctx, b, opts, false, in))
+			require.Len(t, events, len(edges), "one mark call per site")
+			require.NotEqual(t, events[0], events[1], "site identities must not collapse")
+			destination := tc.target
+			if tc.destination != "" {
+				destination = tc.destination
+			}
 			for _, raw := range edges {
 				got := rebuildFnPointerSavedAt(t, rebuildFnPointerSaved(t, b), graph.EdgeImports, caller, raw.Line)
 				require.NotNil(t, got)
-				require.Equal(t, tc.target, got.To)
+				require.Equal(t, destination, got.To)
 			}
 			require.NoError(t, b.RestoreRebuildDeclarations(ctx))
 			require.NoError(t, b.CheckRebuildIsolationCoverage([]string{"vue"}))
@@ -909,11 +955,20 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 			require.NoError(t, err)
 			snap := head.OpenSnapshot()
 			defer func() { require.NoError(t, snap.Close()) }()
+			var want []store_pebble.RebuildIsolationAffectedScope
 			for _, file := range []string{caller, tc.target} {
+				if file == "" {
+					continue
+				}
 				var missing *store_pebble.ErrLinksNotAvailable
 				require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{file}), &missing)
-				require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: file, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: tc.cause, Count: 2}}, missing.Affected)
+				scope := store_pebble.RebuildIsolationAffectedScope{FilePath: file, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: tc.cause, Count: 2}
+				require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{scope}, missing.Affected)
+				want = append(want, scope)
 			}
+			var missing *store_pebble.ErrLinksNotAvailable
+			require.ErrorAs(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, nil), &missing)
+			require.ElementsMatch(t, want, missing.Affected)
 			require.NoError(t, snap.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{unrelated}))
 		})
 	}

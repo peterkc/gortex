@@ -391,4 +391,35 @@ func TestRebuildFrameworkIsolationVuexDispatch(t *testing.T) {
 		frameworkIsolationScope(winner.FilePath, "vue", "vuex-dispatch", 1),
 	})
 	assertFrameworkIsolation(t, SynthVuexDispatch, true, facts, nil, nil)
+
+	held := rebuildVuexTestNode("Store.vue", "actions.login", "app/user", "login", "action", graph.KindMethod)
+	held.Language, held.WorkspaceID = "vue", "work"
+	second := rebuildVuexTestNode("second.ts", "actions.login", "app/user", "login", "action", graph.KindFunction)
+	second.WorkspaceID = "work"
+	for _, tc := range []struct {
+		name, target string
+		resolved     int
+		actions      []store_pebble.ParseFacts
+	}{
+		{name: "held marker elects held action", target: held.ID, resolved: 1, actions: []store_pebble.ParseFacts{
+			rebuildEventFacts(held.FilePath, "vue", []*graph.Node{held}),
+			rebuildEventFacts(foreign.FilePath, "typescript", []*graph.Node{foreign}),
+		}},
+		{name: "held marker remains ambiguous", target: marker.To, actions: []store_pebble.ParseFacts{
+			rebuildEventFacts(winner.FilePath, "typescript", []*graph.Node{winner}),
+			rebuildEventFacts(second.FilePath, "typescript", []*graph.Node{second}),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := append([]store_pebble.ParseFacts{rebuildEventFacts(caller.FilePath, "vue", []*graph.Node{caller}, marker)}, tc.actions...)
+			native := openRebuildTemporalOracle(t, facts...)
+			require.Equal(t, tc.resolved, ResolveVuexDispatchCalls(native))
+			var targets []string
+			for e := range native.EdgesByKind(graph.EdgeCalls) {
+				targets = append(targets, e.To)
+			}
+			require.Equal(t, []string{tc.target}, targets)
+			assertFrameworkIsolation(t, SynthVuexDispatch, false, facts, nil, nil)
+		})
+	}
 }

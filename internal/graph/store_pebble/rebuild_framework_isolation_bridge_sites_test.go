@@ -22,6 +22,7 @@ func TestRebuildBridgeIsolationSiteCoverage(t *testing.T) {
 	for _, tc := range []struct {
 		name, pass, nativeSite, cause string
 		localCaller, reverse, collide bool
+		laterCollide, unmatched       bool
 		scopes                        []string
 	}{
 		{name: "RN caller at recording file", pass: resolver.SynthReactNative, localCaller: true, nativeSite: first, cause: "held-endpoint", scopes: []string{first}},
@@ -30,6 +31,8 @@ func TestRebuildBridgeIsolationSiteCoverage(t *testing.T) {
 		{name: "first duplicate is not marker", pass: resolver.SynthReactNative, reverse: true, nativeSite: later, cause: "held-endpoint", scopes: []string{caller, later}},
 		{name: "earlier marker lost to collision", pass: resolver.SynthReactNative, collide: true, nativeSite: later, cause: "rn-bridge", scopes: []string{caller, first, later}},
 		{name: "lost marker and held Expo gate", pass: resolver.SynthExpoModules, collide: true, nativeSite: later, cause: "expo-bridge", scopes: []string{caller, first, later, impl}},
+		{name: "later marker lost after proved first site", pass: resolver.SynthReactNative, laterCollide: true, nativeSite: first, cause: "held-endpoint", scopes: []string{caller, first}},
+		{name: "lost marker without method candidates", pass: resolver.SynthReactNative, laterCollide: true, unmatched: true, nativeSite: first, cause: "held-endpoint", scopes: []string{caller, first}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			callerID := caller + "::run"
@@ -75,7 +78,17 @@ func TestRebuildBridgeIsolationSiteCoverage(t *testing.T) {
 				firstNodes = append(firstNodes, &graph.Node{ID: nonMarker.To, Name: "stationary", Kind: graph.KindFunction, FilePath: first, Language: "typescript"})
 			}
 			add(first, "typescript", firstNodes, firstEdges...)
-			add(later, "typescript", nil, &next)
+			if tc.unmatched {
+				next.To = "unresolved::rn::Other::create"
+				next.Meta = map[string]any{"via": "rn.native", "rn_module": "Other", "rn_method": "create"}
+			}
+			if tc.laterCollide {
+				stationary := next
+				stationary.To, stationary.Meta = later+"::stationary", nil
+				add(later, "typescript", []*graph.Node{{ID: stationary.To, Name: "stationary", Kind: graph.KindFunction, FilePath: later, Language: "typescript"}}, &next, &stationary)
+			} else {
+				add(later, "typescript", nil, &next)
+			}
 			if tc.collide {
 				last := next
 				last.FilePath = "last.ts"
@@ -97,6 +110,11 @@ func TestRebuildBridgeIsolationSiteCoverage(t *testing.T) {
 				moved := *marker
 				moved.To = nonMarker.To
 				moves = []graph.EdgeReindex{{Edge: &moved, OldTo: marker.To}}
+				require.True(t, native.ReindexEdgesApplied(moves))
+			} else if tc.laterCollide {
+				moved := next
+				moved.To = later + "::stationary"
+				moves = []graph.EdgeReindex{{Edge: &moved, OldTo: next.To}}
 				require.True(t, native.ReindexEdgesApplied(moves))
 			}
 			selection, err := resolver.NewFrameworkSynthesizerSelection([]string{tc.pass})
