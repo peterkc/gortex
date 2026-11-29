@@ -47,7 +47,9 @@ import (
 // Lazily materialized function builtins store builtin_kind "func", not "".
 // Fn-pointer copy chains, and const alias chains whose links are each fetched
 // within 8 hops of a requested name, now resolve fully in any order.
-const ResolutionSemanticsVersion = 10
+// Temporal const aliases follow the literal ambiguity rule: a name whose nodes
+// give different values, or that reaches a dropped name, no longer dereferences.
+const ResolutionSemanticsVersion = 11
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
