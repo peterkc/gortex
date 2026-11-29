@@ -1293,11 +1293,8 @@ func TestRebuildRelationClosurePassHeldMacroUseBody(t *testing.T) {
 	macro.Meta = map[string]any{"macro_kind": macroFunctionKindMeta}
 	target := closureFrameworkNode("defs/handle.go", "Handle", "go", graph.KindFunction)
 	other := closureFrameworkNode("targets/other.go", "Other", "go", graph.KindFunction)
-	body := crossPassCall(macro.FilePath, macro.ID, target.ID)
 	held := closureFrameworkNode("legacy/use.c", "apply", "c", graph.KindFunction)
 	use := crossPassCall(held.FilePath, held.ID, "unresolved::APPLY")
-	facts := []store_pebble.ParseFacts{closureFrameworkFacts(macro, body), closureFrameworkFacts(target),
-		closureFrameworkFacts(other), closureFrameworkFacts(held, use)}
 	for _, tc := range []struct {
 		name, want          string
 		enabled, unresolved bool
@@ -1311,9 +1308,12 @@ func TestRebuildRelationClosurePassHeldMacroUseBody(t *testing.T) {
 			if tc.enabled {
 				passes = []string{SynthMacroExpansion}
 			}
+			body := crossPassCall(macro.FilePath, macro.ID, target.ID)
 			if tc.unresolved {
 				body.To = "unresolved::" + target.Name
 			}
+			facts := []store_pebble.ParseFacts{closureFrameworkFacts(macro, body), closureFrameworkFacts(target),
+				closureFrameworkFacts(other), closureFrameworkFacts(held, use)}
 			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(crossPassSelection(t, passes...), nil), facts...)
 			requireFrameworkClosure(t, snap, target, tc.want)
 			requireFrameworkClosure(t, snap, other, "")
@@ -1399,23 +1399,31 @@ func TestRebuildRelationClosurePassMacroBodyMainWinner(t *testing.T) {
 
 func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
 	for _, tc := range []struct {
-		name, heldType, want string
-		wrappers             int
-		enabled, alias       bool
+		name, heldType, want   string
+		wrappers               int
+		enabled, alias         bool
+		forward, tagged, scope bool
 	}{
-		{"direct registered name", "TB", "python", 2, true, false},
-		{"registered alias", "TB", "python", 2, true, true},
-		{"one wrapper, same output", "TB", "", 1, true, false},
-		{"no live Temporal stamps", "TB", "", 0, true, true},
-		{"unrelated held type", "Other", "", 2, true, false},
-		{"Temporal disabled", "TB", "", 2, false, false},
+		{"direct registered name", "TB", "python", 2, true, false, false, false, false},
+		{"registered alias", "TB", "python", 2, true, true, false, false, false},
+		{"unstamped forwarding wrapper", "TB", "python", 2, true, false, true, false, false},
+		{"tagged incoming call", "TB", "python", 2, true, false, false, true, false},
+		{"held import only", "Other", "python", 2, true, false, false, false, true},
+		{"one wrapper, same output", "TB", "", 1, true, false, false, false, false},
+		{"no live Temporal stamps", "TB", "", 0, true, true, false, false, false},
+		{"unrelated held type", "Other", "", 2, true, false, false, false, false},
+		{"Temporal disabled", "TB", "", 2, false, false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caller := closureFrameworkNode("app/use.go", "Use", "go", graph.KindFunction)
 			file := crossPassFileNode(caller.FilePath, caller.Language)
-			method := closureFrameworkNode("wrappers/method.go", "Log", "go", graph.KindMethod)
+			callee := "Log"
+			if tc.tagged {
+				callee = "ExecuteWorkflow"
+			}
+			method := closureFrameworkNode("wrappers/method.go", callee, "go", graph.KindMethod)
 			method.Meta = map[string]any{"receiver": "Runner"}
-			free := closureFrameworkNode("wrappers/free.go", "Log", "go", graph.KindFunction)
+			free := closureFrameworkNode("wrappers/free.go", callee, "go", graph.KindFunction)
 			first := closureFrameworkNode("handlers/first.go", "FirstActivity", "go", graph.KindFunction)
 			secondName, secondArg := "Second", "Second"
 			if tc.alias {
@@ -1426,8 +1434,13 @@ func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
 			reg := crossPassCall(register.FilePath, register.ID, "unresolved::extern::go.temporal.io/sdk/worker::RegisterActivity")
 			reg.Meta = map[string]any{"via": "temporal.register", "temporal_kind": "activity", "temporal_name": second.Name, "temporal_registered_name": secondArg}
 			held := closureFrameworkNode("legacy/type.py", tc.heldType, "python", graph.KindType)
-			call := crossPassCall(caller.FilePath, caller.ID, "unresolved::*.Log")
-			call.Meta = map[string]any{"callee": "Log", "receiver_type": "TB", "arg_names": []string{first.Name, secondArg}}
+			call := crossPassCall(caller.FilePath, caller.ID, "unresolved::*."+callee)
+			call.Meta = map[string]any{"callee": callee, "receiver_type": "TB", "arg_names": []string{first.Name, secondArg}}
+			if tc.tagged {
+				call.Meta["via"] = "temporal.start"
+				call.Meta["temporal_kind"] = "workflow"
+				call.Meta["temporal_name"] = secondArg
+			}
 			wrapperFacts := func(n *graph.Node, pos int, enabled bool) store_pebble.ParseFacts {
 				if !enabled {
 					return closureFrameworkFacts(n)
@@ -1443,9 +1456,33 @@ func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
 				stub.Meta["temporal_name_param"] = param.Name
 				return rebuildEventFacts(n.FilePath, n.Language, []*graph.Node{n, param}, stub)
 			}
+			methodFacts := wrapperFacts(method, 0, tc.wrappers >= 1)
+			methodFile := crossPassFileNode(method.FilePath, method.Language)
+			methodFacts = rebuildEventFacts(method.FilePath, method.Language, append(methodFacts.Nodes, methodFile), methodFacts.Edges...)
 			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, call),
-				wrapperFacts(method, 0, tc.wrappers >= 1), wrapperFacts(free, 1, tc.wrappers == 2),
-				closureFrameworkFacts(first), closureFrameworkFacts(second), closureFrameworkFacts(held)}
+				methodFacts, closureFrameworkFacts(first), closureFrameworkFacts(second)}
+			if tc.wrappers == 2 || tc.wrappers == 0 {
+				freeFacts := wrapperFacts(free, 1, tc.wrappers == 2 && !tc.forward)
+				if tc.forward {
+					// No extractor wrapper stamp: native discovers this free
+					// function in the next wrapper round via its own parameter.
+					param := &graph.Node{ID: free.ID + "#param:name", Name: "name", Kind: graph.KindParam,
+						Language: free.Language, FilePath: free.FilePath, Meta: map[string]any{"position": 1}}
+					forward := crossPassCall(free.FilePath, free.ID, method.ID)
+					forward.Meta = map[string]any{"callee": callee, "arg_names": []string{param.Name}}
+					freeFacts = rebuildEventFacts(free.FilePath, free.Language, []*graph.Node{free, param}, forward)
+				}
+				facts = append(facts, freeFacts)
+			}
+			if tc.scope {
+				// A held first recorder imports on behalf of the retained
+				// caller. It seeds GuardScope without a receiver-type seed.
+				heldFile := crossPassFileNode("legacy/recorder.py", "python")
+				imp := &graph.Edge{From: file.ID, To: methodFile.ID, Kind: graph.EdgeImports, FilePath: heldFile.FilePath}
+				facts = append(facts, closureFrameworkFacts(heldFile, imp))
+			} else {
+				facts = append(facts, closureFrameworkFacts(held))
+			}
 			if tc.wrappers > 0 {
 				facts = append(facts, closureFrameworkFacts(register, reg))
 			}
@@ -1459,7 +1496,7 @@ func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
 				native := crossPassNative(facts, includeHeld)
 				_, err := New(native).ResolveAllContext(t.Context())
 				require.NoError(t, err)
-				keep := includeHeld && tc.heldType == "TB"
+				keep := includeHeld && (tc.heldType == "TB" || tc.scope)
 				target := call.To
 				if keep {
 					target = method.ID

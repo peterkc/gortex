@@ -45,20 +45,22 @@ import (
 // Store Factory, Object Registry and GoFrame re-elect from tags despite a
 // main binding (store_factory_calls.go:42–85, object_registry_calls.go:93–117,
 // goframe_route_calls.go:38–58). SvelteKit pairs route files (sveltekit_load.go:20–83).
-// No stock mirror flip was found for GoFrame's old-target check. MemberOf
-// dependence for Object Registry is separate from the residual-call path.
+// Accepted residual: GoFrame HandlesRoute mirrors depend on whether the old
+// target already matched (goframe_route_calls.go:92–120). MemberOf dependence
+// for Object Registry is separate from the residual-call path.
 //
 // Configured-extractor residuals: FastAPI (fastapi_resolve.go:40–106), Rails
 // (rails_resolve.go:48–106), Godot autoload/preload (gdscript_autoload.go:30–87,
 // gdscript_preload_alias.go:30–68), SwiftUI/UIKit/Vapor (swiftui_resolve.go:28–114,
 // uikit_resolve.go:33–120, vapor_resolve.go:26–115) and settled C# interface
 // calls (csharp_iface_dispatch.go:116–175). No stock binding flip was established
-// for SetState target spelling (react_setstate.go:40–125), an unstamped
-// Temporal wrapper call, or Django's descriptor
+// for SetState target spelling (react_setstate.go:40–125) or Django's descriptor
 // claimant (django_descriptor.go:31–116). Non-path re-exports in configured
 // receipts can evade the Path marker (rebuild_relation_closure.go:143–148).
 // A propagated macro use can miss a body callee that main settles later;
 // stock C macro declarations are held, and expansion outputs cannot bridge.
+// Accepted residual: receiver mutations can share an owner key across language
+// groups (internal/indexer/receiver_mutations.go:receiverOwnerKey).
 // Godot connections and Rust scope
 // have no rebuild turn (godot_scene_connections.go:34–95, rust_scope.go:71–156).
 //
@@ -209,8 +211,9 @@ func rebuildPassMacroSite(e *graph.Edge, source, target *graph.Node) string {
 }
 
 // A guard keep can give Temporal one exact wrapper ID; a revert can give it
-// all the same-name wrappers. Direct argument keys reach register-only targets.
-// Forwarding covers aliases and later forwarding callers without a second hop.
+// all the same-name wrappers. Direct argument keys cover matching register names.
+// Accepted residual: main or guard winners can reach register-only targets via
+// aliases, constants or later forwarding callers outside the forwarding cohort.
 func rebuildPassTemporalIncoming(e *graph.Edge, repo, receiver, role string, bridge store_pebble.RebuildRelationClosureBridge) error {
 	var count int
 	switch args := e.Meta["arg_names"].(type) {
@@ -292,12 +295,13 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		return nil
 	}
 	observerPresent := false
-	// Stock Go stamps the enclosing node when it emits a parameter stub.
-	// Count selected wrapper names during the node scan, before edge order
-	// matters. One wrapper cannot change this native ID-vs-name election.
-	var temporalWrappers map[string]uint8
+	// Stock Go stamps direct wrappers. Native can discover further wrappers
+	// in later forwarding rounds. Count all live Go callables per name, up
+	// to two, and require at least one live direct wrapper to activate a join.
+	temporalWrapperPresent := false
+	var temporalCallableCount map[string]uint8
 	if temporal {
-		temporalWrappers = make(map[string]uint8)
+		temporalCallableCount = make(map[string]uint8)
 	}
 	if observer || temporal {
 		rules.NodeBridge = func(n *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
@@ -309,8 +313,11 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 			if temporal && n.Language == "go" && n.Name != "" && rebuildRelationFrameworkCallable(n) {
 				kind, _ := n.Meta["temporal_wrapper_kind"].(string)
 				param, _ := n.Meta["temporal_wrapper_param"].(string)
-				if kind != "" && param != "" && temporalWrappers[n.Name] < 2 {
-					temporalWrappers[n.Name]++
+				if kind != "" && param != "" {
+					temporalWrapperPresent = true
+				}
+				if temporalCallableCount[n.Name] < 2 {
+					temporalCallableCount[n.Name]++
 				}
 			}
 			if !observer || frameworkObserverRole(n) == 0 {
@@ -516,8 +523,8 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		// inputs; the guard-import output cannot feed another hop.
 		repo, guardName, receiver, role, _ := rebuildGuardSite(e, source)
 		callee, _ := e.Meta["callee"].(string)
-		if e.Kind == graph.EdgeCalls && source != nil && source.Language == "go" && callee == guardName &&
-			temporalWrappers[callee] == 2 && !rebuildRelationTemporalTagged(e.Meta) {
+		if temporalWrapperPresent && e.Kind == graph.EdgeCalls && source != nil && source.Language == "go" &&
+			callee == guardName && temporalCallableCount[callee] == 2 {
 			if err := rebuildPassTemporalIncoming(e, repo, receiver, role, bridge); err != nil {
 				return err
 			}
