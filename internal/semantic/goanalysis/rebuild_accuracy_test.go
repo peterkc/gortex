@@ -38,7 +38,10 @@ var rebuildAccuracyConfig = flag.String("rebuild-accuracy-config", "", "local-on
 
 const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 
-type rebuildOptions struct{ Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle string }
+// SavedGraph, with SavedOracle, names a directory holding the
+// gortex-nodes.jsonl and gortex-edges.jsonl of an earlier saved-oracle run;
+// the run classifies that graph instead of indexing (measurement changes only).
+type rebuildOptions struct{ Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string }
 type rebuildRelation struct {
 	Kind    graph.EdgeKind `json:"kind"`
 	Source  string         `json:"source"`
@@ -131,6 +134,22 @@ func rebuildJSONL[T any](t *testing.T, path string, rs []T) {
 		require.NoError(t, enc.Encode(r))
 	}
 	require.NoError(t, f.Close())
+}
+func rebuildReadJSONL[T any](t *testing.T, path string) []*T {
+	t.Helper()
+	f, e := os.Open(path)
+	require.NoError(t, e)
+	defer f.Close()
+	out := []*T{}
+	s := bufio.NewScanner(f)
+	s.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	for s.Scan() {
+		r := new(T)
+		require.NoError(t, json.Unmarshal(s.Bytes(), r))
+		out = append(out, r)
+	}
+	require.NoError(t, s.Err())
+	return out
 }
 func rebuildReadRelations(t *testing.T, path string) []rebuildRelation {
 	t.Helper()
@@ -372,6 +391,32 @@ func (*T) Ping() {}
 		require.Equal(t, "no_file", rebuildFileClass(""))
 		result["file-class-precedence"] = true
 	})
+	t.Run("assignment-node-maps-to-declaration", func(t *testing.T) {
+		owner := &graph.Node{ID: "a.go::Run", Name: "Run", Kind: graph.KindFunction, FilePath: "a.go", Language: "go", StartLine: 10, EndLine: 30}
+		local := func(name string, line int) *graph.Node {
+			return &graph.Node{ID: fmt.Sprintf("a.go::Run#local:%s@+%d", name, line-9), Name: name, Kind: graph.KindLocal, FilePath: "a.go", Language: "go", StartLine: line, EndLine: line}
+		}
+		decl := func(name, kind string, line int) rebuildDeclaration {
+			return rebuildDeclaration{ID: fmt.Sprintf("go:a.go:%d:2:%s", line, name), File: "a.go", Name: name, Kind: kind, Line: line, StartLine: line, EndLine: line}
+		}
+		decls := []rebuildDeclaration{
+			decl("total", "local", 12), // the declaration node maps by line
+			decl("p", "param", 10),     // a reassigned parameter
+			decl("x", "local", 13),     // x and an inner shadow of it
+			decl("x", "local", 16),
+			decl("total", "local", 40), // outside the owner's lines
+		}
+		nodes := []*graph.Node{owner, local("total", 12), local("total", 14), local("p", 15), local("x", 18), local("total", 11)}
+		mapping, loss, assignments := rebuildMapNodes(nodes, decls)
+		require.Equal(t, "go:a.go:12:2:total", mapping["a.go::Run#local:total@+3"])
+		require.Equal(t, "go:a.go:12:2:total", mapping["a.go::Run#local:total@+5"])
+		require.Equal(t, "go:a.go:10:2:p", mapping["a.go::Run#local:p@+6"])
+		require.NotContains(t, mapping, "a.go::Run#local:x@+9", "two preceding declarations: excluded")
+		require.NotContains(t, mapping, "a.go::Run#local:total@+2", "no declaration at or before the line")
+		require.Equal(t, map[string]int{"mapped": 2, "shadowed_excluded": 1}, assignments)
+		require.Equal(t, 2, loss["unmapped_node:local"])
+		result["assignment-node-maps-to-declaration"] = true
+	})
 	return result
 }
 
@@ -383,14 +428,19 @@ func rebuildNodeKind(k string) string {
 		return k
 	}
 }
-func rebuildMapNodes(nodes []*graph.Node, decls []rebuildDeclaration) (map[string]string, map[string]int) {
+func rebuildMapNodes(nodes []*graph.Node, decls []rebuildDeclaration) (map[string]string, map[string]int, map[string]int) {
 	byName := map[string][]rebuildDeclaration{}
 	for _, d := range decls {
 		key := d.File + "\x00" + d.Name
 		byName[key] = append(byName[key], d)
 	}
+	byID := make(map[string]*graph.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
 	out := map[string]string{}
 	loss := map[string]int{}
+	assignments := map[string]int{}
 	for _, n := range nodes {
 		if n.Language != "go" && !strings.HasSuffix(n.FilePath, ".go") {
 			continue
@@ -416,6 +466,15 @@ func rebuildMapNodes(nodes []*graph.Node, decls []rebuildDeclaration) (map[strin
 				candidates = exact
 			}
 		}
+		if len(candidates) == 0 && n.Kind == graph.KindLocal {
+			if id, outcome := rebuildAssignmentDecl(n, byID, byName[n.FilePath+"\x00"+n.Name]); outcome != "" {
+				assignments[outcome]++
+				if id != "" {
+					out[n.ID] = id
+					continue
+				}
+			}
+		}
 		if len(candidates) == 1 {
 			for id := range candidates {
 				out[n.ID] = id
@@ -426,7 +485,41 @@ func rebuildMapNodes(nodes []*graph.Node, decls []rebuildDeclaration) (map[strin
 			loss["ambiguous_node:"+string(n.Kind)]++
 		}
 	}
-	return out, loss
+	return out, loss, assignments
+}
+
+// rebuildAssignmentDecl maps a dataflow assignment node
+// `<owner>#local:x@+N` to the compiler declaration of the variable it
+// assigns: the local or parameter x declared in the same file within the
+// owner function's lines, at or before the assignment line. The compiler
+// records a use of x after `x = v` against that declaration. When more
+// than one such declaration precedes the line (possible shadowing) the node
+// stays unmapped; outcome counts both cases ("mapped",
+// "shadowed_excluded") and is "" for a node that is not an assignment node
+// or has no candidate.
+func rebuildAssignmentDecl(n *graph.Node, byID map[string]*graph.Node, sameName []rebuildDeclaration) (id, outcome string) {
+	i := strings.Index(n.ID, "#local:")
+	if i <= 0 {
+		return "", ""
+	}
+	owner := byID[n.ID[:i]]
+	if owner == nil {
+		return "", ""
+	}
+	var found []rebuildDeclaration
+	for _, d := range sameName {
+		if (d.Kind == "local" || d.Kind == "param") && d.Line >= owner.StartLine && d.Line <= max(owner.StartLine, owner.EndLine) && d.Line <= n.StartLine {
+			found = append(found, d)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", ""
+	case 1:
+		return found[0].ID, "mapped"
+	default:
+		return "", "shadowed_excluded"
+	}
 }
 func rebuildFileClass(path string) string {
 	if path == "" {
@@ -513,7 +606,7 @@ func rebuildExternalAliases(facts []rebuildRelation) (map[string]string, map[str
 
 func rebuildClassify(t *testing.T, name, out string, nodes []*graph.Node, edges []*graph.Edge, decls []rebuildDeclaration, covered map[string]bool, savedCompiler []rebuildRelation) map[string]any {
 	t.Helper()
-	mapping, nodeLoss := rebuildMapNodes(nodes, decls)
+	mapping, nodeLoss, assignmentNodes := rebuildMapNodes(nodes, decls)
 	byID := map[string]*graph.Node{}
 	for _, n := range nodes {
 		byID[n.ID] = n
@@ -612,7 +705,7 @@ func rebuildClassify(t *testing.T, name, out string, nodes []*graph.Node, edges 
 	require.Equal(t, len(compiler), len(c))
 	counts, duplicates := rebuildCompare(h, c)
 	inventory := rebuildInventory(nodes, edges)
-	result := map[string]any{"inventory": inventory, "counts": counts, "compared_heuristic_rows": len(h), "compared_compiler_rows": len(c), "duplicate_relation_rows": duplicates, "all_go_source_edge_rows": goEdges, "unmeasured_go_edge_kinds": unmeasured, "outside_compiler_file_coverage": outside, "graph_edge_mapping_loss": loss, "graph_rows_outside_projection_scope": scopeExcluded, "graph_node_mapping_loss": nodeLoss, "mapped_graph_nodes": len(mapping), "ambiguous_external_aliases": ambiguousAliases, "compiler_unmeasured_kind_or_source": compilerExcluded}
+	result := map[string]any{"inventory": inventory, "counts": counts, "compared_heuristic_rows": len(h), "compared_compiler_rows": len(c), "duplicate_relation_rows": duplicates, "all_go_source_edge_rows": goEdges, "unmeasured_go_edge_kinds": unmeasured, "outside_compiler_file_coverage": outside, "graph_edge_mapping_loss": loss, "graph_rows_outside_projection_scope": scopeExcluded, "graph_node_mapping_loss": nodeLoss, "assignment_node_mapping": assignmentNodes, "mapped_graph_nodes": len(mapping), "ambiguous_external_aliases": ambiguousAliases, "compiler_unmeasured_kind_or_source": compilerExcluded}
 	rebuildJSON(t, filepath.Join(out, name+"-counts.json"), result)
 	return result
 }
@@ -798,14 +891,24 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	languages.RegisterAll(reg)
 	cfg := config.Default().Index
 	cfg.Exclude = append(append([]string(nil), excludes.Builtin...), rebuildHarness)
-	idx := indexer.New(store, reg, cfg, zap.NewNop())
-	idx.SetRootPath(opts.Root)
-	require.Nil(t, idx.SemanticManager())
-	indexStart := time.Now()
-	indexResult, e := idx.IndexCtx(context.Background(), opts.Root)
-	require.NoError(t, e)
-	indexNS := time.Since(indexStart).Nanoseconds()
-	nodes, edges := store.AllNodes(), store.AllEdges()
+	var indexResult any
+	var indexNS int64
+	var nodes []*graph.Node
+	var edges []*graph.Edge
+	if opts.SavedGraph != "" {
+		nodes = rebuildReadJSONL[graph.Node](t, filepath.Join(opts.SavedGraph, "gortex-nodes.jsonl"))
+		edges = rebuildReadJSONL[graph.Edge](t, filepath.Join(opts.SavedGraph, "gortex-edges.jsonl"))
+		fmt.Printf("P0_SAVED_GRAPH nodes=%d edges=%d\n", len(nodes), len(edges))
+	} else {
+		idx := indexer.New(store, reg, cfg, zap.NewNop())
+		idx.SetRootPath(opts.Root)
+		require.Nil(t, idx.SemanticManager())
+		indexStart := time.Now()
+		result, e := idx.IndexCtx(context.Background(), opts.Root)
+		require.NoError(t, e)
+		indexResult, indexNS = result, time.Since(indexStart).Nanoseconds()
+		nodes, edges = store.AllNodes(), store.AllEdges()
+	}
 	require.NotEmpty(t, nodes)
 	require.NotEmpty(t, edges)
 	goFiles := map[string]bool{}
@@ -815,12 +918,16 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 			goFiles[n.FilePath] = true
 		}
 	}
-	rebuildJSONL(t, filepath.Join(opts.Out, "gortex-nodes.jsonl"), nodes)
-	rebuildJSONL(t, filepath.Join(opts.Out, "gortex-edges.jsonl"), edges)
+	if opts.SavedGraph == "" {
+		rebuildJSONL(t, filepath.Join(opts.Out, "gortex-nodes.jsonl"), nodes)
+		rebuildJSONL(t, filepath.Join(opts.Out, "gortex-edges.jsonl"), edges)
+	}
 	beforeNodes, beforeEdges := len(nodes), len(edges)
 	native := rebuildClassify(t, "gortex", opts.Out, nodes, edges, decls, covered, saved)
-	require.Equal(t, beforeNodes, len(store.AllNodes()))
-	require.Equal(t, beforeEdges, len(store.AllEdges()))
+	if opts.SavedGraph == "" {
+		require.Equal(t, beforeNodes, len(store.AllNodes()))
+		require.Equal(t, beforeEdges, len(store.AllEdges()))
+	}
 	fmt.Printf("P0_GORTEX_COUNTS %v\n", native["counts"])
 	// Second view: a read that lands on a local or parameter node is a use
 	// of that local, which the compiler projection records as a reference.
@@ -854,6 +961,9 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	unresolved, localScope := map[string]int{}, map[string]int{}
 	extractor := languages.NewGoExtractor()
 	files := 0
+	if opts.SavedGraph != "" {
+		goFiles = nil // the extractor in this binary did not build the saved graph
+	}
 	for file := range goFiles {
 		src, e := os.ReadFile(filepath.Join(opts.Root, filepath.FromSlash(file)))
 		require.NoError(t, e)
