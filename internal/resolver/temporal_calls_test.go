@@ -763,13 +763,10 @@ func TestResolveTemporalCalls_FuncReturningConstantDeref(t *testing.T) {
 	assert.Equal(t, graph.OriginASTResolved, call.Origin)
 }
 
-// TestBuildConstDerefMap_AliasChainIgnoresMapOrder: the alias collapse ranges
-// over a map, so its visit order changes from run to run. A long acyclic chain
-// must still resolve every alias, and a cycle with no literal must still drop.
-func TestBuildConstDerefMap_AliasChainIgnoresMapOrder(t *testing.T) {
-	// Given A0 = "lit", the chain A1 = A0 ... A40 = A39, and the cycle
-	// C1 = C2, C2 = C1, all requested.
-	const hops = 40
+// aliasChainGraph builds A0 = "lit" and the const alias chain A1 = A0 ...
+// A40 = A39, plus the cycle C1 = C2, C2 = C1 with no literal.
+func aliasChainGraph(t *testing.T) graph.Store {
+	t.Helper()
 	g := graph.New()
 	addConst := func(name, ref string) {
 		n := &graph.Node{ID: "consts.go::" + name, Kind: graph.KindConstant, Name: name, FilePath: "consts.go", Language: "go"}
@@ -778,27 +775,62 @@ func TestBuildConstDerefMap_AliasChainIgnoresMapOrder(t *testing.T) {
 		}
 		g.AddNode(n)
 	}
-	names := []string{"A0", "C1", "C2"}
 	addConst("A0", "")
-	for i := 1; i <= hops; i++ {
-		name := fmt.Sprintf("A%d", i)
-		names = append(names, name)
-		addConst(name, fmt.Sprintf("A%d", i-1))
+	for i := 1; i <= 40; i++ {
+		addConst(fmt.Sprintf("A%d", i), fmt.Sprintf("A%d", i-1))
 	}
 	addConst("C1", "C2")
 	addConst("C2", "C1")
 	require.NoError(t, g.BulkSetConstantValues("", []graph.ConstantValueRow{
 		{NodeID: "consts.go::A0", FilePath: "consts.go", Value: "lit"},
 	}))
+	return g
+}
 
-	// When the dereference map is built.
-	got := buildConstDerefMap(g, names)
+// TestBuildConstDerefMap_AliasChainIgnoresMapOrder: the alias collapse ranges
+// over a map, so its visit order changes from run to run. Once the fetch has
+// loaded a long acyclic chain, the collapse must resolve every alias on it in
+// any order, and a cycle with no literal must still drop. The fetch itself
+// stays capped at 8 hops past each requested name.
+func TestBuildConstDerefMap_AliasChainIgnoresMapOrder(t *testing.T) {
+	t.Run("every chain member requested", func(t *testing.T) {
+		// Given the whole chain and the cycle requested.
+		names := []string{"C1", "C2"}
+		for i := 0; i <= 40; i++ {
+			names = append(names, fmt.Sprintf("A%d", i))
+		}
 
-	// Then every chain alias carries the literal and the cycle is absent.
-	for i := 0; i <= hops; i++ {
-		assert.Equal(t, "lit", got[fmt.Sprintf("A%d", i)], "A%d", i)
-	}
-	assert.NotContains(t, got, "C1")
-	assert.NotContains(t, got, "C2")
-	assert.Len(t, got, hops+1)
+		// When the dereference map is built.
+		got := buildConstDerefMap(aliasChainGraph(t), names)
+
+		// Then every chain alias carries the literal and the cycle is absent.
+		for i := 0; i <= 40; i++ {
+			assert.Equal(t, "lit", got[fmt.Sprintf("A%d", i)], "A%d", i)
+		}
+		assert.NotContains(t, got, "C1")
+		assert.NotContains(t, got, "C2")
+		assert.Len(t, got, 41)
+	})
+
+	t.Run("requested names 8 hops apart", func(t *testing.T) {
+		// Given dispatch names whose fetches together load A0 to A40.
+		names := []string{"A40", "A32", "A24", "A16", "A8"}
+
+		// When the dereference map is built.
+		got := buildConstDerefMap(aliasChainGraph(t), names)
+
+		// Then each requested name dereferences through the 40-alias chain.
+		for _, name := range names {
+			assert.Equal(t, "lit", got[name], name)
+		}
+	})
+
+	t.Run("literal past the fetch cap", func(t *testing.T) {
+		// Given one requested name 12 hops from its literal.
+		// When the dereference map is built.
+		got := buildConstDerefMap(aliasChainGraph(t), []string{"A12"})
+
+		// Then the fetch stops 8 hops short of A0 and the name stays absent.
+		assert.NotContains(t, got, "A12")
+	})
 }
