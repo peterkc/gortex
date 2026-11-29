@@ -1,0 +1,6 @@
+# fork-test compile-only for w3 variant b-pebble (gtx-2xj.46), base 4d4ddb0fd5ee868e65b657efd2e27ef56ff11fe4, patch b-pebble.patch sha256 5cf3eef0feace180b967876fd24e5d1f05e968a4a71a78930d0acb1eeb53fc91
+pkg ./internal/graph/store_pebble
+compile-only true
+race false
+os ubuntu-24.04
+os ubuntu-24.04-arm
