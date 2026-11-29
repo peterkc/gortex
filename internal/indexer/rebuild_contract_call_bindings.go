@@ -302,13 +302,11 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 		}
 	}
 	slices.Sort(siblingLangs)
-	var envelopeMissLangs []string
-	if !changed {
-		for _, name := range envelopeNames {
-			for _, lang := range affected[name] {
-				if !slices.Contains(envelopeMissLangs, lang) {
-					envelopeMissLangs = append(envelopeMissLangs, lang)
-				}
+	var envelopeLangs []string
+	for _, name := range envelopeNames {
+		for _, lang := range affected[name] {
+			if !slices.Contains(envelopeLangs, lang) {
+				envelopeLangs = append(envelopeLangs, lang)
 			}
 		}
 	}
@@ -343,13 +341,47 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 				}
 			}
 		}
+		// A held input can prevent a native write that F makes. Remember
+		// the overwritten full refs without adding them to live shape selection.
+		noteLostRef := func(id string, langs []string) error {
+			if len(langs) == 0 || !strings.Contains(id, "::") {
+				return nil
+			}
+			if r.noteLostCallShape == nil {
+				return fmt.Errorf("%w: missing lost call shape coverage collector", errRebuildBuildWire)
+			}
+			return r.noteLostCallShape(id, item.Type, langs)
+		}
 		if typeID != "" {
+			prior, _ := item.Meta["response_type"].(string)
+			if prior != typeID {
+				if err := noteLostRef(prior, affected[responseName]); err != nil {
+					return false, err
+				}
+			}
 			setDependency("response_type", affected[responseName])
 			applyContractResponse(&item.Contract, typeID, repeated)
 		} else {
 			// Native can overwrite this sibling even though the isolated binding missed.
 			id, _ := item.Meta["response_type"].(string)
 			addMissDependency("response_type", id, affected[responseName])
+		}
+		if len(envelopeLangs) != 0 {
+			prior, _ := item.Meta["response_envelope"].([]map[string]any)
+			for i, row := range prior {
+				id, _ := row["type"].(string)
+				if (changed || !source.BodyUnproved) && slices.ContainsFunc(env, func(row map[string]any) bool { return row["type"] == id }) {
+					continue // present in F's replacement or the proved source envelope
+				}
+				if changed {
+					if err := noteLostRef(id, envelopeLangs); err != nil {
+						return false, err
+					}
+				} else {
+					// Native replaces the entire sibling envelope if even one row resolves.
+					addMissDependency(rebuildEnvelopeShapeField(i), id, envelopeLangs)
+				}
+			}
 		}
 		if changed {
 			for field := range item.ShapeDependencies {
@@ -366,16 +398,6 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 				setDependency(field, langs)
 			}
 			applyContractEnvelope(&item.Contract, env, fullyTyped)
-		} else if len(envelopeMissLangs) != 0 {
-			// Native replaces the entire sibling envelope if even one row resolves.
-			prior, _ := item.Meta["response_envelope"].([]map[string]any)
-			for i, row := range prior {
-				id, _ := row["type"].(string)
-				if !source.BodyUnproved && slices.ContainsFunc(env, func(row map[string]any) bool { return row["type"] == id }) {
-					continue // already typed in the replacement envelope
-				}
-				addMissDependency(rebuildEnvelopeShapeField(i), id, envelopeMissLangs)
-			}
 		}
 		return typeID != "" || changed || coverageChanged, nil
 	})

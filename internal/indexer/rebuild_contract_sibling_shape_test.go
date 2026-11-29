@@ -10,23 +10,40 @@ import (
 )
 
 func TestRebuildContractHeldSiblingShapeCoverage(t *testing.T) {
-	for _, independent := range []bool{false, true} {
-		name := "lost sibling refs"
-		if independent {
-			name = "independent refs survive"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		conflict         bool
+		independent      bool
+		envelopeOnly     bool
+		bodyUnproved     bool
+		missingCollector bool
+	}{
+		{name: "lost sibling refs"},
+		{name: "independent refs survive", independent: true},
+		{name: "retained sibling refs", conflict: true},
+		{name: "retained refs supplied independently", conflict: true, independent: true},
+		{name: "retained refs without collector", conflict: true, missingCollector: true},
+		{name: "envelope-only miss", envelopeOnly: true},
+		{name: "envelope-only miss with stale body", envelopeOnly: true, bodyUnproved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			b, err := store_pebble.OpenBuild(t.TempDir(), store_pebble.FullProfile)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, b.Close()) })
 			const sourceFile, siblingFile, oldFile, envelopeFile, lostFile, heldFile = "source.go", "sibling.go", "old.go", "old_envelope.go", "lost_model.go", "held.py"
 			const oldID, envelopeID, lostID = oldFile + "::Old", envelopeFile + "::Envelope", lostFile + "::Lost"
+			const extraFile = "extra_envelope.go"
+			const extraID = extraFile + "::Extra"
+			var nativeVote contractCallReturnChoice
 			census := &rebuildExtractorCensus{byPath: map[string]string{}, originByGraphPath: map[string]string{}}
 			add := func(file, name string, kind graph.NodeKind, lang string, meta map[string]any) {
 				t.Helper()
 				census.byPath[file], census.originByGraphPath[file] = lang, file
 				n := &graph.Node{ID: file + "::" + name, Name: name, Kind: kind, FilePath: file, Language: lang, StartLine: 1, Meta: meta}
+				if name == "Read" {
+					nativeVote.observe(n, "", "")
+				}
 				facts := store_pebble.ParseFacts{EffectiveLanguage: lang, File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, Nodes: []*graph.Node{n}}
 				if lang == "go" {
 					require.NoError(t, b.AddParsedFile("", facts))
@@ -39,7 +56,15 @@ func TestRebuildContractHeldSiblingShapeCoverage(t *testing.T) {
 			add(oldFile, "Old", graph.KindType, "go", nil)
 			add(envelopeFile, "Envelope", graph.KindType, "go", nil)
 			add(lostFile, "Lost", graph.KindType, "go", nil)
-			add(heldFile, "Read", graph.KindFunction, "python", map[string]any{"signature": "func Read() Lost"})
+			if tc.envelopeOnly {
+				add(extraFile, "Extra", graph.KindType, "go", nil)
+			}
+			heldSignature := "func Read() Lost"
+			if tc.conflict {
+				add("live.go", "Read", graph.KindFunction, "go", map[string]any{"signature": "func Read() Lost"})
+				heldSignature = "func Read() Other"
+			}
+			add(heldFile, "Read", graph.KindFunction, "python", map[string]any{"signature": heldSignature})
 			require.NoError(t, b.IsolateRebuildLinks(ctx))
 			view := b.RebuildView()
 			r := rebuildContractReceiptReader{census: census, linkView: view,
@@ -52,48 +77,112 @@ func TestRebuildContractHeldSiblingShapeCoverage(t *testing.T) {
 			sibling := c
 			sibling.FilePath = siblingFile
 			sibling.Meta = map[string]any{"response_type": oldID, "response_envelope": []map[string]any{{"name": "old", "type": envelopeID}}}
-			// The same native plans replace both old refs when the held vote answers.
-			native := cloneContractRecords([]contracts.Contract{c, sibling})
-			lookup := func(name string) (string, bool, error) {
-				require.Equal(t, "result", name)
-				return lostID, false, nil
+			lookupName := "result"
+			if tc.envelopeOnly {
+				lookupName = "field"
+				c.Meta["response_type"] = "int"
+				c.Meta["response_envelope"] = []map[string]any{{"name": "payload", "expr": lookupName}, {"name": "shared", "type": envelopeID}}
+				sibling.Meta["response_envelope"] = []map[string]any{{"name": "shared", "type": envelopeID}, {"name": "extra", "type": extraID}}
 			}
-			typeID, repeated, err := planContractResponse(native[0], lookup)
-			require.NoError(t, err)
-			require.True(t, contractReturnPatchTarget(native[1], native[0]))
-			applyContractResponse(&native[1], typeID, repeated)
-			env, changed, err := planContractEnvelope(native[0], lookup)
-			require.NoError(t, err)
-			require.True(t, changed)
-			applyContractEnvelope(&native[1], env, envelopeFullyTyped(env))
-			require.Equal(t, map[string]struct{}{lostID: {}}, rebuildShapeRefs(native[1]))
+			if tc.bodyUnproved {
+				// The checked raw receipt does not supply the stale envelope ref.
+				idx := newTestIndexer(graph.New())
+				t.Cleanup(idx.Close)
+				ext, ok := idx.registry.GetByLanguage("go")
+				require.True(t, ok)
+				src := []byte("package p\nfunc Serve() {}\n")
+				base, facts, err := idx.extractPreparedRebuildFileWithContractFacts(ctx, sourceFile, ext, src, src)
+				require.NoError(t, err)
+				wire, err := store_pebble.EncodeContractParseFacts(base, facts)
+				require.NoError(t, err)
+				input := rebuildInput{Path: sourceFile, Language: "go", Size: int64(len(src))}
+				r.idx, r.store = idx, rebuildParseStore{dir: t.TempDir(), limit: 1 << 20}
+				r.job = rebuildFileStages{inputs: []rebuildInput{input}, recipes: map[string]rebuildDigest{"go": {1}}}
+				require.NoError(t, r.store.write(input.parseKey(idx.rebuildExtractorRecipe(r.job.recipes["go"], input)), wire))
+			}
+			// The native vote answers on a cold miss but is ambiguous on conflict.
+			nativeType, fType := lostID, ""
+			if tc.conflict {
+				require.Empty(t, nativeVote.result().typeName)
+				nativeType, fType = "", lostID
+			} else {
+				require.Equal(t, "Lost", nativeVote.result().typeName)
+			}
+			patch := func(id string, native bool) []contracts.Contract {
+				t.Helper()
+				rows := cloneContractRecords([]contracts.Contract{c, sibling})
+				if native && tc.bodyUnproved {
+					// Native's fresh body no longer names the stale pretyped ref.
+					rows[0].Meta["response_envelope"] = rows[0].Meta["response_envelope"].([]map[string]any)[:1]
+				}
+				lookup := func(name string) (string, bool, error) {
+					require.Equal(t, lookupName, name)
+					return id, false, nil
+				}
+				typeID, repeated, err := planContractResponse(rows[0], lookup)
+				require.NoError(t, err)
+				require.True(t, contractReturnPatchTarget(rows[1], rows[0]))
+				if typeID != "" {
+					for i := range rows {
+						applyContractResponse(&rows[i], typeID, repeated)
+					}
+				}
+				env, changed, err := planContractEnvelope(rows[0], lookup)
+				require.NoError(t, err)
+				require.Equal(t, id != "", changed)
+				if changed {
+					for i := range rows {
+						applyContractEnvelope(&rows[i], env, envelopeFullyTyped(env))
+					}
+				}
+				return rows
+			}
+			native := patch(nativeType, true)
+			nativeRefs := map[string]struct{}{lostID: {}}
+			if tc.conflict {
+				nativeRefs = map[string]struct{}{oldID: {}, envelopeID: {}}
+			} else if tc.envelopeOnly {
+				nativeRefs[oldID] = struct{}{}
+				if !tc.bodyUnproved {
+					nativeRefs[envelopeID] = struct{}{}
+				}
+			}
+			require.Equal(t, nativeRefs, rebuildShapeRefs(native[1]))
+			isolated := patch(fType, false)
 
 			require.NoError(t, b.WithRebuildContractRecords(ctx, func(records *store_pebble.RebuildContractRecords) error {
-				source := store_pebble.RebuildContractRecord{Contract: c}
+				source := store_pebble.RebuildContractRecord{Contract: c, BodyUnproved: tc.bodyUnproved}
 				require.NoError(t, records.Add(source))
 				require.NoError(t, records.Add(store_pebble.RebuildContractRecord{Contract: sibling}))
-				if independent {
+				if tc.independent {
 					kept := cloneContractRecords([]contracts.Contract{sibling})[0]
 					kept.ID = "http::GET::/independent"
 					require.NoError(t, records.Add(store_pebble.RebuildContractRecord{Contract: kept}))
 				}
 				return records.WithContractSelection(func(s *store_pebble.RebuildContractSelection) error {
-					r.noteLostCallShape = s.RememberShapeRefCoverage
-					require.NoError(t, records.PrepareCallReturnBinding(rebuildCallReturnSite(c, "result"), func() (store_pebble.RebuildCallReturnBinding, error) {
+					if !tc.missingCollector {
+						r.noteLostCallShape = s.RememberShapeRefCoverage
+					}
+					require.NoError(t, records.PrepareCallReturnBinding(rebuildCallReturnSite(c, lookupName), func() (store_pebble.RebuildCallReturnBinding, error) {
 						answer, err := r.rebuildResolveCallBinding(ctx, view, records, c, contracts.Binding{Kind: contracts.BindingFuncCall, CallExpr: "Read"})
 						require.NoError(t, err)
-						require.Empty(t, answer.TypeID)
+						require.Equal(t, fType, answer.TypeID)
 						require.Equal(t, []string{"python"}, answer.HeldLanguages)
 						return answer, err
 					}))
-					require.NoError(t, r.applyRebuildCallReturnBinding(records, source))
+					err := r.applyRebuildCallReturnBinding(records, source)
+					if tc.missingCollector {
+						require.ErrorIs(t, err, errRebuildBuildWire)
+						return nil
+					}
+					require.NoError(t, err)
 					var seen int
 					require.NoError(t, records.VisitByID(c.ID, func(item store_pebble.RebuildContractRecord) error {
 						seen++
 						if item.FilePath == siblingFile {
-							require.Equal(t, sibling.Meta, item.Meta, "coverage cannot change the sibling payload")
+							require.Equal(t, isolated[1].Meta, item.Meta, "coverage cannot change the sibling payload")
 						} else {
-							require.Equal(t, c.Meta, item.Meta)
+							require.Equal(t, isolated[0].Meta, item.Meta)
 						}
 						return nil
 					}))
@@ -108,10 +197,22 @@ func TestRebuildContractHeldSiblingShapeCoverage(t *testing.T) {
 						require.NoError(t, err)
 						refs = append(refs, id)
 					}
-					require.ElementsMatch(t, []string{oldID, envelopeID}, refs, "shape selection is unchanged")
+					wantRefs := []string{oldID, envelopeID}
+					if tc.conflict {
+						wantRefs = []string{lostID}
+						if tc.independent {
+							wantRefs = append(wantRefs, oldID, envelopeID)
+						}
+					} else if tc.envelopeOnly {
+						wantRefs = append(wantRefs, extraID)
+					}
+					require.ElementsMatch(t, wantRefs, refs, "shape selection is unchanged")
 					return nil
 				})
 			}))
+			if tc.missingCollector {
+				return
+			}
 			var got []string
 			count, err := b.VisitRebuildContractIsolationAffected(ctx, func(batch store_pebble.RebuildContractBatch) error {
 				require.Len(t, batch.Omitted, 1)
@@ -120,7 +221,12 @@ func TestRebuildContractHeldSiblingShapeCoverage(t *testing.T) {
 			})
 			require.NoError(t, err)
 			want := []string{sourceFile, siblingFile, lostFile}
-			if !independent {
+			if tc.envelopeOnly {
+				want = append(want, extraFile)
+				if tc.bodyUnproved {
+					want = append(want, envelopeFile)
+				}
+			} else if !tc.independent {
 				want = append(want, oldFile, envelopeFile)
 			}
 			require.ElementsMatch(t, want, got)

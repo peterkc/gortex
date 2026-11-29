@@ -11,14 +11,16 @@ import (
 
 func TestRebuildContractHeldCallVotes(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		live string
-		held []string
-		want string
+		name     string
+		live     string
+		held     []string
+		want     string
+		wantWire bool
 	}{
 		{name: "equal", live: "func Read() Payload", held: []string{"func Read() Payload"}, want: "models.go::Payload"},
 		{name: "conflicting held only", held: []string{"func Read() Payload", "func Read() Other"}},
 		{name: "unparseable", held: []string{"def Read(): pass"}},
+		{name: "missing collector", held: []string{"func Read() Payload"}, wantWire: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -51,7 +53,7 @@ func TestRebuildContractHeldCallVotes(t *testing.T) {
 				n := &graph.Node{ID: file + "::" + name, FilePath: file, Name: name, Kind: graph.KindType, Language: "go", StartLine: 1}
 				require.NoError(t, b.AddParsedFile("", store_pebble.ParseFacts{EffectiveLanguage: "go", File: graph.FileMetaRow{FilePath: file, NodeCount: 1}, Nodes: []*graph.Node{n}}))
 			}
-			if tc.want == "" {
+			if tc.want == "" && !tc.wantWire {
 				require.Empty(t, native.result().typeName)
 			} else {
 				require.Equal(t, "Payload", native.result().typeName)
@@ -63,12 +65,15 @@ func TestRebuildContractHeldCallVotes(t *testing.T) {
 					return b.MarkRebuildContractIsolationAffected(ctx, "", file, kind, lang)
 				},
 			}
-			r.noteLostCallShape = func(id string, kind contracts.ContractType, langs []string) error {
-				return r.markHeldSelectedShape(ctx, view, kind, id, langs)
-			}
 			c := contracts.Contract{ID: "http::GET::/x", Type: contracts.ContractHTTP, Role: contracts.RoleProvider, FilePath: "handler.go"}
 			require.NoError(t, b.WithRebuildContractRecords(ctx, func(records *store_pebble.RebuildContractRecords) error {
 				answer, err := r.rebuildResolveCallBinding(ctx, view, records, c, contracts.Binding{Kind: contracts.BindingFuncCall, CallExpr: "Read"})
+				if tc.wantWire {
+					require.ErrorIs(t, err, errRebuildBuildWire)
+					require.ErrorContains(t, err, "missing lost call shape coverage collector")
+					require.Zero(t, answer)
+					return nil
+				}
 				require.NoError(t, err)
 				require.Equal(t, tc.want, answer.TypeID)
 				require.Empty(t, answer.HeldLanguages)
