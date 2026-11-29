@@ -44,9 +44,12 @@ func TestRebuildRelationClosureNamesAndPathVariants(t *testing.T) {
 	require.NoError(t, rules.Edge(&graph.Edge{From: "App.vue::F", To: "unresolved::sqlfn::charge", FilePath: "App.vue", Kind: graph.EdgeCalls}, nil, nil, true, emit, seed))
 	require.True(t, keys[store_pebble.RebuildRelationName]["sqlfn:charge"])
 	clear(keys)
-	require.NoError(t, rules.Node(&graph.Node{ID: "App.vue::login", Name: "login", FilePath: "App.vue", Kind: graph.KindFunction,
-		Meta: map[string]any{"vuex_key": "auth/login", "vuex_action": true}}, true, emit))
-	require.True(t, keys[store_pebble.RebuildRelationName]["framework:held-declaration\x00auth/login"])
+	require.NoError(t, rules.Node(&graph.Node{ID: "App.vue::login", Name: "login", FilePath: "App.vue", Kind: graph.KindFunction, Language: "vue",
+		Meta: map[string]any{"vuex_action": "login", "vuex_namespace": "auth", "vuex_kind": "action"}}, true, emit))
+	require.True(t, keys[store_pebble.RebuildRelationPass]["framework-role:vuex"])
+	clear(keys)
+	require.NoError(t, rules.Edge(&graph.Edge{From: "caller.ts::F", To: "unresolved::*.login", FilePath: "caller.ts", Kind: graph.EdgeCalls,
+		Meta: map[string]any{"via": vuexDispatchVia, "vuex_key": "auth/login", "vuex_kind": "action"}}, nil, nil, false, emit, seed))
 	require.True(t, keys[store_pebble.RebuildRelationPass]["framework-role:vuex"])
 }
 
