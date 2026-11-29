@@ -57,6 +57,9 @@ func ResolveExpoModuleBridge(g graph.Store) int {
 		if mod == "" || meth == "" {
 			continue
 		}
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("expo-input", e.From, e)
+		}
 		for _, native := range expoByKey[modKey{mod, meth}] {
 			if native.ID == "" || native.ID == e.From {
 				continue
@@ -89,6 +92,9 @@ func ResolveExpoModuleBridge(g graph.Store) int {
 	}
 
 	for _, e := range batch {
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("expo-proposal", e.From, e)
+		}
 		g.AddEdge(e)
 	}
 	return synthesized
