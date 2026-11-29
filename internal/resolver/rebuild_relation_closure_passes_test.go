@@ -83,7 +83,7 @@ func TestRebuildRelationClosurePassTemporalObserver(t *testing.T) {
 					ResolveTemporalCalls(native)
 				}
 				ResolveObserverChannelCalls(native)
-				want := tc.producer && !(includeHeld && tc.annotation == javaActivityMethodID)
+				want := tc.producer && (!includeHeld || tc.annotation != javaActivityMethodID)
 				require.Equal(t, want, observerChannelEdgeBetween(native, disp.ID, cb.ID) != nil)
 			}
 		})
@@ -140,7 +140,7 @@ func TestRebuildRelationClosurePassEventObserver(t *testing.T) {
 					ResolveEventChannelCalls(native)
 				}
 				ResolveObserverChannelCalls(native)
-				require.Equal(t, tc.producer && !(includeHeld && tc.held), observerChannelEdgeBetween(native, disp.ID, cb.ID) != nil)
+				require.Equal(t, tc.producer && (!includeHeld || !tc.held), observerChannelEdgeBetween(native, disp.ID, cb.ID) != nil)
 			}
 		})
 	}

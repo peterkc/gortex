@@ -6,22 +6,23 @@ import (
 )
 
 // Cross-pass dependency table (native order: framework_synth.go:1136–1273).
-// Producer                 Output consumed by later fallback
-// Main + guard             settled/reverted Calls, References, MemberOf,
-//                          hierarchy (resolver.go:4032–4040, 4205–4246;
-//                          cross_pkg_guard.go:117–190): Temporal, Observer, Factory.
-// gRPC, Temporal           reindexed Calls (grpc_stub_calls.go:116–140;
-//                          temporal_calls.go:550–570): Observer, residual Factory.
-// Events                   added Calls (event_channel_calls.go:133–178): Observer.
-// SwiftObjC                References and Implements (swift_objc_bridge.go:94–185):
-//                          Observer; Factory through existing adopter bridge.
-// ReactNative, pairing     Calls/References (react_native_bridge.go:63–107;
-//                          react_native_native_pairing.go:64–109): Observer.
-// Observer                 added Calls (observer_channel.go:160–175); no factory site.
-// Later residual binders   reindex raw Calls/References: Factory (table below).
-// Gin                      only reads node declarations (gin_middleware.go:35–62).
-// Events                   only reads Emits/ListensOn (event_channel_calls.go:73–100).
-// Guard                    precedes frameworks (rebuild_link_main.go:158–167).
+//
+//	Producer                 Output consumed by later fallback
+//	Main + guard             settled/reverted Calls, References, MemberOf,
+//	                         hierarchy (resolver.go:4032–4040, 4205–4246;
+//	                         cross_pkg_guard.go:117–190): Temporal, Observer, Factory.
+//	gRPC, Temporal           reindexed Calls (grpc_stub_calls.go:116–140;
+//	                         temporal_calls.go:550–570): Observer, residual Factory.
+//	Events                   added Calls (event_channel_calls.go:133–178): Observer.
+//	SwiftObjC                References and Implements (swift_objc_bridge.go:94–185):
+//	                         Observer; Factory through existing adopter bridge.
+//	ReactNative, pairing     Calls/References (react_native_bridge.go:63–107;
+//	                         react_native_native_pairing.go:64–109): Observer.
+//	Observer                 added Calls (observer_channel.go:160–175); no factory site.
+//	Later residual binders   reindex raw Calls/References: Factory (table below).
+//	Gin                      only reads node declarations (gin_middleware.go:35–62).
+//	Events                   only reads Emits/ListensOn (event_channel_calls.go:73–100).
+//	Guard                    precedes frameworks (rebuild_link_main.go:158–167).
 //
 // Each bridge consumes the original held key, not another bridge's output.
 // Dynamic name and path keys are recorded at the live input site below.
