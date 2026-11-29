@@ -30,6 +30,9 @@ func (idx *Indexer) extractStreaming(se parser.StreamingExtractor, path, relPath
 		return nil, serr
 	}
 
+	if w3NativeStream != nil {
+		w3NativeStream(relPath, f, fi.Size())
+	}
 	res = &parser.ExtractionResult{}
 	defer func() {
 		if rec := recover(); rec != nil {
