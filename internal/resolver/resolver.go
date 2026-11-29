@@ -3994,6 +3994,7 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 	if !r.bulkMode && r.tryResolveViaLSP(e, target, stats) {
 		return oldTo, e.To != oldTo
 	}
+	_, hadWithheld := e.Meta[metaNameOnlyWithheld]
 
 	switch {
 	case e.Kind == graph.EdgeCalls && phpEdgeMetaString(e, "eloquent_model") != "" && r.resolvePHPDeclaredStatic(e, stats):
@@ -4119,7 +4120,10 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 		}
 	}
 
-	return oldTo, e.To != oldTo
+	// A newly withheld name-only reference keeps its To; report it as changed
+	// so the caller persists the Meta that records the withheld label.
+	_, withheld := e.Meta[metaNameOnlyWithheld]
+	return oldTo, e.To != oldTo || (withheld && !hadWithheld)
 }
 
 // resolveExtern handles "extern::<importPath>::<symbol>" targets produced
@@ -4804,6 +4808,10 @@ func (r *Resolver) resolveFunctionCall(e *graph.Edge, funcName string, stats *Re
 			continue
 		}
 		if c.Kind == graph.KindFunction || c.Kind == graph.KindMethod {
+			if e.Origin == "" && withholdNameOnlyReference(e, graph.OriginTextMatched) {
+				stats.Unresolved++
+				return
+			}
 			e.To = c.ID
 			if e.Origin == "" {
 				e.Origin = graph.OriginTextMatched
@@ -5435,6 +5443,12 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// real target — a common method name like `Get` otherwise fans a call to
 	// every same-named method in the package. (Free-function calls resolve in
 	// resolveFunctionCall, whose same-directory pick stays untagged.)
+	// A reference that would take this tier stays unresolved instead.
+	if (sameDirMethod != nil || anyMethod != nil || sameDirFunc != nil || anyFunc != nil) &&
+		e.Origin == "" && withholdNameOnlyReference(e, graph.OriginTextMatched) {
+		stats.Unresolved++
+		return
+	}
 	if sameDirMethod != nil {
 		e.To = sameDirMethod.ID
 		if e.Origin == "" {

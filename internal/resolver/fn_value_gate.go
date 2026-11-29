@@ -207,6 +207,13 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 			if target == "" || target == edge.From {
 				continue
 			}
+			// A same-repository reference only an ambiguous name match supports
+			// stays out of the graph; the candidate placeholder records the
+			// label instead. Cross-repository landings are unmeasured.
+			if label := graph.ConfidenceLabelFor(graph.EdgeReferences, conf); label == "AMBIGUOUS" &&
+				sameRepoNodes(g, edge.From, target) && withholdNameOnlyReference(edge, label) {
+				continue
+			}
 			meta := map[string]any{
 				"via":             fnValueRegistrationVia,
 				metaFnValueName:   name,
