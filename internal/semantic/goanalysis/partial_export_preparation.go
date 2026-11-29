@@ -100,7 +100,7 @@ func (p *Provider) PrepareFileExportsContext(ctx context.Context, repoPrefix, re
 		Overlay: committedOverlay(ctx), Env: committedEnv(ctx),
 	}
 	boundCompilerSubprocess(cfg)
-	pkgs, err := loadFilePackages(cfg, p.loadCompilerPackages, patterns)
+	pkgs, err := loadFilePackages(cfg, p.loadCompilerPackages, patterns, p.logger)
 	clearGoPackageCompilerRoots(pkgs)
 	if ctx.Err() != nil {
 		return ctx.Err()

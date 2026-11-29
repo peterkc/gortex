@@ -428,7 +428,7 @@ func startupPreparationSpecialFiles(t *testing.T) {
 		_, _, _, patterns, dir, err := fileCompilerInputs("", root, inputs)
 		require.NoError(t, err)
 		baseSet := token.NewFileSet()
-		basePkgs, err := loadFilePackages(&packages.Config{Context: t.Context(), Dir: dir, Fset: baseSet, Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax | packages.NeedModule}, packages.Load, patterns)
+		basePkgs, err := loadFilePackages(&packages.Config{Context: t.Context(), Dir: dir, Fset: baseSet, Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax | packages.NeedModule}, packages.Load, patterns, nil)
 		require.NoError(t, err)
 		want := buildSemanticBindingTypes(basePkgs, baseSet, root, "")
 		require.NoError(t, p.PrepareFileExportsContext(t.Context(), "", root, inputs))

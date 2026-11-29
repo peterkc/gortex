@@ -2125,7 +2125,7 @@ type compilerProgram struct {
 // module with its own go.mod) is loaded from that module, one load per
 // nested module. Only files outside the load module still use the ad-hoc
 // fallback, together in the original order.
-func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...string) ([]*packages.Package, error), filePatterns []string) ([]*packages.Package, error) {
+func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...string) ([]*packages.Package, error), filePatterns []string, logger *zap.Logger) ([]*packages.Package, error) {
 	if resolved, err := filepath.EvalSymlinks(cfg.Dir); err == nil {
 		cfg.Dir = resolved
 	}
@@ -2207,7 +2207,17 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 		sort.Strings(dirPatterns)
 		extra, err := load(&nestedCfg, dirPatterns...)
 		if err != nil {
-			return nil, err
+			if cfg.Context != nil && cfg.Context.Err() != nil {
+				return nil, cfg.Context.Err()
+			}
+			// One broken nested module (an unparsable go.mod, a go.work that
+			// omits it) must not fail the rest of the pass. Its files get no
+			// bindings, as the full-scope load gives them.
+			if logger != nil {
+				logger.Warn("go-types: nested module load failed; its files get no bindings",
+					zap.String("module_dir", root), zap.Error(err))
+			}
+			continue
 		}
 		for _, pkg := range extra {
 			for _, file := range pkg.GoFiles {
@@ -2360,7 +2370,7 @@ func (p *Provider) loadCompilerProgram(ctx context.Context, dir string, parseFil
 	var pkgs []*packages.Package
 	var err error
 	if fileQueries {
-		pkgs, err = loadFilePackages(cfg, load, patterns)
+		pkgs, err = loadFilePackages(cfg, load, patterns, p.logger)
 	} else {
 		pkgs, err = load(cfg, patterns...)
 	}
@@ -3168,7 +3178,6 @@ func inferEdgeKindFromObj(obj types.Object) graph.EdgeKind {
 	}
 }
 
-// relativePath converts an absolute file path to a repo-relative path.
 // nestedModuleRoot returns the nearest directory from dir up to, but not
 // including, moduleDir that carries a go.mod or go.work, or "".
 func nestedModuleRoot(moduleDir, dir string) string {
@@ -3185,6 +3194,7 @@ func nestedModuleRoot(moduleDir, dir string) string {
 	return ""
 }
 
+// relativePath converts an absolute file path to a repo-relative path.
 func relativePath(absPath, repoRoot string) string {
 	if repoRoot == "" || absPath == "" {
 		return ""
