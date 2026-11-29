@@ -78,7 +78,9 @@ func goToolIgnoredSegment(segment string) bool {
 
 // planHandleRoots maps the handle's Go files onto directory patterns relative
 // to loadDir. Files "./..." never loads (testdata, vendor, "_"/"." prefixed
-// segments, files under a nested module) are excluded without a fallback.
+// segments, files under a nested module outside the main build) are excluded
+// without a fallback. A file under a nested module the main build includes
+// needs the whole-module load, which loads that module with the main one.
 func planHandleRoots(absRoot, loadDir, repoPrefix string, files map[string]struct{}, scope semantic.CheckoutCompilerScope) handleRootPlan {
 	if scope.ManifestChanged {
 		return handleRootPlan{full: true, reason: semantic.CompilerScopeReasonManifestChanged}
@@ -88,7 +90,9 @@ func planHandleRoots(absRoot, loadDir, repoPrefix string, files map[string]struc
 	}
 	prefix := normalizeRelPath(repoPrefix)
 	nestedModule := map[string]bool{}
-	underNestedModule := func(dir string) bool {
+	// nestedModuleOf returns the nearest directory from dir upward that holds
+	// a nested module's go.mod, or "".
+	nestedModuleOf := func(dir string) string {
 		for d := dir; d != "." && d != "/" && d != ""; d = path.Dir(d) {
 			nested, seen := nestedModule[d]
 			if !seen {
@@ -96,11 +100,14 @@ func planHandleRoots(absRoot, loadDir, repoPrefix string, files map[string]struc
 				nestedModule[d] = nested
 			}
 			if nested {
-				return true
+				return d
 			}
 		}
-		return false
+		return ""
 	}
+	// Read only when a handle file sits under a nested module. A committed
+	// pass never plans handle roots, so the working copy's manifests apply.
+	var buildModules nestedBuildModules
 	plan := handleRootPlan{rootDirs: map[string]struct{}{}, handleAbs: map[string]struct{}{}}
 	dirs := map[string]struct{}{}
 	for graphPath := range files {
@@ -126,7 +133,16 @@ func planHandleRoots(absRoot, loadDir, repoPrefix string, files map[string]struc
 			}
 		}
 		dir := path.Dir(rel)
-		if ignored || underNestedModule(dir) {
+		if ignored {
+			continue
+		}
+		if module := nestedModuleOf(dir); module != "" {
+			if buildModules == nil {
+				buildModules = findNestedBuildModules(loadDir, nil, nil)
+			}
+			if _, ok := buildModules[filepath.Join(loadDir, filepath.FromSlash(module))]; ok {
+				return handleRootPlan{full: true, reason: semantic.CompilerScopeReasonNestedModule}
+			}
 			continue
 		}
 		dirs[dir] = struct{}{}

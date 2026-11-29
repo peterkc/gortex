@@ -32,35 +32,43 @@ func partialFilePatterns(root string, names ...string) []string {
 }
 
 // Given a module with an ordinary package, a directory whose only file the
-// default build excludes, and a nested module with a package at its root and
-// one below it, when the partial file load requests those files, then it
-// loads the ordinary package and both nested packages from the nested module,
-// and skips the tagged file, as the default build does. Nothing is merged
-// into an ad-hoc command-line-arguments package.
+// default build excludes, a nested module the build includes (a replace
+// target) with a package at its root and one below it, and a nested module
+// outside the build, when the partial file load requests those files, then it
+// loads the ordinary package and both packages of the included nested module
+// under the main build list, and skips the tagged file and the other nested
+// module, as the default build does. Nothing is merged into an ad-hoc
+// command-line-arguments package.
 func TestLoadFilePackagesFollowsTheDefaultBuild(t *testing.T) {
 	root := resolvedTempDir(t)
-	writeGoMod(t, root, "example.com/partial")
+	writeFile(t, root, "go.mod", "module example.com/partial\n\ngo 1.21\n\nrequire example.com/nested v0.0.0\n\nreplace example.com/nested => ./nested\n")
 	writeFile(t, root, "alpha/a.go", "package alpha\ntype A struct{}\n")
 	writeFile(t, root, "tagged/t.go", "//go:build never\n\npackage main\ntype T struct{}\n")
 	writeFile(t, root, "nested/go.mod", "module example.com/nested\n\ngo 1.21\n")
 	writeFile(t, root, "nested/n.go", "package nested\ntype N struct{}\n")
 	writeFile(t, root, "nested/sub/s.go", "package sub\ntype S struct{}\n")
+	writeFile(t, root, "loose/go.mod", "module example.com/loose\n\ngo 1.21\n")
+	writeFile(t, root, "loose/l.go", "package loose\ntype L struct{}\n")
 	cfg := &packages.Config{Dir: root, Mode: packages.NeedName | packages.NeedFiles}
 
 	pkgs, err := loadFilePackages(cfg, packages.Load,
-		partialFilePatterns(root, "alpha/a.go", "nested/n.go", "nested/sub/s.go", "tagged/t.go"), nil)
+		partialFilePatterns(root, "alpha/a.go", "nested/n.go", "nested/sub/s.go", "tagged/t.go", "loose/l.go"), nil)
 
 	require.NoError(t, err)
+	var paths []string
 	for _, pkg := range pkgs {
 		assert.Empty(t, pkg.Errors, pkg.PkgPath)
+		paths = append(paths, pkg.PkgPath)
 	}
 	assert.ElementsMatch(t, []string{"alpha/a.go", "nested/n.go", "nested/sub/s.go"}, partialLoadedFiles(t, root, pkgs))
+	assert.ElementsMatch(t, []string{"example.com/partial/alpha", "example.com/nested", "example.com/nested/sub"}, paths)
 }
 
 // Given an ordinary package and a nested module whose go.mod cannot be
 // parsed, when the partial file load requests a file from each, then the
 // ordinary package still loads and the call succeeds; the broken module's
-// file gets no package.
+// file gets no package. The main build does not include the broken module,
+// so it is never loaded.
 func TestLoadFilePackagesIsolatesABrokenNestedModule(t *testing.T) {
 	root := resolvedTempDir(t)
 	writeGoMod(t, root, "example.com/partial")

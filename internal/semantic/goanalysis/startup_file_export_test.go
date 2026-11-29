@@ -406,6 +406,8 @@ func startupPreparationSpecialFiles(t *testing.T) {
 		writeFile(t, root, file, "package special\ntype Value int\nvar V=Value(1)\n")
 		files = append(files, file)
 	}
+	// The main build includes nested1 (a replace target), not nested2.
+	writeFile(t, root, "go.mod", "module example.com/scope\n\ngo 1.21\n\nrequire example.com/nested1 v0.0.0\n\nreplace example.com/nested1 => ./nested1\n")
 	p := newTestProvider(t)
 	defer p.Close()
 	for _, event := range []string{"initial", "reversed aliases", "tag included", "removed", "readded"} {
@@ -437,14 +439,19 @@ func startupPreparationSpecialFiles(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, store.rows, event)
 	}
-	// Alone, the nested module's file is checked in its own module. The
-	// excluded file gets no bindings unless its tag is set, as in the default
-	// build (GOFLAGS still carries the tag from the "tag included" event).
-	for _, file := range []string{"nested1/a.go", "excluded1/a.go"} {
+	// Alone, the included nested module's file is checked under the main
+	// build list. The excluded file gets no bindings unless its tag is set, as
+	// in the default build (GOFLAGS still carries the tag from the "tag
+	// included" event). The nested module outside the build gets none.
+	for _, file := range []string{"nested1/a.go", "excluded1/a.go", "nested2/a.go"} {
 		require.NoError(t, p.PrepareFileExportsContext(t.Context(), "", root, []string{file}))
 		store := &startupBindingStore{Store: graph.New()}
 		_, err := p.EnrichFilesContext(t.Context(), store, "", root, []string{file})
 		require.NoError(t, err)
+		if file == "nested2/a.go" {
+			require.Empty(t, store.rows, file)
+			continue
+		}
 		require.NotEmpty(t, store.rows, file)
 	}
 	t.Setenv("GOFLAGS", "-p=1")

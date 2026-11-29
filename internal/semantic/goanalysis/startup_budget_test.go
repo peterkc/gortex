@@ -185,6 +185,9 @@ func startupDriverRecords(t *testing.T, log string) []startupDriverRecord {
 	require.NoError(t, err)
 	var records []startupDriverRecord
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue // no go command ran
+		}
 		var record startupDriverRecord
 		require.NoError(t, json.Unmarshal([]byte(line), &record))
 		records = append(records, record)
@@ -267,7 +270,9 @@ func TestStartupGoQueryGrouping(t *testing.T) {
 	t.Run("outside load directory uses bounded fallback", startupOutsideLoadDirectory)
 	// Given ordinary packages, siblings, both test roots and special files.
 	root := resolvedTempDir(t)
-	writeGoMod(t, root, "example.com/startup")
+	// The main build includes the nested module (a replace target), not the
+	// loose one.
+	writeFile(t, root, "go.mod", "module example.com/startup\n\ngo 1.21\n\nrequire example.com/nested v0.0.0\n\nreplace example.com/nested => ./nested\n")
 	files := map[string]string{
 		"alpha/a.go":             "package alpha\ntype A struct{}\nfunc F() { a := A{}; _ = a }\n",
 		"alpha/b.go":             "package alpha\nvar B = A{}\n",
@@ -278,6 +283,8 @@ func TestStartupGoQueryGrouping(t *testing.T) {
 		"beta/excluded.go":       "//go:build startup_excluded\n\npackage beta\nvar Excluded = B{}\n",
 		"nested/go.mod":          "module example.com/nested\n\ngo 1.21\n",
 		"nested/n.go":            "package nested\ntype N struct{}\nvar Value = N{}\n",
+		"loose/go.mod":           "module example.com/loose\n\ngo 1.21\n",
+		"loose/l.go":             "package loose\ntype L struct{}\nvar Value = L{}\n",
 		"adhoc/a.go":             "//go:build ignore\n\npackage main\ntype Adhoc struct{}\nvar Value = Adhoc{}\n",
 	}
 	for name, content := range files {
@@ -303,6 +310,8 @@ func TestStartupGoQueryGrouping(t *testing.T) {
 		// Outside the module's default build: no package and no bindings.
 		{name: "ad-hoc alone", files: []string{"adhoc/a.go"}},
 		{name: "nested module alone", files: []string{"nested/n.go"}, binding: "N"},
+		// Outside the main build: no query and no bindings.
+		{name: "nested module outside the build alone", files: []string{"loose/l.go"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loadRoot := root
@@ -324,26 +333,27 @@ func TestStartupGoQueryGrouping(t *testing.T) {
 				// The base's ad-hoc fallback merged the build-ignored file and the
 				// nested module's file into one command-line-arguments package and
 				// lost N's rows (gtx-0m7). The default build excludes the ad-hoc
-				// file; the nested module's file is checked in its own module.
+				// file and the loose module; the nested module's package is checked
+				// under the main build list, by its import path.
 				switch filepath.Dir(name) {
-				case "adhoc":
+				case "adhoc", "loose":
 					continue
 				case "nested":
-					nestedPatterns = append(nestedPatterns, "file="+filepath.Join(loadRoot, name))
+					nestedPatterns = []string{"example.com/nested"}
 					continue
 				}
 				baselinePatterns = append(baselinePatterns, "file="+filepath.Join(loadRoot, name))
 			}
 			slices.Sort(baselinePatterns)
 			// This is the pinned base's Config and ungrouped driver call, run once
-			// for the module's files and once in the nested module, not the
-			// candidate grouping helper.
+			// for the module's files and once for the nested module's package,
+			// not the candidate grouping helper.
 			baseSet := token.NewFileSet()
 			var basePkgs []*packages.Package
 			for _, load := range []struct {
 				dir      string
 				patterns []string
-			}{{loadRoot, baselinePatterns}, {filepath.Join(loadRoot, "nested"), nestedPatterns}} {
+			}{{loadRoot, baselinePatterns}, {loadRoot, nestedPatterns}} {
 				if len(load.patterns) == 0 {
 					continue
 				}
@@ -437,21 +447,23 @@ func TestStartupGoQueryGrouping(t *testing.T) {
 				}
 			}
 			directories := map[string]bool{}
-			nestedQuery := false
 			for _, name := range tc.files {
 				directories[filepath.Join(canonicalRoot, filepath.Dir(name))] = true
-				nestedQuery = nestedQuery || filepath.Dir(name) == "nested"
 			}
 			require.Empty(t, fallback, "files inside the module never use the ad-hoc file= fallback")
 			var expectedDirectories []string
 			for dir := range directories {
 				rel, err := filepath.Rel(canonicalRoot, dir)
 				require.NoError(t, err)
-				expectedDirectories = append(expectedDirectories, "./"+filepath.ToSlash(rel))
-			}
-			if nestedQuery {
-				// The nested module's own load queries its root directory.
-				expectedDirectories = append(expectedDirectories, "./.")
+				switch rel {
+				case "nested":
+					// The nested module's package joins the query by import path.
+					expectedDirectories = append(expectedDirectories, "example.com/nested")
+				case "loose":
+					// Outside the main build: never queried.
+				default:
+					expectedDirectories = append(expectedDirectories, "./"+filepath.ToSlash(rel))
+				}
 			}
 			slices.Sort(expectedDirectories)
 			slices.Sort(directoryPatterns)

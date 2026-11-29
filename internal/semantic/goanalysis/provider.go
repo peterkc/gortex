@@ -739,11 +739,15 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// skips classification per object (counted as missingPkgInfo) instead of
 	// mislabeling anything. A handle-rooted load obtains its index after the
 	// load instead (scopedDepIndex), from the paths the roots actually use.
+	var wholeModule []string
+	if !useHandleRoots {
+		wholeModule = wholeModulePatterns(ctx, loadDir, compiler)
+	}
 	var depIndex map[string]*packages.Package
 	if !goTypesNeedDepsClosure() && !useHandleRoots {
 		depIndexStart := time.Now()
 		var depErr error
-		depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir)
+		depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir, wholeModule...)
 		if depErr != nil && p.logger != nil {
 			p.logger.Warn("go-types: dependency metadata index failed; external classification degraded for this pass",
 				zap.String("repo_prefix", repoPrefix),
@@ -875,7 +879,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// goes silent between the manager's "starting" line and the result.
 	loadStart := time.Now()
 	loadUsage := readProcessUsage()
-	patterns := []string{"./..."}
+	patterns := wholeModule
 	var parseFile func(*token.FileSet, string, []byte) (*ast.File, error)
 	if useHandleRoots {
 		patterns = roots.patterns
@@ -891,7 +895,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			zap.String("module_dir", loadDir),
 			zap.String("scope", compiler.Scope),
 			zap.String("scope_reason", compiler.ScopeReason),
-			zap.Int("root_patterns", len(patterns)))
+			zap.Int("root_patterns", len(patterns)),
+			zap.Int("nested_modules_loaded", compiler.NestedModulesLoaded),
+			zap.Int("nested_modules_skipped", compiler.NestedModulesSkipped))
 	}
 	// absRoot stays the relativization base for every graph path below; only
 	// the directory go/packages runs in follows the module.
@@ -944,12 +950,13 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			useHandleRoots = false
 			compiler.Scope = semantic.CompilerScopeFull
 			compiler.ScopeReason = semantic.CompilerScopeReasonScopedThenFull
-			program, err = p.loadCompilerProgram(ctx, loadDir, nil, "./...")
+			wholeModule = wholeModulePatterns(ctx, loadDir, compiler)
+			program, err = p.loadCompilerProgram(ctx, loadDir, nil, wholeModule...)
 			compiler.Loads++
 			if err == nil && !goTypesNeedDepsClosure() {
 				depIndexStart := time.Now()
 				var depErr error
-				depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir)
+				depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir, wholeModule...)
 				if depErr != nil && p.logger != nil {
 					p.logger.Warn("go-types: dependency metadata index failed; external classification degraded for this pass",
 						zap.String("repo_prefix", repoPrefix),
@@ -1378,6 +1385,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			siteSet := make(map[graph.EdgeSite]struct{})
 			for _, use := range chunk {
 				endpointSet[graph.EdgeEndpoint{From: use.callerID, To: use.targetNodeID}] = struct{}{}
+				if use.staleExternalID != "" {
+					endpointSet[graph.EdgeEndpoint{From: use.callerID, To: use.staleExternalID}] = struct{}{}
+				}
 				if use.external == nil {
 					continue
 				}
@@ -1423,6 +1433,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 
 				var confirmedEdges []*graph.Edge
 				var newEdges []*graph.Edge
+				var staleEdges []*graph.Edge
 				for _, use := range chunk {
 					// External: claim a resolver-stub edge if one exists, else add
 					// a fresh edge. Internal: confirm or add as before.
@@ -1454,6 +1465,13 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 					// heuristic edge from the same caller to a different target is
 					// left as it is, at its lower tier: this pass does not remove or
 					// retarget it, so a min_tier query still tells the two apart.
+					// This provider's own edge to the external node an earlier
+					// pass gave the target is replaced by the in-repo edge.
+					if use.staleExternalID != "" {
+						if stale := candidates.EndpointKind(use.callerID, use.staleExternalID, use.kind); stale != nil && stale.Meta["semantic_source"] == p.Name() {
+							staleEdges = append(staleEdges, stale)
+						}
+					}
 					existing := candidates.EndpointKind(use.callerID, use.targetNodeID, use.kind)
 					if existing != nil {
 						if existing.Confidence < 1.0 {
@@ -1490,6 +1508,11 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 				confirmStart := time.Now()
 				persistConfirmedEdges(g, confirmedEdges)
 				applyConfirmDur += time.Since(confirmStart)
+				for _, stale := range staleEdges {
+					if semantic.RefuteEdge(g, stale) {
+						result.EdgesRefuted++
+					}
+				}
 				return nil
 			}); err != nil {
 				return nil, err
@@ -2032,7 +2055,7 @@ func (p *Provider) loadPackages(dir string) ([]*packages.Package, *token.FileSet
 	return p.loadPackagesContext(context.Background(), dir, "./...")
 }
 
-// loadDepModuleIndex enumerates the repository's full import closure in
+// loadDepModuleIndex enumerates the whole-module load's import closure in
 // metadata-only mode (one `go list -deps`-class invocation — no compile, no
 // typecheck, no syntax) and returns every transitively imported package
 // indexed by import path, each carrying its Module classification. Under the
@@ -2041,7 +2064,7 @@ func (p *Provider) loadPackages(dir string) ([]*packages.Package, *token.FileSet
 // stdlib / module-cache / main exactly as the old full-closure load did.
 // Runs OFF the heavy admission gate: it is memory-light and its cost is the
 // `go list` walk the toolchain performs anyway.
-func (p *Provider) loadDepModuleIndex(ctx context.Context, dir string) (map[string]*packages.Package, error) {
+func (p *Provider) loadDepModuleIndex(ctx context.Context, dir string, patterns ...string) (map[string]*packages.Package, error) {
 	cfg := &packages.Config{
 		Context: ctx,
 		Mode: packages.NeedName |
@@ -2057,7 +2080,7 @@ func (p *Provider) loadDepModuleIndex(ctx context.Context, dir string) (map[stri
 	if load == nil {
 		load = packages.Load
 	}
-	roots, err := load(cfg, "./...")
+	roots, err := load(cfg, patterns...)
 	if err != nil {
 		return nil, err
 	}
@@ -2119,12 +2142,13 @@ type compilerProgram struct {
 // file inside the load module whose directory yields no package is not part
 // of the module's default build: every file there is excluded by build
 // constraints, or the directory belongs to a nested module. It is skipped,
-// as the full-scope "./..." load skips it, instead of entering the driver's
-// ad-hoc command-line-arguments package, which merges unrelated files into
-// one type check. A file in a nested module (a directory below the load
-// module with its own go.mod) is loaded from that module, one load per
-// nested module. Only files outside the load module still use the ad-hoc
-// fallback, together in the original order.
+// as the full-scope load skips it, instead of entering the driver's ad-hoc
+// command-line-arguments package, which merges unrelated files into one type
+// check. A file in a nested module (a directory below the load module with
+// its own go.mod) the main build includes loads in the same query, under the
+// main build list, as the full-scope load loads it; a file in any other
+// nested module is skipped. Only files outside the load module still use the
+// ad-hoc fallback, together in the original order.
 func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...string) ([]*packages.Package, error), filePatterns []string, logger *zap.Logger) ([]*packages.Package, error) {
 	if resolved, err := filepath.EvalSymlinks(cfg.Dir); err == nil {
 		cfg.Dir = resolved
@@ -2136,8 +2160,27 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 		requested[file] = true
 		directories[filepath.Dir(file)] = true
 	}
+	moduleDir := ""
+	var buildModules nestedBuildModules
+	if hasGoManifest(cfg.Dir) {
+		moduleDir = cfg.Dir
+		buildModules = findNestedBuildModules(moduleDir, cfg.Overlay, cfg.Env)
+	}
+	insideModule := func(path string) bool { return moduleDir != "" && relativePath(path, moduleDir) != "" }
+	loadedModules, skippedModules := map[string]bool{}, map[string]bool{}
 	patterns := make([]string, 0, len(directories))
 	for directory := range directories {
+		if insideModule(directory) {
+			if root := nestedModuleRoot(moduleDir, directory); root != "" {
+				if _, ok := buildModules[root]; ok {
+					loadedModules[root] = true
+					patterns = append(patterns, buildModules.patternFor(moduleDir, root, directory))
+				} else {
+					skippedModules[root] = true
+				}
+				continue
+			}
+		}
 		rel, err := filepath.Rel(cfg.Dir, directory)
 		if err != nil {
 			return nil, fmt.Errorf("relative package directory: %w", err)
@@ -2145,9 +2188,18 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 		patterns = append(patterns, "./"+filepath.ToSlash(rel))
 	}
 	sort.Strings(patterns)
-	roots, err := load(cfg, patterns...)
-	if err != nil {
-		return nil, err
+	if logger != nil && len(loadedModules)+len(skippedModules) > 0 {
+		logger.Info("go-types: partial load of nested-module files",
+			zap.String("module_dir", moduleDir),
+			zap.Int("nested_modules_loaded", len(loadedModules)),
+			zap.Int("nested_modules_skipped", len(skippedModules)))
+	}
+	var roots []*packages.Package
+	if len(patterns) > 0 {
+		var err error
+		if roots, err = load(cfg, patterns...); err != nil {
+			return nil, err
+		}
 	}
 	coveredDirs := make(map[string]bool, len(directories))
 	var pkgs []*packages.Package
@@ -2163,67 +2215,13 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 			pkgs = append(pkgs, pkg)
 		}
 	}
-	moduleDir := ""
-	if hasGoManifest(cfg.Dir) {
-		moduleDir = cfg.Dir
-	}
 	var fallback []string
-	nested := map[string]map[string]bool{} // nested module root -> package directories
 	for _, pattern := range filePatterns {
 		// A valid directory also covers excluded files and test files when
 		// Tests is false, matching the driver's file= ad-hoc rule.
 		file := strings.TrimPrefix(pattern, "file=")
-		dir := filepath.Dir(file)
-		if coveredDirs[dir] {
-			continue
-		}
-		if moduleDir == "" || relativePath(file, moduleDir) == "" {
+		if !coveredDirs[filepath.Dir(file)] && !insideModule(file) {
 			fallback = append(fallback, pattern)
-			continue
-		}
-		if root := nestedModuleRoot(moduleDir, dir); root != "" {
-			if nested[root] == nil {
-				nested[root] = map[string]bool{}
-			}
-			nested[root][dir] = true
-		}
-	}
-	nestedRoots := make([]string, 0, len(nested))
-	for root := range nested {
-		nestedRoots = append(nestedRoots, root)
-	}
-	sort.Strings(nestedRoots)
-	for _, root := range nestedRoots {
-		nestedCfg := *cfg
-		nestedCfg.Dir = root
-		var dirPatterns []string
-		for dir := range nested[root] {
-			rel, err := filepath.Rel(root, dir)
-			if err != nil {
-				return nil, fmt.Errorf("relative package directory: %w", err)
-			}
-			dirPatterns = append(dirPatterns, "./"+filepath.ToSlash(rel))
-		}
-		sort.Strings(dirPatterns)
-		extra, err := load(&nestedCfg, dirPatterns...)
-		if err != nil {
-			// One broken nested module (an unparsable go.mod, a go.work that
-			// omits it) must not fail the rest of the pass. Its files get no
-			// bindings, as the full-scope load gives them. Both callers check
-			// the context before the result, so a cancellation still fails.
-			if logger != nil {
-				logger.Warn("go-types: nested module load failed; its files get no bindings",
-					zap.String("module_dir", root), zap.Error(err))
-			}
-			continue
-		}
-		for _, pkg := range extra {
-			for _, file := range pkg.GoFiles {
-				if requested[file] {
-					pkgs = append(pkgs, pkg)
-					break
-				}
-			}
 		}
 	}
 	if len(fallback) > 0 {
@@ -2640,6 +2638,10 @@ type resolvedGoUse struct {
 	line         int
 	kind         graph.EdgeKind
 	external     *externalUseIdentity
+	// staleExternalID is the external node an earlier pass linked this
+	// internal use to, when the target's module now loads as a nested module
+	// of the build (see formerExternalID); "" otherwise.
+	staleExternalID string
 }
 
 // projectGoUsesAndReleaseCompilerState creates a stack boundary around the last
@@ -2896,6 +2898,8 @@ func resolveGoUseWithPaths(
 		if use.external == nil {
 			return resolvedGoUse{}, false
 		}
+	} else {
+		use.staleExternalID = formerExternalID(externals, obj)
 	}
 	return use, true
 }
