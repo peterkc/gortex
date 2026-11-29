@@ -1,0 +1,6 @@
+# fork-test runtime check for w3 variant u5-native-controls (gtx-2xj.46), base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 aee6415ad2fe220e4fff9697f8e64bf27b00b75a7dd1f6df4d63bf64e6663ba0
+pkg ./internal/indexer ^(TestW3NativeStoredFacts|TestW3NativeStatusCodes|TestW3CINativeHoldoutBuiltEmpty|TestW3CINativeHoldoutIsolatedControl|TestW3CINativeHoldoutMixedDeciding)$
+pkg ./internal/graph/store_sqlite ^(TestW3CINativeRankFull|TestW3CINativeRankDefault)$
+race false
+os ubuntu-24.04
+os ubuntu-24.04-arm
