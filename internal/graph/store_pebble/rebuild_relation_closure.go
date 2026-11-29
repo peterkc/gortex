@@ -333,9 +333,6 @@ func rebuildClosureGroup(kind RebuildRelationClosure, token string) []byte {
 // A selected re-export can change the guard's reachable directories for
 // arbitrarily distant importers. Its original Path hits are guard inputs.
 func (b *BuildStore) recordRebuildGuardReexportPath(token string) error {
-	if token == "" {
-		return nil
-	}
 	group := rebuildClosureGroup(RebuildRelationPath, token)[3:]
 	return b.pending.Set(rebuildHoldoutKey(rebuildClosureReexportColumn, group), nil, pebble.NoSync)
 }

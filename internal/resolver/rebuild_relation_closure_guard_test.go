@@ -384,3 +384,52 @@ func TestRebuildRelationClosureGuardAliasPoint(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildRelationClosureGuardUnprovedBarrel(t *testing.T) {
+	for _, unknown := range []bool{true, false} {
+		name, want := "proved barrel", ""
+		if unknown {
+			name, want = "unproved barrel", "python"
+		}
+		t.Run(name, func(t *testing.T) {
+			caller := guardClosureNode("r", "r/app/main.ts", "Use", "typescript", graph.KindFunction)
+			file := crossPassFileNode(caller.FilePath, caller.Language)
+			barrel := crossPassFileNode("r/lib/index.ts", "typescript")
+			carrier := crossPassFileNode("s/app/carrier.ts", "typescript")
+			decoy := guardClosureNode("s", "s/foreign/held.py", "Decoy", "python", graph.KindPackage)
+			terminal := guardClosureNode("r", "r/factory/run.go", "Run", "go", graph.KindMethod)
+			terminal.Meta = map[string]any{"receiver": "Final"}
+			unrelated := guardClosureNode("r", "r/factory/other.go", "Other", "go", graph.KindMethod)
+			unrelated.Meta = map[string]any{"receiver": "Final"}
+			imp := crossPassImport(file.ID, "../lib/index.ts")
+			export := crossPassImport(barrel.ID, "@barrel/target")
+			export.Kind = graph.EdgeReExports
+			observed := crossPassImport(carrier.ID, "@carrier/input")
+			observed.Kind = graph.EdgeReferences
+			call := guardClosureCall(caller, "*.Run", "")
+			call.Meta["receiver_expr"] = "Make().Next()"
+			// A seen held receipt avoids the automatic GuardScope and
+			// link-chain census seeds, which otherwise mask this branch.
+			// Only the separate checked observation seeds unproved-import-path.
+			rules := RebuildRelationClosureRules(crossPassSelection(t, SynthFactoryChain), func(file, spec string) (RebuildRelationImportVariants, []string, bool, error) {
+				switch file {
+				case barrel.FilePath:
+					require.Equal(t, "@barrel/target", spec)
+					return RebuildRelationImportVariants{}, nil, !unknown, nil
+				case carrier.FilePath:
+					require.Equal(t, "@carrier/input", spec)
+					return RebuildRelationImportVariants{}, []string{"python"}, false, nil
+				}
+				t.Fatalf("unexpected import observation: %s %s", file, spec)
+				return RebuildRelationImportVariants{}, nil, true, nil
+			})
+			snap := sealFrameworkClosure(t, rules,
+				rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, imp, call),
+				closureFrameworkFacts(barrel, export), closureFrameworkFacts(carrier, observed),
+				closureFrameworkFacts(decoy), closureFrameworkFacts(terminal), closureFrameworkFacts(unrelated))
+			requireFrameworkClosure(t, snap, caller, want)
+			requireFrameworkClosure(t, snap, terminal, want)
+			requireFrameworkClosure(t, snap, unrelated, "")
+		})
+	}
+}
