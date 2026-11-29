@@ -83,7 +83,7 @@ func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, 
 			}
 		}
 	}
-	return rebuildRelationFrameworkRoles(emit, n.Meta)
+	return rebuildRelationFrameworkRoles(emit, n.Meta, selection)
 }
 
 // Native any-language indexes can choose a different live candidate when a
@@ -147,7 +147,7 @@ func rebuildRelationFrameworkEdge(emit store_pebble.RebuildRelationClosureEmit, 
 	}
 	switch e.Kind {
 	case graph.EdgeAnnotated:
-		if source != nil {
+		if source != nil && selection.allows(SynthTemporalStub) {
 			iface, method := temporalRoleForJavaAnnotation(e.To)
 			if iface != "" && source.Kind == graph.KindInterface ||
 				method != "" && (source.Kind == graph.KindMethod || source.Kind == graph.KindFunction) {
@@ -162,7 +162,7 @@ func rebuildRelationFrameworkEdge(emit store_pebble.RebuildRelationClosureEmit, 
 		}
 	case graph.EdgeEmits, graph.EdgeListensOn:
 		// The transport cap can change a different topic's local vote.
-		if err := rebuildRelationFrameworkRoles(emit, e.Meta); err != nil {
+		if err := rebuildRelationFrameworkRoles(emit, e.Meta, selection); err != nil {
 			return err
 		}
 		return emit(store_pebble.RebuildRelationPass, "events")
@@ -172,7 +172,7 @@ func rebuildRelationFrameworkEdge(emit store_pebble.RebuildRelationClosureEmit, 
 				return err
 			}
 		}
-		if err := rebuildRelationFrameworkRoles(emit, e.Meta); err != nil {
+		if err := rebuildRelationFrameworkRoles(emit, e.Meta, selection); err != nil {
 			return err
 		}
 		if isSetStateTarget(e.To) {
@@ -266,9 +266,9 @@ func rebuildRelationFrameworkTags(meta map[string]any) bool {
 	return false
 }
 
-func rebuildRelationFrameworkRoles(emit store_pebble.RebuildRelationClosureEmit, meta map[string]any) error {
+func rebuildRelationFrameworkRoles(emit store_pebble.RebuildRelationClosureEmit, meta map[string]any, selection FrameworkSynthesizerSelection) error {
 	for field := range meta {
-		if role := rebuildRelationFrameworkRole(field); role != "" {
+		if role := rebuildRelationFrameworkRole(field); role != "" && (role != "temporal" || selection.allows(SynthTemporalStub)) {
 			if err := emit(store_pebble.RebuildRelationPass, "framework-role:"+role); err != nil {
 				return err
 			}

@@ -123,21 +123,23 @@ func TestRebuildFrameworkClosureCompetingDeclarations(t *testing.T) {
 }
 
 func TestRebuildFrameworkClosureTemporalAnnotation(t *testing.T) {
-	for _, annotation := range []string{javaActivityMethodID, "annotation::java::Deprecated"} {
-		t.Run(annotation, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, annotation, pass, want string
+	}{
+		{javaActivityMethodID, javaActivityMethodID, SynthTemporalStub, "java"},
+		{"annotation::java::Deprecated", "annotation::java::Deprecated", SynthTemporalStub, ""},
+		{"disabled", javaActivityMethodID, SynthGRPCStub, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			caller := closureFrameworkNode("queue/dispatch.go", "Dispatch", "go", graph.KindFunction)
 			other := closureFrameworkNode("worker/control.go", "Control", "go", graph.KindFunction)
 			held := closureFrameworkNode("ledger/Charge.java", "pay", "java", graph.KindMethod)
-			anno := &graph.Node{ID: annotation, Name: "Annotation", Kind: graph.KindType, Language: "java", FilePath: held.FilePath}
+			anno := &graph.Node{ID: tc.annotation, Name: "Annotation", Kind: graph.KindType, Language: "java", FilePath: held.FilePath}
 			e := &graph.Edge{From: held.ID, To: anno.ID, Kind: graph.EdgeAnnotated, FilePath: held.FilePath, Meta: map[string]any{"args": `name = "ChargeCard"`}}
-			rules := frameworkClosureRulesFor(t, SynthTemporalStub)
+			rules := frameworkClosureRulesFor(t, tc.pass)
 			snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(caller, rebuildTemporalOracleStub(caller.FilePath, caller.ID, "ChargeCard")),
 				closureFrameworkFacts(other), rebuildEventFacts(held.FilePath, held.Language, []*graph.Node{held, anno}, e))
-			want := ""
-			if annotation == javaActivityMethodID {
-				want = "java"
-			}
-			requireFrameworkClosure(t, snap, caller, want)
+			requireFrameworkClosure(t, snap, caller, tc.want)
 			requireFrameworkClosure(t, snap, other, "")
 		})
 	}
