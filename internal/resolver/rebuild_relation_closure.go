@@ -176,9 +176,7 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 		}
 		if frameworks {
 			if factoryChain {
-				if err := rebuildRelationFactorySite(e, func(input, target string) error {
-					return bridge(store_pebble.RebuildRelationName, input, store_pebble.RebuildRelationName, target)
-				}); err != nil {
+				if err := rebuildRelationFactoryBridge(bridge, e, source, selection.allows(SynthSwiftObjC)); err != nil {
 					return err
 				}
 			}

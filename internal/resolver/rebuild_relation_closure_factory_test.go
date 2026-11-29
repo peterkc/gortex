@@ -228,6 +228,128 @@ func TestRebuildRelationClosureFactoryChainHeldMethodSet(t *testing.T) {
 	}
 }
 
+func TestRebuildRelationClosureFactoryChainPredecessors(t *testing.T) {
+	for _, tc := range []struct {
+		name, list, target, want string
+		kind                     graph.EdgeKind
+		apple, producer, factory bool
+		omitHeld, incompatible   bool
+	}{
+		{name: "ObjC adopts marker", apple: true, producer: true, factory: true, list: "Other, I", want: "objc"},
+		{name: "no adopted protocols", apple: true, producer: true, factory: true},
+		{name: "bridge disabled", apple: true, factory: true, list: "I"},
+		{name: "factory disabled", apple: true, producer: true, list: "I"},
+		{name: "implements class", factory: true, kind: graph.EdgeImplements, target: "I", want: "html"},
+		{name: "extends selector", factory: true, kind: graph.EdgeExtends, target: "*.I", want: "html"},
+		{name: "extern symbol", factory: true, kind: graph.EdgeExtends, target: "extern::lib::I", want: "html"},
+		{name: "no hierarchy", factory: true},
+		{name: "no held class", factory: true, kind: graph.EdgeImplements, target: "I", omitHeld: true},
+		{name: "different target", factory: true, kind: graph.EdgeExtends, target: "Missing"},
+		{name: "incompatible language", factory: true, kind: graph.EdgeImplements, target: "I", incompatible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var passes []string
+			if tc.producer {
+				passes = append(passes, SynthSwiftObjC)
+			}
+			if tc.factory {
+				passes = append(passes, SynthFactoryChain)
+			}
+			selection, err := NewFrameworkSynthesizerSelection(passes)
+			require.NoError(t, err)
+			// Go endpoints avoid a web-language link-chain hit from the held HTML script.
+			caller := closureFrameworkNode("chain/caller.go", "Caller", "go", graph.KindFunction)
+			seed := closureFrameworkNode("chain/factory.go", "Make", "go", graph.KindFunction)
+			seed.Meta = map[string]any{"return_type": "I"}
+			next := closureFrameworkNode("chain/next.go", "Next", "go", graph.KindMethod)
+			next.Meta = map[string]any{"receiver": "Adapt", "return_type": "Final"}
+			run := closureFrameworkNode("chain/run.go", "Run", "go", graph.KindMethod)
+			run.Meta = map[string]any{"receiver": "Final"}
+			// Main must leave *.Run ambiguous so the chain pass gets the call.
+			other := closureFrameworkNode("chain/other.go", "Run", "go", graph.KindMethod)
+			other.Meta = map[string]any{"receiver": "Unrelated"}
+			const rawCall = "unresolved::*.Run"
+			call := &graph.Edge{From: caller.ID, To: rawCall, Kind: graph.EdgeCalls, FilePath: caller.FilePath, Line: 1,
+				Meta: map[string]any{"receiver_expr": "Make().Next()"}}
+			facts := []store_pebble.ParseFacts{closureFrameworkFacts(caller, call), closureFrameworkFacts(seed),
+				closureFrameworkFacts(next), closureFrameworkFacts(run), closureFrameworkFacts(other)}
+			var owner, base *graph.Node
+			if tc.apple {
+				owner = closureFrameworkNode("Adapt.m", "Adapt", "objc", graph.KindType)
+				if tc.list != "" {
+					owner.Meta = map[string]any{"objc_protocols": tc.list}
+				}
+				base = closureFrameworkNode("I.swift", "I", "swift", graph.KindInterface)
+				base.Meta = map[string]any{"objc": true}
+				facts = append(facts, closureFrameworkFacts(owner), closureFrameworkFacts(base))
+			} else {
+				owner = closureFrameworkNode("Adapt.ts", "Adapt", "typescript", graph.KindType)
+				var arcs []*graph.Edge
+				if tc.kind != "" {
+					arcs = append(arcs, &graph.Edge{From: owner.ID, To: "unresolved::" + tc.target, Kind: tc.kind, FilePath: owner.FilePath, Line: 1})
+				}
+				facts = append(facts, closureFrameworkFacts(owner, arcs...))
+				// HTML keeps the JS class's language and virtual ID; custody follows the host file.
+				base = closureFrameworkNode("lib/page.html", "I", "javascript", graph.KindType)
+				base.ID = base.FilePath + "#script:1::I"
+				held := "html"
+				if tc.incompatible {
+					base = closureFrameworkNode("I.java", "I", "java", graph.KindInterface)
+					held = "java"
+				}
+				if !tc.omitHeld {
+					facts = append(facts, rebuildEventFacts(base.FilePath, held, []*graph.Node{base}))
+				}
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), facts...)
+			requireFrameworkClosure(t, snap, caller, tc.want)
+			requireFrameworkClosure(t, snap, run, tc.want)
+
+			native := graph.New()
+			for _, f := range facts {
+				native.AddBatch(f.Nodes, f.Edges)
+			}
+			_, err = New(native).ResolveAllContext(t.Context())
+			require.NoError(t, err)
+			if tc.producer {
+				ResolveSwiftObjCBridge(native)
+			}
+			arcs := native.GetOutEdges(owner.ID)
+			switch {
+			case tc.apple && tc.producer && tc.list != "":
+				require.Len(t, arcs, 1)
+				require.Equal(t, graph.EdgeImplements, arcs[0].Kind)
+				require.Equal(t, base.ID, arcs[0].To)
+				require.Equal(t, swiftObjCBridgeVia, arcs[0].Meta["via"])
+			case tc.kind != "":
+				require.Len(t, arcs, 1)
+				require.Equal(t, tc.kind, arcs[0].Kind)
+				target := "unresolved::" + tc.target
+				if tc.want != "" {
+					target = base.ID
+				}
+				require.Equal(t, target, arcs[0].To)
+			default:
+				require.Empty(t, arcs)
+			}
+			moves := 0
+			if tc.factory {
+				moves = ResolveFactoryChains(native)
+			}
+			out := native.GetOutEdges(caller.ID)
+			require.Len(t, out, 1)
+			if tc.want == "" {
+				require.Zero(t, moves)
+				require.Equal(t, rawCall, out[0].To)
+			} else {
+				require.Equal(t, 1, moves)
+				require.Equal(t, run.ID, out[0].To)
+				require.Equal(t, "factory_chain", out[0].Meta["via"])
+			}
+		})
+	}
+}
+
 func factoryClosureRules(t *testing.T) store_pebble.RebuildRelationClosureRules {
 	t.Helper()
 	selection, err := NewFrameworkSynthesizerSelection([]string{SynthFactoryChain})
