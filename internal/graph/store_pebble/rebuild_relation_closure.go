@@ -46,7 +46,8 @@ type RebuildRelationClosureRules struct {
 	GuardEligible func(e *graph.Edge, source *graph.Node, mark func(string) error) error
 	// Optional: called once for a raw edge with selected first-recorder custody.
 	Bridge func(e *graph.Edge, source, target *graph.Node, bridge RebuildRelationClosureBridge) error
-	// Optional: records file-local output keys at selected first-recorder sites.
+	// Optional: records (pass-file token -> ordinary output key) pairs at selected
+	// first-recorder sites. The token should name the site's caller file.
 	SiteExpand func(e *graph.Edge, source, target *graph.Node, expand RebuildRelationClosureExpand) error
 }
 
@@ -318,13 +319,21 @@ func rebuildClosureGroup(kind RebuildRelationClosure, token string) []byte {
 
 const rebuildClosureFileTokenPrefix = "pass-file:"
 
+// RebuildRelationFileToken identifies a pass at a caller file.
+func RebuildRelationFileToken(pass, file string) string {
+	if file == "" {
+		return ""
+	}
+	return rebuildClosureFileTokenPrefix + pass + "\x00" + file
+}
+
 func (b *BuildStore) recordRebuildRelationExpansion(fileToken string, output RebuildRelationClosure, outputToken string) error {
 	if fileToken == "" || outputToken == "" {
 		return nil
 	}
 	body, ok := strings.CutPrefix(fileToken, rebuildClosureFileTokenPrefix)
-	pass, file, sep := strings.Cut(body, "\x00")
-	if !ok || !sep || pass == "" || file == "" {
+	pass, file, _ := strings.Cut(body, "\x00")
+	if !ok || pass == "" || file == "" {
 		return invalid("invalid relation closure file token")
 	}
 	if output < RebuildRelationName || output > RebuildRelationPass || strings.HasPrefix(outputToken, rebuildClosureFileTokenPrefix) {
@@ -339,6 +348,8 @@ func (b *BuildStore) recordRebuildRelationExpansion(fileToken string, output Reb
 // keys cannot become bridge inputs or activate another file expansion.
 func (b *BuildStore) expandRebuildRelationSites(ctx context.Context) error {
 	pairs := rebuildHoldoutKey(rebuildClosureExpansionColumn, nil)
+	var last [rebuildClosureGroupBytes]byte
+	var languages []string
 	return pendingVisit(ctx, b.pending, pairs, func(r row) error {
 		body := r.key[len(pairs):]
 		if len(body) != 2*rebuildClosureGroupBytes || len(r.value) != 0 {
@@ -349,15 +360,28 @@ func (b *BuildStore) expandRebuildRelationSites(ctx context.Context) error {
 		if RebuildRelationClosure(from[0]) != RebuildRelationPass || output < RebuildRelationName || output > RebuildRelationPass {
 			return invalid("invalid relation closure expansion kind")
 		}
-		prefix := rebuildHoldoutKey(rebuildClosurePropagatedColumn, from)
-		return pendingVisit(ctx, b.pending, prefix, func(r row) error {
-			language, rest, err := readKeyString(r.key[len(prefix):])
-			if err != nil || language == "" || len(rest) != 0 || len(r.value) != 0 {
-				return invalid("invalid relation closure expansion seed")
+		group := [rebuildClosureGroupBytes]byte(from)
+		if group != last {
+			last, languages = group, languages[:0]
+			prefix := rebuildHoldoutKey(rebuildClosurePropagatedColumn, from)
+			if err := pendingVisit(ctx, b.pending, prefix, func(r row) error {
+				language, rest, err := readKeyString(r.key[len(prefix):])
+				if err != nil || language == "" || len(rest) != 0 || len(r.value) != 0 {
+					return invalid("invalid relation closure expansion seed")
+				}
+				languages = append(languages, language)
+				return nil
+			}); err != nil {
+				return err
 			}
+		}
+		for _, language := range languages {
 			key := append(rebuildHoldoutKey(rebuildClosureColumn, to), 0)
-			return b.pending.Set(appendKeyString(key, language), nil, pebble.NoSync)
-		})
+			if err := b.pending.Set(appendKeyString(key, language), nil, pebble.NoSync); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

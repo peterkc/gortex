@@ -373,8 +373,8 @@ func TestRebuildRelationClosureSiteExpansion(t *testing.T) {
 				add("held.py", "python", "Held", "held")
 				deferred = []string{"python"}
 			}
-			const fileToken = "pass-file:factory\x00caller.ts"
-			const otherToken = "pass-file:factory\x00elsewhere.ts"
+			fileToken := RebuildRelationFileToken("factory", "caller.ts")
+			otherToken := RebuildRelationFileToken("factory", "elsewhere.ts")
 			calls := make(map[string]int)
 			rules := RebuildRelationClosureRules{
 				Node: func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error {
@@ -390,8 +390,9 @@ func TestRebuildRelationClosureSiteExpansion(t *testing.T) {
 							return emit(tc.kind, "B")
 						case RebuildRelationGuardReexport:
 							return emit(tc.kind, RebuildRelationGuardScope)
+						default:
+							return emit(RebuildRelationPath, "C")
 						}
-						return nil
 					}
 					if n.Name == "Callback" {
 						return emit(RebuildRelationName, n.Name)
@@ -486,6 +487,7 @@ func TestRebuildRelationClosureSiteExpansionRefusesInvalidTokens(t *testing.T) {
 	}{
 		{"not file token", "ordinary", "Terminal", "invalid relation closure file token", RebuildRelationPass},
 		{"missing file", "pass-file:factory\x00", "Terminal", "invalid relation closure file token", RebuildRelationPass},
+		{"missing pass", "pass-file:\x00caller.ts", "Terminal", "invalid relation closure file token", RebuildRelationPass},
 		{"invalid kind", fileToken, "Terminal", "invalid relation closure expansion output", 0},
 		{"guard marker", fileToken, "Guard", "invalid relation closure expansion output", RebuildRelationGuardReexport},
 		{"file to file", fileToken, "pass-file:observer\x00elsewhere.ts", "invalid relation closure expansion output", RebuildRelationPass},
@@ -499,6 +501,22 @@ func TestRebuildRelationClosureSiteExpansionRefusesInvalidTokens(t *testing.T) {
 			assertRebuildClosureRefused(t, b, err)
 		})
 	}
+}
+
+func TestRebuildRelationClosureSiteExpansionEmptyTokens(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	fileToken := RebuildRelationFileToken("factory", "caller.ts")
+	require.Equal(t, "pass-file:factory\x00caller.ts", fileToken)
+	require.Empty(t, RebuildRelationFileToken("factory", ""))
+	require.NoError(t, b.withWrites(func() error {
+		if err := b.recordRebuildRelationExpansion("", RebuildRelationPass, "Terminal"); err != nil {
+			return err
+		}
+		return b.recordRebuildRelationExpansion(fileToken, RebuildRelationPass, "")
+	}))
+	occupied, err := rebuildGuardHasPrefix(t.Context(), b.pending, rebuildHoldoutKey(rebuildClosureExpansionColumn, nil))
+	require.NoError(t, err)
+	require.False(t, occupied)
 }
 
 func TestRebuildRelationClosureSiteExpansionRefusesMalformedRows(t *testing.T) {
@@ -516,6 +534,7 @@ func TestRebuildRelationClosureSiteExpansionRefusesMalformedRows(t *testing.T) {
 		{"row value", "invalid relation closure expansion row", pair, []byte{1}, false},
 		{"input kind", "invalid relation closure expansion kind", append(rebuildHoldoutKey(rebuildClosureExpansionColumn, append([]byte{0}, from[1:]...)), to...), nil, false},
 		{"output kind", "invalid relation closure expansion kind", append(rebuildHoldoutKey(rebuildClosureExpansionColumn, from), append([]byte{0}, to[1:]...)...), nil, false},
+		{"guard scope output", "invalid relation closure expansion kind", append(rebuildHoldoutKey(rebuildClosureExpansionColumn, from), rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope)[3:]...), nil, false},
 		{"short seed", "invalid relation closure expansion seed", propagated, nil, true},
 		{"empty seed", "invalid relation closure expansion seed", keyStrings(propagated, ""), nil, true},
 		{"trailing seed", "invalid relation closure expansion seed", keyStrings(propagated, "python", "extra"), nil, true},
@@ -527,10 +546,16 @@ func TestRebuildRelationClosureSiteExpansionRefusesMalformedRows(t *testing.T) {
 				require.NoError(t, b.pending.Set(pair, nil, pebble.NoSync))
 			}
 			require.NoError(t, b.pending.Set(tc.key, tc.value, pebble.NoSync))
+			if tc.name == "guard scope output" {
+				require.NoError(t, b.pending.Set(keyStrings(propagated, "python"), nil, pebble.NoSync))
+			}
 			err := b.withWrites(func() error {
 				return b.expandRebuildRelationSites(t.Context())
 			})
 			require.ErrorContains(t, err, tc.want)
+			occupied, seedErr := rebuildGuardHasPrefix(t.Context(), b.pending, append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0))
+			require.NoError(t, seedErr)
+			require.False(t, occupied)
 			assertRebuildClosureRefused(t, b, err)
 		})
 	}
