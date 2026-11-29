@@ -99,6 +99,9 @@ func (r *Resolver) tryResolveViaLSP(e *graph.Edge, target string, stats *Resolve
 	if e.Kind == graph.EdgeReads && (node.Kind == graph.KindMethod || node.Kind == graph.KindFunction) {
 		e.Kind = graph.EdgeReferences
 	}
+	// The label names the confidence tier of the bind that set it; the
+	// heuristic bind's label does not describe an LSP bind.
+	e.ConfidenceLabel = graph.ConfidenceLabelFor(e.Kind, e.Confidence)
 
 	// Multi-repo tracking: if the resolved node lives in a
 	// different repo than the caller, mark CrossRepo so the
