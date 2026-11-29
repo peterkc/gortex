@@ -151,8 +151,10 @@ func rebuildRelationFrameworkEdge(emit store_pebble.RebuildRelationClosureEmit, 
 			iface, method := temporalRoleForJavaAnnotation(e.To)
 			if iface != "" && source.Kind == graph.KindInterface ||
 				method != "" && (source.Kind == graph.KindMethod || source.Kind == graph.KindFunction) {
-				// Explicit names and interface prefixes can change the canonical
-				// Temporal name; matching the source's simple name is insufficient.
+				// The annotation can move a Go dispatch or add a Java-to-Go call.
+				if err := emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding); err != nil {
+					return err
+				}
 				return emit(store_pebble.RebuildRelationPass, "framework-role:temporal")
 			}
 		}
@@ -369,15 +371,49 @@ func rebuildRelationFrameworkNodeBridge(n *graph.Node, bridge store_pebble.Rebui
 const (
 	rebuildRelationTemporalForwarding = "temporal-forwarding"
 	rebuildRelationTemporalHeldCaller = "temporal-held-caller"
+	rebuildRelationTemporalConstAlias = "temporal-const-alias"
+	rebuildRelationTemporalHeldConst  = "temporal-held-const"
 )
 
 func rebuildRelationTemporalRegisterKey(name string) string {
 	return "temporal-register-target:" + name
 }
 
+func rebuildRelationTemporalConstKey(name string) string {
+	return "temporal-const-name:" + name
+}
+
+func rebuildRelationTemporalConstValueKey(value string) string {
+	return "temporal-const-value:" + value
+}
+
 func rebuildRelationTemporalCandidate(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool) error {
-	if held && rebuildRelationTemporalTagged(n.Meta) {
-		return emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding)
+	const pass = store_pebble.RebuildRelationPass
+	if rebuildRelationTemporalTagged(n.Meta) {
+		if err := emit(pass, rebuildRelationTemporalForwarding); err != nil {
+			return err
+		}
+	}
+	if held && n.Name != "" {
+		c := projectTemporalConstCandidate(n)
+		if c.JavaLiteral != "" || c.Alias != "" {
+			if err := emit(store_pebble.RebuildRelationName, rebuildRelationTemporalConstKey(n.Name)); err != nil {
+				return err
+			}
+		}
+		if c.JavaLiteral != "" {
+			if err := emit(pass, rebuildRelationTemporalHeldConst); err != nil {
+				return err
+			}
+			if err := emit(store_pebble.RebuildRelationName, rebuildRelationTemporalConstValueKey(c.JavaLiteral)); err != nil {
+				return err
+			}
+		}
+		if c.Alias != "" {
+			if err := emit(pass, rebuildRelationTemporalConstAlias); err != nil {
+				return err
+			}
+		}
 	}
 	if n.Language != "go" || !rebuildRelationFrameworkCallable(n) || n.Name == "" {
 		return nil
@@ -430,10 +466,7 @@ func rebuildRelationTemporalSite(emit store_pebble.RebuildRelationClosureEmit, e
 		}
 	}
 	if !held && e.Kind == graph.EdgeMemberOf && source != nil && source.Language == "go" && source.Kind == graph.KindMethod && isExportedGoName(source.Name) {
-		name := graph.UnresolvedName(e.To)
-		if name == "" {
-			name = identifierFromTarget(e.To)
-		}
+		name := laravelSimpleName(e.To)
 		if target != nil {
 			name = target.Name
 		}
@@ -448,22 +481,52 @@ func rebuildRelationFrameworkBridge(e *graph.Edge, _, _ *graph.Node, bridge stor
 	if e.Kind != graph.EdgeCalls || e.From == "" {
 		return nil
 	}
+	const (
+		pass = store_pebble.RebuildRelationPass
+		name = store_pebble.RebuildRelationName
+	)
 	kind, _ := e.Meta["temporal_kind"].(string)
-	if e.Meta["via"] == "temporal.stub" {
-		param, _ := e.Meta["temporal_name_param"].(string)
-		if param != "" && kind != "" {
-			return bridge(store_pebble.RebuildRelationPass, rebuildRelationTemporalHeldCaller,
-				store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding)
+	if kind == "" {
+		return nil
+	}
+	symbol, _ := e.Meta["temporal_name"].(string)
+	switch e.Meta["via"] {
+	case "temporal.stub", "temporal.start":
+		if param, _ := e.Meta["temporal_name_param"].(string); param != "" && e.Meta["via"] == "temporal.stub" {
+			if err := bridge(pass, rebuildRelationTemporalHeldCaller, pass, rebuildRelationTemporalForwarding); err != nil {
+				return err
+			}
 		}
-		return nil
+		if symbol == "" {
+			return nil
+		}
+		defaultConst, _ := e.Meta["temporal_default_const"].(string)
+		for _, key := range []string{symbol, defaultConst} {
+			if key == "" {
+				continue
+			}
+			if err := bridge(name, rebuildRelationTemporalConstKey(key), pass, rebuildRelationTemporalForwarding); err != nil {
+				return err
+			}
+		}
+		return bridge(pass, rebuildRelationTemporalConstAlias, pass, rebuildRelationTemporalForwarding)
+	case "temporal.register":
+		if symbol == "" {
+			return nil
+		}
+		targetKey := rebuildRelationTemporalRegisterKey(symbol)
+		// Bridge from the held caller directly: a wrapper's forwarding
+		// projection cannot start another hop to the registered endpoint.
+		for _, seed := range []string{rebuildRelationTemporalForwarding, rebuildRelationTemporalHeldCaller, rebuildRelationTemporalHeldConst, rebuildRelationTemporalConstAlias} {
+			if err := bridge(pass, seed, name, targetKey); err != nil {
+				return err
+			}
+		}
+		canonical, _ := e.Meta["temporal_registered_name"].(string)
+		if canonical == "" {
+			canonical = symbol
+		}
+		return bridge(name, rebuildRelationTemporalConstValueKey(canonical), name, targetKey)
 	}
-	if e.Meta["via"] != "temporal.register" {
-		return nil
-	}
-	name, _ := e.Meta["temporal_name"].(string)
-	if name == "" || kind == "" {
-		return nil
-	}
-	return bridge(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding,
-		store_pebble.RebuildRelationName, rebuildRelationTemporalRegisterKey(name))
+	return nil
 }
