@@ -1,6 +1,8 @@
 package resolver
 
 import (
+	"strings"
+
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
@@ -214,7 +216,7 @@ func rebuildPassMacroSite(e *graph.Edge, source, target *graph.Node) string {
 // all the same-name wrappers. Direct argument keys cover matching register names.
 // Accepted residual: main or guard winners can reach register-only targets via
 // aliases, constants or later forwarding callers outside the forwarding cohort.
-func rebuildPassTemporalIncoming(e *graph.Edge, repo, receiver, role string, bridge store_pebble.RebuildRelationClosureBridge) error {
+func rebuildPassTemporalIncoming(e *graph.Edge, emit store_pebble.RebuildRelationClosureEmit) error {
 	var count int
 	switch args := e.Meta["arg_names"].(type) {
 	case []string:
@@ -222,26 +224,17 @@ func rebuildPassTemporalIncoming(e *graph.Edge, repo, receiver, role string, bri
 	case []any:
 		count = len(args)
 	}
-	activate := func(output store_pebble.RebuildRelationClosure, key string) error {
-		if err := bridge(store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope, output, key); err != nil {
-			return err
-		}
-		if role != "" {
-			return bridge(store_pebble.RebuildRelationName, rebuildGuardReceiverKey(repo, receiver), output, key)
-		}
-		return nil
-	}
 	usable := false
 	for pos := range count {
 		if name := argNameAt(e, pos); name != "" {
 			usable = true
-			if err := activate(store_pebble.RebuildRelationName, rebuildRelationTemporalRegisterKey(name)); err != nil {
+			if err := emit(store_pebble.RebuildRelationName, rebuildRelationTemporalRegisterKey(name)); err != nil {
 				return err
 			}
 		}
 	}
 	if usable {
-		return activate(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding)
+		return emit(store_pebble.RebuildRelationPass, rebuildRelationTemporalForwarding)
 	}
 	return nil
 }
@@ -295,12 +288,18 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		return nil
 	}
 	observerPresent := false
-	// Stock Go stamps direct wrappers. Native can discover further wrappers
-	// in later forwarding rounds. Count all live Go callables per name, up
-	// to two, and require at least one live direct wrapper to activate a join.
+	// Native discovers unstamped wrappers through their own parameters.
+	// Pair each live Go callable with its first parameter in this scan,
+	// in either visit order. Count each owner once and cap each name at two.
+	type paramOwner struct {
+		name     string
+		hasParam bool
+	}
 	temporalWrapperPresent := false
+	var temporalOwners map[string]paramOwner
 	var temporalCallableCount map[string]uint8
 	if temporal {
+		temporalOwners = make(map[string]paramOwner)
 		temporalCallableCount = make(map[string]uint8)
 	}
 	if observer || temporal {
@@ -310,14 +309,33 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 					return err
 				}
 			}
-			if temporal && n.Language == "go" && n.Name != "" && rebuildRelationFrameworkCallable(n) {
-				kind, _ := n.Meta["temporal_wrapper_kind"].(string)
-				param, _ := n.Meta["temporal_wrapper_param"].(string)
-				if kind != "" && param != "" {
-					temporalWrapperPresent = true
+			if temporal && n.Language == "go" {
+				id := n.ID
+				var name string
+				var hasParam bool
+				switch n.Kind {
+				case graph.KindFunction, graph.KindMethod:
+					name = n.Name
+					kind, _ := n.Meta["temporal_wrapper_kind"].(string)
+					param, _ := n.Meta["temporal_wrapper_param"].(string)
+					temporalWrapperPresent = temporalWrapperPresent || name != "" && kind != "" && param != ""
+				case graph.KindParam:
+					var suffix string
+					id, suffix, _ = strings.Cut(n.ID, "#param:")
+					hasParam = id != "" && suffix != ""
 				}
-				if temporalCallableCount[n.Name] < 2 {
-					temporalCallableCount[n.Name]++
+				if name != "" || hasParam {
+					owner := temporalOwners[id]
+					if owner.name == "" || !owner.hasParam {
+						if name != "" {
+							owner.name = name
+						}
+						owner.hasParam = owner.hasParam || hasParam
+						temporalOwners[id] = owner
+						if owner.hasParam && owner.name != "" && temporalCallableCount[owner.name] < 2 {
+							temporalCallableCount[owner.name]++
+						}
+					}
 				}
 			}
 			if !observer || frameworkObserverRole(n) == 0 {
@@ -388,6 +406,14 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 	// Import/guard activation reaches a site's own files and these downstream
 	// candidates in the same step. Factory's outgoing row is a rebind to its
 	// terminal member even when the lookup walks conformance (chain_factory.go:94–108).
+	temporalIncoming := func(e *graph.Edge, source *graph.Node, guardName string, emit store_pebble.RebuildRelationClosureEmit) error {
+		callee, _ := e.Meta["callee"].(string)
+		if temporalWrapperPresent && e.Kind == graph.EdgeCalls && source != nil && source.Language == "go" &&
+			callee == guardName && temporalCallableCount[callee] == 2 {
+			return rebuildPassTemporalIncoming(e, emit)
+		}
+		return nil
+	}
 	rules.SiteExpand = func(e *graph.Edge, source, target *graph.Node, expand store_pebble.RebuildRelationClosureExpand) error {
 		file := rebuildPassCallerFile(e, source)
 		if factory {
@@ -403,6 +429,14 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		}
 		if observerPresent && rebuildPassReferenceSite(e, source) && graph.IsUnresolvedTarget(e.To) && rebuildPassObserverSite(e, source, target) {
 			if err := expand(store_pebble.RebuildRelationFileToken(SynthObserverChannel, file), pass, rebuildObserverEndpoints); err != nil {
+				return err
+			}
+		}
+		if temporalWrapperPresent {
+			_, guardName, _, _, _ := rebuildGuardSite(e, source)
+			if err := temporalIncoming(e, source, guardName, func(kind store_pebble.RebuildRelationClosure, key string) error {
+				return expand(store_pebble.RebuildRelationFileToken(SynthTemporalStub, file), kind, key)
+			}); err != nil {
 				return err
 			}
 		}
@@ -522,12 +556,16 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		// A direct guard-type hit and a raw import key are separate original
 		// inputs; the guard-import output cannot feed another hop.
 		repo, guardName, receiver, role, _ := rebuildGuardSite(e, source)
-		callee, _ := e.Meta["callee"].(string)
-		if temporalWrapperPresent && e.Kind == graph.EdgeCalls && source != nil && source.Language == "go" &&
-			callee == guardName && temporalCallableCount[callee] == 2 {
-			if err := rebuildPassTemporalIncoming(e, repo, receiver, role, bridge); err != nil {
+		if err := temporalIncoming(e, source, guardName, func(kind store_pebble.RebuildRelationClosure, key string) error {
+			if err := bridge(store_pebble.RebuildRelationGuardReexport, store_pebble.RebuildRelationGuardScope, kind, key); err != nil {
 				return err
 			}
+			if role != "" {
+				return bridge(store_pebble.RebuildRelationName, rebuildGuardReceiverKey(repo, receiver), kind, key)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		original := func(kind store_pebble.RebuildRelationClosure, output string) error {
 			if err := rebuildRelationSiteNames(func(input store_pebble.RebuildRelationClosure, key string) error {

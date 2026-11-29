@@ -1399,20 +1399,25 @@ func TestRebuildRelationClosurePassMacroBodyMainWinner(t *testing.T) {
 
 func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
 	for _, tc := range []struct {
-		name, heldType, want   string
-		wrappers               int
-		enabled, alias         bool
-		forward, tagged, scope bool
+		name, heldType, want, importSpec       string
+		wrappers                               int
+		enabled, alias, forward, tagged, scope bool
+		separateRoot, noParams                 bool
 	}{
-		{"direct registered name", "TB", "python", 2, true, false, false, false, false},
-		{"registered alias", "TB", "python", 2, true, true, false, false, false},
-		{"unstamped forwarding wrapper", "TB", "python", 2, true, false, true, false, false},
-		{"tagged incoming call", "TB", "python", 2, true, false, false, true, false},
-		{"held import only", "Other", "python", 2, true, false, false, false, true},
-		{"one wrapper, same output", "TB", "", 1, true, false, false, false, false},
-		{"no live Temporal stamps", "TB", "", 0, true, true, false, false, false},
-		{"unrelated held type", "Other", "", 2, true, false, false, false, false},
-		{"Temporal disabled", "TB", "", 2, false, false, false, false, false},
+		{name: "direct registered name", heldType: "TB", want: "python", wrappers: 2, enabled: true},
+		{name: "registered alias", heldType: "TB", want: "python", wrappers: 2, enabled: true, alias: true},
+		{name: "unstamped forwarding wrapper", heldType: "TB", want: "python", wrappers: 2, enabled: true, forward: true},
+		{name: "two unstamped forwarding wrappers", heldType: "TB", want: "python", wrappers: 2, enabled: true, separateRoot: true},
+		{name: "tagged incoming call", heldType: "TB", want: "python", wrappers: 2, enabled: true, tagged: true},
+		{name: "held import only", want: "python", wrappers: 2, enabled: true, scope: true},
+		{name: "directory fallback import", want: "python", importSpec: "example.com/missing/wrappers", wrappers: 2, enabled: true},
+		{name: "directory fallback alias", want: "python", importSpec: "example.com/missing/wrappers", wrappers: 2, enabled: true, alias: true},
+		{name: "different import directory", importSpec: "example.com/missing/unrelated", wrappers: 2, enabled: true},
+		{name: "same-name callables without parameters", heldType: "TB", enabled: true, noParams: true},
+		{name: "one wrapper, same output", heldType: "TB", wrappers: 1, enabled: true},
+		{name: "no live Temporal stamps", heldType: "TB", enabled: true, alias: true},
+		{name: "unrelated held type", heldType: "Other", wrappers: 2, enabled: true},
+		{name: "Temporal disabled", heldType: "TB", wrappers: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caller := closureFrameworkNode("app/use.go", "Use", "go", graph.KindFunction)
@@ -1421,9 +1426,9 @@ func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
 			if tc.tagged {
 				callee = "ExecuteWorkflow"
 			}
-			method := closureFrameworkNode("wrappers/method.go", callee, "go", graph.KindMethod)
+			method := closureFrameworkNode("internal/wrappers/method.go", callee, "go", graph.KindMethod)
 			method.Meta = map[string]any{"receiver": "Runner"}
-			free := closureFrameworkNode("wrappers/free.go", callee, "go", graph.KindFunction)
+			free := closureFrameworkNode("internal/wrappers/free.go", callee, "go", graph.KindFunction)
 			first := closureFrameworkNode("handlers/first.go", "FirstActivity", "go", graph.KindFunction)
 			secondName, secondArg := "Second", "Second"
 			if tc.alias {
@@ -1456,31 +1461,53 @@ func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
 				stub.Meta["temporal_name_param"] = param.Name
 				return rebuildEventFacts(n.FilePath, n.Language, []*graph.Node{n, param}, stub)
 			}
-			methodFacts := wrapperFacts(method, 0, tc.wrappers >= 1)
+			forwardFacts := func(n, root *graph.Node, pos int) store_pebble.ParseFacts {
+				// Native discovers the wrapper in the next round through its
+				// forwarded parameter, without an extractor wrapper stamp.
+				param := &graph.Node{ID: n.ID + "#param:name", Name: "name", Kind: graph.KindParam,
+					Language: n.Language, FilePath: n.FilePath, Meta: map[string]any{"position": pos}}
+				forward := crossPassCall(n.FilePath, n.ID, root.ID)
+				forward.Meta = map[string]any{"callee": root.Name, "arg_names": []string{param.Name}}
+				return rebuildEventFacts(n.FilePath, n.Language, []*graph.Node{n, param}, forward)
+			}
+			root := closureFrameworkNode("engine/root.go", "Exec", "go", graph.KindFunction)
+			methodFacts := wrapperFacts(method, 0, tc.wrappers >= 1 && !tc.separateRoot)
+			if tc.separateRoot {
+				methodFacts = forwardFacts(method, root, 0)
+			}
 			methodFile := crossPassFileNode(method.FilePath, method.Language)
 			methodFacts = rebuildEventFacts(method.FilePath, method.Language, append(methodFacts.Nodes, methodFile), methodFacts.Edges...)
-			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, call),
+			callerEdges := []*graph.Edge{call}
+			if tc.importSpec != "" {
+				callerEdges = append(callerEdges, crossPassImport(file.ID, tc.importSpec))
+			}
+			facts := []store_pebble.ParseFacts{rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, callerEdges...),
 				methodFacts, closureFrameworkFacts(first), closureFrameworkFacts(second)}
+			if tc.separateRoot || tc.noParams {
+				facts = append(facts, wrapperFacts(root, 0, true))
+			}
 			if tc.wrappers == 2 || tc.wrappers == 0 {
-				freeFacts := wrapperFacts(free, 1, tc.wrappers == 2 && !tc.forward)
-				if tc.forward {
-					// No extractor wrapper stamp: native discovers this free
-					// function in the next wrapper round via its own parameter.
-					param := &graph.Node{ID: free.ID + "#param:name", Name: "name", Kind: graph.KindParam,
-						Language: free.Language, FilePath: free.FilePath, Meta: map[string]any{"position": 1}}
-					forward := crossPassCall(free.FilePath, free.ID, method.ID)
-					forward.Meta = map[string]any{"callee": callee, "arg_names": []string{param.Name}}
-					freeFacts = rebuildEventFacts(free.FilePath, free.Language, []*graph.Node{free, param}, forward)
+				freeFacts := wrapperFacts(free, 1, tc.wrappers == 2 && !tc.forward && !tc.separateRoot)
+				switch {
+				case tc.separateRoot:
+					freeFacts = forwardFacts(free, root, 1)
+				case tc.forward:
+					freeFacts = forwardFacts(free, method, 1)
 				}
 				facts = append(facts, freeFacts)
 			}
-			if tc.scope {
-				// A held first recorder imports on behalf of the retained
-				// caller. It seeds GuardScope without a receiver-type seed.
+			heldImportFile := crossPassFileNode("internal/wrappers/fallback.py", "python")
+			switch {
+			case tc.scope:
+				// A held first recorder imports on behalf of the retained caller.
 				heldFile := crossPassFileNode("legacy/recorder.py", "python")
 				imp := &graph.Edge{From: file.ID, To: methodFile.ID, Kind: graph.EdgeImports, FilePath: heldFile.FilePath}
 				facts = append(facts, closureFrameworkFacts(heldFile, imp))
-			} else {
+			case tc.importSpec != "":
+				// A held file declaration only: no held import or receiver type
+				// can seed an initial GuardScope or a receiver key.
+				facts = append(facts, closureFrameworkFacts(heldImportFile))
+			default:
 				facts = append(facts, closureFrameworkFacts(held))
 			}
 			if tc.wrappers > 0 {
@@ -1494,9 +1521,26 @@ func TestRebuildRelationClosurePassTemporalGuardIncoming(t *testing.T) {
 			requireFrameworkClosure(t, snap, second, tc.want)
 			for _, includeHeld := range []bool{false, true} {
 				native := crossPassNative(facts, includeHeld)
-				_, err := New(native).ResolveAllContext(t.Context())
+				r := New(native)
+				if tc.importSpec != "" {
+					r.SetGoPackageOwnership(func(q GoImportCandidate) GoPackageOwnershipResult {
+						if q.ImportPath == tc.importSpec && q.ImporterFilePath == file.FilePath && q.CandidateFilePath == methodFile.FilePath {
+							return GoPackageOwnershipDifferent
+						}
+						return GoPackageOwnershipUnknown
+					})
+				}
+				_, err := r.ResolveAllContext(t.Context())
 				require.NoError(t, err)
-				keep := includeHeld && (tc.heldType == "TB" || tc.scope)
+				importHit := includeHeld && tc.importSpec == "example.com/missing/wrappers"
+				if tc.importSpec != "" {
+					wantImport := "external::" + tc.importSpec
+					if importHit {
+						wantImport = heldImportFile.ID
+					}
+					crossPassRequireTarget(t, native, file.ID, graph.EdgeImports, wantImport)
+				}
+				keep := importHit || includeHeld && (tc.heldType == "TB" || tc.scope)
 				target := call.To
 				if keep {
 					target = method.ID
