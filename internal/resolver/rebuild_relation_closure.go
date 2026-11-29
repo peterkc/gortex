@@ -16,10 +16,16 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 	observedImport func(file, spec string) (variants, deferred []string, proved bool, err error),
 ) store_pebble.RebuildRelationClosureRules {
 	frameworks := !selection.none()
+	factoryChain := selection.allows(SynthFactoryChain)
 	rules := store_pebble.RebuildRelationClosureRules{
 		Node: func(n *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit) error {
 			if err := rebuildRelationIndirectNode(emit, n, held, selection); err != nil {
 				return err
+			}
+			if factoryChain {
+				if err := rebuildRelationFactoryNode(emit, n, held); err != nil {
+					return err
+				}
 			}
 			if n.Kind == graph.KindFile {
 				file := n.FilePath
@@ -86,6 +92,13 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 					return err
 				}
 			}
+			if factoryChain && !held {
+				if err := rebuildRelationFactorySite(e, func(input, _ string) error {
+					return emit(store_pebble.RebuildRelationName, input)
+				}); err != nil {
+					return err
+				}
+			}
 			if err := rebuildRelationIndirectEdge(emit, e, source, target, held, selection); err != nil {
 				return err
 			}
@@ -97,6 +110,13 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 	}
 	if frameworks {
 		rules.Bridge = func(e *graph.Edge, source, target *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
+			if factoryChain {
+				if err := rebuildRelationFactorySite(e, func(input, target string) error {
+					return bridge(store_pebble.RebuildRelationName, input, store_pebble.RebuildRelationName, target)
+				}); err != nil {
+					return err
+				}
+			}
 			if err := rebuildRelationIndirectBridge(bridge, e, source, target, selection); err != nil {
 				return err
 			}
