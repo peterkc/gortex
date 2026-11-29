@@ -75,6 +75,28 @@ func shadowsParam(run int) { // fn-shadow
 		sink(run) // shadow-inner
 	}
 }
+
+func pass(x int) int { return x }
+
+func reassigned(limit int) { // fn-reassign
+	var total int // decl-total
+	sink(total) // total-first
+	total += 1 // assign-total
+	sink(total) // total-after
+	total = pass(total) // assign-rhs
+	limit = 2 // assign-param
+	sink(limit) // param-after
+	if true {
+		total := 9 // decl-inner
+		total = 10 // assign-inner
+		sink(total) // inner-read
+	}
+	sink(total) // after-block
+	func() {
+		total = 11
+	}()
+	sink(total) // after-closure
+}
 `
 
 func goLocalScopeLine(t *testing.T, marker string) int {
@@ -172,4 +194,33 @@ func TestGoLocalScope_PackageLevelNamesKeepTheirEdge(t *testing.T) {
 	assert.NotNil(t, goLocalScopeEdge(t, edges, "package-call", graph.EdgeCalls, "unresolved::fn"))
 	// control: the package func sink is still called
 	assert.NotNil(t, goLocalScopeEdge(t, edges, "param-arg", graph.EdgeCalls, "unresolved::sink"))
+}
+
+// A read binds the dataflow node of the latest plain assignment to its own
+// declaration that ends before the read (the dataflow pass's convention),
+// else the declaration's node.
+func TestGoLocalScope_ReadsBindTheReachingAssignment(t *testing.T) {
+	edges := goLocalScopeEdges(t)
+	local := func(decl string) string {
+		return goLocalScopeLocalID(t, "reassigned", "fn-reassign", "total", decl)
+	}
+	for _, tc := range []struct{ marker, name, to string }{
+		// before any assignment: the zero-value declaration
+		{"total-first", "total", local("decl-total")},
+		// after a compound assignment: its node
+		{"total-after", "total", local("assign-total")},
+		// a read on the right of an assignment: the binding before it
+		{"assign-rhs", "total", local("assign-total")},
+		// a reassigned parameter: the assignment's local node
+		{"param-after", "limit", goLocalScopeLocalID(t, "reassigned", "fn-reassign", "limit", "assign-param")},
+		// an inner shadow's own assignment
+		{"inner-read", "total", local("assign-inner")},
+		// after the block: the outer variable's latest assignment, not the shadow's
+		{"after-block", "total", local("assign-rhs")},
+		// an assignment inside a closure has no node; the earlier one stays
+		{"after-closure", "total", local("assign-rhs")},
+	} {
+		assert.NotNil(t, goLocalScopeEdge(t, edges, tc.marker, graph.EdgeReads, tc.to), "%s: reads %s", tc.marker, tc.to)
+		assert.Nil(t, goLocalScopeEdge(t, edges, tc.marker, graph.EdgeReads, "unresolved::"+tc.name), "%s: unresolved read left", tc.marker)
+	}
 }

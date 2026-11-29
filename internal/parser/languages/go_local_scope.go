@@ -238,10 +238,26 @@ func goCallCallee(call *sitter.Node) *sitter.Node {
 type goLocalBinder struct {
 	owners map[int]string      // function and method node IDs by start line
 	nodes  map[string]struct{} // every node ID the extraction emitted
+	// assigns holds, per owning function (by start byte), the plain
+	// assignments to local names in its body, built on first use.
+	assigns map[uint32]map[string][]goAssignment
+}
+
+// goAssignment is a plain assignment (`x = v`, `x += v`) to a local name:
+// the byte where the statement ends, its 1-based line, and the declaration
+// it assigns.
+type goAssignment struct {
+	end  uint32
+	line int
+	decl goLocalDecl
 }
 
 func newGoLocalBinder(filePath string, nodes []*graph.Node) *goLocalBinder {
-	b := &goLocalBinder{owners: map[int]string{}, nodes: make(map[string]struct{}, len(nodes))}
+	b := &goLocalBinder{
+		owners:  map[int]string{},
+		nodes:   make(map[string]struct{}, len(nodes)),
+		assigns: map[uint32]map[string][]goAssignment{},
+	}
 	ambiguous := map[int]bool{}
 	for _, n := range nodes {
 		if n == nil {
@@ -262,15 +278,21 @@ func newGoLocalBinder(filePath string, nodes []*graph.Node) *goLocalBinder {
 	return b
 }
 
-// bind returns the node ID for the declaration d of name, or "" and the
-// reason it has none ("closure_<kind>", "no_owner" or "no_node:<kind>").
-func (b *goLocalBinder) bind(name string, d goLocalDecl) (id, missing string) {
+// bind returns the node ID for the binding of name that the read reaches:
+// the dataflow node of the latest plain assignment to the declaration d
+// that ends before the read, else the node of d itself. Without a node it
+// returns "" and the reason ("closure_<kind>", "no_owner" or
+// "no_node:<kind>").
+func (b *goLocalBinder) bind(name string, d goLocalDecl, read *sitter.Node, src []byte) (id, missing string) {
 	if d.ownerLine == 0 {
 		return "", "closure_" + d.kind
 	}
 	owner := b.owners[d.ownerLine]
 	if owner == "" {
 		return "", "no_owner"
+	}
+	if line := b.reachingAssignment(owner, name, d, read, src); line > 0 {
+		return owner + "#local:" + name + "@+" + strconv.Itoa(line-d.ownerLine+1), ""
 	}
 	switch d.kind {
 	case "param", "receiver", "result":
@@ -282,4 +304,70 @@ func (b *goLocalBinder) bind(name string, d goLocalDecl) (id, missing string) {
 		return "", "no_node:" + d.kind
 	}
 	return id, ""
+}
+
+// reachingAssignment returns the line of the latest plain assignment to the
+// declaration d of name that ends before read and has a dataflow node, or 0.
+// Like the dataflow pass, "latest" is source order.
+func (b *goLocalBinder) reachingAssignment(owner, name string, d goLocalDecl, read *sitter.Node, src []byte) int {
+	if read == nil {
+		return 0
+	}
+	at := read.StartByte()
+	best := 0
+	read.WithScratch(func() {
+		fn := read.Parent()
+		for fn != nil && !((fn.Type() == "function_declaration" || fn.Type() == "method_declaration") && goLine(fn) == d.ownerLine) {
+			fn = fn.Parent()
+		}
+		if fn == nil {
+			return
+		}
+		key := fn.StartByte()
+		byName, ok := b.assigns[key]
+		if !ok {
+			byName = goAssignments(fn.ChildByFieldName("body"), src)
+			b.assigns[key] = byName
+		}
+		var bestEnd uint32
+		for _, a := range byName[name] {
+			if a.end > at || a.end < bestEnd || a.decl.kind != d.kind || a.decl.line != d.line || a.decl.ownerLine != d.ownerLine {
+				continue
+			}
+			if _, ok := b.nodes[owner+"#local:"+name+"@+"+strconv.Itoa(a.line-d.ownerLine+1)]; ok {
+				best, bestEnd = a.line, a.end
+			}
+		}
+	})
+	return best
+}
+
+// goAssignments collects the plain assignments to identifiers in body,
+// outside function literals (the dataflow pass emits no node inside them).
+func goAssignments(body *sitter.Node, src []byte) map[string][]goAssignment {
+	out := map[string][]goAssignment{}
+	var walk func(n *sitter.Node)
+	walk = func(n *sitter.Node) {
+		if n == nil || n.Type() == "func_literal" {
+			return
+		}
+		if n.Type() == "assignment_statement" {
+			if left := n.ChildByFieldName("left"); left != nil {
+				for id := range left.NamedChildren() {
+					if id.Type() != "identifier" {
+						continue
+					}
+					if d, ok := goLocalDeclOf(id, src); ok {
+						name := id.Content(src)
+						out[name] = append(out[name], goAssignment{end: n.EndByte(), line: goLine(n), decl: d})
+					}
+				}
+			}
+		}
+		for c := range n.NamedChildren() {
+			walk(c)
+		}
+	}
+	walk(body)
+	return out
 }

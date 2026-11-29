@@ -1217,7 +1217,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			if d.captured {
 				captured = "/captured"
 			}
-			if id, missing := binder.bind(v.name, d); id != "" {
+			if id, missing := binder.bind(v.name, d, v.node, src); id != "" {
 				edge.To = id
 				edge.Meta = map[string]any{"local_scope": "bound:" + d.kind + captured}
 			} else {
