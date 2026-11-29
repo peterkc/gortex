@@ -21,6 +21,12 @@ func rebuildRelationFactoryNode(emit store_pebble.RebuildRelationClosureEmit, n 
 	}
 	const kind = store_pebble.RebuildRelationName
 	if held {
+		// Method-set inference can add an incoming arc before the chain walk.
+		if n.Kind == graph.KindInterface && len(interfaceMethodNames(n.Meta)) != 0 {
+			if err := emit(store_pebble.RebuildRelationPass, rebuildFactoryConformance); err != nil {
+				return err
+			}
+		}
 		if isTypeNodeKind(n.Kind) || factoryChainSeedRole(n) {
 			if err := emit(kind, rebuildFactorySeed+n.Name); err != nil {
 				return err
@@ -55,11 +61,13 @@ func rebuildRelationFactoryNode(emit store_pebble.RebuildRelationClosureEmit, n 
 	return nil
 }
 
-func rebuildRelationFactoryEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, target *graph.Node, held bool) error {
+func rebuildRelationFactoryEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, target *graph.Node, held bool) error {
 	if held {
 		// An incoming conformance arc can change a middle receiver without
 		// mentioning the seed, member, or final receiver of the expression.
-		if (e.Kind == graph.EdgeImplements || e.Kind == graph.EdgeExtends) &&
+		// A method's MemberOf row can supply that arc through inference.
+		member := e.Kind == graph.EdgeMemberOf && source != nil && source.Kind == graph.KindMethod
+		if (e.Kind == graph.EdgeImplements || e.Kind == graph.EdgeExtends || member) &&
 			(graph.UnresolvedName(e.To) != "" || target != nil && isTypeNodeKind(target.Kind)) {
 			return emit(store_pebble.RebuildRelationPass, rebuildFactoryConformance)
 		}

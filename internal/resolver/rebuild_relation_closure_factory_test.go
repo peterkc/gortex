@@ -99,6 +99,7 @@ func TestRebuildRelationClosureFactoryChainHeldConformance(t *testing.T) {
 		{"held implements", "vue", graph.EdgeImplements, false},
 		{"held unresolved extends", "vue", graph.EdgeExtends, true},
 		{"no held arc", "", "", false},
+		{"unrelated held call", "", graph.EdgeCalls, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caller := closureFrameworkNode("caller.ts", "f", "typescript", graph.KindFunction)
@@ -145,7 +146,79 @@ func TestRebuildRelationClosureFactoryChainHeldConformance(t *testing.T) {
 				settled := *held.Edges[0]
 				settled.To = iface.ID
 				native.AddEdge(&settled)
+			}
+			if tc.want != "" {
 				wantTarget, moves = run.ID, 1
+			}
+			require.Equal(t, moves, ResolveFactoryChains(native))
+			out := native.GetOutEdges(caller.ID)
+			require.Len(t, out, 1)
+			require.Equal(t, wantTarget, out[0].To)
+		})
+	}
+}
+
+func TestRebuildRelationClosureFactoryChainHeldMethodSet(t *testing.T) {
+	for _, tc := range []struct {
+		name, want            string
+		owner, member         graph.NodeKind
+		heldIface, emptyIface bool
+	}{
+		{name: "held member", want: "kotlin", owner: graph.KindType, member: graph.KindMethod},
+		{name: "no held method", owner: graph.KindType},
+		{name: "held field member", owner: graph.KindType, member: graph.KindField},
+		{name: "held non-type owner", owner: graph.KindVariable, member: graph.KindMethod},
+		{name: "held interface", want: "kotlin", owner: graph.KindType, member: graph.KindMethod, heldIface: true},
+		{name: "empty held interface", owner: graph.KindType, member: graph.KindMethod, heldIface: true, emptyIface: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			iface := closureFrameworkNode("iface.ts", "I", "typescript", graph.KindInterface)
+			adapt := closureFrameworkNode("adapt.kt", "Adapt", "kotlin", tc.owner)
+			if tc.heldIface {
+				iface = closureFrameworkNode("iface.kt", "I", "kotlin", graph.KindInterface)
+				adapt = closureFrameworkNode("adapt.ts", "Adapt", "typescript", tc.owner)
+			}
+			if !tc.emptyIface {
+				iface.Meta = map[string]any{"methods": []string{"qualify"}}
+			}
+			owner := closureFrameworkFacts(adapt)
+			if tc.member != "" {
+				member := closureFrameworkNode(adapt.FilePath, "qualify", adapt.Language, tc.member)
+				owner = rebuildEventFacts(adapt.FilePath, adapt.Language, []*graph.Node{adapt, member}, &graph.Edge{
+					From: member.ID, To: adapt.ID, Kind: graph.EdgeMemberOf, FilePath: adapt.FilePath, Line: 1,
+				})
+			}
+			seed := closureFrameworkNode("factory.ts", "make", "typescript", graph.KindFunction)
+			seed.Meta = map[string]any{"return_type": "I"}
+			next := closureFrameworkNode("next.ts", "next", "typescript", graph.KindMethod)
+			next.Meta = map[string]any{"receiver": "Adapt", "return_type": "Final"}
+			run := closureFrameworkNode("final/run.ts", "run", "typescript", graph.KindMethod)
+			run.Meta = map[string]any{"receiver": "Final"}
+			caller := closureFrameworkNode("caller.ts", "f", "typescript", graph.KindFunction)
+			call := &graph.Edge{From: caller.ID, To: "unresolved::*.run", Kind: graph.EdgeCalls, FilePath: caller.FilePath, Line: 1,
+				Meta: map[string]any{"receiver_expr": "make().next()"}}
+			facts := []store_pebble.ParseFacts{owner, closureFrameworkFacts(iface), closureFrameworkFacts(seed),
+				closureFrameworkFacts(next), closureFrameworkFacts(run), closureFrameworkFacts(caller, call)}
+			snap := sealFrameworkClosure(t, factoryClosureRules(t), facts...)
+			requireFrameworkClosure(t, snap, caller, tc.want)
+			requireFrameworkClosure(t, snap, run, tc.want)
+
+			// No fixture supplies an Implements edge. Run native inference first.
+			native := graph.New()
+			for _, f := range facts {
+				native.AddBatch(f.Nodes, f.Edges)
+			}
+			wantTarget, moves := call.To, 0
+			if tc.want != "" {
+				wantTarget, moves = run.ID, 1
+			}
+			require.Equal(t, moves, New(native).InferImplements())
+			arcs := native.GetOutEdges(adapt.ID)
+			require.Len(t, arcs, moves)
+			if moves != 0 {
+				require.Equal(t, graph.EdgeImplements, arcs[0].Kind)
+				require.Equal(t, iface.ID, arcs[0].To)
+				require.Equal(t, MetaViaMethodSetInference, arcs[0].Meta["via"])
 			}
 			require.Equal(t, moves, ResolveFactoryChains(native))
 			out := native.GetOutEdges(caller.ID)

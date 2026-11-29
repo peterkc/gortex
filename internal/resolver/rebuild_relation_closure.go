@@ -129,7 +129,7 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 				}
 			}
 			if factoryChain {
-				if err := rebuildRelationFactoryEdge(emit, e, target, held); err != nil {
+				if err := rebuildRelationFactoryEdge(emit, e, source, target, held); err != nil {
 					return err
 				}
 			}
