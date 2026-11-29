@@ -187,7 +187,7 @@ func RebuildRelationClosureRules(selection FrameworkSynthesizerSelection,
 		}
 		return nil
 	}
-	return rules
+	return rebuildRelationPassRules(rules, selection, importKeys)
 }
 
 func rebuildRelationNames(emit store_pebble.RebuildRelationClosureEmit, values ...string) error {
