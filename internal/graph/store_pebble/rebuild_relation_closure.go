@@ -76,7 +76,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		}
 	}
 	if b.rebuildLinksIsolated {
-		return invalid("relation closure requires empty pre-cut scratch")
+		return invalid("relation closure after the private cut")
 	}
 	defer func() {
 		for _, col := range []byte{rebuildClosureColumn, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn} {
@@ -288,18 +288,21 @@ func (b *BuildStore) applyRebuildRelationClosure(ctx context.Context, kind Rebui
 		}
 		switch body[len(cohort)] {
 		case 0:
+			if len(rest) != 0 {
+				return invalid("invalid relation closure seed key")
+			}
 			deferred = append(deferred, first)
 			return nil
 		case 1:
-			if len(deferred) == 0 {
-				return nil
-			}
 		default:
 			return invalid("invalid relation closure side")
 		}
-		supported, _, err := readKeyString(rest)
+		supported, rest, err := readKeyString(rest)
 		if err != nil {
 			return err
+		}
+		if len(rest) != 0 {
+			return invalid("invalid relation closure candidate key")
 		}
 		for _, language := range deferred {
 			key := keyStrings(rebuildHoldoutKey(rebuildClosureResult, nil), first, supported, language)
@@ -316,6 +319,8 @@ func (b *BuildStore) applyRebuildRelationClosure(ctx context.Context, kind Rebui
 // FinishRebuildRelationClosures runs after the retained observers and before
 // restore clears the holdout rows. Only a cause for the same file/extractor
 // pair subsumes a coarse hit; a different language's mark is not evidence.
+// This keeps the same partial file pairs and coverage dependencies, not the
+// same per-cause rows: a subsumed pair gets no additional held-scope event.
 func (b *BuildStore) FinishRebuildRelationClosures(ctx context.Context) error {
 	return b.withWrites(func() error {
 		prefix := rebuildHoldoutKey(rebuildClosureResult, nil)
