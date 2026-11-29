@@ -14,6 +14,13 @@ import (
 // Exercise the real projection, joins, restore and serving coverage check.
 func sealFrameworkClosure(t *testing.T, rules store_pebble.RebuildRelationClosureRules, facts ...store_pebble.ParseFacts) *store_pebble.Snapshot {
 	t.Helper()
+	return sealFrameworkClosureWithLink(t, rules, nil, facts...)
+}
+
+func sealFrameworkClosureWithLink(t *testing.T, rules store_pebble.RebuildRelationClosureRules,
+	link func(*store_pebble.BuildStore), facts ...store_pebble.ParseFacts,
+) *store_pebble.Snapshot {
+	t.Helper()
 	ctx := t.Context()
 	b, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "build"), store_pebble.FullProfile)
 	require.NoError(t, err)
@@ -52,6 +59,9 @@ func sealFrameworkClosure(t *testing.T, rules store_pebble.RebuildRelationClosur
 	_, err = b.MarkRebuildRelationClosures(ctx, deferred, rules)
 	require.NoError(t, err)
 	require.NoError(t, b.IsolateRebuildLinks(ctx))
+	if link != nil {
+		link(b)
+	}
 	require.NoError(t, b.FinishRebuildRelationClosures(ctx))
 	require.NoError(t, b.RestoreRebuildDeclarations(ctx))
 	require.NoError(t, b.CheckRebuildIsolationCoverage(deferred))
@@ -588,14 +598,25 @@ func TestRebuildFrameworkClosureTemporalHeldNodeAndPluralMember(t *testing.T) {
 			typ := closureFrameworkNode("acts/type.go", "Acts", "go", graph.KindType)
 			method := closureFrameworkNode("acts/method.go", "Charge", "go", graph.KindMethod)
 			member := &graph.Edge{From: method.ID, To: method.FilePath + "::" + typ.Name, Kind: graph.EdgeMemberOf, FilePath: method.FilePath}
+			otherType := closureFrameworkNode("acts/other_type.go", "OtherActs", "go", graph.KindType)
 			other := closureFrameworkNode("acts/other.go", "Other", "go", graph.KindMethod)
-			otherMember := &graph.Edge{From: other.ID, To: other.FilePath + "::OtherActs", Kind: graph.EdgeMemberOf, FilePath: other.FilePath}
+			otherMember := &graph.Edge{From: other.ID, To: other.FilePath + "::" + otherType.Name, Kind: graph.EdgeMemberOf, FilePath: other.FilePath}
 			registrar := closureFrameworkNode("worker/setup.go", "Setup", "go", graph.KindFunction)
 			reg := closureTemporalRegister(registrar, "activity", typ.Name)
 			reg.Meta["temporal_register_plural"] = true
-			snap := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthTemporalStub),
-				closureFrameworkFacts(held), closureFrameworkFacts(typ), closureFrameworkFacts(method, member),
-				closureFrameworkFacts(other, otherMember), closureFrameworkFacts(registrar, reg))
+			live := []store_pebble.ParseFacts{
+				closureFrameworkFacts(typ), closureFrameworkFacts(method, member), closureFrameworkFacts(otherType),
+				closureFrameworkFacts(other, otherMember), closureFrameworkFacts(registrar, reg),
+			}
+			// Mark closure against the raw extractor IDs, then run the real
+			// private receiver repair before sealing Relations.
+			link := func(b *store_pebble.BuildStore) {
+				moved, err := b.RebuildGoMethodReceivers(t.Context(), rebuildGRPCReceipts(live...))
+				require.NoError(t, err)
+				require.Equal(t, 2, moved)
+			}
+			snap := sealFrameworkClosureWithLink(t, frameworkClosureRulesFor(t, SynthTemporalStub), link,
+				append(live, closureFrameworkFacts(held))...)
 			requireFrameworkClosure(t, snap, method, want)
 			requireFrameworkClosure(t, snap, other, "")
 
