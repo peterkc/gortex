@@ -378,7 +378,8 @@ func buildRebuildStages(
 		logger.Info("rebuild relation name closure", zap.Uint64("hits", counts.closure.Name), zap.Duration("elapsed", counts.closure.NameTime))
 		logger.Info("rebuild relation path closure", zap.Uint64("hits", counts.closure.Path), zap.Duration("elapsed", counts.closure.PathTime))
 		logger.Info("rebuild relation pass closure", zap.Uint64("hits", counts.closure.Pass), zap.Duration("elapsed", counts.closure.PassTime))
-		logger.Info("rebuild relation guard re-export closure", zap.Uint64("hits", counts.closure.GuardReexport), zap.Duration("elapsed", counts.closure.GuardReexportTime))
+		logger.Info("rebuild relation guard re-export closure", zap.Uint64("hits", counts.closure.GuardReexport), zap.Duration("elapsed", counts.closure.GuardReexportTime),
+			zap.Uint64("held_imports_exempted", counts.closure.GuardHeldImportsExempted), zap.Uint64("held_imports_seeded", counts.closure.GuardHeldImportsSeeded))
 	}
 	if exactCheckout && !rootDepFact {
 		return fmt.Errorf("%w: manifest row %q not covered", errRebuildGoEvidence, "go.mod")

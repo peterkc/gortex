@@ -433,3 +433,50 @@ func TestRebuildRelationClosureGuardUnprovedBarrel(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildRelationClosureGuardHeldImport(t *testing.T) {
+	selection, err := NewFrameworkSynthesizerSelection(nil)
+	require.NoError(t, err)
+	for _, retained := range []bool{false, true} {
+		name := "held caller only"
+		if retained {
+			name = "held recorder with retained caller"
+		}
+		t.Run(name, func(t *testing.T) {
+			caller := guardClosureNode("r", "r/app/main.ts", "Use", "typescript", graph.KindFunction)
+			file := guardClosureNode("r", caller.FilePath, "main", "typescript", graph.KindFile)
+			callee := guardClosureNode("r", "r/lib/fn.ts", "foo", "typescript", graph.KindFunction)
+			unrelated := guardClosureNode("r", "r/other.ts", "unused", "typescript", graph.KindFunction)
+			held := guardClosureNode("r", "r/ui/Comp.vue", "Comp", "vue", graph.KindFile)
+			imp := &graph.Edge{From: held.ID, To: "unresolved::import::./missing", Kind: graph.EdgeImports, FilePath: held.FilePath}
+			want := ""
+			imported := guardClosureNode("r", "r/lib/index.ts", "index", "typescript", graph.KindFile)
+			if retained {
+				imp.From, imp.To = file.ID, imported.ID
+				want = "vue"
+			}
+			call := guardClosureCall(caller, "foo", "")
+			facts := []store_pebble.ParseFacts{
+				rebuildEventFacts(file.FilePath, file.Language, []*graph.Node{file, caller}, call),
+				closureFrameworkFacts(callee), closureFrameworkFacts(unrelated), closureFrameworkFacts(imported), closureFrameworkFacts(held, imp),
+			}
+			for _, includeHeld := range []bool{false, true} {
+				native := crossPassNative(facts, includeHeld)
+				_, err := New(native).ResolveAllContext(t.Context())
+				require.NoError(t, err)
+				target := call.To
+				if retained && includeHeld {
+					target = callee.ID
+				}
+				crossPassRequireTarget(t, native, caller.ID, graph.EdgeCalls, target)
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), facts...)
+			requireFrameworkClosure(t, snap, callee, want)
+			requireFrameworkClosure(t, snap, unrelated, "")
+			if !retained {
+				requireFrameworkClosure(t, snap, caller, "")
+				requireFrameworkClosure(t, snap, imported, "")
+			}
+		})
+	}
+}

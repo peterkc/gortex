@@ -54,9 +54,10 @@ type RebuildRelationClosureRules struct {
 }
 
 type RebuildRelationClosureStats struct {
-	Name, Path, Pass, GuardReexport                 uint64
-	NameTime, PathTime, PassTime, GuardReexportTime time.Duration
-	ProjectionTime                                  time.Duration
+	Name, Path, Pass, GuardReexport                  uint64
+	NameTime, PathTime, PassTime, GuardReexportTime  time.Duration
+	ProjectionTime                                   time.Duration
+	GuardHeldImportsExempted, GuardHeldImportsSeeded uint64
 }
 
 // MarkRebuildRelationClosures observes the raw FileGraph before the private
@@ -81,12 +82,13 @@ const (
 	rebuildClosureResult          byte = 'Z'
 	rebuildClosureExpansionColumn byte = 'x'
 	rebuildClosureReexportColumn  byte = 'X'
+	rebuildClosureImportColumn    byte = 'I'
 )
 
 type rebuildClosureFile struct{ file, language string }
 
 func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules, stats *RebuildRelationClosureStats) (err error) {
-	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn, rebuildClosureReexportColumn} {
+	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn, rebuildClosureReexportColumn, rebuildClosureImportColumn} {
 		occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(col, nil))
 		if err != nil {
 			return err
@@ -99,7 +101,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		return invalid("relation closure after the private cut")
 	}
 	defer func() {
-		for _, col := range []byte{rebuildClosureColumn, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn, rebuildClosureReexportColumn} {
+		for _, col := range []byte{rebuildClosureColumn, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn, rebuildClosureReexportColumn, rebuildClosureImportColumn} {
 			p := rebuildHoldoutKey(col, nil)
 			err = errors.Join(err, b.pending.DeleteRange(p, prefixEnd(p), pebble.NoSync))
 		}
@@ -241,33 +243,77 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		if err := rules.Edge(e, source, target, false, project("", files...), seed); err != nil {
 			return err
 		}
-		if receipt != nil {
-			language, err := b.rebuildIsolationFileLanguage(string(receipt))
-			if err != nil {
-				return err
-			}
-			seen[language] = true
-			if err := rules.Edge(e, source, target, true, project(language), seed); err != nil {
-				return err
-			}
-		}
-		// A live recorder can point at a held declaration. That edge can
-		// feed a later vote even though the recorder itself was selected.
-		for _, id := range []string{e.From, e.To} {
+		var sourceHeld, targetHeld string
+		for i, id := range []string{e.From, e.To} {
 			language, err := pendingGet(b.pending, rebuildHoldoutKey('l', pendingNodeKey(id)), func(raw []byte) (string, error) {
 				return string(raw), nil
 			})
 			if err != nil {
 				return err
 			}
+			if i == 0 {
+				sourceHeld = language
+			} else {
+				targetHeld = language
+			}
+		}
+		if receipt == nil && sourceHeld == "" {
+			if err := b.recordRebuildGuardImportCaller(e, source); err != nil {
+				return err
+			}
+		}
+		var receiptLanguage string
+		if receipt != nil {
+			receiptLanguage, err = b.rebuildIsolationFileLanguage(string(receipt))
+			if err != nil {
+				return err
+			}
+			seen[receiptLanguage] = true
+		}
+		// Only a checked held file's own import can be exempt. Other
+		// recorders and unknown callers keep the original activation.
+		ownHeldImport := e.Kind == graph.EdgeImports && source != nil && source.Kind == graph.KindFile &&
+			source.ID != "" && source.ID == source.FilePath && source.FilePath == e.FilePath && source.FilePath == string(receipt) &&
+			sourceHeld != "" && sourceHeld == receiptLanguage && !RebuildLinkedExtractor(sourceHeld)
+		var seededImport bool
+		projectHeld := func(language string) RebuildRelationClosureEmit {
+			emit := project(language)
+			if e.Kind != graph.EdgeImports {
+				return emit
+			}
+			return func(kind RebuildRelationClosure, token string) error {
+				if kind == RebuildRelationGuardReexport && token == RebuildRelationGuardScope {
+					if ownHeldImport {
+						key := keyStrings(rebuildHoldoutKey(rebuildClosureImportColumn, nil), source.FilePath, string(r.key), language)
+						return b.pending.Set(key, nil, pebble.NoSync)
+					}
+					seededImport = true
+				}
+				return emit(kind, token)
+			}
+		}
+		if receipt != nil {
+			if err := rules.Edge(e, source, target, true, projectHeld(receiptLanguage), seed); err != nil {
+				return err
+			}
+		}
+		// A live recorder can point at a held declaration. That edge can
+		// feed a later vote even though the recorder itself was selected.
+		for _, language := range []string{sourceHeld, targetHeld} {
 			if language != "" {
-				if err := rules.Edge(e, source, target, true, project(language), seed); err != nil {
+				if err := rules.Edge(e, source, target, true, projectHeld(language), seed); err != nil {
 					return err
 				}
 			}
 		}
+		if seededImport {
+			stats.GuardHeldImportsSeeded++
+		}
 		return nil
 	}); err != nil {
+		return err
+	}
+	if err := b.seedRebuildGuardImports(ctx, stats); err != nil {
 		return err
 	}
 	// A fully shadowed receipt still belongs to the deferred census. Its
@@ -328,6 +374,70 @@ func rebuildClosureGroup(kind RebuildRelationClosure, token string) []byte {
 	key := rebuildHoldoutKey(rebuildClosureColumn, []byte{byte(kind)})
 	digest := blake3.Sum256([]byte(token))
 	return append(key, digest[:]...)
+}
+
+// A live guard job may use the same caller path as a held file's import,
+// even if its source ID came from a different receipt. Reads can promote to
+// References in main. Do not require a source node to classify the fallback.
+func (b *BuildStore) recordRebuildGuardImportCaller(e *graph.Edge, source *graph.Node) error {
+	if e.Kind != graph.EdgeCalls && e.Kind != graph.EdgeReferences && e.Kind != graph.EdgeReads {
+		return nil
+	}
+	file := e.FilePath
+	if source != nil && source.FilePath != "" {
+		file = source.FilePath
+	}
+	if file == "" {
+		return nil
+	}
+	language, err := b.rebuildIsolationFileLanguage(file)
+	if err != nil || language == "" || RebuildLinkedExtractor(language) {
+		return err
+	}
+	return b.pending.Set(keyStrings(rebuildHoldoutKey(rebuildClosureImportColumn, nil), file), nil, pebble.NoSync)
+}
+
+// The file's caller marker sorts before its held import rows. A proved
+// held-only caller cannot change a published guard job. Otherwise replay the
+// original GuardScope seed. Count distinct raw import edges, not languages.
+func (b *BuildStore) seedRebuildGuardImports(ctx context.Context, stats *RebuildRelationClosureStats) error {
+	prefix := rebuildHoldoutKey(rebuildClosureImportColumn, nil)
+	var file, lastEdge string
+	var live bool
+	return pendingVisit(ctx, b.pending, prefix, func(r row) error {
+		caller, rest, err := readKeyString(r.key[len(prefix):])
+		if err != nil || caller == "" || len(r.value) != 0 {
+			return invalid("invalid relation guard import caller")
+		}
+		if caller != file {
+			file, lastEdge, live = caller, "", false
+		}
+		if len(rest) == 0 {
+			live = true
+			return nil
+		}
+		edge, rest, err := readKeyString(rest)
+		if err != nil || edge == "" {
+			return invalid("invalid relation guard import edge")
+		}
+		language, rest, err := readKeyString(rest)
+		if err != nil || language == "" || len(rest) != 0 {
+			return invalid("invalid relation guard import seed")
+		}
+		if edge != lastEdge {
+			lastEdge = edge
+			if live {
+				stats.GuardHeldImportsSeeded++
+			} else {
+				stats.GuardHeldImportsExempted++
+			}
+		}
+		if !live {
+			return nil
+		}
+		key := append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0)
+		return b.pending.Set(appendKeyString(key, language), nil, pebble.NoSync)
+	})
 }
 
 // A selected re-export can change the guard's reachable directories for

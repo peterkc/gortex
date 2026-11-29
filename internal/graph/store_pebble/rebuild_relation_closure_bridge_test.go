@@ -704,3 +704,111 @@ func TestRebuildRelationClosureGuardReexportPathRefusesMalformedRows(t *testing.
 		})
 	}
 }
+
+func TestRebuildRelationClosureHeldImportCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, edgeFile string
+		kind                 graph.EdgeKind
+		sameFile, missing    bool
+		wantSeed             bool
+	}{
+		{name: "held file only", from: "held.vue", edgeFile: "held.vue"},
+		{name: "retained caller", from: "caller.ts", edgeFile: "held.vue", wantSeed: true},
+		{name: "unknown caller", from: "absent", edgeFile: "held.vue", wantSeed: true},
+		{name: "other edge path", from: "held.vue", edgeFile: "other.vue", wantSeed: true},
+		{name: "same file call", from: "held.vue", edgeFile: "held.vue", sameFile: true, kind: graph.EdgeCalls, wantSeed: true},
+		{name: "same file reference", from: "held.vue", edgeFile: "held.vue", sameFile: true, kind: graph.EdgeReferences, wantSeed: true},
+		{name: "same file promoted read", from: "held.vue", edgeFile: "held.vue", sameFile: true, kind: graph.EdgeReads, wantSeed: true},
+		{name: "missing source fallback", from: "held.vue", edgeFile: "held.vue", sameFile: true, missing: true, kind: graph.EdgeCalls, wantSeed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			ctx := t.Context()
+			keep := func(string) (bool, error) { return true, nil }
+			held := &graph.Node{ID: "held.vue", FilePath: "held.vue", Kind: graph.KindFile, Language: "vue"}
+			caller := &graph.Node{ID: "caller.ts", FilePath: "caller.ts", Kind: graph.KindFile, Language: "typescript"}
+			terminal := &graph.Node{ID: "terminal.ts::Run", FilePath: "terminal.ts", Name: "Run", Kind: graph.KindMethod, Language: "typescript"}
+			add := func(file string, nodes []*graph.Node, edges ...*graph.Edge) {
+				t.Helper()
+				require.NoError(t, b.AddParsedFileSelected("", ParseFacts{File: graph.FileMetaRow{FilePath: file, NodeCount: len(nodes)}, EffectiveLanguage: "typescript", Nodes: nodes, Edges: edges}, keep, true))
+			}
+			add(caller.FilePath, []*graph.Node{caller}, &graph.Edge{From: caller.ID, To: "unresolved::Run", Kind: graph.EdgeCalls, FilePath: caller.FilePath})
+			add(terminal.FilePath, []*graph.Node{terminal})
+			if tc.sameFile {
+				n := &graph.Node{ID: "cross.ts::Live", FilePath: "held.vue", Kind: graph.KindFunction, Language: "typescript"}
+				edge := &graph.Edge{From: n.ID, To: "unresolved::Run", FilePath: "cross.ts", Kind: tc.kind}
+				if tc.missing {
+					edge.FilePath = held.FilePath
+					add("cross.ts", nil, edge)
+				} else {
+					add("cross.ts", []*graph.Node{n}, edge)
+				}
+			}
+			imp := &graph.Edge{From: tc.from, To: "unresolved::import::./missing", FilePath: tc.edgeFile, Kind: graph.EdgeImports}
+			require.NoError(t, b.AddRebuildDeferredFile("", ParseFacts{File: graph.FileMetaRow{FilePath: held.FilePath, NodeCount: 1}, EffectiveLanguage: "vue", Nodes: []*graph.Node{held}, Edges: []*graph.Edge{imp}}, keep))
+			rules := RebuildRelationClosureRules{
+				Node: func(n *graph.Node, held bool, emit RebuildRelationClosureEmit) error {
+					if !held && n.ID == terminal.ID {
+						return emit(RebuildRelationGuardReexport, "Run")
+					}
+					return nil
+				},
+				Edge: func(e *graph.Edge, _, _ *graph.Node, held bool, emit RebuildRelationClosureEmit, _ RebuildRelationClosureSeed) error {
+					if held && e.Kind == graph.EdgeImports {
+						return emit(RebuildRelationGuardReexport, RebuildRelationGuardScope)
+					}
+					return nil
+				},
+				GuardEligible: func(e *graph.Edge, _ *graph.Node, mark func(string) error) error {
+					if e.Kind == graph.EdgeCalls {
+						return mark("Run")
+					}
+					return nil
+				},
+			}
+			stats, err := b.MarkRebuildRelationClosures(ctx, []string{"vue"}, rules)
+			require.NoError(t, err)
+			if tc.wantSeed {
+				require.EqualValues(t, 1, stats.GuardHeldImportsSeeded)
+				require.Zero(t, stats.GuardHeldImportsExempted)
+				require.EqualValues(t, 1, stats.GuardReexport)
+			} else {
+				require.EqualValues(t, 1, stats.GuardHeldImportsExempted)
+				require.Zero(t, stats.GuardHeldImportsSeeded)
+				require.Zero(t, stats.GuardReexport)
+			}
+			occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(rebuildClosureImportColumn, nil))
+			require.NoError(t, err)
+			require.False(t, occupied)
+		})
+	}
+}
+
+func TestRebuildRelationClosureHeldImportRefusesMalformedRows(t *testing.T) {
+	prefix := rebuildHoldoutKey(rebuildClosureImportColumn, nil)
+	for _, tc := range []struct {
+		name, want string
+		key, value []byte
+	}{
+		{"bad caller key", "invalid relation guard import caller", prefix, nil},
+		{"empty caller", "invalid relation guard import caller", keyStrings(prefix, ""), nil},
+		{"caller value", "invalid relation guard import caller", keyStrings(prefix, "held.vue"), []byte{1}},
+		{"bad edge key", "invalid relation guard import edge", append(keyStrings(prefix, "held.vue"), 'E'), nil},
+		{"empty edge", "invalid relation guard import edge", keyStrings(prefix, "held.vue", ""), nil},
+		{"missing language", "invalid relation guard import seed", keyStrings(prefix, "held.vue", "edge"), nil},
+		{"empty language", "invalid relation guard import seed", keyStrings(prefix, "held.vue", "edge", ""), nil},
+		{"trailing field", "invalid relation guard import seed", keyStrings(prefix, "held.vue", "edge", "vue", "other"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			require.NoError(t, b.pending.Set(tc.key, tc.value, pebble.NoSync))
+			var stats RebuildRelationClosureStats
+			err := b.withWrites(func() error { return b.seedRebuildGuardImports(t.Context(), &stats) })
+			require.ErrorContains(t, err, tc.want)
+			occupied, seedErr := rebuildGuardHasPrefix(t.Context(), b.pending, append(rebuildClosureGroup(RebuildRelationGuardReexport, RebuildRelationGuardScope), 0))
+			require.NoError(t, seedErr)
+			require.False(t, occupied)
+			assertRebuildClosureRefused(t, b, err)
+		})
+	}
+}
