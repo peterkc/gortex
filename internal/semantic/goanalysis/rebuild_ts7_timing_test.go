@@ -145,12 +145,14 @@ func rebuildTS7ReadSample(path, sha string) ([]rebuildTS7SamplePos, error) {
 // the first call that answered, which answered FirstPositions positions (1
 // on the LSP route, the first file's on the API route). AnsweredNS and
 // FailedNS sum the answer times of answered and failed positions; a timeout
-// is also a failure.
+// is also a failure. ShutdownError is lsp.Client's Shutdown error, and
+// FileWatching the LSP server's "file watching:" log line.
 type rebuildTS7Route struct {
 	StartToReadyNS, FirstAnswerNS, AnsweredNS, FailedNS, WallNS, PeakRSSBytes int64
 	Positions, FirstPositions, Answered, Failures, Timeouts                   int
 	PositionsPerSecondAfterFirst                                              float64
 	FailureExamples                                                           []string
+	ShutdownError, FileWatching                                               string
 	answers                                                                   [][]string // per position: every location, "ts:<rel>:<line>:<col>" or an ext:: prefix
 	failed                                                                    []bool
 }
@@ -173,6 +175,20 @@ func (r *rebuildTS7Route) answer(i int, ns int64, locs []string, err error, time
 	r.answers[i] = locs
 }
 
+// file records one API file's positions, which share its round-trip time ns
+// evenly. The first file with an answer gives the first answer: the shares
+// of its answered positions.
+func (r *rebuildTS7Route) file(lo int, ns int64, answers [][]string, errs []error) {
+	share, answered := ns/int64(len(errs)), r.Answered
+	for i := range errs {
+		r.answer(lo+i, share, answers[i], errs[i], false)
+	}
+	if r.FirstPositions == 0 && r.Answered > answered {
+		r.FirstPositions = r.Answered - answered
+		r.FirstAnswerNS = share * int64(r.FirstPositions)
+	}
+}
+
 func (r *rebuildTS7Route) finish() {
 	if rest := r.AnsweredNS - r.FirstAnswerNS; rest > 0 && r.Answered > r.FirstPositions {
 		r.PositionsPerSecondAfterFirst = float64(r.Answered-r.FirstPositions) / (float64(rest) / 1e9)
@@ -187,7 +203,8 @@ func newRebuildTS7Route(n int) *rebuildTS7Route {
 // Location[] or LocationLink[]) to the same form as the API's answers, one
 // per entry: a file outside the project's sources gets its ext:: prefix,
 // and a project file a byte column computed from the file. An answer into a
-// file with odd line ends fails.
+// file with odd line ends fails; only the first entry's failure fails the
+// position, and a later one is kept as "error: <text>".
 func rebuildTS7Location(root string, raw json.RawMessage, texts map[string][]byte) ([]string, error) {
 	type position struct{ Line, Character uint32 }
 	type entry struct {
@@ -207,36 +224,34 @@ func rebuildTS7Location(root string, raw json.RawMessage, texts map[string][]byt
 	} else if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil, err
 	}
-	var locs []string
-	for _, e := range entries {
+	one := func(e entry) (string, error) {
 		uri, start := e.URI, e.Range.Start
 		if uri == "" {
 			uri, start = e.TargetURI, e.TargetSelectionRange.Start
 		}
 		u, err := url.Parse(uri)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		rel, err := filepath.Rel(root, u.Path)
 		inside := err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 		rel = filepath.ToSlash(rel)
 		if ext, _ := rebuildTS7External(rel, inside, filepath.Base(u.Path)); ext != "" {
-			locs = append(locs, ext)
-			continue
+			return ext, nil
 		}
 		src := texts[rel]
 		if src == nil {
 			if src, err = os.ReadFile(u.Path); err != nil {
-				return nil, err
+				return "", err
 			}
 			texts[rel] = src
 		}
 		if rebuildTS7OddLines(src) {
-			return nil, fmt.Errorf("definition in %s, which has a lone CR, U+2028 or U+2029", rel)
+			return "", fmt.Errorf("definition in %s, which has a lone CR, U+2028 or U+2029", rel)
 		}
 		lines := strings.SplitAfter(string(src), "\n")
 		if int(start.Line) >= len(lines) {
-			return nil, fmt.Errorf("definition %s line %d outside the file", uri, start.Line)
+			return "", fmt.Errorf("definition %s line %d outside the file", uri, start.Line)
 		}
 		column, u16 := 1, uint32(0)
 		for _, r := range lines[start.Line] {
@@ -246,7 +261,17 @@ func rebuildTS7Location(root string, raw json.RawMessage, texts map[string][]byt
 			u16 += uint32(utf16.RuneLen(r))
 			column += utf8.RuneLen(r)
 		}
-		locs = append(locs, fmt.Sprintf("ts:%s:%d:%d", rel, start.Line+1, column))
+		return fmt.Sprintf("ts:%s:%d:%d", rel, start.Line+1, column), nil
+	}
+	locs := make([]string, len(entries))
+	for i, e := range entries {
+		loc, err := one(e)
+		if err != nil && i == 0 {
+			return nil, err
+		} else if err != nil {
+			loc = "error: " + err.Error()
+		}
+		locs[i] = loc
 	}
 	return locs, nil
 }
@@ -279,6 +304,14 @@ func rebuildTS7SameFile(a, b string) bool {
 func rebuildTS7LSPRoute(c *lsp.Client, root string, sample []rebuildTS7SamplePos, start time.Time, timeout time.Duration) (*rebuildTS7Route, error) {
 	route := newRebuildTS7Route(len(sample))
 	c.OnRequest("client/registerCapability", rebuildTS7Null)
+	c.OnNotification("window/logMessage", func(_ string, params json.RawMessage) {
+		var m struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(params, &m) == nil && strings.Contains(m.Message, "file watching:") && route.FileWatching == "" {
+			route.FileWatching = m.Message
+		}
+	})
 	if err := c.Call("initialize", rebuildTS7LSPInit(root), nil); err != nil {
 		return nil, fmt.Errorf("initialize: %w", err)
 	}
@@ -351,8 +384,8 @@ func rebuildTS7LSPRoute(c *lsp.Client, root string, sample []rebuildTS7SamplePos
 // ready) and asks getSymbolsAtPositions once per sampled file, resolving
 // each symbol as the reference run does (a shorthand property reads its
 // value symbol). Only server round trips are timed: a file's round trips,
-// its follow-up lookups included, are shared evenly by its positions, and
-// the first file's whole time is the first answer.
+// its follow-up lookups included, are shared evenly by its positions
+// (rebuildTS7Route.file).
 func rebuildTS7APIRoute(c *rebuildTS7Client, root string, sample []rebuildTS7SamplePos, start time.Time) (*rebuildTS7Route, error) {
 	route := newRebuildTS7Route(len(sample))
 	r, _, err := rebuildTS7Open(c, root)
@@ -390,14 +423,7 @@ func rebuildTS7APIRoute(c *rebuildTS7Client, root string, sample []rebuildTS7Sam
 				answers[i] = rebuildTS7Answers(r, sym, ids)
 			}
 		}
-		fileNS := (c.rtt - rtt).Nanoseconds()
-		answered := route.Answered
-		for i := range positions {
-			route.answer(lo+i, fileNS/int64(len(positions)), answers[i], errs[i], false)
-		}
-		if route.FirstPositions == 0 && route.Answered > answered {
-			route.FirstAnswerNS, route.FirstPositions = fileNS, route.Answered-answered
-		}
+		route.file(lo, (c.rtt - rtt).Nanoseconds(), answers, errs)
 		lo = hi
 	}
 	route.finish()
@@ -405,15 +431,15 @@ func rebuildTS7APIRoute(c *rebuildTS7Client, root string, sample []rebuildTS7Sam
 }
 
 // rebuildTS7Answers maps a symbol's declaration IDs to LSP locations: a
-// project declaration's name position, or the ext:: ID less ":"+ the name
-// the ID was built with (rebuildTS7Name).
+// project declaration's name position, or the ext:: prefix kept for its
+// handle (an ID cached per handle may carry another symbol's name).
 func rebuildTS7Answers(r *rebuildTS7Run, sym *rebuildTS7Symbol, ids []string) []string {
 	out := make([]string, len(ids))
 	for i, id := range ids {
 		if d, ok := r.decls[id]; ok {
 			out[i] = fmt.Sprintf("ts:%s:%d:%d", d.File, d.Line, d.Column)
 		} else {
-			out[i] = strings.TrimSuffix(id, ":"+rebuildTS7Name(sym))
+			out[i] = r.prefixes[sym.Declarations[i]]
 		}
 	}
 	return out
@@ -431,10 +457,11 @@ type rebuildTS7AgreementRow struct {
 }
 
 // rebuildTS7Agreement compares the two routes per position: equal (the
-// LSP's first location is any of the symbol's declarations), different,
+// LSP's first location is any of the symbol's declarations), equal_ext (the
+// same, for an ext:: answer, which matches only the file), different,
 // lsp_empty, api_empty, both_empty, or failed (on either side). It counts
-// each kind but equal by context too, keeps up to 20 examples of each, and
-// returns every row.
+// each kind by context too, keeps up to 20 examples of each kind but the
+// equal ones, and returns every row.
 func rebuildTS7Agreement(sample []rebuildTS7SamplePos, lspRoute, apiRoute *rebuildTS7Route) (map[string]any, []rebuildTS7AgreementRow) {
 	counts, byContext, examples := map[string]int{}, map[string]map[string]int{}, map[string][]string{}
 	rows := make([]rebuildTS7AgreementRow, len(sample))
@@ -450,20 +477,20 @@ func rebuildTS7Agreement(sample []rebuildTS7SamplePos, lspRoute, apiRoute *rebui
 			row.Kind = "lsp_empty"
 		case len(a) == 0:
 			row.Kind = "api_empty"
+		case slices.Contains(a, l[0]) && strings.HasPrefix(l[0], "ext::"):
+			row.Kind = "equal_ext"
 		case slices.Contains(a, l[0]):
 			row.Kind = "equal"
 		default:
 			row.Kind = "different"
 		}
 		counts[row.Kind]++
-		if row.Kind != "equal" {
-			if byContext[row.Kind] == nil {
-				byContext[row.Kind] = map[string]int{}
-			}
-			byContext[row.Kind][p.Context]++
-			if len(examples[row.Kind]) < 20 {
-				examples[row.Kind] = append(examples[row.Kind], fmt.Sprintf("%s:%d:%d %s %s lsp=%q api=%q", p.File, p.Line, p.Column, p.Name, p.Context, l, a))
-			}
+		if byContext[row.Kind] == nil {
+			byContext[row.Kind] = map[string]int{}
+		}
+		byContext[row.Kind][p.Context]++
+		if !strings.HasPrefix(row.Kind, "equal") && len(examples[row.Kind]) < 20 {
+			examples[row.Kind] = append(examples[row.Kind], fmt.Sprintf("%s:%d:%d %s %s lsp=%q api=%q", p.File, p.Line, p.Column, p.Name, p.Context, l, a))
 		}
 		rows[i] = row
 	}
@@ -480,8 +507,49 @@ func rebuildTS7Estimate(route *rebuildTS7Route, total int) map[string]any {
 	return map[string]any{"kind": "estimate from answered positions: ready + first answer + later answer time x (identifiers - first positions)/(answered - first positions)", "identifiers": total, "ns": ns}
 }
 
-// rebuildTS7PeakRSS is a finished process's peak RSS in bytes.
+// rebuildTS7LSPExit records Shutdown's error on the route (lsp.Client's stop
+// budget is a diagnostic, not a server failure) and fails only on the
+// server's own exit status.
+func rebuildTS7LSPExit(route *rebuildTS7Route, shutdownErr error, state *os.ProcessState) error {
+	if shutdownErr != nil {
+		route.ShutdownError = shutdownErr.Error()
+	}
+	if state == nil || !state.Success() {
+		return fmt.Errorf("tsc --lsp exit: %v (shutdown: %v)", state, shutdownErr)
+	}
+	return nil
+}
+
+// rebuildTS7ReferenceRun is the reference run's measured cost to put beside
+// the API estimate, from Out/ts7-execution.json when that run had the same
+// input commit, tsc binary and root.
+func rebuildTS7ReferenceRun(opts rebuildOptions) (map[string]any, error) {
+	data, err := os.ReadFile(filepath.Join(opts.Out, "ts7-execution.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]any{"note": "no ts7-execution.json in Out"}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var ref struct {
+		Recipe        rebuildOptions `json:"recipe"`
+		CollectWallNS int64          `json:"collect_wall_ns"`
+		CollectRTTNS  int64          `json:"collect_rtt_ns"`
+	}
+	if err := json.Unmarshal(data, &ref); err != nil {
+		return nil, err
+	}
+	if ref.Recipe.InputCommit != opts.InputCommit || ref.Recipe.TS7Binary != opts.TS7Binary || filepath.Clean(ref.Recipe.Root) != filepath.Clean(opts.Root) {
+		return map[string]any{"note": "ts7-execution.json is from another input commit, tsc binary or root"}, nil
+	}
+	return map[string]any{"collect_rtt_ns": ref.CollectRTTNS, "collect_wall_ns": ref.CollectWallNS, "note": "measured over every identifier: collect_rtt_ns sums server round trips, as the API route times them; collect_wall_ns adds tsc start and exit, the client's parsing and the root walk"}, nil
+}
+
+// rebuildTS7PeakRSS is a finished process's peak RSS in bytes, 0 when it
+// has not finished.
 func rebuildTS7PeakRSS(state *os.ProcessState) int64 {
+	if state == nil {
+		return 0
+	}
 	u, ok := state.SysUsage().(*syscall.Rusage)
 	if !ok {
 		return 0
@@ -601,10 +669,19 @@ func rebuildTS7Timing(t *testing.T, opts rebuildOptions) {
 	require.NoError(t, err)
 	lspRoute, err := rebuildTS7LSPRoute(lspClient, root, sample, start, rebuildTS7CallTimeout)
 	require.NoError(t, err, "tsc --lsp stderr: %s", transport.stderr.String())
-	require.NoError(t, lspClient.Shutdown(), "tsc --lsp stderr: %s", transport.stderr.String())
+	exitErr := rebuildTS7LSPExit(lspRoute, lspClient.Shutdown(), transport.cmd.ProcessState)
 	lspRoute.WallNS = time.Since(start).Nanoseconds()
 	lspRoute.PeakRSSBytes = rebuildTS7PeakRSS(transport.cmd.ProcessState)
+	if lspRoute.FileWatching == "" {
+		for line := range strings.Lines(transport.stderr.String()) {
+			if strings.Contains(line, "file watching:") {
+				lspRoute.FileWatching = strings.TrimSpace(line)
+				break
+			}
+		}
+	}
 	rebuildJSON(t, filepath.Join(opts.Out, "ts7-timing-lsp.json"), lspRoute)
+	require.NoError(t, exitErr, "tsc --lsp stderr: %s", transport.stderr.String())
 	// API route.
 	sample, err = rebuildTS7ReadSample(samplePath, sha)
 	require.NoError(t, err)
@@ -614,17 +691,8 @@ func rebuildTS7Timing(t *testing.T, opts rebuildOptions) {
 	require.NoError(t, err, "tsc --api stderr: %s", stderr.String())
 	apiRoute.PeakRSSBytes = stop()
 	apiRoute.WallNS = time.Since(start).Nanoseconds()
-	reference := map[string]any{"note": "no ts7-execution.json for this InputCommit in Out"}
-	if data, err := os.ReadFile(filepath.Join(opts.Out, "ts7-execution.json")); err == nil {
-		var ref struct {
-			Recipe        rebuildOptions `json:"recipe"`
-			CollectWallNS int64          `json:"collect_wall_ns"`
-		}
-		require.NoError(t, json.Unmarshal(data, &ref))
-		if ref.Recipe.InputCommit == opts.InputCommit {
-			reference = map[string]any{"collect_wall_ns": ref.CollectWallNS, "note": "measured, not estimated: the reference run's tsc start to exit over every identifier"}
-		}
-	}
+	reference, err := rebuildTS7ReferenceRun(opts)
+	require.NoError(t, err)
 	agreement, rows := rebuildTS7Agreement(sample, lspRoute, apiRoute)
 	rebuildJSONL(t, filepath.Join(opts.Out, "ts7-agreement.jsonl"), rows)
 	rebuildJSON(t, filepath.Join(opts.Out, "ts7-timing.json"), map[string]any{
@@ -633,7 +701,7 @@ func rebuildTS7Timing(t *testing.T, opts rebuildOptions) {
 		"estimate": map[string]any{"lsp": rebuildTS7Estimate(lspRoute, total), "api": rebuildTS7Estimate(apiRoute, total), "api_reference_run": reference},
 		"fidelity": map[string]string{
 			"order":    "listing (API) first, then the LSP route, then the API route: both timed routes start with a warm OS file cache",
-			"ready":    "LSP: initialize, initialized, every didOpen and the first custom/projectInfo answered; API: initialize, updateSnapshot and getSourceFileNames. The per-call bound applies only after ready",
+			"ready":    "LSP: initialize, initialized, every didOpen and the first custom/projectInfo answered; API: initialize, updateSnapshot and getSourceFileNames. The per-call bound applies only after ready. Background work each didOpen queues on the LSP server (logging, file watching; see lsp.FileWatching) may overlap the first timed definitions",
 			"ata":      "automatic type acquisition off through initializationOptions.userPreferences (no npm); client/registerCapability answered with null, as Gortex does",
 			"lsp_peak": "the LSP server's own rusage, through a test transport around lsp.Client (lsp.SpawnTransport hides the process)",
 			"lsp_time": "each textDocument/definition round trip; client-side mapping of the answer is not timed",
@@ -673,7 +741,8 @@ func (p *rebuildTS7PipeTransport) Description() string                       { r
 // each didOpen against Files, asks client/registerCapability after
 // initialized and keeps the client's reply, answers custom/projectInfo with
 // <Root>/tsconfig.json unless Config names another file (the first after
-// Slow), and answers textDocument/definition through Answer, keyed
+// Slow), logs a "file watching:" line, and answers textDocument/definition
+// through Answer, keyed
 // "<file>:<0-based line>:<name>". Answer's error text "hang" sends no
 // reply, and "exit" closes the server.
 type rebuildTS7FakeLSP struct {
@@ -742,10 +811,15 @@ func (f *rebuildTS7FakeLSP) Connect() *lsp.Client {
 				f.Init = msg.Params
 				result = map[string]any{"capabilities": map[string]any{}}
 			case "initialized":
+				write(map[string]any{"jsonrpc": "2.0", "method": "window/logMessage", "params": map[string]any{"type": 3, "message": "[info] file watching: using builtin in-process watcher"}})
 				write(map[string]any{"jsonrpc": "2.0", "id": 1000, "method": "client/registerCapability", "params": map[string]any{"registrations": []any{}}})
 			case "textDocument/didOpen":
 				doc := msg.Params["textDocument"].(map[string]any)
-				if doc["text"] != f.Files[rel(doc["uri"].(string))] || doc["languageId"] != "typescript" {
+				language := "typescript"
+				if strings.HasSuffix(rel(doc["uri"].(string)), ".tsx") {
+					language = "typescriptreact"
+				}
+				if doc["text"] != f.Files[rel(doc["uri"].(string))] || doc["languageId"] != language {
 					t.Errorf("didOpen %v", doc)
 				}
 				f.Opened = append(f.Opened, rel(doc["uri"].(string)))
@@ -850,32 +924,41 @@ func TestRebuildTS7TimingControls(t *testing.T) {
 		}, sample)
 	})
 	t.Run("fake-servers-time-and-compare-both-routes", func(t *testing.T) {
-		// Given the fake project, its API server, and every identifier;
-		// C has a second declaration, as a merged declaration would.
+		// Given the fake project plus a TSX file and a file with a lone CR,
+		// its API server, and every identifier; C has a second
+		// declaration, as a merged declaration would.
 		api := rebuildTS7FakeProject(t)
 		root, files := api.Root, api.Files
 		api.Symbols["b.ts"]["C"].Declarations = append(api.Symbols["b.ts"]["C"].Declarations, api.Handle("b.ts", 1))
+		files["c.tsx"] = "console\n"
+		require.NoError(t, os.WriteFile(filepath.Join(root, "c.tsx"), []byte(files["c.tsx"]), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "odd.ts"), []byte("a\rb\n"), 0o644))
+		api.Names = append(api.Names, "c.tsx")
+		api.Symbols["c.tsx"] = map[string]*rebuildTS7Symbol{"console": api.Symbols["a.ts"]["console"]}
 		var parsed []*rebuildTS7File
-		for _, name := range []string{"a.ts", "b.ts"} {
+		for _, name := range []string{"a.ts", "b.ts", "c.tsx"} {
 			f, _, err := rebuildTS7Parse(name, []byte(files[name]))
 			require.NoError(t, err)
 			parsed = append(parsed, f)
 		}
 		sample, _, _ := rebuildTS7Sample(parsed, 100)
-		require.Len(t, sample, 10)
+		require.Len(t, sample, 11)
 		// And an LSP server with a slow project load that answers by the
 		// name at each position: C at its second declaration, s after an
-		// emoji on its line, console null where the API has lib, log in lib
-		// where the API has nothing, an error that names a timeout and one
-		// position never answered.
+		// emoji on its line, a into the lone-CR file, the second of C's
+		// answers there too, console null where the API has lib, log in
+		// node_modules and lib where the API has nothing, console in lib
+		// from the TSX file, an error that names a timeout and one position
+		// never answered.
 		loc := func(file string, line, character int) map[string]any {
 			return map[string]any{"uri": rebuildTS7URI(file), "range": map[string]any{"start": map[string]any{"line": line, "character": character}, "end": map[string]any{"line": line, "character": character}}}
 		}
+		odd := loc(filepath.Join(root, "odd.ts"), 0, 0)
 		answers := map[string]any{
-			"a.ts:2:s": loc(filepath.Join(root, "a.ts"), 2, 6), "a.ts:3:a": loc(filepath.Join(root, "a.ts"), 3, 16),
+			"a.ts:2:s": loc(filepath.Join(root, "a.ts"), 2, 6), "a.ts:3:a": []any{odd},
 			"a.ts:3:b": loc(filepath.Join(root, "b.ts"), 0, 16), "a.ts:3:C": []any{map[string]any{"targetUri": rebuildTS7URI(filepath.Join(root, "b.ts")), "targetSelectionRange": map[string]any{"start": map[string]any{"line": 0, "character": 16}}}},
-			"a.ts:4:console": nil, "a.ts:4:log": []any{loc("/lib/lib.d.ts", 0, 0)}, "a.ts:4:s": loc(filepath.Join(root, "a.ts"), 2, 13),
-			"b.ts:3:C": loc(filepath.Join(root, "b.ts"), 3, 13),
+			"a.ts:4:console": nil, "a.ts:4:log": []any{loc(filepath.Join(root, "node_modules/m/index.ts"), 0, 0), loc("/lib/lib.d.ts", 0, 0)}, "a.ts:4:s": loc(filepath.Join(root, "a.ts"), 2, 13),
+			"b.ts:3:C": []any{loc(filepath.Join(root, "b.ts"), 3, 13), odd}, "c.tsx:0:console": loc("/lib/lib.d.ts", 0, 0),
 		}
 		fake := &rebuildTS7FakeLSP{t: t, Root: root, Files: files, Slow: 400 * time.Millisecond, Answer: func(key string) (any, string) {
 			switch key {
@@ -898,33 +981,38 @@ func TestRebuildTS7TimingControls(t *testing.T) {
 		require.NoError(t, err)
 		// Then initialize turned type acquisition and pushed diagnostics off
 		// without the workspace.configuration capability, the
-		// registration got a null result, and each file was opened once.
+		// registration got a null result, each file was opened once (the
+		// TSX file as typescriptreact), and the watching line was kept.
 		options := fake.Init["initializationOptions"].(map[string]any)
 		require.Equal(t, false, options["userPreferences"].(map[string]any)["tsserver"].(map[string]any)["automaticTypeAcquisition"].(map[string]any)["enabled"])
 		require.Equal(t, true, options["disablePushDiagnostics"])
 		require.NotContains(t, fake.Init["capabilities"], "workspace")
 		require.JSONEq(t, `{"jsonrpc":"2.0","id":1000,"result":null}`, string(fake.Register))
-		require.Equal(t, []string{"a.ts", "b.ts"}, fake.Opened)
+		require.Equal(t, []string{"a.ts", "b.ts", "c.tsx"}, fake.Opened)
+		require.Equal(t, "[info] file watching: using builtin in-process watcher", lspRoute.FileWatching)
 		// And ready includes the slow load, which no call bound cut; the
 		// first answer comes after it.
 		require.GreaterOrEqual(t, lspRoute.StartToReadyNS, int64(400*time.Millisecond))
 		require.Less(t, lspRoute.FirstAnswerNS, int64(300*time.Millisecond))
 		// And the routes count their answers, failures and timeouts; the
-		// API's first answer is its first file's call.
-		require.Equal(t, []int{10, 1, 8, 2, 1}, []int{lspRoute.Positions, lspRoute.FirstPositions, lspRoute.Answered, lspRoute.Failures, lspRoute.Timeouts})
-		require.Equal(t, []int{10, 8, 10, 0, 0}, []int{apiRoute.Positions, apiRoute.FirstPositions, apiRoute.Answered, apiRoute.Failures, apiRoute.Timeouts})
+		// API's first answer is its first file's.
+		require.Equal(t, []int{11, 1, 8, 3, 1}, []int{lspRoute.Positions, lspRoute.FirstPositions, lspRoute.Answered, lspRoute.Failures, lspRoute.Timeouts})
+		require.Equal(t, []int{11, 8, 11, 0, 0}, []int{apiRoute.Positions, apiRoute.FirstPositions, apiRoute.Answered, apiRoute.Failures, apiRoute.Timeouts})
 		require.GreaterOrEqual(t, lspRoute.FailedNS, int64(300*time.Millisecond))
 		require.Less(t, lspRoute.AnsweredNS, int64(300*time.Millisecond))
-		// And the comparison sees five equal answers, one different, each
-		// empty side once and the two LSP failures.
+		// And the comparison sees four equal answers, one equal in lib,
+		// one different, each empty side once and the three LSP failures.
 		agreement, rows := rebuildTS7Agreement(sample, lspRoute, apiRoute)
-		require.Equal(t, map[string]int{"equal": 5, "different": 1, "lsp_empty": 1, "api_empty": 1, "failed": 2}, agreement["counts"])
-		require.Equal(t, map[string]map[string]int{"different": {"other": 1}, "lsp_empty": {"other": 1}, "api_empty": {"call": 1}, "failed": {"other": 2}}, agreement["by_context"])
+		require.Equal(t, map[string]int{"equal": 4, "equal_ext": 1, "different": 1, "lsp_empty": 1, "api_empty": 1, "failed": 3}, agreement["counts"])
+		require.Equal(t, map[string]map[string]int{"equal": {"other": 2, "call": 1, "new": 1}, "equal_ext": {"other": 1}, "different": {"other": 1}, "lsp_empty": {"other": 1}, "api_empty": {"call": 1}, "failed": {"other": 3}}, agreement["by_context"])
 		examples := agreement["examples"].(map[string][]string)
 		require.Equal(t, []string{`a.ts:5:16 s other lsp=["ts:a.ts:3:16"] api=["ts:a.ts:3:7"]`}, examples["different"])
-		require.Equal(t, []string{`a.ts:5:9 log call lsp=["ext::lib:lib.d.ts"] api=[]`}, examples["api_empty"])
-		require.Len(t, rows, 10)
+		require.Equal(t, []string{`a.ts:5:9 log call lsp=["ext::node_modules/m/index.ts" "ext::lib:lib.d.ts"] api=[]`}, examples["api_empty"])
+		require.NotContains(t, examples, "equal_ext")
+		require.Len(t, rows, 11)
 		require.Equal(t, rebuildTS7AgreementRow{Index: 3, rebuildTS7SamplePos: sample[3], Kind: "equal", LSP: []string{"ts:b.ts:1:17"}, API: []string{"ts:b.ts:4:14", "ts:b.ts:1:17"}}, rows[3])
+		require.Equal(t, []string{"ts:b.ts:4:14", "error: definition in odd.ts, which has a lone CR, U+2028 or U+2029"}, rows[9].LSP)
+		require.True(t, rows[1].LSPFailed)
 	})
 	t.Run("rate-and-estimate-from-answered-positions", func(t *testing.T) {
 		// Given a first answer, two more in one second and a 30 s timeout.
@@ -939,6 +1027,46 @@ func TestRebuildTS7TimingControls(t *testing.T) {
 		require.InDelta(t, 2.0, route.PositionsPerSecondAfterFirst, 1e-6)
 		require.Equal(t, int64(3e10), route.FailedNS)
 		require.Equal(t, int64(1000+100+1e9*20/2), rebuildTS7Estimate(route, 21)["ns"])
+		// And an API file of four positions, one failed, gives the first
+		// answer its three answered shares.
+		route = newRebuildTS7Route(4)
+		route.file(0, 1000, [][]string{{"x"}, {"x"}, nil, {"x"}}, []error{nil, nil, errors.New("e"), nil})
+		require.Equal(t, []int64{750, 750, 250, 3}, []int64{route.FirstAnswerNS, route.AnsweredNS, route.FailedNS, int64(route.FirstPositions)})
+	})
+	t.Run("lsp-exit-status", func(t *testing.T) {
+		// Given a server that exited 0 after a slow stop, and one that
+		// exited 1.
+		ok, bad := exec.Command("true"), exec.Command("false")
+		require.NoError(t, ok.Run())
+		require.Error(t, bad.Run())
+		// Then only the exit status fails the run, and the stop error is
+		// kept.
+		route := newRebuildTS7Route(0)
+		require.NoError(t, rebuildTS7LSPExit(route, errors.New("LSP shutdown exceeded its graceful stop budget"), ok.ProcessState))
+		require.Equal(t, "LSP shutdown exceeded its graceful stop budget", route.ShutdownError)
+		require.ErrorContains(t, rebuildTS7LSPExit(route, nil, bad.ProcessState), "exit status 1")
+		require.Error(t, rebuildTS7LSPExit(route, nil, nil))
+	})
+	t.Run("reference-run-must-match", func(t *testing.T) {
+		// Given a reference run's record for one input commit, tsc binary
+		// and root.
+		opts := rebuildOptions{Root: "/r", TS7Binary: "/tsc", InputCommit: "c", Out: t.TempDir()}
+		got, err := rebuildTS7ReferenceRun(opts)
+		require.NoError(t, err)
+		require.NotContains(t, got, "collect_rtt_ns")
+		data, err := json.Marshal(map[string]any{"recipe": opts, "collect_rtt_ns": 5, "collect_wall_ns": 9})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(opts.Out, "ts7-execution.json"), data, 0o644))
+		// Then it is reported only for the same three.
+		got, err = rebuildTS7ReferenceRun(opts)
+		require.NoError(t, err)
+		require.Equal(t, []any{int64(5), int64(9)}, []any{got["collect_rtt_ns"], got["collect_wall_ns"]})
+		for _, other := range []rebuildOptions{{Root: "/r", TS7Binary: "/other", InputCommit: "c"}, {Root: "/other", TS7Binary: "/tsc", InputCommit: "c"}, {Root: "/r", TS7Binary: "/tsc", InputCommit: "d"}} {
+			other.Out = opts.Out
+			got, err = rebuildTS7ReferenceRun(other)
+			require.NoError(t, err)
+			require.NotContains(t, got, "collect_rtt_ns", other)
+		}
 	})
 	t.Run("lsp-route-refusals", func(t *testing.T) {
 		project := rebuildTS7FakeProject(t)
@@ -966,13 +1094,15 @@ func TestRebuildTS7TimingControls(t *testing.T) {
 		// Given a shorthand property whose position's symbol is the
 		// property and whose value symbol is the constant y, and an
 		// ambient module whose name holds a colon.
-		f := newRebuildTS7FakeAPI(t, map[string]string{"s.ts": "const y = 1\nconst obj = { y }\nfs\n"})
+		f := newRebuildTS7FakeAPI(t, map[string]string{"s.ts": "const y = 1\nconst obj = { y }\nfs\nrf\n"})
 		f.Names = []string{"s.ts"}
 		f.Nodes["s.ts"] = []rebuildTS7FakeNode{{Text: "y = 1"}, {Text: " y", After: "obj = {"}, {Text: "y", After: "obj = { ", Parent: 2}}
 		y := &rebuildTS7Symbol{ID: 1, Name: "y", Flags: 2, Declarations: []string{f.Handle("s.ts", 1)}}
 		f.Symbols["s.ts"] = map[string]*rebuildTS7Symbol{
 			"y": y, "y@2": {ID: 2, Name: "y", Flags: 4, Declarations: []string{f.Handle("s.ts", 2)}},
 			"fs": {ID: 3, Name: "\"node:fs\"", Flags: 1 << 9, Declarations: []string{f.Handle("node_modules/@types/node/fs.d.ts", 1)}},
+			// Another symbol with the same declaration node.
+			"rf": {ID: 4, Name: "readFile", Flags: 4, Declarations: []string{f.Handle("node_modules/@types/node/fs.d.ts", 1)}},
 		}
 		f.Shorthand[f.Handle("s.ts", 2)] = y
 		parsed, _, err := rebuildTS7Parse("s.ts", []byte(f.Files["s.ts"]))
@@ -982,7 +1112,8 @@ func TestRebuildTS7TimingControls(t *testing.T) {
 		route, err := rebuildTS7APIRoute(f.Connect(), f.Root, sample, time.Now())
 		require.NoError(t, err)
 		// Then the shorthand answers with y's declaration, as the
-		// declaration does; obj has no symbol; fs keeps its whole file.
-		require.Equal(t, [][]string{{"ts:s.ts:1:7"}, nil, {"ts:s.ts:1:7"}, {"ext::node_modules/@types/node/fs.d.ts"}}, route.answers)
+		// declaration does; obj has no symbol; fs and rf keep the whole
+		// file.
+		require.Equal(t, [][]string{{"ts:s.ts:1:7"}, nil, {"ts:s.ts:1:7"}, {"ext::node_modules/@types/node/fs.d.ts"}, {"ext::node_modules/@types/node/fs.d.ts"}}, route.answers)
 	})
 }
