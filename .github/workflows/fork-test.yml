@@ -26,12 +26,16 @@ name: fork-test
 #                   macos-latest or windows-latest; repeatable
 #   race <bool>     true or false; default true; applies on ubuntu-24.04 only,
 #                   with the SQLite race exclusions of ci.yml
+#   timeout <min>   go test -timeout in minutes, 40 (default) to 90 (at most
+#                   one); the job limit is this plus 5. Meant for long single
+#                   tests such as a full-corpus pilot, not for unit-test lists.
 # Packages that share a filter form a group. Each group runs in its own job
 # per runner, all in parallel, so a fast group reports without waiting for a
 # slow one: one go test -list call and one go test call per job. Without
 # compile-only, a group whose filter is not ^$ fails when it selects no test,
 # and a list whose groups are all ^$ is refused. Each job has a 45 minute
-# limit and each go test call keeps -timeout=40m.
+# limit and each go test call keeps -timeout=40m, unless a timeout line
+# raises both.
 # The jobs restore one Go build and module cache per ref, runner, race mode
 # and go.sum. One job saves it, even when a test fails: the group with ./...
 # if there is one, otherwise the group with the most patterns.
@@ -61,6 +65,8 @@ jobs:
       groups: ${{ steps.parse.outputs.groups }}
       compile_only: ${{ steps.parse.outputs.compile_only }}
       race: ${{ steps.parse.outputs.race }}
+      timeout: ${{ steps.parse.outputs.timeout }}
+      job_timeout: ${{ steps.parse.outputs.job_timeout }}
       matrix: ${{ steps.parse.outputs.matrix }}
       saver: ${{ steps.parse.outputs.saver }}
     steps:
@@ -87,7 +93,7 @@ jobs:
             echo "::error::.github/fork-test.txt is missing or not a regular file"; exit 1
           fi
           declare -A seen=()
-          pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false
+          pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false timeout=40 ntimeout=0
           while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%%#*}"
             read -r key value extra rest <<<"$line" || true
@@ -114,11 +120,17 @@ jobs:
                 esac ;;
               race)
                 case "$value" in true|false) race="$value" ;; *) echo "::error::race must be true or false"; exit 1 ;; esac ;;
+              timeout)
+                if [[ ! "$value" =~ ^[1-9][0-9]$ ]] || (( value < 40 || value > 90 )); then
+                  echo "::error::timeout must be a whole number of minutes from 40 to 90"; exit 1
+                fi
+                ntimeout=$((ntimeout + 1)); timeout="$value" ;;
               *) echo "::error::unknown directive: $key"; exit 1 ;;
             esac
           done < .github/fork-test.txt
           (( ${#pkgs[@]} > 0 )) || { echo "::error::no pkg lines"; exit 1; }
           (( nrun <= 1 )) || { echo "::error::more than one run line"; exit 1; }
+          (( ntimeout <= 1 )) || { echo "::error::more than one timeout line"; exit 1; }
           if [[ "$compile" == true ]]; then
             if (( nrun > 0 )) || [[ "$hasregex" == true ]]; then
               echo "::error::compile-only true cannot be combined with a run line or package regex"; exit 1
@@ -151,6 +163,8 @@ jobs:
             echo "groups=$groups"
             echo "compile_only=$compile"
             echo "race=$race"
+            echo "timeout=$timeout"
+            echo "job_timeout=$((timeout + 5))"
             echo "matrix=$matrix"
             echo "saver=$saver"
           } >> "$GITHUB_OUTPUT"
@@ -158,7 +172,7 @@ jobs:
           {
             echo "### fork-test for H = \`$head\`"
             echo
-            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on ubuntu-24.04: \`$race\`. Compile-only: \`$compile\`."
+            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on ubuntu-24.04: \`$race\`. Compile-only: \`$compile\`. Test timeout: \`${timeout}m\`."
             echo
             jq -r '.[] | "- Run filter `\(if .run == "" then "(all tests)" else .run end)`: `\(.pkgs | join(" "))`"' <<<"$groups"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -199,7 +213,7 @@ jobs:
     needs: plan
     name: test (${{ matrix.os }}, group ${{ matrix.group }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout) }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -247,6 +261,7 @@ jobs:
           RUNNER_OS_LABEL: ${{ matrix.os }}
           COMPILE_ONLY: ${{ needs.plan.outputs.compile_only }}
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
+          TEST_TIMEOUT: ${{ needs.plan.outputs.timeout }}
         run: |
           set -euo pipefail
           build=()
@@ -268,7 +283,7 @@ jobs:
           if [[ "$COMPILE_ONLY" != "true" && "$n" -eq 0 && "$run" != '^$' ]]; then
             echo "::error::group $GROUP: the run filter selects no tests"; exit 1
           fi
-          args=("${build[@]}" -count=1 -timeout=40m)
+          args=("${build[@]}" -count=1 "-timeout=${TEST_TIMEOUT}m")
           if [[ -n "$run" ]]; then args+=("-run=$run"); fi
           echo "go test ${args[*]} ${pkgs[*]}"
           # -json for the failure summary; the text output is printed as it comes.
