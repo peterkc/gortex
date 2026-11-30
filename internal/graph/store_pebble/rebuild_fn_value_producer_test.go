@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"context"
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -110,4 +111,35 @@ func TestRebuildFnValueExternalProducerProof(t *testing.T) {
 			require.Equal(t, after, rebuildFrameworkCustodyRows(t, b))
 		})
 	}
+}
+
+// Cancel just after the empty visit's final context read, but before it returns
+// to recordNodes. The read itself still returns the value it observed.
+type fnValueExitCancelContext struct {
+	context.Context
+	cancel context.CancelFunc
+	checks int
+}
+
+func (c *fnValueExitCancelContext) Err() error {
+	err := c.Context.Err()
+	c.checks++
+	if c.checks == 3 {
+		c.cancel()
+	}
+	return err
+}
+
+func TestRebuildFnValueRecordNodesEmptyStampCancellation(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// With no receipts or stamps, the three reads are the view entry,
+	// pendingVisit exit and view read exit. Cancel after the last one.
+	late := &fnValueExitCancelContext{Context: ctx, cancel: cancel}
+	pass := rebuildFnValuePass{rebuildCallMoves: rebuildCallMoves{b: b}}
+	receipts := func(func(ParseFacts, error) bool) {}
+	err := pass.recordNodes(late, receipts)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.ErrorIs(t, err, context.Canceled)
 }

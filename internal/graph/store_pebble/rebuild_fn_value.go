@@ -251,7 +251,10 @@ func (p *rebuildFnValuePass) recordNodes(ctx context.Context, receipts iter.Seq2
 			}
 		}
 	}
-	return p.recordGoExternalNodes(ctx)
+	if err := p.recordGoExternalNodes(ctx); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // Go external attribution precedes this turn. Only an exact producer stamp
