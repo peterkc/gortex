@@ -405,15 +405,15 @@ func rebuildTS7APIRoute(c *rebuildTS7Client, root string, sample []rebuildTS7Sam
 }
 
 // rebuildTS7Answers maps a symbol's declaration IDs to LSP locations: a
-// project declaration's name position, or the ext:: ID less ":"+name (the
-// name may hold a colon, as an ambient module's "node:fs" does).
+// project declaration's name position, or the ext:: ID less ":"+ the name
+// the ID was built with (rebuildTS7Name).
 func rebuildTS7Answers(r *rebuildTS7Run, sym *rebuildTS7Symbol, ids []string) []string {
 	out := make([]string, len(ids))
 	for i, id := range ids {
 		if d, ok := r.decls[id]; ok {
 			out[i] = fmt.Sprintf("ts:%s:%d:%d", d.File, d.Line, d.Column)
 		} else {
-			out[i] = strings.TrimSuffix(id, ":"+sym.Name)
+			out[i] = strings.TrimSuffix(id, ":"+rebuildTS7Name(sym))
 		}
 	}
 	return out
@@ -557,8 +557,8 @@ func rebuildTS7StartAPI(t *testing.T, ctx context.Context, binary, root string) 
 }
 
 // rebuildTS7Timing lists the project through the API, writes the sample, and
-// times both routes on it; without TS7Binary it skips. TS7TimeoutSeconds
-// (default 3600) bounds the whole timing, as it does the reference run.
+// times both routes on it; without TS7Binary it skips. rebuildTS7Deadline
+// bounds the whole timing, as it does the reference run.
 func rebuildTS7Timing(t *testing.T, opts rebuildOptions) {
 	t.Helper()
 	if opts.TS7Binary == "" {
@@ -569,7 +569,7 @@ func rebuildTS7Timing(t *testing.T, opts rebuildOptions) {
 	root, err := filepath.EvalSymlinks(opts.TS7Project)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(opts.Out, 0o700))
-	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(cmp.Or(opts.TS7TimeoutSeconds, 3600))*time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), rebuildTS7Deadline(t, opts.TS7TimeoutSeconds))
 	t.Cleanup(cancel)
 	// Listing step: the project's own file list, then the sample.
 	client, stop, stderr := rebuildTS7StartAPI(t, ctx, opts.TS7Binary, root)
