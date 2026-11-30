@@ -1,0 +1,3 @@
+# fork-test for test/edit-reuse-per-site-confirm head 8f69c905050641713d4ab6bac0b4bd34a7ce6d56 (race off, indexer whole)
+pkg ./internal/indexer
+race false
