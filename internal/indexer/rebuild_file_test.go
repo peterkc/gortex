@@ -2,6 +2,8 @@ package indexer
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,6 +160,72 @@ func TestRebuildStreamingReceiptRoute(t *testing.T) {
 	pendingBytes, err := pending.read(key)
 	require.NoError(t, err)
 	require.Equal(t, coldBytes, pendingBytes)
+}
+
+type rebuildStreamRefusalProbe struct {
+	streamProbeExtractor
+	finish func() error
+}
+
+func (p rebuildStreamRefusalProbe) ExtractStream(path string, raw io.ReaderAt, size int64, emit func(*graph.Node, []*graph.Edge)) error {
+	// Supply a valid file row before the failure. An empty result must not
+	// stand in for the stream refusal this test is meant to exercise.
+	if err := p.streamProbeExtractor.ExtractStream(path, raw, size, emit); err != nil {
+		return err
+	}
+	return p.finish()
+}
+
+func TestRebuildStreamingReceiptRefusals(t *testing.T) {
+	t.Setenv("GORTEX_PARSER_ISOLATION", "0")
+	const path = "fixture.streamprobe"
+	streamErr := errors.New("stream read failed")
+	for _, tc := range []struct {
+		name    string
+		finish  func(context.CancelFunc) error
+		wantErr error
+		wantMsg string
+	}{
+		{"extractor error", func(context.CancelFunc) error { return streamErr }, streamErr, ""},
+		{"extractor panic", func(context.CancelFunc) error { panic("stream probe panic") }, nil, "streaming extractor panicked on " + path + ": stream probe panic"},
+		{"cancel during stream", func(cancel context.CancelFunc) error { cancel(); return nil }, context.Canceled, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, src := rebuildInputFixture(t)
+			writeFile(t, filepath.Join(root, path), "stream input\n")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			called := false
+			probe := rebuildStreamRefusalProbe{finish: func() error {
+				called = true
+				return tc.finish(cancel)
+			}}
+			reg := parser.NewRegistry()
+			reg.Register(probe)
+			idx := New(graph.New(), reg, config.Default().Index, zap.NewNop())
+			t.Cleanup(idx.Close)
+			idx.SetRootPath(root)
+			input, _, err := readRebuildInput(ctx, src, path, probe.Language(), 1024)
+			require.NoError(t, err)
+			store := rebuildParseStore{dir: t.TempDir(), limit: 1 << 20}
+			recipe := rebuildDigest{1}
+			key := input.parseKey(idx.rebuildExtractorRecipe(recipe, input))
+
+			_, reused, err := idx.loadRebuildFile(ctx, src, store, input, recipe, rebuildTransformBounds{FileBytes: 1024})
+			require.True(t, called, "the streaming extractor must reach its refusal")
+			require.False(t, reused)
+			// A later cancellation check can also prevent a write. Require the
+			// extraction wrapper to prove the stream itself reported the error.
+			require.ErrorContains(t, err, "extract "+path+": ")
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.ErrorContains(t, err, tc.wantMsg)
+			}
+			_, readErr := store.read(key)
+			require.ErrorIs(t, readErr, os.ErrNotExist)
+		})
+	}
 }
 
 func TestRebuildFileFactsRemainReachableAfterSourceEdit(t *testing.T) {
