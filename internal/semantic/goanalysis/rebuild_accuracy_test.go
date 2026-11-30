@@ -83,7 +83,10 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 //   - ProviderRepeat runs a second provider pass on a copy of the indexed
 //     graph and compares the provider edge sets (rebuildProviderRepeat). The
 //     copy doubles the indexed graph in memory during the first pass, and the
-//     first pass's edge set is held during the second: small corpora only.
+//     first pass's edge set is held during the second: small corpora only;
+//   - ProviderEdgeDump writes every edge in the store after the full provider
+//     pass to provider-edges.jsonl. It is omitted from the recorded recipe
+//     when off, so outputs without it stay unchanged.
 type rebuildOptions struct {
 	Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string
 	Harness, InputManifest, GOOS, CGOEnabled, TS7Binary, TS7Project       string
@@ -92,6 +95,7 @@ type rebuildOptions struct {
 	Provider, FallbackCounts, EditProbe, ProviderRepeat, IndexOnly        bool
 	ProviderTests                                                         *bool
 	ExpectUsageReferences                                                 *rebuildCounts
+	ProviderEdgeDump                                                      bool `json:",omitempty"`
 }
 
 // rebuildCheckRecipe refuses a recipe without a corpus commit, an IndexOnly
@@ -1976,6 +1980,9 @@ func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, s
 	require.False(t, res.Degraded, res.DegradedReason)
 	require.False(t, res.Partial, res.AbortReason)
 	nodes, edges := store.AllNodes(), store.AllEdges()
+	if opts.ProviderEdgeDump {
+		rebuildJSONL(t, filepath.Join(opts.Out, "provider-edges.jsonl"), edges)
+	}
 	own := []*graph.Edge{}
 	ownKinds := map[graph.EdgeKind]int{}
 	for _, e := range edges {
