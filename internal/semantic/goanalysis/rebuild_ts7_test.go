@@ -47,13 +47,16 @@ import (
 const (
 	rebuildTS7AliasFlag  = 1 << 21
 	rebuildTS7ModuleFlag = 1<<9 | 1<<10 // ValueModule | NamespaceModule
+	rebuildTS7ValueFlag  = 1<<4 | 1<<5  // Function | Class
 )
 
 // The node table of getSourceFile, from tsc/internal/api/encoder/encoder.go
-// at v7.0.2: byte 0 of the 44-byte header is the protocol version, bytes
-// 40-43 the nodes section's offset; each node is 28 bytes (kind, pos, end,
-// next, parent, data, flags; pos and end in UTF-16 units, pos before the
-// leading trivia), and a node handle's index is the node's index there.
+// at v7.0.2: the 44-byte header's first little-endian word is the protocol
+// version << 24 (the encoder's doc table says byte 0; its code writes byte
+// 3), bytes 40-43 the nodes section's offset; each node is 28 bytes (kind,
+// pos, end, next, parent, data, flags; pos and end in UTF-16 units, pos
+// before the leading trivia), and a node handle's index is the node's index
+// there.
 const (
 	rebuildTS7Protocol    = 5
 	rebuildTS7NodeSize    = 28
@@ -62,10 +65,20 @@ const (
 
 // rebuildTS7Symbol is the part of the API's SymbolResponse the run reads.
 type rebuildTS7Symbol struct {
-	ID           uint64   `json:"id"`
-	Name         string   `json:"name"`
-	Flags        uint32   `json:"flags"`
-	Declarations []string `json:"declarations"`
+	ID               uint64   `json:"id"`
+	Name             string   `json:"name"`
+	Flags            uint32   `json:"flags"`
+	Declarations     []string `json:"declarations"`
+	ValueDeclaration string   `json:"valueDeclaration,omitempty"`
+}
+
+// rebuildTS7Name is the name a declaration ID uses for sym: <module> for a
+// quoted module name, which for a file module is its absolute path.
+func rebuildTS7Name(sym *rebuildTS7Symbol) string {
+	if strings.HasPrefix(sym.Name, "\"") {
+		return "<module>"
+	}
+	return sym.Name
 }
 
 func rebuildTS7Write(w io.Writer, body []byte) error {
@@ -203,9 +216,12 @@ var rebuildTS7Functions = map[string]bool{"function_declaration": true, "generat
 // rebuildTS7Parse reads a file's identifiers with Gortex's tree-sitter
 // TypeScript grammar (TSX for .tsx); a file starting with a byte-order mark
 // is refused. Identifiers in import statements and export specifiers are
-// left out and counted in skipped. Context: call for a call's callee
-// (a member callee's property), new for a new expression's constructor, jsx
-// for an element's tag, shorthand for `{ x }`, else other. Source: the
+// left out and counted in skipped, as are closing JSX tags and constructor
+// names (declaration sites the compiler gives the class symbol). Context:
+// call for a call's callee (a member callee's property), new for a new
+// expression's constructor, jsx for an opening or self-closing element's
+// tag, shorthand for `{ x }`, export for `export default x`, `export = x`
+// and `export * as x`, else other. Source: the
 // innermost function-like node (function, arrow function, function
 // expression, method), else the module.
 func rebuildTS7Parse(rel string, src []byte) (*rebuildTS7File, map[string]int, error) {
@@ -239,6 +255,16 @@ func rebuildTS7Parse(rel string, src []byte) (*rebuildTS7File, map[string]int, e
 			skip = "import_sites_skipped"
 		case kind == "export_specifier":
 			skip = "export_specifier_sites_skipped"
+		case kind == "jsx_closing_element":
+			skip = "jsx_closing_sites_skipped"
+		case kind == "export_statement":
+			for i := range n.NamedChildCount() {
+				c := n.NamedChild(i)
+				if c.Kind() == "namespace_export" {
+					c = c.NamedChild(0)
+				}
+				contexts[c.Id()] = "export"
+			}
 		case kind == "call_expression" || kind == "new_expression":
 			field, context := "function", "call"
 			if kind == "new_expression" {
@@ -252,14 +278,20 @@ func rebuildTS7Parse(rel string, src []byte) (*rebuildTS7File, map[string]int, e
 					contexts[callee.Id()] = context
 				}
 			}
-		case strings.HasPrefix(kind, "jsx_") && strings.HasSuffix(kind, "_element"):
+		case kind == "jsx_opening_element" || kind == "jsx_self_closing_element":
 			if tag := n.ChildByFieldName("name"); tag != nil {
 				contexts[tag.Id()] = "jsx"
 			}
 		case rebuildTS7Functions[kind]:
 			source = rebuildTS7SpanOf(rel, n)
+			if name := n.ChildByFieldName("name"); kind == "method_definition" && name != nil && name.Utf8Text(src) == "constructor" {
+				contexts[name.Id()] = "constructor"
+			}
 		}
 		if rebuildTS7Identifiers[kind] {
+			if contexts[n.Id()] == "constructor" {
+				skip = "constructor_sites_skipped"
+			}
 			if skip != "" {
 				skipped[skip]++
 			} else {
@@ -355,6 +387,10 @@ func rebuildTS7InScope(rel string) bool {
 
 // rebuildTS7Decl is a declaration in the project: its ID
 // (ts:<file>:<line>:<col>:<name>), name position, node span and symbol flags.
+// The span is the matched tree-sitter node (rebuildTS7DeclNode): with
+// `export` for a function or class, but the declarator alone for a variable
+// (`h = ...`, not `export const`), and the first node of an inexact match.
+// Map a target by its name position, not its span.
 type rebuildTS7Decl struct {
 	ID     string         `json:"id"`
 	File   string         `json:"file"`
@@ -451,8 +487,8 @@ func (r *rebuildTS7Run) table(fileName string) ([]byte, error) {
 	if err != nil || len(data) < rebuildTS7NodesOffset+4 {
 		return nil, fmt.Errorf("getSourceFile %s: %d bytes, %v", fileName, len(data), err)
 	}
-	if data[0] != rebuildTS7Protocol {
-		return nil, fmt.Errorf("getSourceFile %s: encoder protocol %d, this reader knows %d", fileName, data[0], rebuildTS7Protocol)
+	if version := binary.LittleEndian.Uint32(data) >> 24; version != rebuildTS7Protocol {
+		return nil, fmt.Errorf("getSourceFile %s: encoder protocol %d, this reader knows %d", fileName, version, rebuildTS7Protocol)
 	}
 	offset := binary.LittleEndian.Uint32(data[rebuildTS7NodesOffset:])
 	if int(offset) > len(data) {
@@ -463,7 +499,9 @@ func (r *rebuildTS7Run) table(fileName string) ([]byte, error) {
 }
 
 // rebuildTS7External is the ext:: ID prefix of a file outside the project's
-// own sources, with the count it goes under; "" for a project file.
+// own sources, with the count it goes under; "" for a project file. A file
+// under Root that is not TypeScript (.js, .json) is one no Gortex
+// TypeScript node can name.
 func rebuildTS7External(rel string, inside bool, base string) (string, string) {
 	switch {
 	case !inside && strings.HasPrefix(base, "lib.") && strings.HasSuffix(base, ".d.ts"):
@@ -472,6 +510,8 @@ func rebuildTS7External(rel string, inside bool, base string) (string, string) {
 		return "ext::outside:" + base, "outside_targets"
 	case slices.Contains(strings.Split(rel, "/"), "node_modules"):
 		return "ext::" + rel, "node_modules_targets"
+	case !slices.Contains([]string{".ts", ".tsx", ".mts", ".cts"}, filepath.Ext(rel)):
+		return "ext::non-ts:" + rel, "non_ts_targets"
 	}
 	return "", ""
 }
@@ -479,9 +519,10 @@ func rebuildTS7External(rel string, inside bool, base string) (string, string) {
 // declaration maps a declaration node handle ("index.kind.path") to an ID.
 // A target outside Root is ext::lib:<lib file>:<name> for the compiler's
 // lib.*.d.ts and ext::outside:<base name>:<name> otherwise; one under
-// node_modules is ext::<file>:<name>. In the project the ID names the
-// tree-sitter node's name identifier; without one the node's own start,
-// counted as declaration_name_missing:<kind>.
+// node_modules is ext::<file>:<name>, and one in a non-TypeScript file
+// ext::non-ts:<file>:<name>. In the project the ID names the tree-sitter
+// node's name identifier; without one the node's own start, counted as
+// declaration_name_missing:<kind>. <name> is rebuildTS7Name's.
 func (r *rebuildTS7Run) declaration(handle string, sym *rebuildTS7Symbol) (string, error) {
 	if id, ok := r.resolved[handle]; ok {
 		return id, nil
@@ -499,7 +540,7 @@ func (r *rebuildTS7Run) declaration(handle string, sym *rebuildTS7Symbol) (strin
 	rel, inside := r.rel(fileName)
 	if ext, stat := rebuildTS7External(rel, inside, filepath.Base(fileName)); ext != "" {
 		r.stats[stat]++
-		id := ext + ":" + sym.Name
+		id := ext + ":" + rebuildTS7Name(sym)
 		r.resolved[handle] = id
 		return id, nil
 	}
@@ -523,7 +564,7 @@ func (r *rebuildTS7Run) declaration(handle string, sym *rebuildTS7Symbol) (strin
 	if !exact {
 		r.stats["declaration_node_inexact"]++
 	}
-	d := rebuildTS7Decl{File: rel, Name: sym.Name, Span: rebuildTS7SpanOf(rel, n), Flags: sym.Flags}
+	d := rebuildTS7Decl{File: rel, Name: rebuildTS7Name(sym), Span: rebuildTS7SpanOf(rel, n), Flags: sym.Flags}
 	at := n
 	if name := rebuildTS7DeclName(n); name != nil {
 		at, d.Name = name, name.Utf8Text(f.Src)
@@ -662,7 +703,9 @@ type rebuildTS7Result struct {
 
 // rebuildTS7Collect runs the reference set over a fresh connection. A site
 // is a declaration site when it names any of its symbol's declarations;
-// every other resolved site is a use of the first declaration.
+// every other resolved site is a use of the first declaration, or of the
+// value declaration for a call, new or jsx site. An other site of a module
+// symbol that is not also a function or class is namespace-root.
 func rebuildTS7Collect(c *rebuildTS7Client, root string) (*rebuildTS7Result, error) {
 	r, measured, err := rebuildTS7Open(c, root)
 	if err != nil {
@@ -729,12 +772,17 @@ func rebuildTS7Collect(c *rebuildTS7Client, root string) (*rebuildTS7Result, err
 					r.stats["declaration_sites"]++
 					continue
 				}
-				context := s.Context
-				if context == "other" && sym.Flags&rebuildTS7ModuleFlag != 0 {
+				context, target := s.Context, ids[0]
+				if context == "other" && sym.Flags&rebuildTS7ModuleFlag != 0 && sym.Flags&rebuildTS7ValueFlag == 0 {
 					context = "namespace-root"
 				}
-				fact := rebuildTS7Fact{File: rel, Line: s.Line, Column: s.Column, Name: s.Name, Context: context, Source: s.Source, Target: ids[0], TargetFlags: sym.Flags}
-				if d, ok := r.decls[ids[0]]; ok {
+				if sym.ValueDeclaration != "" && (context == "call" || context == "new" || context == "jsx") {
+					if target, err = r.declaration(sym.ValueDeclaration, sym); err != nil {
+						return nil, err
+					}
+				}
+				fact := rebuildTS7Fact{File: rel, Line: s.Line, Column: s.Column, Name: s.Name, Context: context, Source: s.Source, Target: target, TargetFlags: sym.Flags}
+				if d, ok := r.decls[target]; ok {
 					fact.TargetSpan = &d.Span
 				}
 				res.Facts = append(res.Facts, fact)
@@ -766,10 +814,21 @@ func (s *rebuildTS7Stderr) String() string {
 	return s.b.String()
 }
 
+// rebuildTS7Deadline is the end of a tsc run: TS7TimeoutSeconds (default
+// 3600) from now, but 30 s before the go test -timeout deadline, so the run
+// fails with its own text before the test binary panics.
+func rebuildTS7Deadline(t *testing.T, seconds int) time.Time {
+	deadline := time.Now().Add(time.Duration(cmp.Or(seconds, 3600)) * time.Second)
+	if testEnd, ok := t.Deadline(); ok && testEnd.Add(-30*time.Second).Before(deadline) {
+		deadline = testEnd.Add(-30 * time.Second)
+	}
+	return deadline
+}
+
 // rebuildTS7Reference runs the TypeScript 7 binary on the recipe's project
 // and writes the reference set to opts.Out; without TS7Binary it skips.
-// TS7TimeoutSeconds (default 3600) bounds the whole run: tsc is killed when
-// it passes, and on any failure.
+// rebuildTS7Deadline bounds the whole run: tsc is killed when it passes, and
+// on any failure; a failure names the deadline when it has passed.
 func rebuildTS7Reference(t *testing.T, opts rebuildOptions) {
 	t.Helper()
 	if opts.TS7Binary == "" {
@@ -780,13 +839,17 @@ func rebuildTS7Reference(t *testing.T, opts rebuildOptions) {
 	root, err := filepath.EvalSymlinks(opts.TS7Project)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(opts.Out, 0o700))
-	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(cmp.Or(opts.TS7TimeoutSeconds, 3600))*time.Second)
+	deadline := rebuildTS7Deadline(t, opts.TS7TimeoutSeconds)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
 	t.Cleanup(cancel)
+	stderr := &rebuildTS7Stderr{}
+	why := func() string {
+		return fmt.Sprintf("run deadline %s (%v); tsc stderr: %s", deadline.Format(time.RFC3339), ctx.Err(), stderr.String())
+	}
 	version, err := exec.CommandContext(ctx, opts.TS7Binary, "--version").CombinedOutput()
-	require.NoError(t, err, "tsc --version: %s", version)
+	require.NoError(t, err, "tsc --version: %s; %s", version, why())
 	cmd := exec.CommandContext(ctx, opts.TS7Binary, "--api", "-async", "-timing", "-cwd", root)
 	cmd.WaitDelay = 10 * time.Second
-	stderr := &rebuildTS7Stderr{}
 	cmd.Stderr = stderr
 	in, err := cmd.StdinPipe()
 	require.NoError(t, err)
@@ -802,11 +865,11 @@ func rebuildTS7Reference(t *testing.T, opts rebuildOptions) {
 	})
 	client := &rebuildTS7Client{w: in, r: bufio.NewReader(out)}
 	res, err := rebuildTS7Collect(client, root)
-	require.NoError(t, err, "tsc stderr: %s", stderr.String())
+	require.NoError(t, err, why())
 	var serverTiming json.RawMessage
-	require.NoError(t, client.call("getServerTiming", nil, &serverTiming), "tsc stderr: %s", stderr.String())
+	require.NoError(t, client.call("getServerTiming", nil, &serverTiming), why())
 	require.NoError(t, in.Close())
-	require.NoError(t, cmd.Wait(), "tsc stderr: %s", stderr.String())
+	require.NoError(t, cmd.Wait(), why())
 	collectNS := time.Since(start).Nanoseconds()
 	var peakRSS int64
 	if u, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {
@@ -1015,7 +1078,7 @@ func (f *rebuildTS7FakeAPI) handle(method string, raw json.RawMessage) (any, str
 		text, nodes := f.Files[rel], f.Nodes[rel]
 		u16 := func(s string) int { return len(utf16.Encode([]rune(s))) }
 		data := make([]byte, 44+(len(nodes)+1)*rebuildTS7NodeSize)
-		data[0] = rebuildTS7Protocol
+		binary.LittleEndian.PutUint32(data, rebuildTS7Protocol<<24)
 		binary.LittleEndian.PutUint32(data[rebuildTS7NodesOffset:], 44)
 		for i, n := range nodes {
 			node := data[44+(i+1)*rebuildTS7NodeSize:]
@@ -1141,8 +1204,9 @@ func TestRebuildTS7Controls(t *testing.T) {
 	})
 	t.Run("parse-contexts-sources-and-skips", func(t *testing.T) {
 		// Given a TSX file with export specifiers, arrow functions, a class
-		// field arrow, an object method, a function expression and a tag.
-		text := "export { q as r }\nconst h = () => f()\nclass P { m = () => g(); n() { new Q() } }\nconst o2 = { k() { return z }, y }\nconst e2 = function () { w() }\nconst j = <Tag a={1} />\n"
+		// field arrow, an object method, a function expression, a
+		// self-closing tag and a paired element.
+		text := "export { q as r }\nconst h = () => f()\nclass P { m = () => g(); n() { new Q() } }\nconst o2 = { k() { return z }, y }\nconst e2 = function () { w() }\nconst j = <Tag a={1} />\nconst pe = <Box>{j}</Box>\n"
 		f, skipped, err := rebuildTS7Parse("x.tsx", []byte(text))
 		require.NoError(t, err)
 		defer f.tree.Close()
@@ -1155,44 +1219,106 @@ func TestRebuildTS7Controls(t *testing.T) {
 			"h": "other 0:0", "f": "call 2:11", "P": "other 0:0", "m": "other 0:0", "g": "call 3:15", "n": "other 3:26",
 			"Q": "new 3:26", "o2": "other 0:0", "k": "other 4:14", "z": "other 4:14", "y": "shorthand 0:0",
 			"e2": "other 0:0", "w": "call 5:12", "j": "other 0:0", "Tag": "jsx 0:0", "a": "other 0:0",
+			"pe": "other 0:0", "Box": "jsx 0:0",
 		}, got)
-		require.Equal(t, map[string]int{"export_specifier_sites_skipped": 2}, skipped)
+		require.Equal(t, map[string]int{"export_specifier_sites_skipped": 2, "jsx_closing_sites_skipped": 1}, skipped)
+		// And an exported name has the export context.
+		for _, text := range []string{"export default d\n", "export = d\n", "export * as d from \"./x\"\n"} {
+			f, _, err := rebuildTS7Parse("e.ts", []byte(text))
+			require.NoError(t, err)
+			require.Len(t, f.Sites, 1, text)
+			require.Equal(t, "export", f.Sites[0].Context, text)
+			f.tree.Close()
+		}
 	})
 	t.Run("overloads-accessors-and-shorthand", func(t *testing.T) {
-		// Given an overload pair with its body, a get/set pair, a
-		// shorthand property reading y, and a namespace's member call.
-		f := newRebuildTS7FakeAPI(t, map[string]string{"d.ts": "export function o(a: string): void\nexport function o(a: number): void\nexport function o(a: any) {}\nexport class G { get v() { return 1 } set v(n: number) {} }\no(1)\nconst y = 1\nconst obj = { y }\nnew G().v\nns.o(2)\n"})
+		// Given an overload pair with its body (the value declaration), a
+		// class merged with a namespace with a get/set pair and a
+		// constructor, a shorthand property reading y, and a member call on
+		// a file module's namespace.
+		f := newRebuildTS7FakeAPI(t, map[string]string{"d.ts": "export function o(a: string): void\nexport function o(a: number): void\nexport function o(a: any) {}\nexport class G { get v() { return 1 } set v(n: number) {} constructor() {} }\no(1)\nconst y = 1\nconst obj = { y }\nnew G().v\nns.o(2)\nG.prototype\n"})
 		f.Names = []string{"d.ts"}
 		f.Nodes["d.ts"] = []rebuildTS7FakeNode{
 			{Text: "export function o(a: string): void"}, {Text: "export function o(a: number): void"}, {Text: "export function o(a: any) {}"},
-			{Text: "export class G { get v() { return 1 } set v(n: number) {} }"}, {Text: "get v() { return 1 }"}, {Text: "set v(n: number) {}"},
+			{Text: "export class G { get v() { return 1 } set v(n: number) {} constructor() {} }"}, {Text: "get v() { return 1 }"}, {Text: "set v(n: number) {}"},
 			{Text: "y = 1"}, {Text: " y", After: "obj = {"}, {Text: "y", After: "obj = { ", Parent: 8},
 			{Text: f.Files["d.ts"]},
 		}
 		y := &rebuildTS7Symbol{ID: 4, Name: "y", Flags: 2, Declarations: []string{f.Handle("d.ts", 7)}}
+		g := &rebuildTS7Symbol{ID: 2, Name: "G", Flags: 32 | 1<<10, Declarations: []string{f.Handle("d.ts", 4)}}
 		f.Symbols["d.ts"] = map[string]*rebuildTS7Symbol{
-			"o": {ID: 1, Name: "o", Flags: 16, Declarations: []string{f.Handle("d.ts", 1), f.Handle("d.ts", 2), f.Handle("d.ts", 3)}},
-			"G": {ID: 2, Name: "G", Flags: 32, Declarations: []string{f.Handle("d.ts", 4)}},
-			"v": {ID: 3, Name: "v", Flags: 1<<15 | 1<<16, Declarations: []string{f.Handle("d.ts", 5), f.Handle("d.ts", 6)}},
-			"y": y,
+			"o": {ID: 1, Name: "o", Flags: 16, Declarations: []string{f.Handle("d.ts", 1), f.Handle("d.ts", 2), f.Handle("d.ts", 3)}, ValueDeclaration: f.Handle("d.ts", 3)},
+			"G": g,
+			// At a constructor's name the compiler gives the class.
+			"constructor": g,
+			"v":           {ID: 3, Name: "v", Flags: 1<<15 | 1<<16, Declarations: []string{f.Handle("d.ts", 5), f.Handle("d.ts", 6)}},
+			"y":           y,
 			// At the shorthand the position's symbol is the property.
 			"y@7": {ID: 5, Name: "y", Flags: 4, Declarations: []string{f.Handle("d.ts", 8)}},
-			// A namespace (module) symbol declared by the whole file.
-			"ns": {ID: 6, Name: "ns", Flags: 1 << 9, Declarations: []string{f.Handle("d.ts", 10)}},
+			// A file module, named by its quoted absolute path.
+			"ns": {ID: 6, Name: "\"" + f.Root + "/d\"", Flags: 1 << 9, Declarations: []string{f.Handle("d.ts", 10)}},
 		}
 		f.Shorthand[f.Handle("d.ts", 8)] = y
 		res, err := rebuildTS7Collect(f.Connect(), f.Root)
 		require.NoError(t, err)
-		// Then every overload and accessor name is a declaration site, and
-		// the uses target the first declaration; the shorthand reads y; a
-		// namespace symbol's use is its root.
+		// Then every overload and accessor name is a declaration site, the
+		// constructor is skipped, and the uses target the first declaration
+		// (calls the value declaration); the shorthand reads y; the module's
+		// use is a namespace root without its path, the class's is not.
 		var got []string
 		for _, fact := range res.Facts {
 			got = append(got, fmt.Sprintf("%d:%d %s %s %s", fact.Line, fact.Column, fact.Name, fact.Context, fact.Target))
 		}
-		require.Equal(t, []string{"5:1 o call ts:d.ts:1:17:o", "7:15 y shorthand ts:d.ts:6:7:y", "8:5 G new ts:d.ts:4:14:G", "8:9 v other ts:d.ts:4:22:v", "9:1 ns namespace-root ts:d.ts:1:1:ns", "9:4 o call ts:d.ts:1:17:o"}, got)
-		require.Equal(t, 7, res.Stats["declaration_sites"])
+		require.Equal(t, []string{"5:1 o call ts:d.ts:3:17:o", "7:15 y shorthand ts:d.ts:6:7:y", "8:5 G new ts:d.ts:4:14:G", "8:9 v other ts:d.ts:4:22:v", "9:1 ns namespace-root ts:d.ts:1:1:<module>", "9:4 o call ts:d.ts:3:17:o", "10:1 G other ts:d.ts:4:14:G"}, got)
+		require.Equal(t, []int{7, 1}, []int{res.Stats["declaration_sites"], res.Stats["constructor_sites_skipped"]})
+		data, err := json.Marshal(res)
+		require.NoError(t, err)
+		require.NotContains(t, string(data), f.Root)
 		require.Equal(t, 1, res.Stats["declaration_name_missing:program"])
+	})
+	t.Run("external-target-forms", func(t *testing.T) {
+		// Given uses of declarations in node_modules, outside Root, in a
+		// file module outside Root (named by its absolute path) and in a
+		// .js file under Root.
+		f := newRebuildTS7FakeAPI(t, map[string]string{"e.ts": "m1\nx1\nq1\nj1\n", "lib.js": "exports.j1 = 1\n"})
+		f.Names = []string{"e.ts", "lib.js"}
+		f.Symbols["e.ts"] = map[string]*rebuildTS7Symbol{
+			"m1": {ID: 1, Name: "m1", Flags: 2, Declarations: []string{f.Handle("node_modules/m/index.ts", 1)}},
+			"x1": {ID: 2, Name: "x1", Flags: 2, Declarations: []string{"1.0./elsewhere/x.d.ts"}},
+			"q1": {ID: 3, Name: "\"/elsewhere/q\"", Flags: 1 << 9, Declarations: []string{"1.0./elsewhere/q.d.ts"}},
+			"j1": {ID: 4, Name: "j1", Flags: 4, Declarations: []string{f.Handle("lib.js", 1)}},
+		}
+		res, err := rebuildTS7Collect(f.Connect(), f.Root)
+		require.NoError(t, err)
+		// Then each gets its ext:: form and count, and no path from
+		// outside Root.
+		var got []string
+		for _, fact := range res.Facts {
+			got = append(got, fact.Context+" "+fact.Target)
+		}
+		require.Equal(t, []string{"other ext::node_modules/m/index.ts:m1", "other ext::outside:x.d.ts:x1", "namespace-root ext::outside:q.d.ts:<module>", "other ext::non-ts:lib.js:j1"}, got)
+		require.Equal(t, []int{1, 2, 1}, []int{res.Stats["node_modules_targets"], res.Stats["outside_targets"], res.Stats["non_ts_targets"]})
+		require.Empty(t, res.Decls)
+	})
+	t.Run("deadline-names-itself", func(t *testing.T) {
+		// Given a tsc stub that answers --version and then never answers
+		// the API, run by a child test binary with a 32 s -timeout.
+		dir := t.TempDir()
+		stub, recipe := filepath.Join(dir, "tsc"), filepath.Join(dir, "recipe.json")
+		require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\n[ \"$1\" = --version ] && { echo 7.0.2-stub; exit 0; }\nexec sleep 60\n"), 0o755))
+		data, err := json.Marshal(rebuildOptions{Root: dir, TS7Project: dir, TS7Binary: stub, Out: filepath.Join(dir, "out"), InputCommit: "c"})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(recipe, data, 0o644))
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		start := time.Now()
+		out, err := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRebuildTS7Reference$", "-test.timeout=32s", "-rebuild-accuracy-config="+recipe).CombinedOutput()
+		// Then the run fails with its own text well before the binary's
+		// timeout, naming the deadline.
+		require.Error(t, err)
+		require.Less(t, time.Since(start), 20*time.Second, "%s", out)
+		require.Contains(t, string(out), "run deadline", "%s", out)
+		require.Contains(t, string(out), "context deadline exceeded", "%s", out)
 	})
 	t.Run("case-insensitive-file-system", func(t *testing.T) {
 		// Given a server that folds paths in handles and the config name.
@@ -1228,7 +1354,7 @@ func TestRebuildTS7Controls(t *testing.T) {
 		f = project()
 		f.Answer = func(method string) (any, string, bool) {
 			data := make([]byte, 44)
-			data[0] = 6
+			binary.LittleEndian.PutUint32(data, 6<<24)
 			return map[string]string{"data": base64.StdEncoding.EncodeToString(data)}, "", method == "getSourceFile"
 		}
 		_, err = rebuildTS7Collect(f.Connect(), f.Root)
