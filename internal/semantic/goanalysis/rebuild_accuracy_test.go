@@ -68,8 +68,9 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 // leaves the go command's default. A saved-oracle run should use the
 // settings its oracle was built with.
 // TS7Binary (the native TypeScript 7.0.2 tsc) and TS7Project (a project
-// root holding tsconfig.json) drive the opt-in TypeScript 7 reference run,
-// TestRebuildTS7Reference (rebuild_ts7_test.go).
+// root holding tsconfig.json, equal to Root) drive the opt-in TypeScript 7
+// reference run, TestRebuildTS7Reference (rebuild_ts7_test.go);
+// TS7TimeoutSeconds bounds it (default 3600).
 // With Provider, these are off by default:
 //   - FallbackCounts counts the Go files the provider's loads leave to the
 //     heuristic graph and their edges (rebuildFallback);
@@ -82,6 +83,7 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 type rebuildOptions struct {
 	Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string
 	Harness, InputManifest, GOOS, CGOEnabled, TS7Binary, TS7Project       string
+	TS7TimeoutSeconds                                                     int
 	BuildTags                                                             []string
 	Provider, FallbackCounts, EditProbe, ProviderRepeat                   bool
 	ProviderTests                                                         *bool
