@@ -75,25 +75,29 @@ func (idx *Indexer) loadRebuildFileWith(ctx context.Context, src source.ContentS
 		return base, nil, false, err
 	}
 	rel := input.Path
-	// Match the native pre-transform probe, without consulting live source.
-	// Use the portable path so a checkout directory cannot affect detection.
-	if parser.ExtensionNeedsContentProbe(rel) {
-		if lang, ok := idx.registry.DetectLanguageContent(rel, raw); ok && lang != input.Language {
-			if !possibleRebuildLanguageRefinement(rel, lang) {
-				return base, nil, false, fmt.Errorf("%s: unexplained parse language change from %q to %q", rel, input.Language, lang)
+	prepared := raw
+	if idx.rebuildStreamingExtractor(ext) == nil {
+		// Match the native pre-transform probe, without consulting live source.
+		// Use the portable path so a checkout directory cannot affect detection.
+		if parser.ExtensionNeedsContentProbe(rel) {
+			if lang, ok := idx.registry.DetectLanguageContent(rel, raw); ok && lang != input.Language {
+				if !possibleRebuildLanguageRefinement(rel, lang) {
+					return base, nil, false, fmt.Errorf("%s: unexplained parse language change from %q to %q", rel, input.Language, lang)
+				}
+				ext, _ = idx.registry.GetByLanguage(lang)
 			}
-			ext, _ = idx.registry.GetByLanguage(lang)
 		}
-	}
-	prepared, spilled, err := idx.transforms.runRebuild(ctx, pathkey.Normalize(rel), raw, bounds)
-	if err != nil {
-		return base, nil, false, err
-	}
-	if bounds.FileBytes > 0 && len(prepared) > bounds.FileBytes {
-		return base, nil, false, fmt.Errorf("%w: %s produced %d bytes, limit %d", ErrBuildTransformBounds, rel, len(prepared), bounds.FileBytes)
-	}
-	if spilled != 0 {
-		idx.logger.Debug("build command transform spilled", zap.String("file", rel), zap.Int64("spill_bytes", spilled))
+		var spilled int64
+		prepared, spilled, err = idx.transforms.runRebuild(ctx, pathkey.Normalize(rel), raw, bounds)
+		if err != nil {
+			return base, nil, false, err
+		}
+		if bounds.FileBytes > 0 && len(prepared) > bounds.FileBytes {
+			return base, nil, false, fmt.Errorf("%w: %s produced %d bytes, limit %d", ErrBuildTransformBounds, rel, len(prepared), bounds.FileBytes)
+		}
+		if spilled != 0 {
+			idx.logger.Debug("build command transform spilled", zap.String("file", rel), zap.Int64("spill_bytes", spilled))
+		}
 	}
 	payload, err = extract(ctx, key, rel, ext, raw, prepared)
 	if err != nil {
@@ -205,20 +209,71 @@ func (idx *Indexer) extractPreparedRebuildFileWithContractFacts(ctx context.Cont
 	return out, facts, err
 }
 
-func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel string, ext parser.Extractor, raw, prepared []byte, contractFacts **contracts.FileFacts) (store_pebble.ParseFacts, error) {
-	if contractFacts != nil {
-		if retained, ok := ext.(interface{ WithRetainedTree() parser.Extractor }); ok {
-			ext = retained.WithRetainedTree()
-		}
+// The rebuild compares with native's filesystem cold index, where no content
+// source or contract-core journal is installed. The rebuild's own content
+// source and pending worker are transport for frozen bytes, not native route
+// selectors. Native falls back to streaming if its requested parse pool cannot
+// start; that runtime failure cannot be predicted by the frozen recipe.
+func (idx *Indexer) rebuildStreamingExtractor(ext parser.Extractor) parser.StreamingExtractor {
+	if idx.crashIsolationEnabled() {
+		return nil
 	}
+	stream, _ := ext.(parser.StreamingExtractor)
+	return stream
+}
+
+// Replay the native stream emitter without reopening a live checkout path.
+func (idx *Indexer) extractRebuildStreaming(ctx context.Context, stream parser.StreamingExtractor, path string, raw []byte) (res *parser.ExtractionResult, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	release, err := idx.extractionLifecycle.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	res = &parser.ExtractionResult{}
+	defer func() {
+		if rec := recover(); rec != nil {
+			res = nil
+			err = fmt.Errorf("streaming extractor panicked on %s: %v", path, rec)
+		}
+	}()
+	err = stream.ExtractStream(path, bytes.NewReader(raw), int64(len(raw)), func(n *graph.Node, edges []*graph.Edge) {
+		if n != nil {
+			res.Nodes = append(res.Nodes, n)
+		}
+		res.Edges = append(res.Edges, edges...)
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	return res, err
+}
+
+func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel string, ext parser.Extractor, raw, prepared []byte, contractFacts **contracts.FileFacts) (store_pebble.ParseFacts, error) {
 	graphPath := pathkey.Normalize(rel)
 	lang := ext.Language()
-	if capture, ok := ext.(parser.OptionsExtractor); ok && capturesRebuildBuiltinReceiverFacts(lang) {
-		ext = rebuildBuiltinReceiverExtractor{Extractor: ext, capture: capture}
+	stream := idx.rebuildStreamingExtractor(ext)
+	var result *parser.ExtractionResult
+	var skipped bool
+	var err error
+	if stream != nil {
+		prepared = raw
+		result, err = idx.extractRebuildStreaming(ctx, stream, graphPath, raw)
+	} else {
+		if contractFacts != nil {
+			if retained, ok := ext.(interface{ WithRetainedTree() parser.Extractor }); ok {
+				ext = retained.WithRetainedTree()
+			}
+		}
+		if capture, ok := ext.(parser.OptionsExtractor); ok && capturesRebuildBuiltinReceiverFacts(lang) {
+			ext = rebuildBuiltinReceiverExtractor{Extractor: ext, capture: capture}
+		}
+		admission := newNativeParseExtractionAdmission(0, nil, idx.nativeParseAdmission.Load())
+		result, skipped, err = idx.extractFileCtxWithRawLease(ctx, admission, nil, nil, nil,
+			filepath.Join(idx.rootPath, filepath.FromSlash(rel)), graphPath, lang, ext, prepared)
 	}
-	admission := newNativeParseExtractionAdmission(0, nil, idx.nativeParseAdmission.Load())
-	result, skipped, err := idx.extractFileCtxWithRawLease(ctx, admission, nil, nil, nil,
-		filepath.Join(idx.rootPath, filepath.FromSlash(rel)), graphPath, lang, ext, prepared)
 	if result != nil {
 		defer result.ReleaseTree()
 	}
@@ -228,7 +283,7 @@ func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel stri
 	if result == nil {
 		return store_pebble.ParseFacts{}, fmt.Errorf("extract %s: no parse facts", rel)
 	}
-	if !skipped {
+	if stream == nil && !skipped {
 		if !extractionDispositionFor(result).omitSecondarySourceScans() {
 			idx.applyCoverageDomains(graphPath, lang, prepared, result)
 		}
@@ -266,7 +321,7 @@ func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel stri
 		Nodes: result.Nodes, Edges: result.Edges, File: meta, Constants: constants, EffectiveLanguage: lang,
 	}
 	if contractFacts != nil {
-		captured, err := idx.captureRebuildContractFacts(ctx, graphPath, lang, raw, prepared, result, skipped)
+		captured, err := idx.captureRebuildContractFacts(ctx, graphPath, lang, raw, prepared, result, skipped || stream != nil)
 		if err != nil {
 			return store_pebble.ParseFacts{}, err
 		}

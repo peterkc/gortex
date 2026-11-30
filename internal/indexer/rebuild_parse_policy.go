@@ -68,6 +68,9 @@ func (idx *Indexer) installRebuildParsePolicy(policy rebuildParsePolicy) {
 // 2: capture empty local AST type lookups for checked handler replay.
 const rebuildContractCaptureVersion = 2
 
+// 1: replay the native cold streaming extractor before byte-only processing.
+const rebuildStreamingCaptureVersion = 1
+
 // 3: Go package-scope builtin declarations on the file receipt.
 // 4: JS/TS lexical-scope bindings, unproved user receivers and global-alias writes (host delegates included).
 // 5: JS/TS lexical/function scopes, scoped types and writes, and additional mutation forms (host delegates included).
@@ -123,8 +126,19 @@ func (idx *Indexer) rebuildExtractorRecipe(base rebuildDigest, input rebuildInpu
 	if captureReceiver {
 		domain = "gortex/rebuild/contract-parse-receiver\x00"
 	}
+	var streaming bool
+	if idx.registry != nil {
+		ext, _ := idx.registry.GetByLanguage(input.Language)
+		streaming = idx.rebuildStreamingExtractor(ext) != nil
+	}
+	if streaming {
+		domain = "gortex/rebuild/contract-parse-streaming\x00"
+	}
 	b := append([]byte(domain), ordinary[:]...)
 	b = append(b, store_pebble.ContractParseFactsFormat)
+	if streaming {
+		b = binary.AppendUvarint(b, rebuildStreamingCaptureVersion)
+	}
 	if captureReceiver {
 		b = binary.AppendUvarint(b, rebuildBuiltinReceiverCaptureVersion)
 	}

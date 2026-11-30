@@ -13,11 +13,152 @@ import (
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/graph/store_sqlite"
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 	"github.com/zzet/gortex/internal/resolver"
 	"go.uber.org/zap"
 )
+
+func TestRebuildColdStreamingSQLite(t *testing.T) {
+	t.Setenv("GORTEX_PARSER_ISOLATION", "0")
+	ctx := t.Context()
+	root, src := rebuildInputFixture(t)
+	cfg := config.Default().Index
+	cfg.Workers = 1
+	cfg.Content.IndexData = true
+	cfg.SkipUntrackedAssets = false
+	require.True(t, cfg.Coverage.IsEnabled("fixtures"))
+	cases := []struct {
+		path, language, content string
+		kind                    graph.NodeKind
+	}{
+		{"testdata/example.txt", "text", "\ufeffexample document\n", graph.KindFile},
+		{"plain.txt", "text", "ordinary document\n", graph.KindFile},
+		{"testdata/example.npy", "data", "sample data bytes", graph.KindFile},
+		{"testdata/example.go", "go", "package sample\n", graph.KindFixture},
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "testdata"), 0o700))
+	for _, tc := range cases {
+		writeFile(t, filepath.Join(root, tc.path), tc.content)
+	}
+	native, err := store_sqlite.Open(filepath.Join(t.TempDir(), "native.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, native.Close()) })
+	nativeIdx := New(native, newAssetTestRegistry(), cfg, zap.NewNop())
+	t.Cleanup(nativeIdx.Close)
+	nativeIdx.SetDeferResolve(true)
+	_, err = nativeIdx.Index(root)
+	require.NoError(t, err)
+
+	idx := New(graph.New(), newAssetTestRegistry(), cfg, zap.NewNop())
+	t.Cleanup(idx.Close)
+	idx.installRebuildParsePolicy(freezeRebuildParsePolicy(root, cfg))
+	idx.SetRootPath(root)
+	idx.SetContentSource(src)
+	store := rebuildParseStore{dir: t.TempDir(), limit: 1 << 20}
+	product, err := store_sqlite.Open(filepath.Join(t.TempDir(), "rebuild.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, product.Close()) })
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			input, _, err := readRebuildInput(ctx, src, tc.path, tc.language, 1<<20)
+			require.NoError(t, err)
+			facts, reused, err := idx.loadRebuildFile(ctx, src, store, input, rebuildDigest{1}, rebuildTransformBounds{FileBytes: 1 << 20})
+			require.NoError(t, err)
+			require.False(t, reused)
+			cached, reused, err := idx.loadRebuildFile(ctx, src, store, input, rebuildDigest{1}, rebuildTransformBounds{FileBytes: 1 << 20})
+			require.NoError(t, err)
+			require.True(t, reused)
+			require.Equal(t, facts, cached)
+			require.NoError(t, product.AddBatchChecked(facts.Nodes, facts.Edges))
+			want, got := native.GetNode(tc.path), product.GetNode(tc.path)
+			require.NotNil(t, want)
+			require.NotNil(t, got)
+			require.Equal(t, tc.kind, want.Kind)
+			require.Equal(t, tc.kind, got.Kind)
+			if tc.language == "go" {
+				require.Equal(t, true, want.Meta["fixture"])
+				require.Equal(t, true, got.Meta["fixture"])
+				return
+			}
+			require.NotContains(t, got.Meta, "fixture")
+			require.Equal(t, contentHashForSource([]byte(tc.content)), facts.File.ContentHash)
+			require.Equal(t, len(tc.content), facts.File.Size)
+			require.ElementsMatch(t, native.GetFileNodes(tc.path), product.GetFileNodes(tc.path))
+			for _, node := range product.GetFileNodes(tc.path) {
+				require.ElementsMatch(t, native.GetOutEdges(node.ID), product.GetOutEdges(node.ID))
+			}
+		})
+	}
+}
+
+func TestRebuildStreamingReceiptRoute(t *testing.T) {
+	ctx := t.Context()
+	root, src := rebuildInputFixture(t)
+	const path = "testdata/example.txt"
+	const content = "\ufeffraw content\n"
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "testdata"), 0o700))
+	writeFile(t, filepath.Join(root, path), content)
+	reg := parser.NewRegistry()
+	reg.Register(languages.NewTextExtractor())
+	cfg := config.Default().Index
+	idx := New(graph.New(), reg, cfg, zap.NewNop())
+	t.Cleanup(idx.Close)
+	idx.installRebuildParsePolicy(freezeRebuildParsePolicy(root, cfg))
+	idx.SetRootPath(root)
+	input, _, err := readRebuildInput(ctx, src, path, "text", 1024)
+	require.NoError(t, err)
+	store := rebuildParseStore{dir: t.TempDir(), limit: 1 << 20}
+	recipe := rebuildDigest{4}
+	bounds := rebuildTransformBounds{FileBytes: 1024}
+
+	// The configured parser pool retains the byte route and its old receipt key.
+	t.Setenv("GORTEX_PARSER_ISOLATION", "1")
+	oldKey := input.parseKey(idx.rebuildExtractorRecipe(recipe, input))
+	old, reused, err := idx.loadRebuildFile(ctx, src, store, input, recipe, bounds)
+	require.NoError(t, err)
+	require.False(t, reused)
+	require.Equal(t, graph.KindFixture, old.Nodes[0].Kind)
+	oldBytes, err := store.read(oldKey)
+	require.NoError(t, err)
+
+	t.Setenv("GORTEX_PARSER_ISOLATION", "0")
+	key := input.parseKey(idx.rebuildExtractorRecipe(recipe, input))
+	require.NotEqual(t, oldKey, key)
+	_, err = store.read(key)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	// Admission and receipt-size limits still apply to the raw stream route.
+	_, reused, err = idx.loadRebuildFile(ctx, src, store, input, recipe, rebuildTransformBounds{FileBytes: 1})
+	require.ErrorIs(t, err, ErrBuildTransformBounds)
+	require.False(t, reused)
+	_, err = store.read(key)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	facts, reused, err := idx.loadRebuildFile(ctx, src, store, input, recipe, bounds)
+	require.NoError(t, err)
+	require.False(t, reused)
+	require.Equal(t, graph.KindFile, facts.Nodes[0].Kind)
+	require.Equal(t, contentHashForSource([]byte(content)), facts.File.ContentHash)
+	prior, err := store.read(oldKey)
+	require.NoError(t, err)
+	require.Equal(t, oldBytes, prior)
+
+	// Pending extraction runs through the normal parser-worker envelope. Its
+	// process transport is not a reason to choose a different cold receipt.
+	t.Setenv(crashWorkerEnv, "1")
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	pending := rebuildParseStore{dir: t.TempDir(), limit: store.limit}
+	saved, reused, err := idx.loadPendingRebuildFile(ctx, src, pending, input, recipe, bounds, exe)
+	require.NoError(t, err)
+	require.False(t, reused)
+	require.Equal(t, facts, saved)
+	coldBytes, err := store.read(key)
+	require.NoError(t, err)
+	pendingBytes, err := pending.read(key)
+	require.NoError(t, err)
+	require.Equal(t, coldBytes, pendingBytes)
+}
 
 func TestRebuildFileFactsRemainReachableAfterSourceEdit(t *testing.T) {
 	ctx := t.Context()
