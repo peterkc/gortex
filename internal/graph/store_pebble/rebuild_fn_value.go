@@ -246,33 +246,32 @@ func (p *rebuildFnValuePass) recordNodes(ctx context.Context, receipts iter.Seq2
 					return err
 				}
 			}
-			wanted, err := p.present(p.key('n', n.Name))
-			if err != nil {
-				return err
-			}
-			if !wanted || !fnValueCallable(n) {
-				continue
-			}
-			value := p.nodeFact(n)
-			key := p.key('N', n.Name, n.ID)
-			prior, err := p.get(key)
-			if err != nil {
-				return err
-			}
-			if prior != nil {
-				if !bytes.Equal(prior, value) {
-					if err := p.put(p.key('C', n.Name, n.ID), nil); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			if err := p.put(key, value); err != nil {
+			if err := p.recordCallable(n); err != nil {
 				return err
 			}
 		}
 	}
 	return ctx.Err()
+}
+
+func (p *rebuildFnValuePass) recordCallable(n *graph.Node) error {
+	wanted, err := p.present(p.key('n', n.Name))
+	if err != nil || !wanted || !fnValueCallable(n) {
+		return err
+	}
+	value := p.nodeFact(n)
+	key := p.key('N', n.Name, n.ID)
+	prior, err := p.get(key)
+	if err != nil {
+		return err
+	}
+	if prior == nil {
+		return p.put(key, value)
+	}
+	if !bytes.Equal(prior, value) {
+		return p.put(p.key('C', n.Name, n.ID), nil)
+	}
+	return nil
 }
 
 func (p *rebuildFnValuePass) nodeFact(n *graph.Node) []byte {
