@@ -583,6 +583,12 @@ func (s rebuildCapabilityScratch) proves(e *graph.Edge, processImport func(strin
 	if err != nil {
 		return false, err
 	}
+	// Native also derives a process effect from a stationary bare/member
+	// placeholder with no callee node. Only the exact raw call can prove it;
+	// a same-name moving recorder or a classified extern cannot substitute.
+	if n == nil && rebuildPendingCallName(e.To) != "" {
+		return target == rebuildCapabilityWanted && recorder == exact, nil
+	}
 	if target == exact && n != nil && (n.Kind == graph.KindFunction || n.Kind == graph.KindMethod) {
 		if n.Name == "" || graph.IsUnresolvedTarget(e.To) {
 			return recorder == exact, nil

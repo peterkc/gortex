@@ -9,6 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser"
+	"github.com/zzet/gortex/internal/parser/languages"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 func TestRebuildDirectCapabilitiesNativeParity(t *testing.T) {
@@ -230,6 +233,172 @@ func TestRebuildCapabilitiesResolvedCallReceipts(t *testing.T) {
 					requireRebuildTestFileRows(t, build, nodes, before)
 				})
 			}
+		})
+	}
+}
+
+func TestRebuildDirectCapabilitiesNodeProcess(t *testing.T) {
+	const (
+		bare       = "unresolved::execFileSync"
+		member     = "unresolved::*.execFileSync"
+		structured = "unresolved::extern::node:child_process::execFileSync"
+		terminal   = "stdlib::node:child_process::execFileSync"
+		mechanism  = "child_process.execFileSync"
+		process    = "string::process::" + mechanism
+		module     = "external::node:child_process"
+	)
+	for _, tc := range []struct {
+		name, statement, call, raw, settled string
+		imports                             []string
+	}{
+		{"js-named", `import { execFileSync } from "node:child_process";`, `execFileSync("tool")`, bare, bare, []string{module, module + "::execFileSync"}},
+		{"js-default", `import cp from "node:child_process";`, `cp.execFileSync("tool")`, member, member, []string{module}},
+		{"js-namespace", `import * as cp from "node:child_process";`, `cp.execFileSync("tool")`, member, member, []string{module}},
+		{"js-require", `const { execFileSync } = require("node:child_process");`, `execFileSync("tool")`, bare, bare, []string{module}},
+		{"ts-named", `import { execFileSync } from "node:child_process";`, `execFileSync("tool")`, bare, bare, []string{module, module + "::execFileSync"}},
+		{"ts-default", `import cp from "node:child_process";`, `cp.execFileSync("tool")`, structured, terminal, []string{module}},
+		{"ts-namespace", `import * as cp from "node:child_process";`, `cp.execFileSync("tool")`, structured, terminal, []string{module}},
+		{"ts-require", `const { execFileSync } = require("node:child_process");`, `execFileSync("tool")`, bare, bare, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			file := "work.js"
+			var ext parser.Extractor = languages.NewJavaScriptExtractor()
+			if tc.name[:2] == "ts" {
+				file, ext = "work.ts", languages.NewTypeScriptExtractor()
+			}
+			caller := file + "::callHook"
+			source := []byte(tc.statement + "\nfunction callHook() { return " + tc.call + "; }\n")
+			nativeFacts, err := ext.Extract(file, source)
+			require.NoError(t, err)
+			defer nativeFacts.ReleaseTree()
+			native := newFTSStore(t)
+			require.NoError(t, native.AddBatchChecked(nativeFacts.Nodes, nativeFacts.Edges))
+			stats, err := resolver.New(native).ResolveAllContext(ctx)
+			require.NoError(t, err)
+			require.False(t, stats.Incomplete)
+
+			idx := newTestIndexer(graph.New())
+			t.Cleanup(idx.Close)
+			idx.SetRootPath(t.TempDir())
+			facts, err := idx.extractPreparedRebuildFile(ctx, file, ext, source)
+			require.NoError(t, err)
+			call := graph.EdgeIdentity{From: caller, To: tc.raw, Kind: graph.EdgeCalls, FilePath: file, Line: 2}
+			var rawCalls []graph.EdgeIdentity
+			for _, e := range facts.Edges {
+				if e.From == caller && e.Kind == graph.EdgeCalls {
+					rawCalls = append(rawCalls, graph.EdgeIdentityFor(e))
+				}
+			}
+			require.Equal(t, []graph.EdgeIdentity{call}, rawCalls)
+			build, dir := openRebuildTestFileStore(t)
+			receipts := seedRebuildTestSymbolReceipts(t, build, []store_pebble.ParseFacts{facts})
+			// The one-file fixture has no alias, workspace or dependency manifests.
+			miss := func(string, string) (string, string, error) { return "", "", nil }
+			require.NoError(t, resolver.RunRebuildMain(ctx, build, store_pebble.RebuildLinkOptions{ScratchParent: dir, SpillBytes: 1 << 20}, resolver.RebuildMainInputs{
+				SelectCallers:            func(page []*graph.Edge) ([]*graph.Edge, error) { return page, nil },
+				Receipts:                 receipts,
+				PathAlias:                miss,
+				RewriteNpm:               miss,
+				ExternalNpmDependency:    func(string, string) (bool, error) { return false, nil },
+				WorkspaceMembership:      func(string) (string, error) { return "", nil },
+				DependencyContractsReady: true,
+			}))
+			call.To = tc.settled
+			var nativeCalls []graph.EdgeIdentity
+			var nativeImports []string
+			for e := range native.EdgesByKind(graph.EdgeCalls) {
+				if e.From == caller {
+					nativeCalls = append(nativeCalls, graph.EdgeIdentityFor(e))
+				}
+			}
+			for e := range native.EdgesByKind(graph.EdgeImports) {
+				nativeImports = append(nativeImports, e.To)
+			}
+			require.Equal(t, []graph.EdgeIdentity{call}, nativeCalls)
+			require.ElementsMatch(t, tc.imports, nativeImports)
+			view := build.RebuildView()
+			var nodes []*graph.Node
+			var before []*graph.Edge
+			var calls []graph.EdgeIdentity
+			var imports []string
+			require.NoError(t, view.VisitNodes(ctx, func(n *graph.Node) error {
+				nodes = append(nodes, n)
+				return nil
+			}))
+			require.NoError(t, view.VisitEdges(ctx, func(e *graph.Edge) error {
+				before = append(before, e)
+				if e.Kind == graph.EdgeCalls && e.From == caller {
+					calls = append(calls, graph.EdgeIdentityFor(e))
+				}
+				if e.Kind == graph.EdgeImports {
+					imports = append(imports, e.To)
+				}
+				return nil
+			}))
+			require.Equal(t, nativeCalls, calls)
+			require.ElementsMatch(t, nativeImports, imports)
+			callee, err := view.Node(ctx, tc.settled)
+			require.NoError(t, err)
+			require.Nil(t, callee)
+			reads, processes, fields, err := synthesizeCapabilityEdges(native)
+			require.NoError(t, err)
+			require.Equal(t, [3]int{0, 1, 0}, [3]int{reads, processes, fields})
+			effects := slices.Collect(native.EdgesByKind(graph.EdgeExecutesProcess))
+			require.Equal(t, []*graph.Edge{{From: caller, To: process, Kind: graph.EdgeExecutesProcess,
+				FilePath: file, Line: 2, Origin: graph.OriginASTInferred}}, effects)
+			proc := native.GetNode(process)
+			require.Equal(t, &graph.Node{ID: process, Kind: graph.KindString, Name: mechanism,
+				Meta: map[string]any{"context": "process", "mechanism": mechanism}}, proc)
+
+			// Replace only the receipt's call target. A same-site name match
+			// cannot prove either the stationary or the structured winner.
+			unowned := facts
+			unowned.Edges = slices.Clone(facts.Edges)
+			for i, e := range unowned.Edges {
+				if e.Kind == graph.EdgeCalls && e.From == caller {
+					decoy := *e
+					decoy.To = member
+					if tc.raw == member {
+						decoy.To = bare
+					}
+					unowned.Edges[i] = &decoy
+				}
+			}
+			refuse := func(read iter.Seq2[store_pebble.ParseFacts, error]) {
+				t.Helper()
+				_, err := build.RebuildCapabilities(ctx, read, processExecMechanism, rebuildProcessImport, rebuildReceiverRules(), 1<<20)
+				var refusal *store_pebble.RebuildUnknownProvenanceError
+				require.ErrorAs(t, err, &refusal)
+				require.Equal(t, uint64(1), refusal.Count)
+				require.Equal(t, call, refusal.First)
+				requireRebuildTestFileRows(t, build, nodes, before)
+			}
+			refuse(func(yield func(store_pebble.ParseFacts, error) bool) { yield(unowned, nil) })
+			// An exact conflicting recorder from a held/wrong receipt still vetoes.
+			refuse(func(yield func(store_pebble.ParseFacts, error) bool) {
+				if yield(facts, nil) {
+					deferred := facts
+					deferred.EffectiveLanguage = "python"
+					deferred.File.FilePath = "held.py"
+					deferred.Nodes = nil
+					yield(deferred, nil)
+				}
+			})
+			if tc.raw == structured {
+				// A structured external move must still have the exact module
+				// receipt; the bare name is not sufficient evidence.
+				withoutImport := facts
+				withoutImport.Nodes = slices.DeleteFunc(slices.Clone(facts.Nodes), func(n *graph.Node) bool {
+					return n.Kind == graph.KindImport
+				})
+				refuse(func(yield func(store_pebble.ParseFacts, error) bool) { yield(withoutImport, nil) })
+			}
+			_, err = build.RebuildCapabilities(ctx, receipts, processExecMechanism, rebuildProcessImport, rebuildReceiverRules(), 1<<20)
+			require.NoError(t, err)
+			want := append(slices.Clone(before), effects...)
+			slices.SortFunc(want, compareRebuildTestFileEdgeKeys)
+			requireRebuildTestFileRows(t, build, append(nodes, proc), want)
 		})
 	}
 }
