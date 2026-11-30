@@ -226,7 +226,7 @@ func (b *BuildStore) provedBuiltinSourceOwner(e *graph.Edge) (sourceOwner, error
 	if c.proof != rebuildProofGoBuiltinSource {
 		return sourceOwner{}, invalid("unproved builtin source repoint")
 	}
-	file, err := readRebuildGoBuiltinRecordingFile(b.pending, e.FilePath)
+	file, err := readRebuildBuiltinRecordingFile(b.pending, e.FilePath, "go")
 	if err != nil {
 		return sourceOwner{}, err
 	}

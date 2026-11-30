@@ -136,15 +136,15 @@ func (b *BuildStore) validateRebuildPlatformEdge(reader rebuildPlatformReader, e
 }
 
 // The fixture classifier retags the extractor's file node in place.
-// Only that file-shaped marker can stand in for a regular Go file node.
-func readRebuildGoBuiltinRecordingFile(reader pebble.Reader, path string) (*graph.Node, error) {
+// Only that file-shaped marker can stand in for a regular recording file node.
+func readRebuildBuiltinRecordingFile(reader pebble.Reader, path, language string) (*graph.Node, error) {
 	key := pendingNodeKey(path)
 	return pendingGet(reader, key, func(raw []byte) (*graph.Node, error) {
 		file, err := decodeNodeLight(raw)
 		if err != nil {
 			return nil, err
 		}
-		if file.ID != path || file.FilePath != path || file.Language != "go" {
+		if file.ID != path || file.FilePath != path || file.Language != language {
 			return nil, nil
 		}
 		if file.Kind == graph.KindFile {
@@ -171,7 +171,7 @@ func (b *BuildStore) checkGoBuiltinTargetScope(reader rebuildPlatformReader, e *
 	if extractorOf == nil || extractorOf(e.FilePath) != "go" {
 		return invalid("Go builtin target is not a recorded Go site")
 	}
-	file, err := readRebuildGoBuiltinRecordingFile(reader, e.FilePath)
+	file, err := readRebuildBuiltinRecordingFile(reader, e.FilePath, "go")
 	if err != nil {
 		return err
 	}
