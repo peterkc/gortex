@@ -1,0 +1,6 @@
+# fork-test for fix/go-types-inrepo-replace-not-external head efcd50df6b0d12e161f1502e594e6886cfda94c4
+# path handling (filepath.Rel/EvalSymlinks) changes: also on Windows
+pkg ./internal/semantic/goanalysis
+pkg ./... ^$
+os ubuntu-24.04
+os windows-latest
