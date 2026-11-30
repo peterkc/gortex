@@ -107,6 +107,28 @@ func rebuildCheckRecipe(opts rebuildOptions) error {
 	return nil
 }
 
+// rebuildCheckSavedBuild refuses a saved-oracle recipe whose BuildTags, GOOS
+// or CGOEnabled differ from the recipe in the saved oracle's execution.json
+// (a field it lacks is the default), since the saved compiler facts were
+// built with those. ProviderTests is not compared: the oracle's provider in
+// TestRebuildGoLinkAccuracy always loads test files (includeTest=true).
+func rebuildCheckSavedBuild(opts rebuildOptions) error {
+	data, err := os.ReadFile(filepath.Join(opts.SavedOracle, "execution.json"))
+	if err != nil {
+		return fmt.Errorf("saved oracle recipe: %w", err)
+	}
+	var saved struct {
+		Recipe rebuildOptions `json:"recipe"`
+	}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return fmt.Errorf("saved oracle recipe %s: %w", opts.SavedOracle, err)
+	}
+	if got := saved.Recipe; !slices.Equal(got.BuildTags, opts.BuildTags) || got.GOOS != opts.GOOS || got.CGOEnabled != opts.CGOEnabled {
+		return fmt.Errorf("saved oracle %s was built with tags %v, GOOS %q, CGO_ENABLED %q; the recipe asks for tags %v, GOOS %q, CGO_ENABLED %q", opts.SavedOracle, got.BuildTags, got.GOOS, got.CGOEnabled, opts.BuildTags, opts.GOOS, opts.CGOEnabled)
+	}
+	return nil
+}
+
 // rebuildManifestFile is one entry of an input manifest.
 type rebuildManifestFile struct {
 	Path   string `json:"path"`
@@ -1059,6 +1081,43 @@ func (*T) Ping() {}
 		require.Equal(t, "v", store.AllEdges()[0].Meta["k"])
 		result["provider-edge-sets-compare"] = true
 	})
+	t.Run("saved-oracle-build-matches-recipe", func(t *testing.T) {
+		// Given a saved oracle built with tags x and GOOS linux, and an older
+		// one whose recipe has no build fields.
+		tagged, older := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(tagged, "execution.json"), []byte(`{"recipe":{"BuildTags":["x"],"GOOS":"linux"}}`), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(older, "execution.json"), []byte(`{"recipe":{"InputCommit":"c"}}`), 0o644))
+		// Then the same settings pass, and a different tag, GOOS or
+		// CGO_ENABLED is refused.
+		require.NoError(t, rebuildCheckSavedBuild(rebuildOptions{SavedOracle: tagged, BuildTags: []string{"x"}, GOOS: "linux"}))
+		require.ErrorContains(t, rebuildCheckSavedBuild(rebuildOptions{SavedOracle: tagged, BuildTags: []string{"y"}, GOOS: "linux"}), "was built with tags [x]")
+		require.ErrorContains(t, rebuildCheckSavedBuild(rebuildOptions{SavedOracle: tagged, BuildTags: []string{"x"}}), "GOOS")
+		require.ErrorContains(t, rebuildCheckSavedBuild(rebuildOptions{SavedOracle: tagged, BuildTags: []string{"x"}, GOOS: "linux", CGOEnabled: "0"}), "CGO_ENABLED")
+		// And an older oracle matches the defaults only, and a missing
+		// execution.json is refused.
+		require.NoError(t, rebuildCheckSavedBuild(rebuildOptions{SavedOracle: older}))
+		require.Error(t, rebuildCheckSavedBuild(rebuildOptions{SavedOracle: older, CGOEnabled: "0"}))
+		require.ErrorContains(t, rebuildCheckSavedBuild(rebuildOptions{SavedOracle: t.TempDir()}), "saved oracle recipe")
+		result["saved-oracle-build-matches-recipe"] = true
+	})
+	t.Run("record-loads-concurrent-appends", func(t *testing.T) {
+		// Given a loader that returns 100 packages, called from 32
+		// goroutines at once.
+		pkgs := make([]*packages.Package, 100)
+		for i := range pkgs {
+			pkgs[i] = &packages.Package{ID: fmt.Sprint(i)}
+		}
+		var loaded []rebuildLoadedPackage
+		record := rebuildRecordLoads(func(*packages.Config, ...string) ([]*packages.Package, error) { return pkgs, nil }, &loaded)
+		var wg sync.WaitGroup
+		for range 32 {
+			wg.Go(func() { _, _ = record(&packages.Config{Mode: packages.NeedTypes}) })
+		}
+		wg.Wait()
+		// Then no record is lost.
+		require.Len(t, loaded, 3200)
+		result["record-loads-concurrent-appends"] = true
+	})
 	return result
 }
 
@@ -1515,13 +1574,17 @@ type rebuildLoadedPackage struct {
 
 // rebuildRecordLoads wraps a package loader and records every package of its
 // type-checking loads (NeedTypes) into loaded. Metadata-only loads, such as
-// the dependency index, are not recorded.
+// the dependency index, are not recorded. Concurrent loads append under one
+// lock; read loaded only after the loads return.
 func rebuildRecordLoads(load func(*packages.Config, ...string) ([]*packages.Package, error), loaded *[]rebuildLoadedPackage) func(*packages.Config, ...string) ([]*packages.Package, error) {
+	var mu sync.Mutex
 	return func(c *packages.Config, patterns ...string) ([]*packages.Package, error) {
 		pkgs, err := load(c, patterns...)
 		if c.Mode&packages.NeedTypes == 0 {
 			return pkgs, err
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		for _, pkg := range pkgs {
 			*loaded = append(*loaded, rebuildLoadedPackage{ID: pkg.ID, Path: pkg.PkgPath, Files: slices.Clone(pkg.CompiledGoFiles), Imports: slices.Sorted(maps.Keys(pkg.Imports)), Errors: len(pkg.Errors), IllTyped: pkg.IllTyped, Typed: pkg.TypesInfo != nil})
 		}
@@ -1968,6 +2031,9 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	require.False(t, opts.Provider && (opts.SavedOracle == "" || opts.SavedGraph != ""), "Provider needs SavedOracle and a fresh index (no SavedGraph)")
 	require.NoError(t, os.MkdirAll(opts.Out, 0700))
 	require.NoError(t, rebuildCheckRecipe(opts))
+	if opts.SavedOracle != "" {
+		require.NoError(t, rebuildCheckSavedBuild(opts))
+	}
 	if opts.InputManifest != "" {
 		extra, e := rebuildCheckManifest(opts.Root, opts.InputManifest, opts.Harness)
 		require.NoError(t, e)
