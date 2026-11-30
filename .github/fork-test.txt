@@ -1,0 +1,4 @@
+# fork-test native D26 direct pilot forced-direct smoke for gtx-2xj.46, base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 6aab1ba35f80f9201c0c19d99d75d533b1153579c201819bd312f9ec03ff9741
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3CINativeD26Direct$
