@@ -75,6 +75,9 @@ func ResolveMyBatisCalls(g graph.Store) int {
 		if ns == "" || stmt == "" {
 			continue
 		}
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("mybatis-input", e.From, e)
+		}
 		stubs = append(stubs, stubEdge{edge: e, namespace: ns, statement: stmt})
 		if e.From != "" {
 			fromIDs[e.From] = struct{}{}
@@ -128,6 +131,9 @@ func ResolveMyBatisCalls(g graph.Store) int {
 			delete(e.Meta, "synthesized_by")
 			delete(e.Meta, "provenance")
 			delete(e.Meta, "mybatis_resolution")
+		}
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("mybatis-move", e.From, map[string]any{"edge": e, "old_to": oldTo})
 		}
 		reindexBatch = append(reindexBatch, graph.EdgeReindex{Edge: e, OldTo: oldTo})
 	}

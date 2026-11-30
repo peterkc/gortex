@@ -1760,6 +1760,9 @@ func buildConstDerefMap(g graph.Store, names []string) map[string]string {
 				case n.Kind == graph.KindConstant || n.Kind == graph.KindFunction || n.Kind == graph.KindMethod:
 					idToName[n.ID] = name
 					if ref, ok := n.Meta["const_ref"].(string); ok && ref != "" {
+						if graph.W3NativeOrder != nil {
+							graph.W3NativeOrder("Temporal same-name alias", "assignment", name, map[string]any{"candidate": n, "ref": ref, "previous_ref": aliasRef[name]})
+						}
 						aliasRef[name] = ref
 					}
 					// A Java `static final String` is classified KindConstant
@@ -1834,9 +1837,15 @@ func buildConstDerefMap(g graph.Store, names []string) map[string]string {
 	// Collapse alias chains against the literal map by a bounded fixpoint: an
 	// alias name with no literal of its own inherits its referent's resolved
 	// literal. Cycles never progress and are dropped at the cap.
+	if W3NativeFrameworkEvent != nil {
+		W3NativeFrameworkEvent("temporal-alias-before-collapse", "aliases", map[string]any{"names": names, "refs": aliasRef, "known": out})
+	}
 	for pass := 0; pass < 8; pass++ {
 		progressed := false
 		for name, ref := range aliasRef {
+			if W3NativeFrameworkEvent != nil {
+				W3NativeFrameworkEvent("temporal-alias-collapse-visit", name, map[string]any{"sweep": pass+1, "ref": ref, "existing": out[name], "referent": out[ref]})
+			}
 			if _, has := out[name]; has {
 				continue
 			}
@@ -1850,6 +1859,9 @@ func buildConstDerefMap(g graph.Store, names []string) map[string]string {
 		}
 	}
 
+	if W3NativeFrameworkEvent != nil {
+		W3NativeFrameworkEvent("temporal-alias-after-collapse", "known", out)
+	}
 	if len(out) == 0 {
 		return nil
 	}

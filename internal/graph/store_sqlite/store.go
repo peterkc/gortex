@@ -3393,6 +3393,47 @@ func (s *Store) queryEdges(stmt *sql.Stmt, args ...any) []*graph.Edge {
 	return out
 }
 
+// W3ProjectionVisit is available only in the disposable evidence export.
+// Stream the native base statements without changing cursor order.
+func (s *Store) W3ProjectionVisit(node func(*graph.Node), edge func(*graph.Edge)) error {
+	nodes, err := s.stmtAllNodes.Query(s.viewGen)
+	if err != nil {
+		return err
+	}
+	defer nodes.Close()
+	for nodes.Next() {
+		n, err := scanNodeCursor(nodes)
+		if err != nil {
+			return err
+		}
+		node(n)
+	}
+	if err := nodes.Err(); err != nil {
+		return err
+	}
+	if err := nodes.Close(); err != nil {
+		return err
+	}
+	edges, err := s.stmtAllEdges.Query(s.viewGen)
+	if err != nil {
+		return err
+	}
+	defer edges.Close()
+	for edges.Next() {
+		e, err := s.scanEdgeCursor(edges)
+		if err != nil {
+			return err
+		}
+		if e != nil {
+			edge(e)
+		}
+	}
+	if err := edges.Err(); err != nil {
+		return err
+	}
+	return edges.Close()
+}
+
 // -- counts and stats -----------------------------------------------------
 
 func (s *Store) NodeCount() int {
@@ -4089,6 +4130,46 @@ func (s *Store) GetNodesByIDs(ids []string) map[string]*graph.Node {
 // by name. The (name) index makes the SELECT seek-driven, and the
 // caller sees the same map[name][]*Node it would have built by
 // calling FindNodesByName N times.
+// W3NativeNodePlan explains the same SQL and binds on this store after the real
+// read. It does not reissue the data query or replace the observed return order.
+func (s *Store) W3NativeNodePlan(kind string, keys []string) any {
+	plans := []map[string]any{}
+	explain := func(query string, args ...any) {
+		plan := map[string]any{"sql": query, "args": args}
+		plans = append(plans, plan)
+		rows, err := s.db.Query("EXPLAIN QUERY PLAN " + query, args...)
+		if err != nil { plan["error"] = err.Error(); return }
+		defer rows.Close()
+		var steps []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil { plan["error"] = err.Error(); return }
+			steps = append(steps, detail)
+		}
+		if err := rows.Err(); err != nil { plan["error"] = err.Error(); return }
+		plan["steps"] = steps
+	}
+	if kind == "file" && len(keys) == 1 {
+		explain(`SELECT `+lookupNodeCols+` FROM nodes WHERE file_path = ? AND view_gen = ?`, keys[0], s.viewGen)
+	} else if kind == "names" {
+		// Match FindNodesByNames' first occurrence and chunk boundaries.
+		seen := map[string]bool{}
+		var uniq []string
+		for _, key := range keys {
+			if key != "" && !seen[key] { seen[key] = true; uniq = append(uniq, key) }
+		}
+		for i := 0; i < len(uniq); i += lookupChunkSize {
+			chunk := uniq[i:minInt(i+lookupChunkSize, len(uniq))]
+			placeholders := strings.Repeat(",?", len(chunk))[1:]
+			args := make([]any, 0, len(chunk)+1)
+			for _, key := range chunk { args = append(args, key) }
+			explain(`SELECT `+lookupNodeCols+` FROM nodes WHERE name IN (`+placeholders+`) AND view_gen = ?`, append(args, s.viewGen)...)
+		}
+	}
+	return map[string]any{"traversal": "sqlite", "explain": plans}
+}
+
 func (s *Store) FindNodesByNames(names []string) map[string][]*graph.Node {
 	if len(names) == 0 {
 		return nil

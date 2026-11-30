@@ -71,6 +71,12 @@ func (idx *Indexer) refreshColdConstantContractFiles(ctx context.Context, reg *c
 			if tree != nil {
 				tree.Release()
 			}
+			if w3NativeInput != nil {
+				w3NativeInput("constant-contract-replay-source", path, input.language, input.source)
+			}
+			if w3NativeEvent != nil {
+				w3NativeEvent("constant-contract-refreshed-records", path, fresh)
+			}
 			reg.ReplaceFile(path, fresh)
 			idx.contractCacheMu.Lock()
 			idx.contractCache[path] = &contractCacheEntry{mtimeNano: input.mtime, contracts: fresh}

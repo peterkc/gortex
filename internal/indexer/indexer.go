@@ -2750,6 +2750,13 @@ func clampParseWeight(size, budget int64) int64 {
 // progress.WithReporter to receive stage updates. If no reporter is attached,
 // stage calls are silently dropped. Full-tree indexing shares the repository
 // mutation lane with watcher, polling, reconciliation, and MCP edits.
+// W3 evidence hooks, installed by the disposable projection test only.
+var w3NativeEvent func(string, any, any)
+var w3NativeInput func(string, string, string, []byte)
+var w3NativeStream func(string, *os.File, int64)
+var w3NativeRows func(string, string, []*graph.Node, []*graph.Edge)
+var w3NativeGraphCut func(string, graph.Store)
+var w3NativeSeedFramework func(graph.Store)
 func (idx *Indexer) IndexCtx(ctx context.Context, root string) (*IndexResult, error) {
 	var result *IndexResult
 	err := idx.coordinateRepositoryMutation(ctx, OutputEntryIndexCtx, func() error {
@@ -3098,6 +3105,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			zap.Int64("total_bytes", skippedContentBytes))
 	}
 	idx.warnIfWalkAdmittedNothing(absRoot, len(files))
+	if w3NativeEvent != nil {
+		for _, f := range files {
+			w3NativeEvent("walk-admitted", idx.relKey(f.path), map[string]any{"language": f.lang, "size": f.size})
+		}
+	}
 	reporter.Report("walking files", len(files), len(files))
 	// Capture raw content identities while the parser already owns each source
 	// buffer. A nil collector keeps the disabled path allocation-free.
@@ -3237,6 +3249,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		}
 	}
 	shadowTaken := shadowLease != nil
+	if w3NativeEvent != nil {
+		w3NativeEvent("path-selected", "cold", map[string]any{"shadow": shadowTaken, "first_index": firstIndex, "bulk_loader": blOK, "under_file_limit": belowShadowMax, "under_byte_limit": belowShadowBytes, "input_bytes": totalFileBytes, "files": len(files), "max_files": shadowMaxFileCount(), "max_bytes": maxShadowBytes, "shadow_weight": shadowWeight})
+	}
 	if shadowLease != nil {
 		// Registered before both the memory lease and shadow-drain defer below.
 		// Reverse defer order retains the shadow slot through all parsing, durable
@@ -3643,10 +3658,16 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					break
 				}
 				if err := drainAddBatch(ctx, diskTarget, nil, edges); err != nil {
+					if w3NativeEvent != nil {
+						w3NativeEvent("shadow-drain-error", "edges", err.Error())
+					}
 					if retErr == nil {
 						retErr = drainBatchError(ctx, err)
 					}
 					break
+				}
+				if w3NativeEvent != nil {
+					w3NativeEvent("shadow-drain-edge-batch", "edges", len(edges))
 				}
 				sampleDrainWAL()
 				edgeRows := len(edges)
@@ -4167,6 +4188,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 								continue
 							}
 							idx.applyRepoPrefix(result.Nodes, result.Edges)
+							if w3NativeRows != nil {
+								w3NativeInput("stream-open", relPath, wf.lang, nil)
+								w3NativeRows(relPath, wf.lang, result.Nodes, result.Edges)
+							}
 							contentHandled := false
 							if contentBatch != nil {
 								durablePath, durableMtime := path, wf.mtimeNano
@@ -4190,6 +4215,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 									recordStreamedMtime(durablePath, durableMtime)
 								}
 							}
+							if w3NativeEvent != nil {
+								w3NativeEvent("raw-parse-sidecar", relPath, map[string]any{"constants": result.ConstValues, "parse_checked": result.ParseChecked, "parse_errors": result.ParseErrors, "stream": true})
+							}
 							sidecars.addConstValues(result)
 							if serr == nil {
 								recordFileOutcome(path, nil)
@@ -4209,6 +4237,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 						errMu.Unlock()
 						parseLease.Release()
 						continue
+					}
+					if w3NativeInput != nil {
+						w3NativeInput("parse-source", relPath, wf.lang, src)
 					}
 					merkleBaseline.record(relPath, src, wf.mtimeNano)
 
@@ -4243,6 +4274,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					// extraction (BOM strip, minified-bundle expansion, a
 					// PDF→markdown command, …).
 					src = idx.transforms.run(relPath, src)
+					if w3NativeInput != nil {
+						w3NativeInput("prepared-source", relPath, lang, src)
+					}
 
 					extractStart := time.Now()
 					result, skipped, err := idx.extractFileCtxWithRawLease(
@@ -4310,6 +4344,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 					}
 
 					idx.applyRepoPrefix(result.Nodes, result.Edges)
+					if w3NativeRows != nil {
+						w3NativeRows(relPath, lang, result.Nodes, result.Edges)
+					}
 					if journal := idx.contractCoreInputs; journal != nil {
 						inputErr := journal.prepare(ctx, idx, idx.prefixPath(relPath), lang, src, result, false)
 						if inputErr == nil {
@@ -4384,6 +4421,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 						}
 						atomic.AddInt64(&parseBatchNS, int64(time.Since(batchStart)))
 					}
+					if w3NativeEvent != nil {
+						w3NativeEvent("raw-parse-sidecar", relPath, map[string]any{"constants": result.ConstValues, "parse_checked": result.ParseChecked, "parse_errors": result.ParseErrors, "skipped": skipped})
+					}
 					sidecars.add(relPath, src, result)
 
 					if idx.contractCoreInputs == nil && !skipped && !omitSecondarySourceScans && fileGraphPath != "" {
@@ -4392,6 +4432,12 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 							var constantLookupAttempted bool
 							c := idx.runContractExtractorsForFileObserved(
 								fileGraphPath, src, result.Nodes, fileScopeEdges, exts, result.Tree, &constantLookupAttempted)
+							if w3NativeEvent != nil {
+								w3NativeEvent("raw-contract-records", fileGraphPath, c)
+								if constantLookupAttempted {
+									w3NativeEvent("constant-contract-lookup-attempted", fileGraphPath, true)
+								}
+							}
 							localContracts = append(localContracts, c...)
 							if constantLookupAttempted {
 								constantContractMu.Lock()
@@ -4639,6 +4685,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 	idx.emitSizeSkipNodes(skippedBySize)
 	idx.emitContentSkipNodes(skippedByContent)
 	idx.emitParseFailedSkipNodes(parseFailedFiles)
+	if w3NativeGraphCut != nil {
+		w3NativeGraphCut("native-raw-live", idx.graph)
+	}
 
 	// Keep the existing parser outcome ledger and walk-time versions.
 	// Publish only after the replacement graph and search indexes commit;
@@ -4716,6 +4765,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		// Materialise dep::<module> contract nodes from go.mod BEFORE
 		// ResolveAll so the resolver's import bridge can re-target Go
 		// imports of declared modules to their dep contract node.
+		if w3NativeEvent != nil {
+			w3NativeEvent("contract-registry-after-constant-refresh", "all", contractReg.All())
+		}
 		idx.extractGoModContracts(contractReg)
 
 		reporter.Report("resolving references", 0, 0)
@@ -4724,6 +4776,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		resolveStarted := time.Now()
 		resolveStats := idx.resolver.ResolveAll()
 		idx.logResolvePass(resolveStats, time.Since(resolveStarted))
+		if w3NativeGraphCut != nil {
+			w3NativeGraphCut("after-main", idx.graph)
+		}
 		// Lift the dataflow placeholders exactly where the per-save path
 		// does (right after resolution, before the derived passes), so a
 		// whole index and an incremental edit write the same arg_of /
@@ -4841,6 +4896,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 				)
 			}
 			reporter.Report("clone detection pass", 0, 0)
+			if w3NativeEvent != nil {
+				w3NativeEvent("native-contract-registry-before-clone", "all", contractReg.All())
+			}
 			cs, cloneBaseline := detectClonesAndEmitEdgesWithBaselineCtx(ctx, idx.graph, idx.repoPrefix, idx.cloneThreshold())
 			if cs.Items > 0 {
 				idx.logger.Info("clone edges emitted",
@@ -4863,12 +4921,18 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			// graph and interface inference are final. Skipped under
 			// deferGlobalPasses; the batch caller folds it into
 			// shared multi-repository global-pass pipeline.
+			if w3NativeSeedFramework != nil {
+				w3NativeSeedFramework(idx.graph)
+			}
 			reporter.Report("framework dispatch synthesis", 0, 0)
 			rep := resolver.RunFrameworkSynthesizersWithSelection(
 				idx.graph, idx.frameworkSynthesizerSelection(),
 			)
 			if rep.Err != nil {
 				return nil, rep.Err
+			}
+			if w3NativeGraphCut != nil {
+				w3NativeGraphCut("post-frameworks", idx.graph)
 			}
 			if rep.Total > 0 {
 				idx.logger.Info("framework dispatch calls synthesized",
@@ -4884,6 +4948,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 				idx.logger.Info("external-call placeholders synthesized",
 					zap.Int("edges", extCalls),
 				)
+			}
+			if w3NativeGraphCut != nil && os.Getenv("W3_CORPUS") == "gortex" && os.Getenv("W3_SCOPE") == "mixed" {
+				w3NativeGraphCut("post-external-calls", idx.graph)
 			}
 			if spec := resolver.ResolveSpeculativeDispatch(idx.graph, idx.speculativeDispatchEnabled()); spec > 0 {
 				idx.logger.Info("speculative dispatch edges synthesized",
@@ -7969,7 +8036,13 @@ func (idx *Indexer) commitContracts(reg *contracts.Registry) {
 	// against the router's body — which has every route's bindings
 	// piled on top of each other. Re-run enrichment with the
 	// correct per-handler scope now that the graph is complete.
+	if w3NativeEvent != nil {
+		w3NativeEvent("contracts-before-handler-resolution", "all", reg.All())
+	}
 	idx.resolveProviderHandlers(reg)
+	if w3NativeEvent != nil {
+		w3NativeEvent("contracts-after-handler-resolution", "all", reg.All())
+	}
 	// Cross-file handler enrichment can introduce bare request/response
 	// types from sibling files. Resolve the complete enriched set once,
 	// before return-type and shape consumers require symbol identities.
@@ -8007,6 +8080,9 @@ func (idx *Indexer) commitContracts(reg *contracts.Registry) {
 	// value-redacted config-key nodes and reads_config edges from the @Value /
 	// @ConfigurationProperties beans the Java extractor stamped. Cheap to skip
 	// on non-Spring repos (no config files + no stamped beans = no work).
+	if w3NativeEvent != nil {
+		w3NativeEvent("contracts-after-router-prefix-join", "all", reg.All())
+	}
 	springScope := contracts.SpringConfigScope{
 		RepoPrefix:  idx.repoPrefix,
 		RepoRoot:    idx.rootPath,
@@ -8034,6 +8110,9 @@ func (idx *Indexer) commitContracts(reg *contracts.Registry) {
 	// has nothing to diff. We de-duplicate by symbol ID so heavy
 	// fan-in types (a User DTO used by 40 routes) only get parsed
 	// once per index pass.
+	if w3NativeEvent != nil {
+		w3NativeEvent("contracts-after-call-return-types", "all", reg.All())
+	}
 	idx.snapshotContractShapes(reg)
 
 	// Fold each type's snapshotted Shape into the envelope rows that
@@ -8051,6 +8130,12 @@ func (idx *Indexer) commitContracts(reg *contracts.Registry) {
 	// records and source ownership now, as incremental refresh does, so a cold
 	// baseline does not lose owners that later per-file passes legitimately emit.
 	nodes, edges, missingOwners := contractGraphRows(idx.graph, all, true)
+	if w3NativeEvent != nil {
+		w3NativeEvent("c5-contract-batch", nodes, edges)
+	}
+	if w3NativeRows != nil {
+		w3NativeRows("contracts-before-write", "", nodes, edges)
+	}
 	idx.warnMissingContractOwners(missingOwners)
 
 	bulkStart := time.Now()
@@ -8192,6 +8277,12 @@ func (idx *Indexer) contractFileSrc(filePath string) []byte {
 	}
 	diskPath = filepath.Join(idx.rootPath, diskPath)
 	data, err := idx.readFileContent(diskPath)
+	if w3NativeInput != nil {
+		w3NativeInput("lazy-contract-source", filePath, "", data)
+		if err != nil {
+			w3NativeEvent("lazy-contract-source-error", filePath, err.Error())
+		}
+	}
 	if err != nil {
 		return nil
 	}
@@ -9360,6 +9451,7 @@ func (idx *Indexer) upgradeBareTypeNames(keys []contractTypeNameKey) map[contrac
 	if len(names) > 0 {
 		candidatesByName = idx.graph.FindNodesByNames(names)
 	}
+	var w3Plan any
 
 	for key := range unique {
 		if strings.Contains(key.typeName, "::") {
@@ -9379,10 +9471,41 @@ func (idx *Indexer) upgradeBareTypeNames(keys []contractTypeNameKey) map[contrac
 				fallback = node
 			}
 		}
+		if w3NativeEvent != nil {
+			var candidates []*graph.Node
+			for _, node := range candidatesByName[key.typeName] {
+				if node.Kind != graph.KindType {
+					continue
+				}
+				if fallback != nil && key.repoPrefix != "" && strings.HasPrefix(fallback.ID, key.repoPrefix+"/") && !strings.HasPrefix(node.ID, key.repoPrefix+"/") {
+					continue
+				}
+				candidates = append(candidates, node)
+			}
+			if len(candidates) > 1 {
+				w3NativeEvent("call-return-type-order-case", [2]string{key.repoPrefix, key.typeName}, map[string]any{"candidates": candidates, "selected": fallback})
+			}
+		}
 		if fallback != nil {
 			resolved[key] = fallback.ID
 		} else {
 			resolved[key] = key.typeName
+		}
+		if graph.W3NativeOrder != nil {
+			var w3Types, w3Preferred []*graph.Node
+			for _, node := range candidatesByName[key.typeName] {
+				if node.Kind != graph.KindType { continue }
+				w3Types = append(w3Types, node)
+				if key.repoPrefix != "" && strings.HasPrefix(node.ID, key.repoPrefix+"/") { w3Preferred = append(w3Preferred, node) }
+			}
+			w3Tier, w3Deciding := "fallback", w3Types
+			if len(w3Preferred) != 0 { w3Tier, w3Deciding = "preferred", w3Preferred }
+			if len(w3Deciding) > 1 {
+				if w3Plan == nil { w3Plan = graph.W3NativeOrderLookup(idx.graph, "names", names) }
+				graph.W3NativeOrder("C3", "type-tier", [2]string{key.repoPrefix,key.typeName}, map[string]any{
+					"candidates":w3Types, "tier":w3Tier, "deciding":w3Deciding, "selected":resolved[key], "plan":w3Plan,
+				})
+			}
 		}
 	}
 	return resolved
@@ -9712,6 +9835,9 @@ func (idx *Indexer) snapshotContractShapes(reg *contracts.Registry) {
 	attached := 0
 	var updatedNodes []*graph.Node
 	for _, id := range symbolIDs {
+		if w3NativeEvent != nil {
+			w3NativeEvent("shape-lookup", id, typeNodes[id])
+		}
 		node := typeNodes[id]
 		if node == nil {
 			continue
@@ -9737,6 +9863,9 @@ func (idx *Indexer) snapshotContractShapes(reg *contracts.Registry) {
 			continue
 		}
 		shape := contracts.ExtractShape(node.FilePath, src, node.StartLine, node.EndLine)
+		if w3NativeEvent != nil {
+			w3NativeEvent("native-lazy-shape", id, shape)
+		}
 		if shape == nil {
 			continue
 		}
@@ -9744,6 +9873,9 @@ func (idx *Indexer) snapshotContractShapes(reg *contracts.Registry) {
 			node.Meta = map[string]any{}
 		}
 		node.Meta["shape"] = shape
+		if w3NativeEvent != nil {
+			w3NativeEvent("native-type-after-shape", id, node)
+		}
 		updatedNodes = append(updatedNodes, node)
 		attached++
 	}

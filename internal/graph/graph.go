@@ -2,7 +2,9 @@ package graph
 
 import (
 	"context"
+	"fmt"
 	"iter"
+	"math"
 	"math/bits"
 	"os"
 	"runtime"
@@ -15,6 +17,23 @@ import (
 
 	"github.com/zzet/gortex/internal/graphpath"
 )
+
+// W3NativeOrder is installed only by the disposable projection test.
+var W3NativeOrder func(class, event string, key, value any)
+
+func W3NativeOrderEdge(e *Edge) any {
+	return struct {
+		*Edge
+		ConfidenceBits uint64 `json:"confidence_bits"`
+	}{e, math.Float64bits(e.Confidence)}
+}
+
+func W3NativeOrderLookup(g Store, kind string, keys []string) any {
+	if store, ok := g.(interface { W3NativeNodePlan(string, []string) any }); ok {
+		return store.W3NativeNodePlan(kind, keys)
+	}
+	return map[string]any{"traversal": "observed return order", "store_type": fmt.Sprintf("%T", g)}
+}
 
 // GraphStats holds summary counts of the graph contents.
 type GraphStats struct {
