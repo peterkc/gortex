@@ -459,6 +459,20 @@ func (r *rebuildTS7Run) table(fileName string) ([]byte, error) {
 	return r.tables[fileName], nil
 }
 
+// rebuildTS7External is the ext:: ID prefix of a file outside the project's
+// own sources, with the count it goes under; "" for a project file.
+func rebuildTS7External(rel string, inside bool, base string) (string, string) {
+	switch {
+	case !inside && strings.HasPrefix(base, "lib.") && strings.HasSuffix(base, ".d.ts"):
+		return "ext::lib:" + base, "lib_targets"
+	case !inside:
+		return "ext::outside:" + base, "outside_targets"
+	case slices.Contains(strings.Split(rel, "/"), "node_modules"):
+		return "ext::" + rel, "node_modules_targets"
+	}
+	return "", ""
+}
+
 // declaration maps a declaration node handle ("index.kind.path") to an ID.
 // A target outside Root is ext::lib:<lib file>:<name> for the compiler's
 // lib.*.d.ts and ext::outside:<base name>:<name> otherwise; one under
@@ -480,20 +494,9 @@ func (r *rebuildTS7Run) declaration(handle string, sym *rebuildTS7Symbol) (strin
 		fileName = path
 	}
 	rel, inside := r.rel(fileName)
-	base := filepath.Base(fileName)
-	var id string
-	switch {
-	case !inside && strings.HasPrefix(base, "lib.") && strings.HasSuffix(base, ".d.ts"):
-		r.stats["lib_targets"]++
-		id = "ext::lib:" + base + ":" + sym.Name
-	case !inside:
-		r.stats["outside_targets"]++
-		id = "ext::outside:" + base + ":" + sym.Name
-	case slices.Contains(strings.Split(rel, "/"), "node_modules"):
-		r.stats["node_modules_targets"]++
-		id = "ext::" + rel + ":" + sym.Name
-	}
-	if id != "" {
+	if ext, stat := rebuildTS7External(rel, inside, filepath.Base(fileName)); ext != "" {
+		r.stats[stat]++
+		id := ext + ":" + sym.Name
 		r.resolved[handle] = id
 		return id, nil
 	}
