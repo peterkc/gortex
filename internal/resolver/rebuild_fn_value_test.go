@@ -80,6 +80,65 @@ func TestRebuildFnValueSQLiteOracle(t *testing.T) {
 	}
 }
 
+func TestRebuildFnValueGoExternalAttributionSQLiteOracle(t *testing.T) {
+	const stdlib = "stdlib::time::After"
+	const dep = "dep::example.com/timer::After"
+	for _, tc := range []struct {
+		name      string
+		parsed    bool
+		externals []string
+		want      string
+	}{
+		{name: "unique external", externals: []string{stdlib}, want: stdlib},
+		{name: "external blocks cross-file declaration", parsed: true, externals: []string{stdlib}},
+		{name: "two external definitions", externals: []string{stdlib, dep}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := &graph.Node{ID: "site.go::run", Name: "run", FilePath: "site.go", Kind: graph.KindFunction, Language: "go"}
+			producer := &graph.Node{ID: "timer.go::timer", Name: "timer", FilePath: "timer.go", Kind: graph.KindFunction, Language: "go"}
+			site := rebuildFnValueTestSite(caller, "After", 2)
+			site.Origin = graph.OriginSpeculative
+			site.Meta["fn_ref_lang"] = "go"
+			site.Meta["fn_value_ungated"] = true
+			calls := make([]*graph.Edge, 0, len(tc.externals))
+			for i, target := range tc.externals {
+				calls = append(calls, &graph.Edge{From: producer.ID, To: target, Kind: graph.EdgeCalls, FilePath: producer.FilePath, Line: i + 2})
+			}
+			nodes := []*graph.Node{producer}
+			if tc.parsed {
+				nodes = append(nodes, &graph.Node{ID: "timer.go::After", Name: "After", FilePath: producer.FilePath, Kind: graph.KindFunction, Language: "go"})
+			}
+			facts := []store_pebble.ParseFacts{
+				rebuildEventFacts(caller.FilePath, caller.Language, []*graph.Node{caller}, site),
+				rebuildEventFacts(producer.FilePath, producer.Language, nodes, calls...),
+			}
+			build, native := openRebuildEventStores(t, facts...)
+			require.NoError(t, runRebuildGoExternalCalls(t.Context(), build))
+			New(native).attributeGoExternalCalls()
+			for _, target := range tc.externals {
+				require.NotNil(t, native.GetNode(target))
+			}
+			wantAdds := 0
+			if tc.want != "" {
+				wantAdds = 1
+			}
+			require.Equal(t, wantAdds, ResolveFnValueCallbacks(native))
+			want := rebuildEventSQLiteRows(native).edges
+			require.Contains(t, want, site)
+			if tc.want != "" {
+				require.Contains(t, want, fnValueRegistration(site, "After", tc.want, 0.45, graph.OriginASTInferred, 1))
+			}
+			selection := rebuildFnValueTestSelection(t)
+			for _, expected := range []int{wantAdds, 0} {
+				count, err := RunRebuildFnValueCallbacks(t.Context(), build, rebuildGRPCReceipts(facts...), selection)
+				require.NoError(t, err)
+				require.EqualValues(t, expected, count)
+				require.Equal(t, want, rebuildEventSavedRows(t, build).edges)
+			}
+		})
+	}
+}
+
 func TestRebuildFnValueReceiptEntrant(t *testing.T) {
 	const file = "site.ts"
 	caller := rebuildFnValueTestNode("caller", "register", file)

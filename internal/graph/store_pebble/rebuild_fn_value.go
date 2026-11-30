@@ -251,7 +251,37 @@ func (p *rebuildFnValuePass) recordNodes(ctx context.Context, receipts iter.Seq2
 			}
 		}
 	}
-	return ctx.Err()
+	return p.recordGoExternalNodes(ctx)
+}
+
+// Go external attribution precedes this turn. Only an exact producer stamp
+// may supply a callable missing from the selected parse receipts. The same
+// receipt projection and conflict rules still apply to its candidate fields.
+func (p *rebuildFnValuePass) recordGoExternalNodes(ctx context.Context) error {
+	prefix := rebuildGoExternalSymbolStampKey(nil)
+	return p.b.RebuildView().visit(ctx, prefix, func(snap *pebble.Snapshot, r row) error {
+		key := r.key[len(prefix):]
+		if len(key) == 0 || key[0] != familyNode {
+			return invalid("function-value external producer key")
+		}
+		stamped, err := rebuildGoExternalSymbolStamped(snap, key)
+		if err != nil || !stamped {
+			return err
+		}
+		n, err := pendingGet(snap, key, func(raw []byte) (*graph.Node, error) {
+			if len(key)+len(raw) > p.rowBytes {
+				return nil, fmt.Errorf("%w: %s node row", ErrRebuildLinkInputSize, p.label)
+			}
+			return decodeNode(raw)
+		})
+		if err != nil {
+			return err
+		}
+		if n == nil || !bytes.Equal(key, pendingNodeKey(n.ID)) {
+			return invalid("function-value external producer node")
+		}
+		return p.recordCallable(n)
+	})
 }
 
 func (p *rebuildFnValuePass) recordCallable(n *graph.Node) error {
