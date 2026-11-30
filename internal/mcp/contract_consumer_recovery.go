@@ -17,13 +17,17 @@ import (
 // staleness of the predecessor, not an integrity failure: the binding is
 // refused with ErrContractProjectionStale, so the consumer answers as when no
 // predecessor exists. Every other checked failure stays sticky on the
-// binding. A cohort that is the current arrival (the wait's Seq check) uses
-// openContractPredecessorBinding directly: there a missing owner source
-// remains a refusal.
-func (s *Server) openServedPredecessorBinding(ctx context.Context, selected *graphview.RepoView, checkout string, repos []string, actor indexer.ContractActor) (*contractAnalysisContext, *indexer.ContractPublishedCohort, error) {
+// binding. A cohort that reached the request's arrival (arrivalSeq > 0 and
+// proof.Seq >= arrivalSeq) is the current analysis, not a predecessor: there
+// a missing owner source also stays sticky and refuses. Callers without an
+// arrival pass 0.
+func (s *Server) openServedPredecessorBinding(ctx context.Context, selected *graphview.RepoView, checkout string, repos []string, actor indexer.ContractActor, arrivalSeq uint64) (*contractAnalysisContext, *indexer.ContractPublishedCohort, error) {
 	binding, proof, err := s.openContractPredecessorBinding(ctx, selected, checkout, repos, actor)
 	if err != nil {
 		return binding, proof, err
+	}
+	if arrivalSeq > 0 && proof != nil && proof.Seq >= arrivalSeq {
+		return binding, proof, nil
 	}
 	if _, loadErr := binding.loadRegistry(ctx); errors.Is(loadErr, graph.ErrContractOwnerSourceMissing) {
 		binding.close()

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
@@ -193,4 +194,65 @@ func TestServedPredecessorKeepsOtherCheckedFailuresSticky(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.IsError)
 	require.Contains(t, viewResultText(t, result), graph.ErrContractProjectionLimit.Error())
+}
+
+// Given a predecessor cohort that reached the request's arrival (published
+// Seq >= the arrival Seq) and names a moved owner, when the required wait
+// ends through its fallback (the actor wait fails after the publish), then
+// the cohort is served as the current analysis and its registry read refuses
+// with the owner-source error, not the fallback's cause.
+func TestContractWaitFallbackAtArrivalKeepsOwnerSourceRefusal(t *testing.T) {
+	f := newContractConsumerFixture(t)
+	moveConsumerInput(t, f, "arrival")
+	var proof *indexer.ContractPublishedCohort
+	fake := &contractRuntimeFake{t: t, schedule: scheduledAt(9)}
+	fake.waitActor = func(context.Context, indexer.ContractActor, uint64) (indexer.ContractActorStatus, error) {
+		f.publishRows(t, nil, "", "/arrival", nil, []*graph.Edge{movedOwnerEdge("/arrival")})
+		proof = capturedConsumerProof(t, f, 9)
+		moveConsumerInput(t, f, "third")
+		return indexer.ContractActorStatus{}, errors.New("actor wait interrupted")
+	}
+	fake.acquire = func(context.Context, indexer.ContractActor) (*indexer.ContractPublishedCohort, func(), error) {
+		return proof, func() {}, nil
+	}
+	f.srv.SetContractAnalysisRuntime(fake.runtime())
+	ctx, refusal := prepareConsumerForTest(t.Context(), f, requestFreshness{}, capabilityRequest{})
+	require.Nil(t, refusal, "the arrival cohort is not refused as a stale predecessor")
+	binding := contractAnalysisFromContext(ctx)
+	require.NotNil(t, binding)
+	defer binding.close()
+	require.Equal(t, graphview.StateComplete, contractConsumerStatusFromContext(ctx).state)
+	_, err := binding.loadRegistry(ctx)
+	require.ErrorIs(t, err, graph.ErrContractOwnerSourceMissing)
+	require.ErrorContains(t, err, "contract projection owner source missing")
+}
+
+// Given a predecessor served to an optional consumer, when its handler reads
+// the registry after the registry cache lost its entries, then the request
+// loads the registry once per repository: the handler reuses the predecessor
+// open's load instead of the cache.
+func TestServedPredecessorLoadsRegistryOncePerRequest(t *testing.T) {
+	f, proof := predecessorWithOwner(t, true)
+	fake := &contractRuntimeFake{t: t, schedule: scheduledAt(2)}
+	fake.acquire = func(context.Context, indexer.ContractActor) (*indexer.ContractPublishedCohort, func(), error) {
+		return proof, func() {}, nil
+	}
+	f.srv.SetContractAnalysisRuntime(fake.runtime())
+	loads := countRegistryLoads(f)
+	repos := 0
+	result, err := f.request(t.Context(), "get_architecture", map[string]any{"format": "json"}, func(ctx context.Context, _ mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+		binding := contractAnalysisFromContext(ctx)
+		require.NoError(t, binding.ensure(ctx))
+		repos = len(binding.views)
+		// Another request evicts the cache entries: the read must not need them.
+		f.srv.contractRegistries.mu.Lock()
+		f.srv.contractRegistries.entries = nil
+		f.srv.contractRegistries.mu.Unlock()
+		require.NotNil(t, f.srv.optionalContractRegistryForContext(ctx))
+		return mcplib.NewToolResultText(`{"core":true}`), nil
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError, viewResultText(t, result))
+	require.Positive(t, repos)
+	require.Equal(t, repos, *loads, "one registry load per repository for the whole request")
 }

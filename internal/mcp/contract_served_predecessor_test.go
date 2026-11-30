@@ -26,7 +26,7 @@ func TestOpenServedPredecessorBindingRefusesMovedOwner(t *testing.T) {
 			f.srv.SetContractAnalysisRuntime(fake.runtime())
 			repos := []string{"b", "repo"}
 			actor := indexer.NewContractActor("", repos)
-			binding, _, err := f.srv.openServedPredecessorBinding(t.Context(), nil, "", repos, actor)
+			binding, _, err := f.srv.openServedPredecessorBinding(t.Context(), nil, "", repos, actor, 0)
 			if present {
 				require.NoError(t, err)
 				defer binding.close()
