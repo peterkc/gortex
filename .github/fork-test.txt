@@ -1,0 +1,7 @@
+# fork-test runtime check for w3 variant u5-product-controls (gtx-2xj.46), base 6795f0d82d526194e837ca15cfffda1df84fe216, patch sha256 aaf3f95846cd11b460728c97b6e81c5295d8997f8484bdf25ff1e4cc79e16953
+# receiver runs whole (-list cannot match a /subtest filter); rank product arms run as the plain test, whole
+pkg ./internal/indexer ^(TestW3C5FactsControls|TestRebuildReceiverMutationsRefusesAndCleans|TestW3CIProductHoldoutBuiltEmpty|TestW3CIProductHoldoutIsolatedControl|TestW3CIProductHoldoutMixedDeciding)$
+pkg ./internal/graph/store_pebble ^TestRebuildSearchStageMatchesLegacySeal$
+race false
+os ubuntu-24.04
+os ubuntu-24.04-arm
