@@ -2,6 +2,7 @@ package goanalysis
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -15,10 +16,12 @@ import (
 	"go/token"
 	"go/types"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -60,20 +63,37 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 // ProviderTests sets the provider phase's includeTest; absent means true.
 // InputManifest, when set, names a JSON list of the corpus files (path,
 // bytes, sha256) that Root must match (rebuildCheckManifest).
+// BuildTags, GOOS and CGOEnabled ("", "0" or "1") set the build of every
+// package load, the compiler oracle's included (rebuildPackagesLoad); empty
+// leaves the go command's default. A saved-oracle run should use the
+// settings its oracle was built with.
+// With Provider, these are off by default:
+//   - FallbackCounts counts the Go files the provider's loads leave to the
+//     heuristic graph and their edges (rebuildFallback);
+//   - EditProbe times the per-file entry on the largest packages, alone and
+//     with their importers (rebuildEditProbe);
+//   - ProviderRepeat runs a second provider pass on a copy of the indexed
+//     graph and compares the provider edge sets (rebuildProviderRepeat). The
+//     copy doubles the indexed graph in memory during the first pass, and the
+//     first pass's edge set is held during the second: small corpora only.
 type rebuildOptions struct {
 	Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string
-	Harness, InputManifest                                                string
-	Provider                                                              bool
+	Harness, InputManifest, GOOS, CGOEnabled                              string
+	BuildTags                                                             []string
+	Provider, FallbackCounts, EditProbe, ProviderRepeat                   bool
 	ProviderTests                                                         *bool
 	ExpectUsageReferences                                                 *rebuildCounts
 }
 
-// rebuildCheckRecipe refuses a recipe without a corpus commit, a Gortex
-// corpus whose recipe does not name the harness file, and a named harness
-// file the corpus does not hold.
+// rebuildCheckRecipe refuses a recipe without a corpus commit, a CGOEnabled
+// other than "", "0" or "1", a Gortex corpus whose recipe does not name the
+// harness file, and a named harness file the corpus does not hold.
 func rebuildCheckRecipe(opts rebuildOptions) error {
 	if opts.InputCommit == "" {
 		return errors.New("recipe needs InputCommit")
+	}
+	if opts.CGOEnabled != "" && opts.CGOEnabled != "0" && opts.CGOEnabled != "1" {
+		return fmt.Errorf("recipe CGOEnabled %q: want \"\", \"0\" or \"1\"", opts.CGOEnabled)
 	}
 	if opts.Harness == "" {
 		if _, err := os.Stat(filepath.Join(opts.Root, filepath.FromSlash(rebuildHarness))); err == nil {
@@ -794,14 +814,29 @@ func (*T) Ping() {}
 			{ID: "m/b", Path: "m/b", CompiledFiles: []string{"/r/b/b.go"}},
 		}
 		sizes := map[string]int64{"/r/a/a.go": 100, "/r/a/a_test.go": 300, "/r/a/ext_test.go": 50, "/cache/a.test/testmain.go": 500, "/r/b/b.go": 200}
-		// When the provider loads tests, the test main and a's test file
-		// lead the ranking.
-		require.Equal(t, []rebuildPackageSize{{Path: "m/a.test", Bytes: 500, Files: 1}, {Path: "m/a", Bytes: 400, Files: 2}}, rebuildLargestPackages(rebuildCoverageScope(pkgs, true), sizes, 2))
+		// When the provider loads tests, a's test file leads the ranking
+		// and the test main is never ranked.
+		scoped, e := rebuildCoverageScope(pkgs, true)
+		require.NoError(t, e)
+		require.Equal(t, []rebuildPackageSize{{Path: "m/a", Bytes: 400, Files: 2}, {Path: "m/b", Bytes: 200, Files: 1}, {Path: "m/a_test", Bytes: 50, Files: 1}}, rebuildLargestPackages(scoped, sizes, 5))
 		// Then without tests, b leads, a counts only a.go, and no test
 		// package is ranked.
-		require.Equal(t, []rebuildPackageSize{{Path: "m/b", Bytes: 200, Files: 1}, {Path: "m/a", Bytes: 100, Files: 1}}, rebuildLargestPackages(rebuildCoverageScope(pkgs, false), sizes, 5))
+		scoped, e = rebuildCoverageScope(pkgs, false)
+		require.NoError(t, e)
+		require.Equal(t, []rebuildPackageSize{{Path: "m/b", Bytes: 200, Files: 1}, {Path: "m/a", Bytes: 100, Files: 1}}, rebuildLargestPackages(scoped, sizes, 5))
 		require.Len(t, pkgs, 5, "the input is not changed")
 		result["largest-packages-without-tests"] = true
+	})
+	t.Run("coverage-without-id-refused-without-tests", func(t *testing.T) {
+		// Given an older coverage entry without an id.
+		pkgs := []rebuildCoveragePackage{{Path: "m/a", CompiledFiles: []string{"/r/a/a.go", "/r/a/a_test.go"}}}
+		// Then tests off refuses it, and tests on keeps it.
+		_, e := rebuildCoverageScope(pkgs, false)
+		require.ErrorContains(t, e, "coverage package m/a has no id")
+		scoped, e := rebuildCoverageScope(pkgs, true)
+		require.NoError(t, e)
+		require.Equal(t, pkgs, scoped)
+		result["coverage-without-id-refused-without-tests"] = true
 	})
 	t.Run("recipe-names-its-corpus", func(t *testing.T) {
 		// Given a Gortex-shaped corpus (it holds the harness file) and another one.
@@ -828,7 +863,7 @@ func (*T) Ping() {}
 		require.NoError(t, rebuildCheckRecipe(opts))
 		// When the compiler side loads through the harness loader.
 		var overlays []map[string][]byte
-		load := rebuildPackagesLoad(root, opts.Harness)
+		load := rebuildPackagesLoad(opts)
 		provider := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
 		t.Cleanup(func() { require.NoError(t, provider.Close()) })
 		provider.packagesLoad = func(c *packages.Config, patterns ...string) ([]*packages.Package, error) {
@@ -848,7 +883,7 @@ func (*T) Ping() {}
 		require.Equal(t, excludes.Builtin, rebuildIndexExcludes(opts.Harness))
 		require.Equal(t, append(append([]string(nil), excludes.Builtin...), rebuildHarness), rebuildIndexExcludes(rebuildHarness))
 		gortexConfig := &packages.Config{Dir: root}
-		_, _ = rebuildPackagesLoad(root, rebuildHarness)(gortexConfig, "./...")
+		_, _ = rebuildPackagesLoad(rebuildOptions{Root: root, Harness: rebuildHarness})(gortexConfig, "./...")
 		require.Contains(t, gortexConfig.Overlay, filepath.Join(root, filepath.FromSlash(rebuildHarness)), "a Gortex recipe keeps the overlay")
 		store := graph.New()
 		reg := parser.NewRegistry()
@@ -874,8 +909,9 @@ func (*T) Ping() {}
 		require.False(t, rebuildProviderTests(rebuildOptions{ProviderTests: &off}))
 		require.Contains(t, rebuildTestsFidelity(true), "includeTest=true")
 		require.Contains(t, rebuildTestsFidelity(false), "includeTest=false")
-		require.Contains(t, rebuildBuildFidelity(""), "no harness overlay")
-		require.Contains(t, rebuildBuildFidelity(rebuildHarness), "harness file overlaid")
+		require.Contains(t, rebuildBuildFidelity(rebuildOptions{}), "no harness overlay")
+		require.Contains(t, rebuildBuildFidelity(rebuildOptions{Harness: rebuildHarness}), "harness file overlaid")
+		require.Contains(t, rebuildBuildFidelity(rebuildOptions{BuildTags: []string{"x", "y"}, GOOS: "linux", CGOEnabled: "0"}), "-tags=x,y, GOOS=linux, CGO_ENABLED=0")
 		result["provider-tests-recipe"] = true
 	})
 	t.Run("provider-scope-without-tests", func(t *testing.T) {
@@ -924,6 +960,104 @@ func (*T) Ping() {}
 		_, e = rebuildCheckManifest(root, manifest, rebuildHarness)
 		require.ErrorContains(t, e, "input manifest file gone.go")
 		result["input-manifest-matches-corpus"] = true
+	})
+	t.Run("provider-probes-on-tiny-module", func(t *testing.T) {
+		// Given a module where a imports b, bad does not type-check, and
+		// tagged builds only with the tag special.
+		root, e := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, e)
+		writeGoMod(t, root, "example.com/probe")
+		writeFile(t, root, "b/b.go", "package b\n\nfunc B() int { return 1 }\n")
+		writeFile(t, root, "a/a.go", "package a\n\nimport \"example.com/probe/b\"\n\nfunc A() int { return b.B() }\n")
+		writeFile(t, root, "bad/bad.go", "package bad\n\nfunc Bad() int { return \"x\" }\n\nfunc Caller() { Bad() }\n")
+		writeFile(t, root, "tagged/tagged.go", "//go:build special\n\npackage tagged\n\nfunc T() {}\n\nfunc U() { T() }\n")
+		index := func() graph.Store {
+			store := graph.New()
+			reg := parser.NewRegistry()
+			languages.RegisterAll(reg)
+			idx := indexer.New(store, reg, config.Default().Index, zap.NewNop())
+			idx.SetRootPath(root)
+			_, e := idx.IndexCtx(context.Background(), root)
+			require.NoError(t, e)
+			return store
+		}
+		enrich := func(opts rebuildOptions, store graph.Store) []rebuildLoadedPackage {
+			var loaded []rebuildLoadedPackage
+			provider := NewProvider(ModeTypeCheck, false, zap.NewNop())
+			t.Cleanup(func() { require.NoError(t, provider.Close()) })
+			provider.packagesLoad = rebuildRecordLoads(rebuildPackagesLoad(opts), &loaded)
+			_, e := provider.EnrichRepoContext(context.Background(), store, "", root, nil)
+			require.NoError(t, e)
+			return loaded
+		}
+		opts := rebuildOptions{Root: root, InputCommit: "probe"}
+		store := index()
+		nodes, edges := rebuildCopyGraph(store)
+		loaded := enrich(opts, store)
+		// Then the fallback counts name bad's file and the file the build
+		// leaves out, with the heuristic call on it.
+		fallback := rebuildFallback(store, root, "go-types", loaded)
+		require.Equal(t, []string{"bad/bad.go"}, fallback["failed_package_files"])
+		require.Equal(t, []string{"tagged/tagged.go"}, fallback["outside_loaded_files"])
+		require.Positive(t, fallback["heuristic_edges_outside_loaded_files"].(map[graph.EdgeKind]int)[graph.EdgeCalls])
+		// And the edit probe rechecks b with its importer a in one call.
+		editor := NewProvider(ModeTypeCheck, false, zap.NewNop())
+		t.Cleanup(func() { require.NoError(t, editor.Close()) })
+		editor.packagesLoad = rebuildPackagesLoad(opts)
+		probe := rebuildEditProbe(t, editor, store, root, loaded)
+		require.Contains(t, probe["importer_recheck"], "does not recheck importers")
+		byPath := map[string]map[string]any{}
+		for _, row := range probe["packages"].([]map[string]any) {
+			byPath[row["path"].(string)] = row
+		}
+		require.Equal(t, "b/b.go", byPath["example.com/probe/b"]["edit_file"])
+		require.Equal(t, 1, byPath["example.com/probe/b"]["importers"])
+		require.Equal(t, 2, byPath["example.com/probe/b"]["with_importers"].(map[string]any)["files"])
+		require.Equal(t, 0, byPath["example.com/probe/a"]["importers"])
+		// And a second pass on the copy writes the same provider edges.
+		first := rebuildProviderEdgeSet(store.AllEdges(), "go-types")
+		require.NotEmpty(t, first)
+		repeat := rebuildProviderRepeat(t, opts, nodes, edges, first)
+		require.Equal(t, 0, repeat["only_first"])
+		require.Equal(t, 0, repeat["only_second"])
+		// And with the tag, tagged is loaded and leaves the fallback; GOOS
+		// and CGO_ENABLED reach the go command's environment.
+		tagged := rebuildOptions{Root: root, InputCommit: "probe", BuildTags: []string{"special"}, GOOS: runtime.GOOS, CGOEnabled: "0"}
+		require.NoError(t, rebuildCheckRecipe(tagged))
+		taggedStore := index()
+		require.Empty(t, rebuildFallback(taggedStore, root, "go-types", enrich(tagged, taggedStore))["outside_loaded_files"])
+		envConfig := &packages.Config{Dir: root, Mode: packages.NeedName}
+		_, e = rebuildPackagesLoad(tagged)(envConfig, "./b")
+		require.NoError(t, e)
+		require.Contains(t, envConfig.Env, "GOOS="+runtime.GOOS)
+		require.Contains(t, envConfig.Env, "CGO_ENABLED=0")
+		require.ErrorContains(t, rebuildCheckRecipe(rebuildOptions{Root: root, InputCommit: "probe", CGOEnabled: "yes"}), "CGOEnabled")
+		result["provider-probes-on-tiny-module"] = true
+	})
+	t.Run("provider-edge-sets-compare", func(t *testing.T) {
+		// Given provider and heuristic edges, and a copy of a graph.
+		edges := []*graph.Edge{
+			{From: "a", To: "b", Kind: graph.EdgeCalls, Line: 2, Meta: map[string]any{"semantic_source": "go-types"}},
+			{From: "a", To: "c", Kind: graph.EdgeCalls, Line: 1, Meta: map[string]any{"semantic_source": "go-types"}},
+			{From: "a", To: "d", Kind: graph.EdgeCalls, Line: 1},
+		}
+		// Then the set holds only provider rows, sorted, and a comparison
+		// counts each side's extra rows.
+		first := rebuildProviderEdgeSet(edges, "go-types")
+		require.Equal(t, []string{"a\tb\tcalls\t2", "a\tc\tcalls\t1"}, first)
+		got := rebuildCompareEdgeSets(first, []string{"a\tc\tcalls\t1", "a\tc\tcalls\t1", "a\te\tcalls\t3"})
+		require.Equal(t, 1, got["only_first"])
+		require.Equal(t, 2, got["only_second"])
+		require.Equal(t, []string{"a\tb\tcalls\t2"}, got["only_first_examples"])
+		require.Equal(t, []string{"a\tc\tcalls\t1", "a\te\tcalls\t3"}, got["only_second_examples"])
+		// And a change to a copied edge's Meta leaves the original unchanged.
+		store := graph.New()
+		store.AddBatch([]*graph.Node{{ID: "a", Kind: graph.KindFunction, Name: "a", FilePath: "a.go"}, {ID: "b", Kind: graph.KindFunction, Name: "b", FilePath: "a.go"}}, []*graph.Edge{{From: "a", To: "b", Kind: graph.EdgeCalls, FilePath: "a.go", Line: 1, Meta: map[string]any{"k": "v"}}})
+		_, copied := rebuildCopyGraph(store)
+		require.Len(t, copied, 1)
+		copied[0].Meta["k"] = "changed"
+		require.Equal(t, "v", store.AllEdges()[0].Meta["k"])
+		result["provider-edge-sets-compare"] = true
 	})
 	return result
 }
@@ -1314,36 +1448,302 @@ func rebuildLargestPackages(pkgs []rebuildCoveragePackage, sizes map[string]int6
 }
 
 // rebuildCoverageScope is the saved coverage's package list the provider
-// phase sizes and ranks: without test variants ("p [p.test]" IDs, external
-// test packages included) and test mains when the provider loads no tests,
-// so test bytes do not choose or size a sampled package. go/packages lists
-// _test.go files only in those entries.
-func rebuildCoverageScope(pkgs []rebuildCoveragePackage, includeTest bool) []rebuildCoveragePackage {
-	if includeTest {
-		return pkgs
-	}
+// phase sizes and ranks. Test mains (".test" paths) always leave it: their
+// testmain.go sits in the build cache and "p.test" is not a loadable path.
+// When the provider loads no tests, test variants ("p [p.test]" IDs,
+// external test packages included) leave it too, so test bytes do not choose
+// or size a sampled package; go/packages lists _test.go files only in those
+// entries. That needs each entry's ID, so an entry without one (an older
+// coverage file) is refused.
+func rebuildCoverageScope(pkgs []rebuildCoveragePackage, includeTest bool) ([]rebuildCoveragePackage, error) {
 	out := make([]rebuildCoveragePackage, 0, len(pkgs))
 	for _, p := range pkgs {
-		if strings.Contains(p.ID, " [") || strings.HasSuffix(p.Path, ".test") {
+		if strings.HasSuffix(p.Path, ".test") {
 			continue
+		}
+		if !includeTest {
+			if p.ID == "" {
+				return nil, fmt.Errorf("coverage package %s has no id: test variants cannot be left out", p.Path)
+			}
+			if strings.Contains(p.ID, " [") {
+				continue
+			}
 		}
 		out = append(out, p)
 	}
-	return out
+	return out, nil
 }
 
 // rebuildPackagesLoad is the provider's package loader for harness runs:
-// one build job, a read-only module graph, and, when harness names the
-// harness file in the corpus, that file overlaid with an ignored stub so the
-// compiler does not see it.
-func rebuildPackagesLoad(root, harness string) func(*packages.Config, ...string) ([]*packages.Package, error) {
+// one build job, a read-only module graph, the recipe's build tags, GOOS and
+// CGO_ENABLED when set, and, when the recipe names the harness file in the
+// corpus, that file overlaid with an ignored stub so the compiler does not
+// see it.
+func rebuildPackagesLoad(opts rebuildOptions) func(*packages.Config, ...string) ([]*packages.Package, error) {
 	return func(c *packages.Config, patterns ...string) ([]*packages.Package, error) {
 		c.BuildFlags = append(c.BuildFlags, "-p=1", "-mod=readonly")
-		if harness != "" {
-			c.Overlay = map[string][]byte{filepath.Join(root, filepath.FromSlash(harness)): []byte("//go:build ignore\n\npackage goanalysis\n")}
+		if len(opts.BuildTags) > 0 {
+			c.BuildFlags = append(c.BuildFlags, "-tags="+strings.Join(opts.BuildTags, ","))
+		}
+		if opts.GOOS != "" || opts.CGOEnabled != "" {
+			if c.Env == nil {
+				c.Env = os.Environ()
+			}
+			if opts.GOOS != "" {
+				c.Env = append(c.Env, "GOOS="+opts.GOOS)
+			}
+			if opts.CGOEnabled != "" {
+				c.Env = append(c.Env, "CGO_ENABLED="+opts.CGOEnabled)
+			}
+		}
+		if opts.Harness != "" {
+			c.Overlay = map[string][]byte{filepath.Join(opts.Root, filepath.FromSlash(opts.Harness)): []byte("//go:build ignore\n\npackage goanalysis\n")}
 		}
 		return packages.Load(c, patterns...)
 	}
+}
+
+// rebuildLoadedPackage is one package a provider's type-checking load
+// returned, kept as strings so the run holds no compiler data.
+type rebuildLoadedPackage struct {
+	ID, Path        string
+	Files           []string // compiled Go files, absolute
+	Imports         []string // import paths
+	Errors          int
+	IllTyped, Typed bool // Typed: the load returned type information
+}
+
+// rebuildRecordLoads wraps a package loader and records every package of its
+// type-checking loads (NeedTypes) into loaded. Metadata-only loads, such as
+// the dependency index, are not recorded.
+func rebuildRecordLoads(load func(*packages.Config, ...string) ([]*packages.Package, error), loaded *[]rebuildLoadedPackage) func(*packages.Config, ...string) ([]*packages.Package, error) {
+	return func(c *packages.Config, patterns ...string) ([]*packages.Package, error) {
+		pkgs, err := load(c, patterns...)
+		if c.Mode&packages.NeedTypes == 0 {
+			return pkgs, err
+		}
+		for _, pkg := range pkgs {
+			*loaded = append(*loaded, rebuildLoadedPackage{ID: pkg.ID, Path: pkg.PkgPath, Files: slices.Clone(pkg.CompiledGoFiles), Imports: slices.Sorted(maps.Keys(pkg.Imports)), Errors: len(pkg.Errors), IllTyped: pkg.IllTyped, Typed: pkg.TypesInfo != nil})
+		}
+		return pkgs, err
+	}
+}
+
+// rebuildFallback counts what the provider's loads (loaded) leave to the
+// heuristic graph in store: the files of packages with load errors, ill-typed
+// or without type information, the indexed Go files outside every loaded
+// package (test files counted apart), and the edges from those files the
+// provider did not write (semantic_source), by kind.
+func rebuildFallback(store graph.Store, root, provider string, loaded []rebuildLoadedPackage) map[string]any {
+	inLoad, failed := map[string]bool{}, map[string]bool{}
+	failedPackages := 0
+	for _, p := range loaded {
+		bad := p.Errors > 0 || p.IllTyped || !p.Typed
+		if bad {
+			failedPackages++
+		}
+		for _, f := range p.Files {
+			rel := relativePath(f, root)
+			inLoad[rel] = true
+			if bad {
+				failed[rel] = true
+			}
+		}
+	}
+	fileOf := map[string]string{}
+	outside, outsideTests := map[string]bool{}, map[string]bool{}
+	for _, n := range store.AllNodes() {
+		fileOf[n.ID] = n.FilePath
+		if !strings.HasSuffix(n.FilePath, ".go") || inLoad[n.FilePath] {
+			continue
+		}
+		if strings.HasSuffix(n.FilePath, "_test.go") {
+			outsideTests[n.FilePath] = true
+		} else {
+			outside[n.FilePath] = true
+		}
+	}
+	failedEdges, outsideEdges, outsideTestEdges := map[graph.EdgeKind]int{}, map[graph.EdgeKind]int{}, map[graph.EdgeKind]int{}
+	for _, e := range store.AllEdges() {
+		if e.Meta["semantic_source"] == provider {
+			continue
+		}
+		switch file := fileOf[e.From]; {
+		case failed[file]:
+			failedEdges[e.Kind]++
+		case outside[file]:
+			outsideEdges[e.Kind]++
+		case outsideTests[file]:
+			outsideTestEdges[e.Kind]++
+		}
+	}
+	return map[string]any{
+		"loaded_packages": len(loaded), "failed_packages": failedPackages,
+		"failed_package_files": slices.Sorted(maps.Keys(failed)), "heuristic_edges_failed_package_files": failedEdges,
+		"outside_loaded_files": slices.Sorted(maps.Keys(outside)), "heuristic_edges_outside_loaded_files": outsideEdges,
+		"outside_loaded_test_files": len(outsideTests), "heuristic_edges_outside_loaded_test_files": outsideTestEdges,
+	}
+}
+
+// rebuildEditProbe times EnrichFilesContext, the indexer's per-file entry
+// (internal/indexer/indexer.go, semanticMgr.EnrichFiles), on one file of
+// each of the five largest loaded packages, ranked by non-test compiled
+// bytes, and once more on that file plus one file of each in-repo package
+// that imports it, in one call. Importers come from the provider's own load
+// (loaded); a file is preferred over a test file.
+func rebuildEditProbe(t *testing.T, provider *Provider, store graph.Store, root string, loaded []rebuildLoadedPackage) map[string]any {
+	t.Helper()
+	files, importers := map[string][]string{}, map[string]map[string]bool{}
+	sizes := map[string]int64{}
+	ranked := []rebuildCoveragePackage{}
+	for _, p := range loaded {
+		if strings.HasSuffix(p.Path, ".test") {
+			continue
+		}
+		for _, f := range p.Files {
+			if _, ok := sizes[f]; !ok {
+				info, e := os.Stat(f)
+				require.NoError(t, e)
+				sizes[f] = info.Size()
+			}
+			files[p.Path] = append(files[p.Path], relativePath(f, root))
+		}
+		for _, imp := range p.Imports {
+			if imp == p.Path {
+				continue
+			}
+			if importers[imp] == nil {
+				importers[imp] = map[string]bool{}
+			}
+			importers[imp][p.Path] = true
+		}
+		if !strings.Contains(p.ID, " [") {
+			ranked = append(ranked, rebuildCoveragePackage{ID: p.ID, Path: p.Path, CompiledFiles: p.Files})
+		}
+	}
+	order := func(file string) string {
+		if strings.HasSuffix(file, "_test.go") {
+			return "1" + file
+		}
+		return "0" + file
+	}
+	pick := func(path string) string {
+		return slices.MinFunc(files[path], func(a, b string) int { return cmp.Compare(order(a), order(b)) })
+	}
+	rows := []map[string]any{}
+	for _, pkg := range rebuildLargestPackages(ranked, sizes, 5) {
+		edit := pick(pkg.Path)
+		recheck := []string{edit}
+		for _, imp := range slices.Sorted(maps.Keys(importers[pkg.Path])) {
+			recheck = append(recheck, pick(imp))
+		}
+		rows = append(rows, map[string]any{
+			"path": pkg.Path, "compiled_bytes": pkg.Bytes, "edit_file": edit, "importers": len(recheck) - 1,
+			"edit":           rebuildTimeEnrichFiles(t, provider, store, root, []string{edit}),
+			"with_importers": rebuildTimeEnrichFiles(t, provider, store, root, recheck),
+		})
+	}
+	return map[string]any{
+		"entry":            "EnrichFilesContext loads the files' packages and replaces their semantic binding types; it adds no edges",
+		"importer_recheck": "the product does not recheck importers on an edit today; with_importers is what one such recheck call would cost",
+		"kind":             "wall time and in-process Go heap above the post-GC baseline, 200ms sampling; not a daemon RSS",
+		"packages":         rows,
+	}
+}
+
+// rebuildTimeEnrichFiles runs one EnrichFilesContext call on files and
+// records its wall time and Go heap peak above the post-GC baseline.
+func rebuildTimeEnrichFiles(t *testing.T, provider *Provider, store graph.Store, root string, files []string) map[string]any {
+	t.Helper()
+	runtime.GC()
+	debug.FreeOSMemory()
+	var base runtime.MemStats
+	runtime.ReadMemStats(&base)
+	start := time.Now()
+	peak, samples, e := rebuildHeapPeak(func() error {
+		_, err := provider.EnrichFilesContext(context.Background(), store, "", root, files)
+		return err
+	})
+	wallNS := time.Since(start).Nanoseconds()
+	require.NoError(t, e)
+	return map[string]any{"files": len(files), "wall_ns": wallNS, "heap_alloc_baseline": base.HeapAlloc, "peak_heap_alloc_sampled": peak, "peak_heap_above_baseline": peak - min(peak, base.HeapAlloc), "heap_sample_count": samples}
+}
+
+// rebuildCopyGraph copies the nodes and edges of store, each with its own
+// Meta map, so a provider pass on the copy changes nothing in store.
+func rebuildCopyGraph(store graph.Store) ([]*graph.Node, []*graph.Edge) {
+	nodes, edges := store.AllNodes(), store.AllEdges()
+	nodeCopies, edgeCopies := make([]*graph.Node, len(nodes)), make([]*graph.Edge, len(edges))
+	for i, n := range nodes {
+		c := *n
+		c.Meta = maps.Clone(n.Meta)
+		nodeCopies[i] = &c
+	}
+	for i, e := range edges {
+		c := *e
+		c.Meta = maps.Clone(e.Meta)
+		edgeCopies[i] = &c
+	}
+	return nodeCopies, edgeCopies
+}
+
+// rebuildProviderEdgeSet is the sorted from, to, kind, line rows of the
+// edges the provider wrote (semantic_source).
+func rebuildProviderEdgeSet(edges []*graph.Edge, provider string) []string {
+	rows := []string{}
+	for _, e := range edges {
+		if e.Meta["semantic_source"] == provider {
+			rows = append(rows, fmt.Sprintf("%s\t%s\t%s\t%d", e.From, e.To, e.Kind, e.Line))
+		}
+	}
+	slices.Sort(rows)
+	return rows
+}
+
+// rebuildCompareEdgeSets counts the rows each sorted edge set holds more
+// often than the other, with up to 20 examples of each side.
+func rebuildCompareEdgeSets(first, second []string) map[string]any {
+	diff := map[string]int{}
+	for _, row := range first {
+		diff[row]++
+	}
+	for _, row := range second {
+		diff[row]--
+	}
+	onlyFirst, onlySecond := 0, 0
+	firstExamples, secondExamples := []string{}, []string{}
+	for _, row := range slices.Sorted(maps.Keys(diff)) {
+		switch n := diff[row]; {
+		case n > 0:
+			onlyFirst += n
+			if len(firstExamples) < 20 {
+				firstExamples = append(firstExamples, row)
+			}
+		case n < 0:
+			onlySecond -= n
+			if len(secondExamples) < 20 {
+				secondExamples = append(secondExamples, row)
+			}
+		}
+	}
+	return map[string]any{"first_rows": len(first), "second_rows": len(second), "only_first": onlyFirst, "only_second": onlySecond, "only_first_examples": firstExamples, "only_second_examples": secondExamples}
+}
+
+// rebuildProviderRepeat runs a fresh provider at full scope on a store built
+// from a copy of the indexed graph (rebuildCopyGraph) and compares its edge
+// set with the first pass's (first).
+func rebuildProviderRepeat(t *testing.T, opts rebuildOptions, nodes []*graph.Node, edges []*graph.Edge, first []string) map[string]any {
+	t.Helper()
+	store := graph.New()
+	store.AddBatch(nodes, edges)
+	provider := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
+	defer func() { require.NoError(t, provider.Close()) }()
+	provider.packagesLoad = rebuildPackagesLoad(opts)
+	res, err := provider.EnrichRepoContext(context.Background(), store, "", opts.Root, nil)
+	require.NoError(t, err)
+	out := rebuildCompareEdgeSets(first, rebuildProviderEdgeSet(store.AllEdges(), provider.Name()))
+	out["second_enrich_result"] = res
+	return out
 }
 
 // rebuildHeapPeak runs work while it samples the Go heap every 200ms, as
@@ -1424,11 +1824,21 @@ func rebuildTestsFidelity(includeTest bool) string {
 }
 
 // rebuildBuildFidelity names the provider phase's package-load setup.
-func rebuildBuildFidelity(harness string) string {
-	if harness == "" {
-		return "go/packages build flags -p=1 -mod=readonly, no harness overlay (non-Gortex corpus) (rebuildPackagesLoad)"
+func rebuildBuildFidelity(opts rebuildOptions) string {
+	out := "go/packages build flags -p=1 -mod=readonly"
+	if len(opts.BuildTags) > 0 {
+		out += " -tags=" + strings.Join(opts.BuildTags, ",")
 	}
-	return "go/packages build flags -p=1 -mod=readonly, harness file overlaid with an ignored stub (rebuildPackagesLoad)"
+	if opts.GOOS != "" {
+		out += ", GOOS=" + opts.GOOS
+	}
+	if opts.CGOEnabled != "" {
+		out += ", CGO_ENABLED=" + opts.CGOEnabled
+	}
+	if opts.Harness == "" {
+		return out + ", no harness overlay (non-Gortex corpus) (rebuildPackagesLoad)"
+	}
+	return out + ", harness file overlaid with an ignored stub (rebuildPackagesLoad)"
 }
 
 func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, store graph.Store, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
@@ -1467,7 +1877,7 @@ func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, s
 	return map[string]any{
 		"fidelity": map[string]string{
 			"tests":   rebuildTestsFidelity(rebuildProviderTests(opts)),
-			"build":   rebuildBuildFidelity(opts.Harness),
+			"build":   rebuildBuildFidelity(opts),
 			"store":   "in-memory graph.New store; the heap peak and process memory are absolute and include the indexed graph and the oracle data held by the run",
 			"context": "context.Background: no enrichment admission hint (node census) and no apply gate on the context",
 		},
@@ -1604,7 +2014,7 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	}
 	provider := NewProvider(ModeTypeCheck, true, zap.NewNop())
 	t.Cleanup(func() { require.NoError(t, provider.Close()) })
-	provider.packagesLoad = rebuildPackagesLoad(opts.Root, opts.Harness)
+	provider.packagesLoad = rebuildPackagesLoad(opts)
 	oracleStart := time.Now()
 	program, e := provider.loadCompilerProgram(context.Background(), opts.Root, nil, "./...")
 	require.NoError(t, e)
@@ -1704,6 +2114,10 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	require.NoError(t, json.Unmarshal(data, &coverage))
 	covered := coverage.Covered
 	require.NotEmpty(t, covered)
+	// Checked before the costly phases, so a coverage file the samples
+	// cannot use fails the run at once.
+	samplePackages, e := rebuildCoverageScope(coverage.Packages, rebuildProviderTests(opts))
+	require.NoError(t, e)
 	data = nil
 	fmt.Printf("P0_SAVED_ORACLE facts=%d declarations=%d covered_files=%d\n", len(saved), len(decls), len(covered))
 	runtime.GC()
@@ -1792,16 +2206,38 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	if opts.Provider {
 		provider := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
 		t.Cleanup(func() { require.NoError(t, provider.Close()) })
-		provider.packagesLoad = rebuildPackagesLoad(opts.Root, opts.Harness)
+		var loaded []rebuildLoadedPackage
+		provider.packagesLoad = rebuildRecordLoads(rebuildPackagesLoad(opts), &loaded)
+		var copyNodes []*graph.Node
+		var copyEdges []*graph.Edge
+		if opts.ProviderRepeat {
+			copyNodes, copyEdges = rebuildCopyGraph(store)
+		}
 		providerCovered, providerFacts := rebuildProviderScope(covered, saved, rebuildProviderTests(opts))
 		providerRun = rebuildProviderRun(t, provider, opts, store, decls, providerCovered, providerFacts)
+		if opts.FallbackCounts {
+			providerRun["fallback"] = rebuildFallback(store, opts.Root, provider.Name(), loaded)
+		}
+		if opts.EditProbe {
+			// A fresh provider, as for the samples below.
+			editor := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
+			t.Cleanup(func() { require.NoError(t, editor.Close()) })
+			editor.packagesLoad = rebuildPackagesLoad(opts)
+			providerRun["edit_probe"] = rebuildEditProbe(t, editor, store, opts.Root, loaded)
+		}
+		if opts.ProviderRepeat {
+			first := rebuildProviderEdgeSet(store.AllEdges(), provider.Name())
+			store = nil
+			runtime.GC()
+			providerRun["repeat"] = rebuildProviderRepeat(t, opts, copyNodes, copyEdges, first)
+		}
 		store = nil
 		runtime.GC()
 		// A fresh provider, so no cache warmed by the full pass serves a sample.
 		sampler := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
 		t.Cleanup(func() { require.NoError(t, sampler.Close()) })
-		sampler.packagesLoad = rebuildPackagesLoad(opts.Root, opts.Harness)
-		providerRun["package_samples"] = rebuildPackageSamples(t, sampler, opts.Root, rebuildCoverageScope(coverage.Packages, rebuildProviderTests(opts)))
+		sampler.packagesLoad = rebuildPackagesLoad(opts)
+		providerRun["package_samples"] = rebuildPackageSamples(t, sampler, opts.Root, samplePackages)
 		rebuildJSON(t, filepath.Join(opts.Out, "provider.json"), providerRun)
 	}
 	// The global linker's requests: unresolved:: targets the Go extractor
