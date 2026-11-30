@@ -787,6 +787,26 @@ func (p *rebuildExternalCallPass) checkDuplicate(rawKey, liveRaw []byte, live *g
 	if bytes.Equal(first, digest[:]) {
 		return nil
 	}
+	if node != "" && !bytes.Equal(rawKey, pendingEdgeKey(live)) {
+		// A target-only move can retain the first payload at a different key.
+		// Restore just that target and compare the entire receipt identity and bytes.
+		raw, err := decodeLinkRecorder(rawKey)
+		if err != nil {
+			return err
+		}
+		original := *live
+		original.To = raw.To
+		if bytes.Equal(rawKey, pendingEdgeKey(&original)) {
+			value, err := encodeEdge(&original)
+			if err != nil {
+				return err
+			}
+			digest := sha256.Sum256(value)
+			if bytes.Equal(first, digest[:]) {
+				return rebuildExternalCallInput(rawKey, value)
+			}
+		}
+	}
 	if node != "" && bytes.Equal(rawKey, pendingEdgeKey(live)) {
 		// Rebind overwrites provenance/confidence and removes import hints.
 		// Compare the output payload, not those erased raw fields.

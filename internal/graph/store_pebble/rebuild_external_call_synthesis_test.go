@@ -564,6 +564,78 @@ func TestRebuildExternalCallDuplicateOutputProof(t *testing.T) {
 	require.Nil(t, gone)
 }
 
+func TestRebuildExternalCallMovedDuplicatePayload(t *testing.T) {
+	for _, mode := range []string{"first", "reversed", "last payload", "changed payload", "wrong site"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			b := newBuild(t, FullProfile)
+			n := &graph.Node{ID: "m.go::caller", Kind: graph.KindFunction, FilePath: "m.go", Language: "go"}
+			first := &graph.Edge{From: n.ID, To: "unresolved::extern::acme.tools::A", Kind: graph.EdgeCalls, FilePath: n.FilePath, Line: 1,
+				Meta: map[string]any{"marker": "first"}}
+			last := *first
+			last.Meta = map[string]any{"marker": "last"}
+			loser := &last
+			if mode == "reversed" {
+				first, loser = loser, first
+			}
+			facts := testExternalCallFacts(n.FilePath, n.Language, []*graph.Node{n}, first, loser)
+			facts.File.NodeCount = len(facts.Nodes)
+			require.NoError(t, b.AddParsedFile("", facts))
+			raw, err := b.pendingEdge(pendingEdgeKey(first))
+			require.NoError(t, err)
+			require.Equal(t, first, raw)
+			live := *raw
+			live.To = "dep::acme.tools::A"
+			if mode == "last payload" {
+				live.Meta = loser.Meta
+			}
+			if mode == "changed payload" {
+				live.Context = "changed"
+			}
+			require.NoError(t, b.ApplyLinkReindexes(ctx, []graph.EdgeReindex{{Edge: &live, OldTo: raw.To}}))
+			if mode == "wrong site" {
+				moved := live
+				moved.Line++
+				// Deliberately install a recorder at a different recording site.
+				require.NoError(t, b.withWrites(func() error {
+					if err := b.deleteEdge(pendingEdgeKey(&live), &live); err != nil {
+						return err
+					}
+					return b.addEdgeWithCustody(&moved, rebuildEdgeCustody{raw: pendingEdgeKey(first)})
+				}))
+				live = moved
+			}
+			requireRebuildLinkCustody(t, b, &live, rebuildEdgeCustody{raw: pendingEdgeKey(first)})
+			receipts := testExternalCallReceipts(facts)
+			before := rebuildFrameworkCustodyRows(t, b)
+			count, err := b.RebuildExternalCallSynthesis(ctx, receipts, testExternalCallRules())
+			if mode != "first" && mode != "reversed" {
+				require.ErrorIs(t, err, ErrRebuildExternalCallSynthesis)
+				require.ErrorContains(t, err, "uncertain retained external-call duplicate payload")
+				require.Zero(t, count)
+				require.Equal(t, before, rebuildFrameworkCustodyRows(t, b))
+				return
+			}
+			require.NoError(t, err)
+			require.EqualValues(t, 1, count)
+			want := *first
+			want.To = testExternalCallPackage
+			stored, err := b.pendingEdge(pendingEdgeKey(&want))
+			require.NoError(t, err)
+			require.Equal(t, &want, stored)
+			requireRebuildLinkCustody(t, b, &want, rebuildEdgeCustody{raw: pendingEdgeKey(first)})
+			gone, err := b.pendingEdge(pendingEdgeKey(&live))
+			require.NoError(t, err)
+			require.Nil(t, gone)
+			after := rebuildFrameworkCustodyRows(t, b)
+			count, err = b.RebuildExternalCallSynthesis(ctx, receipts, testExternalCallRules())
+			require.NoError(t, err)
+			require.EqualValues(t, 1, count)
+			require.Equal(t, after, rebuildFrameworkCustodyRows(t, b))
+		})
+	}
+}
+
 func TestRebuildExternalCallChunkCaller(t *testing.T) {
 	const callerID = "external-call::dep::caller.tools"
 	b := newBuild(t, FullProfile)
