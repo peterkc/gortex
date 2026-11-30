@@ -86,6 +86,10 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 //     first pass's edge set is held during the second: small corpora only;
 //   - ProviderEdgeDump writes every edge in the store after the full provider
 //     pass to provider-edges.jsonl. It is omitted from the recorded recipe
+//     when off, so outputs without it stay unchanged;
+//   - ProviderSameSiteVariant measures the enriched usage edges without the
+//     other sources' edges that sit at a provider edge's site but name another
+//     target (rebuildSameSiteVariant). It is omitted from the recorded recipe
 //     when off, so outputs without it stay unchanged.
 type rebuildOptions struct {
 	Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string
@@ -96,6 +100,7 @@ type rebuildOptions struct {
 	ProviderTests                                                         *bool
 	ExpectUsageReferences                                                 *rebuildCounts
 	ProviderEdgeDump                                                      bool `json:",omitempty"`
+	ProviderSameSiteVariant                                               bool `json:",omitempty"`
 }
 
 // rebuildCheckRecipe refuses a recipe without a corpus commit, an IndexOnly
@@ -1960,6 +1965,168 @@ func rebuildBuildFidelity(opts rebuildOptions) string {
 	return out + ", harness file overlaid with an ignored stub (rebuildPackagesLoad)"
 }
 
+// rebuildSameSiteGroup is a mixed site of the enriched usage edges: one
+// (From, Line, Kind) whose edges include a provider edge and at least one
+// other source's edge to a target no provider edge at the site names. Dropped
+// holds those other edges.
+type rebuildSameSiteGroup struct {
+	From    string
+	Line    int
+	Kind    graph.EdgeKind
+	Edges   []*graph.Edge
+	Dropped []*graph.Edge
+}
+
+// rebuildSameSite groups the calls and references edges by (From, Line,
+// Kind) and returns the mixed groups (rebuildSameSiteGroup) ordered by site.
+// An edge belongs to the provider when its semantic_source is provider.
+func rebuildSameSite(edges []*graph.Edge, provider string) []rebuildSameSiteGroup {
+	type site struct {
+		from string
+		line int
+		kind graph.EdgeKind
+	}
+	bySite := map[site][]*graph.Edge{}
+	for _, e := range edges {
+		if e.Kind == graph.EdgeCalls || e.Kind == graph.EdgeReferences {
+			key := site{e.From, e.Line, e.Kind}
+			bySite[key] = append(bySite[key], e)
+		}
+	}
+	groups := []rebuildSameSiteGroup{}
+	for key, group := range bySite {
+		named := map[string]bool{}
+		for _, e := range group {
+			if e.Meta["semantic_source"] == provider {
+				named[e.To] = true
+			}
+		}
+		if len(named) == 0 {
+			continue
+		}
+		var dropped []*graph.Edge
+		for _, e := range group {
+			if e.Meta["semantic_source"] != provider && !named[e.To] {
+				dropped = append(dropped, e)
+			}
+		}
+		if len(dropped) > 0 {
+			groups = append(groups, rebuildSameSiteGroup{From: key.from, Line: key.line, Kind: key.kind, Edges: group, Dropped: dropped})
+		}
+	}
+	slices.SortFunc(groups, func(a, b rebuildSameSiteGroup) int {
+		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Kind, b.Kind))
+	})
+	return groups
+}
+
+// rebuildSameSiteCounts counts the mixed groups and their dropped edges by
+// kind, by origin ("none" when empty) and by unresolved or external target
+// (an ext:: node or a graph stub).
+func rebuildSameSiteCounts(groups []rebuildSameSiteGroup) map[string]any {
+	byKind, byOrigin := map[graph.EdgeKind]int{}, map[string]int{}
+	dropped, unresolved, external := 0, 0, 0
+	for _, g := range groups {
+		for _, e := range g.Dropped {
+			dropped++
+			byKind[e.Kind]++
+			byOrigin[cmp.Or(e.Origin, "none")]++
+			switch {
+			case graph.IsUnresolvedTarget(e.To):
+				unresolved++
+			case strings.HasPrefix(e.To, "ext::") || graph.IsStub(e.To):
+				external++
+			}
+		}
+	}
+	return map[string]any{"mixed_groups": len(groups), "dropped_edges": dropped, "dropped_by_kind": byKind, "dropped_by_origin": byOrigin, "dropped_unresolved_targets": unresolved, "dropped_external_targets": external}
+}
+
+// rebuildSameSiteSample is one mixed group of same-site-samples.jsonl.
+type rebuildSameSiteSample struct {
+	From  string                      `json:"from"`
+	Line  int                         `json:"line"`
+	Kind  graph.EdgeKind              `json:"kind"`
+	Edges []rebuildSameSiteSampleEdge `json:"edges"`
+}
+
+type rebuildSameSiteSampleEdge struct {
+	To              string `json:"to"`
+	Origin          string `json:"origin"`
+	ConfidenceLabel string `json:"confidence_label"`
+	SemanticSource  any    `json:"semantic_source,omitempty"`
+	Dropped         bool   `json:"dropped"`
+}
+
+// rebuildSameSiteVariant writes same-site-counts.json and up to 50 mixed
+// groups, spread evenly over the site order, to same-site-samples.jsonl, and
+// classifies the enriched usage edges without the groups' dropped edges as
+// "enriched-usage-samesite-dropped". Retargeting a dropped edge to the
+// provider's target at its site gives the same relation set, since the
+// provider edge is already there.
+func rebuildSameSiteVariant(t *testing.T, provider, out string, nodes []*graph.Node, usage []*graph.Edge, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
+	t.Helper()
+	groups := rebuildSameSite(usage, provider)
+	rebuildJSON(t, filepath.Join(out, "same-site-counts.json"), rebuildSameSiteCounts(groups))
+	n := min(50, len(groups))
+	samples := make([]rebuildSameSiteSample, 0, n)
+	drop := map[*graph.Edge]bool{}
+	for _, g := range groups {
+		for _, e := range g.Dropped {
+			drop[e] = true
+		}
+	}
+	for i := range n {
+		g := groups[i*len(groups)/n]
+		s := rebuildSameSiteSample{From: g.From, Line: g.Line, Kind: g.Kind}
+		for _, e := range g.Edges {
+			s.Edges = append(s.Edges, rebuildSameSiteSampleEdge{To: e.To, Origin: e.Origin, ConfidenceLabel: e.ConfidenceLabel, SemanticSource: e.Meta["semantic_source"], Dropped: drop[e]})
+		}
+		samples = append(samples, s)
+	}
+	rebuildJSONL(t, filepath.Join(out, "same-site-samples.jsonl"), samples)
+	kept := make([]*graph.Edge, 0, len(usage))
+	for _, e := range usage {
+		if !drop[e] {
+			kept = append(kept, e)
+		}
+	}
+	result := rebuildClassify(t, "enriched-usage-samesite-dropped", out, nodes, kept, decls, covered, saved)
+	return map[string]any{"rates": result["rates"], "references_split": result["references_split"]}
+}
+
+// Given hand-built usage edges, when rebuildSameSite groups them, then only
+// the site with a provider edge and other-source edges to other targets is
+// mixed: not the site whose other edge names the provider's target, not an
+// other-source edge on another line, not a site with provider edges only.
+func TestRebuildSameSiteGroups(t *testing.T) {
+	own := map[string]any{"semantic_source": "go-types"}
+	edges := []*graph.Edge{
+		{From: "a.go::A", To: "b.go::X", Kind: graph.EdgeCalls, Line: 5, Meta: own},
+		{From: "a.go::A", To: "b.go::Y", Kind: graph.EdgeCalls, Line: 5, Origin: "ast_resolved"},
+		{From: "a.go::A", To: "ext::go:example.com/x::Y", Kind: graph.EdgeCalls, Line: 5, Origin: "ast_inferred"},
+		{From: "a.go::A", To: "unresolved::Y", Kind: graph.EdgeCalls, Line: 5},
+		{From: "a.go::A", To: "b.go::X", Kind: graph.EdgeReferences, Line: 5, Origin: "ast_resolved"},
+		{From: "a.go::A", To: "b.go::X", Kind: graph.EdgeReferences, Line: 6, Meta: own},
+		{From: "a.go::A", To: "b.go::X", Kind: graph.EdgeReferences, Line: 6, Origin: "ast_resolved"},
+		{From: "a.go::A", To: "b.go::X", Kind: graph.EdgeCalls, Line: 7, Meta: own},
+		{From: "a.go::A", To: "b.go::Y", Kind: graph.EdgeCalls, Line: 8, Origin: "ast_resolved"},
+		{From: "a.go::B", To: "b.go::X", Kind: graph.EdgeCalls, Line: 3, Meta: own},
+		{From: "a.go::B", To: "b.go::W", Kind: graph.EdgeCalls, Line: 3, Meta: own},
+	}
+	groups := rebuildSameSite(edges, "go-types")
+	require.Len(t, groups, 1)
+	g := groups[0]
+	require.Equal(t, []any{"a.go::A", 5, graph.EdgeCalls, 4}, []any{g.From, g.Line, g.Kind, len(g.Edges)})
+	require.Equal(t, edges[1:4], g.Dropped)
+	require.Equal(t, map[string]any{
+		"mixed_groups": 1, "dropped_edges": 3,
+		"dropped_by_kind":            map[graph.EdgeKind]int{graph.EdgeCalls: 3},
+		"dropped_by_origin":          map[string]int{"ast_resolved": 1, "ast_inferred": 1, "none": 1},
+		"dropped_unresolved_targets": 1, "dropped_external_targets": 1,
+	}, rebuildSameSiteCounts(groups))
+}
+
 func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, store graph.Store, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
 	t.Helper()
 	nodesBefore, edgesBefore := store.NodeCount(), store.EdgeCount()
@@ -1992,11 +2159,12 @@ func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, s
 		}
 	}
 	require.NotEmpty(t, own, "zero provider edges is no work")
-	enriched := rebuildClassify(t, "enriched-usage", opts.Out, nodes, rebuildUsageEdges(edges), decls, covered, saved)
+	usage := rebuildUsageEdges(edges)
+	enriched := rebuildClassify(t, "enriched-usage", opts.Out, nodes, usage, decls, covered, saved)
 	fromProvider := rebuildClassify(t, "provider-usage", opts.Out, nodes, rebuildUsageEdges(own), decls, covered, saved)
 	fmt.Printf("P0_PROVIDER wall_ns=%d added=%d confirmed=%d provider_edges=%d nodes=%d->%d edges=%d->%d\n", wallNS, res.EdgesAdded, res.EdgesConfirmed, len(own), nodesBefore, len(nodes), edgesBefore, len(edges))
 	fmt.Printf("P0_PROVIDER_USAGE %v\nP0_ENRICHED_USAGE %v\n", fromProvider["rates"], enriched["rates"])
-	return map[string]any{
+	run := map[string]any{
 		"fidelity": map[string]string{
 			"tests":   rebuildTestsFidelity(rebuildProviderTests(opts)),
 			"build":   rebuildBuildFidelity(opts),
@@ -2010,6 +2178,10 @@ func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, s
 		"provider_usage": map[string]any{"rates": fromProvider["rates"], "references_split": fromProvider["references_split"]},
 		"enriched_usage": map[string]any{"rates": enriched["rates"], "references_split": enriched["references_split"]},
 	}
+	if opts.ProviderSameSiteVariant {
+		run["enriched_usage_samesite_dropped"] = rebuildSameSiteVariant(t, provider.Name(), opts.Out, nodes, usage, decls, covered, saved)
+	}
+	return run
 }
 
 // rebuildPackageSamples loads each of the five largest packages on its own
