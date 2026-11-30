@@ -1,0 +1,5 @@
+# fork-test D26 product pilot R45 for gtx-2xj.46, base 75c2a7e1f2ac922624efe5130b6e5b954c99cc81, patch sha256 d8726d636527ba5d9b2d806a760397876975ba0721f2dc04ccfd1a65c01956ef
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3CIProductD26Mixed$
+timeout 90
