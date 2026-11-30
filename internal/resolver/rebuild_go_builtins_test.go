@@ -2,11 +2,13 @@ package resolver
 
 import (
 	"cmp"
+	"maps"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/fixtures"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
@@ -173,6 +175,78 @@ func TestRebuildGoBuiltinsNodeFreeOrder(t *testing.T) {
 			rebuildGoBuiltinRequireAbsent(t, build, sql, nativeLen)
 			rebuildGoBuiltinRequireAbsent(t, build, sql, kept)
 			rebuildGoBuiltinRequireAbsent(t, build, sql, rebuildGoBuiltinSentinel(capID, "cap", "ws-a", "proj-a"))
+		})
+	}
+}
+
+func TestRebuildBuiltinFixtureNativeSQLite(t *testing.T) {
+	for _, tc := range []struct{ language, ext, name, target string }{
+		{"go", ".go", "make", "repo::builtin::go::make"},
+		{"javascript", ".js", "push", "repo::builtin::js::array::push"},
+		{"typescript", ".ts", "push", "repo::builtin::ts::array::push"},
+	} {
+		t.Run(tc.language, func(t *testing.T) {
+			path := "repo/testdata/fixture" + tc.ext
+			file := &graph.Node{ID: path, Name: path, FilePath: path, Kind: graph.KindFile, Language: tc.language, RepoPrefix: "repo"}
+			require.True(t, fixtures.ReclassifyFileToFixture(file))
+			owner := &graph.Node{ID: path + "::run", Name: "run", FilePath: path, Kind: graph.KindFunction, Language: tc.language, RepoPrefix: "repo"}
+			nodes := []*graph.Node{file, owner}
+			call := &graph.Edge{From: owner.ID, To: "unresolved::*." + tc.name, Kind: graph.EdgeCalls, FilePath: path, Line: 7,
+				Meta: map[string]any{"return_usage": "assigned"}}
+			if tc.language == "go" {
+				call.To = "unresolved::" + tc.name
+			}
+			ctx, build, opts := frontierFixture(t, 0)
+			product := *call
+			product.Meta = maps.Clone(call.Meta)
+			var native []*graph.Edge
+			if tc.language == "go" {
+				sql := openRebuildGoBuiltinSQLite(t)
+				require.NoError(t, sql.AddBatchChecked(nodes, []*graph.Edge{call}))
+				New(sql).attributeGoBuiltins()
+				native = rebuildGoBuiltinSQLiteRows(sql)
+				product.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: "go", Form: "unbound", Name: tc.name})
+				build.AddBatch(nodes, []*graph.Edge{&product})
+				require.NoError(t, runRebuildGoBuiltins(ctx, build, true, 1))
+			} else {
+				native = rebuildMemberNativeSaved(t, nodes, []*graph.Edge{call}, 1)
+				build.AddBatch(nodes, []*graph.Edge{&product})
+				require.NoError(t, runRebuildMain(ctx, build, opts, false, RebuildMainInputs{}))
+			}
+			require.Len(t, native, 1)
+			require.Equal(t, tc.target, native[0].To)
+			require.NotContains(t, native[0].Meta, graph.MetaLinkStatus)
+			extractor := func(file string) string {
+				if file == path {
+					return tc.language
+				}
+				return ""
+			}
+			require.NoError(t, build.SettleRebuildPlatformCalls(ctx, extractor))
+			rows := rebuildFnPointerSaved(t, build)
+			require.Len(t, rows, 1)
+			require.Equal(t, string(graph.LinkStatusProbablePlatform), rows[0].Meta[graph.MetaLinkStatus])
+			require.NoError(t, build.ValidateRebuildCallDelta(ctx, rows[0], graph.PlatformCatalogRevision, extractor))
+			require.NoError(t, build.SettleRebuildPlatformCalls(ctx, extractor))
+			require.Equal(t, rows, rebuildFnPointerSaved(t, build))
+			saved, err := build.RebuildView().Node(ctx, file.ID)
+			require.NoError(t, err)
+			require.Equal(t, file, saved)
+			sentinel, err := build.RebuildView().Node(ctx, tc.target)
+			require.NoError(t, err)
+			require.Nil(t, sentinel)
+			// FR-77 class 2 changes only the typed status and Go's parser hint.
+			// Assert them before comparing the remaining complete native row.
+			if tc.language == "go" {
+				hint, ok := rows[0].BuiltinReceiverHint()
+				require.True(t, ok)
+				require.Equal(t, graph.BuiltinReceiverHint{Language: "go", Form: "unbound", Name: tc.name}, hint)
+				delete(rows[0].Meta, "platform_receiver_language")
+				delete(rows[0].Meta, "platform_receiver_form")
+				delete(rows[0].Meta, "platform_receiver_name")
+			}
+			delete(rows[0].Meta, graph.MetaLinkStatus)
+			require.Equal(t, native, rows)
 		})
 	}
 }

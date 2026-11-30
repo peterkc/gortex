@@ -8,6 +8,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/fixtures"
 	"github.com/zzet/gortex/internal/graph"
 )
 
@@ -140,15 +141,19 @@ func TestRebuildPlatformCallValidationAndRefresh(t *testing.T) {
 }
 
 func TestRebuildPlatformWebRelationsWithoutSentinels(t *testing.T) {
-	for _, tc := range []struct{ language, short, other string }{
-		{"javascript", "js", "typescript"},
-		{"typescript", "ts", "javascript"},
+	for _, tc := range []struct{ language, short, other, path string }{
+		{"javascript", "js", "typescript", "old.js"},
+		{"typescript", "ts", "javascript", "old.ts"},
+		{"javascript", "js", "typescript", "testdata/old.js"},
+		{"typescript", "ts", "javascript", "testdata/old.ts"},
 	} {
-		t.Run(tc.language, func(t *testing.T) {
+		t.Run(tc.path, func(t *testing.T) {
 			ctx := t.Context()
 			const revision = graph.PlatformCatalogRevision
-			worker, head, base, owner, raw, file, _ := relationsStageFixtureFile(t, FullProfile, revision, "old."+tc.short, tc.language)
-			worker.AddNode(&graph.Node{ID: file.Path, FilePath: file.Path, Name: file.Path, Kind: graph.KindFile, Language: tc.language, RepoPrefix: owner.RepoPrefix})
+			worker, head, base, owner, raw, file, _ := relationsStageFixtureFile(t, FullProfile, revision, tc.path, tc.language)
+			marker := &graph.Node{ID: file.Path, FilePath: file.Path, Name: file.Path, Kind: graph.KindFile, Language: tc.language, RepoPrefix: owner.RepoPrefix}
+			fixtures.ReclassifyFileToFixture(marker)
+			worker.AddNode(marker)
 			extractor := func(p string) string {
 				if strings.HasSuffix(p, "."+tc.short) {
 					return tc.language
@@ -316,38 +321,45 @@ func TestRebuildPlatformGoFixtureRelations(t *testing.T) {
 	require.Empty(t, foreign[owner.ID])
 }
 
-func TestRebuildPlatformGoFixtureRecordingRefusals(t *testing.T) {
+func TestRebuildPlatformFixtureRecordingRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
 		edit       func(*graph.Node)
 	}{
-		{"outside testdata", "mytestdata/example.go", func(*graph.Node) {}},
-		{"wrong kind", "testdata/example.go", func(n *graph.Node) { n.Kind = graph.KindFunction }},
-		{"wrong path", "testdata/example.go", func(n *graph.Node) { n.FilePath = "testdata/different.go" }},
-		{"wrong language", "testdata/example.go", func(n *graph.Node) { n.Language = "javascript" }},
-		{"wrong repo", "testdata/example.go", func(n *graph.Node) { n.RepoPrefix = "foreign" }},
-		{"missing tag", "testdata/example.go", func(n *graph.Node) { n.Meta = nil }},
-		{"string tag", "testdata/example.go", func(n *graph.Node) { n.Meta["fixture"] = "true" }},
+		{"outside testdata", "mytestdata/example", func(*graph.Node) {}},
+		{"wrong kind", "testdata/example", func(n *graph.Node) { n.Kind = graph.KindFunction }},
+		{"wrong path", "testdata/example", func(n *graph.Node) { n.FilePath = "testdata/different.go" }},
+		{"wrong language", "testdata/example", func(n *graph.Node) { n.Language = "python" }},
+		{"wrong repo", "testdata/example", func(n *graph.Node) { n.RepoPrefix = "foreign" }},
+		{"missing tag", "testdata/example", func(n *graph.Node) { n.Meta = nil }},
+		{"string tag", "testdata/example", func(n *graph.Node) { n.Meta["fixture"] = "true" }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			worker := newBuild(t, FullProfile)
-			n := &graph.Node{ID: tc.path, FilePath: tc.path, Kind: graph.KindFixture, Language: "go",
-				RepoPrefix: "old", Meta: map[string]any{"fixture": true}}
-			tc.edit(n)
-			owner := &graph.Node{ID: tc.path + "::f", FilePath: tc.path, Kind: graph.KindFunction, Language: "go", RepoPrefix: "old"}
-			edge := &graph.Edge{From: owner.ID, To: "old::builtin::go::make", Kind: graph.EdgeCalls, FilePath: tc.path, Line: 7}
-			worker.AddBatch([]*graph.Node{n, owner}, []*graph.Edge{edge})
-			before := rebuildFrameworkCustodyRows(t, worker)
-			extractor := func(string) string { return "go" }
-			for _, err := range []error{
-				worker.SettleRebuildPlatformCalls(t.Context(), extractor),
-				worker.ValidateRebuildCallDelta(t.Context(), edge, graph.PlatformCatalogRevision, extractor),
-			} {
-				require.ErrorIs(t, err, errInvalidRecord)
-				require.ErrorContains(t, err, "Go builtin target recording scope differs")
-			}
-			require.Equal(t, before, rebuildFrameworkCustodyRows(t, worker))
-		})
+		for _, lang := range []struct{ language, ext, target, errorPrefix string }{
+			{"go", ".go", "old::builtin::go::make", "Go"},
+			{"javascript", ".js", "old::builtin::js::array::push", "web"},
+		} {
+			t.Run(tc.name+"/"+lang.language, func(t *testing.T) {
+				worker := newBuild(t, FullProfile)
+				path := tc.path + lang.ext
+				n := &graph.Node{ID: path, FilePath: path, Kind: graph.KindFixture, Language: lang.language,
+					RepoPrefix: "old", Meta: map[string]any{"fixture": true}}
+				tc.edit(n)
+				owner := &graph.Node{ID: path + "::f", FilePath: path, Kind: graph.KindFunction, Language: lang.language, RepoPrefix: "old"}
+				edge := &graph.Edge{From: owner.ID, To: lang.target, Kind: graph.EdgeCalls, FilePath: path, Line: 7}
+				edge.Meta = map[string]any{graph.MetaLinkStatus: string(graph.LinkStatusProbablePlatform)}
+				worker.AddBatch([]*graph.Node{n, owner}, []*graph.Edge{edge})
+				before := rebuildFrameworkCustodyRows(t, worker)
+				extractor := func(string) string { return lang.language }
+				for _, err := range []error{
+					worker.SettleRebuildPlatformCalls(t.Context(), extractor),
+					worker.ValidateRebuildCallDelta(t.Context(), edge, graph.PlatformCatalogRevision, extractor),
+				} {
+					require.ErrorIs(t, err, errInvalidRecord)
+					require.ErrorContains(t, err, lang.errorPrefix+" builtin target recording scope differs")
+				}
+				require.Equal(t, before, rebuildFrameworkCustodyRows(t, worker))
+			})
+		}
 	}
 }
 
@@ -360,7 +372,7 @@ func TestRebuildPlatformGoFixtureMetadataBound(t *testing.T) {
 	worker.AddBatch([]*graph.Node{marker}, []*graph.Edge{edge})
 	err := worker.SettleRebuildPlatformCalls(t.Context(), func(string) string { return "go" })
 	require.ErrorIs(t, err, ErrRebuildLinkInputSize)
-	require.ErrorContains(t, err, "Go builtin fixture file")
+	require.ErrorContains(t, err, "builtin fixture file")
 }
 
 func TestRebuildPlatformScopeErrorsNameEdge(t *testing.T) {

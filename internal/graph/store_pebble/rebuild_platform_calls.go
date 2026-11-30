@@ -154,7 +154,7 @@ func readRebuildBuiltinRecordingFile(reader pebble.Reader, path, language string
 			return nil, nil
 		}
 		if len(key)+len(raw) > 16<<20 {
-			return nil, fmt.Errorf("%w: Go builtin fixture file", ErrRebuildLinkInputSize)
+			return nil, fmt.Errorf("%w: builtin fixture file", ErrRebuildLinkInputSize)
 		}
 		file, err = decodeNode(raw)
 		if err != nil {
@@ -259,12 +259,11 @@ func checkRebuildWebBuiltinTarget(reader rebuildPlatformReader, e *graph.Edge, r
 		}
 		return invalid("builtin target role, scope or status differs")
 	}
-	file, err := pendingGet(reader, pendingNodeKey(e.FilePath), decodeNodeLight)
+	file, err := readRebuildBuiltinRecordingFile(reader, e.FilePath, recordingLanguage)
 	if err != nil {
 		return err
 	}
-	if file == nil || file.ID != e.FilePath || file.FilePath != e.FilePath || file.Kind != graph.KindFile ||
-		file.Language != recordingLanguage || file.RepoPrefix != source.RepoPrefix {
+	if file == nil || file.RepoPrefix != source.RepoPrefix {
 		return fmt.Errorf("%w: web builtin target recording scope differs: %+v", errInvalidRecord, graph.EdgeIdentityFor(e))
 	}
 	hint, _ := e.BuiltinReceiverHint()
