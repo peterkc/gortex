@@ -67,6 +67,7 @@ func readRebuildInput(ctx context.Context, src source.ContentSource, rel, langua
 // readFrozenRebuildInput returns exactly the bytes its caller may extract. Use
 // the frozen size as the read bound so a later oversized edit cannot grow it.
 func readFrozenRebuildInput(ctx context.Context, src source.ContentSource, frozen rebuildInput) ([]byte, error) {
+	if err:=w3ProductRead("readFrozenRebuildInput",frozen.Path);err!=nil{return nil,err}
 	got, data, err := readRebuildInput(ctx, src, frozen.Path, frozen.Language, frozen.Size)
 	if errors.Is(err, source.ErrNotInSource) || errors.Is(err, source.ErrNotRegularFile) || errors.Is(err, source.ErrRegularFileTooLarge) {
 		return nil, fmt.Errorf("%w: %s: %w", ErrBuildInputChanged, frozen.Path, err)
