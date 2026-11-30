@@ -268,6 +268,65 @@ func TestRebuildExternalCallGroupReceiptProof(t *testing.T) {
 	}
 }
 
+func TestRebuildExternalCallFnValueCustody(t *testing.T) {
+	for _, mode := range []string{"proved", "lookalike", "untracked", "stale"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			b := newBuild(t, FullProfile)
+			n := &graph.Node{ID: "m.go::caller", FilePath: "m.go", Kind: graph.KindFunction, Language: "go"}
+			e := &graph.Edge{From: n.ID, To: "dep::acme.tools::Limit", Kind: graph.EdgeReferences, FilePath: n.FilePath, Line: 1,
+				Origin: graph.OriginASTInferred, Confidence: 0.45, ConfidenceLabel: graph.ConfidenceLabelFor(graph.EdgeReferences, 0.45),
+				Meta: map[string]any{"via": "callback_registration", "synthesized_by": "fn-value-callback"}}
+			b.AddNode(n)
+			proof := rebuildProofFnValueCallback
+			switch mode {
+			case "lookalike":
+				proof = 0
+			case "untracked":
+				proof = rebuildProofUntrackedMove
+			}
+			require.NoError(t, b.withWrites(func() error {
+				return b.addEdgeWithCustody(e, rebuildEdgeCustody{proof: proof})
+			}))
+			oldKey := pendingEdgeKey(e)
+			if mode == "stale" {
+				// Change only the payload, leaving the producer digest at the same key.
+				changed := *e
+				changed.Context = "different payload"
+				value, err := encodeEdge(&changed)
+				require.NoError(t, err)
+				require.NoError(t, b.pending.Set(oldKey, value, pebble.NoSync))
+			}
+			receipts := testExternalCallReceipts(testExternalCallFacts(n.FilePath, n.Language, []*graph.Node{n}))
+			before := rebuildFrameworkCustodyRows(t, b)
+			count, err := b.RebuildExternalCallSynthesis(ctx, receipts, testExternalCallRules())
+			if mode != "proved" {
+				require.ErrorIs(t, err, ErrRebuildExternalCallSynthesis)
+				require.ErrorContains(t, err, "uncertain retained external-call terminal")
+				require.Zero(t, count)
+				require.Equal(t, before, rebuildFrameworkCustodyRows(t, b))
+				return
+			}
+			require.NoError(t, err)
+			require.EqualValues(t, 1, count)
+			gone, err := b.pendingEdge(oldKey)
+			require.NoError(t, err)
+			require.Nil(t, gone)
+			want := *e
+			want.To = testExternalCallPackage
+			stored, err := b.pendingEdge(pendingEdgeKey(&want))
+			require.NoError(t, err)
+			require.Equal(t, &want, stored)
+			requireRebuildLinkCustody(t, b, &want, rebuildEdgeCustody{proof: rebuildProofExternalCallSynthesis})
+			after := rebuildFrameworkCustodyRows(t, b)
+			count, err = b.RebuildExternalCallSynthesis(ctx, receipts, testExternalCallRules())
+			require.NoError(t, err)
+			require.EqualValues(t, 1, count)
+			require.Equal(t, after, rebuildFrameworkCustodyRows(t, b))
+		})
+	}
+}
+
 func TestRebuildExternalCallStationaryPackageProof(t *testing.T) {
 	for _, mode := range []string{"stationary", "unproved live package", "proved live package", "possible creator"} {
 		t.Run(mode, func(t *testing.T) {

@@ -75,6 +75,8 @@ const (
 	rebuildProofGoBuiltinSource
 	// Exact checked Go AST dataflow source, recording site and kind.
 	rebuildProofGoDataflowSource
+	// Exact callback registration agreed by the receipt and live elections.
+	rebuildProofFnValueCallback
 	rebuildProofLimit
 )
 

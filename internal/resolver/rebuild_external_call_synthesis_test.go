@@ -112,6 +112,57 @@ func rebuildRetainedExternalCallRows(t *testing.T, rows rebuildEventRows, caller
 	return kept
 }
 
+func TestRebuildExternalCallFnValueSQLiteOracle(t *testing.T) {
+	const pkg = "example.com/timer"
+	caller := &graph.Node{ID: "site.go::run", Name: "run", FilePath: "site.go", Kind: graph.KindFunction, Language: "go"}
+	producer := &graph.Node{ID: "timer.go::timer", Name: "timer", FilePath: "timer.go", Kind: graph.KindFunction, Language: "go"}
+	var sites, calls []*graph.Edge
+	for i, target := range []string{"dep::" + pkg + "::Alpha", "dep::" + pkg + "::Zulu", "stdlib::time::After"} {
+		name := target[strings.LastIndex(target, "::")+2:]
+		site := rebuildFnValueTestSite(caller, name, 2)
+		site.Origin = graph.OriginSpeculative
+		site.Meta["fn_ref_lang"] = "go"
+		site.Meta["fn_value_ungated"] = true
+		sites = append(sites, site)
+		calls = append(calls, &graph.Edge{From: producer.ID, To: target, Kind: graph.EdgeCalls, FilePath: producer.FilePath, Line: i + 1})
+	}
+	facts := []store_pebble.ParseFacts{
+		rebuildEventFacts(caller.FilePath, caller.Language, []*graph.Node{caller}, sites...),
+		rebuildEventFacts(producer.FilePath, producer.Language, []*graph.Node{producer}, calls...),
+	}
+	build, native := openRebuildEventStores(t, facts...)
+	require.NoError(t, runRebuildGoExternalCalls(t.Context(), build))
+	New(native).attributeGoExternalCalls()
+	count, err := RunRebuildFnValueCallbacks(t.Context(), build, rebuildGRPCReceipts(facts...), rebuildFnValueTestSelection(t))
+	require.NoError(t, err)
+	require.EqualValues(t, 3, count)
+	require.Equal(t, 3, ResolveFnValueCallbacks(native))
+	require.Equal(t, rebuildEventSQLiteRows(native).edges, rebuildEventSavedRows(t, build).edges)
+
+	// Both dependency registrations converge on one package; the smaller
+	// original terminal wins. The standard-library registration stays put.
+	for range 2 {
+		require.Equal(t, 3, SynthesizeExternalCalls(native, true))
+		count, err := runRebuildExternalCallSynthesisTest(t.Context(), build, rebuildGRPCReceipts(facts...), true, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 3, count)
+		want := rebuildEventSQLiteRows(native)
+		require.Equal(t, want, rebuildEventSavedRows(t, build))
+		for _, site := range sites {
+			require.Contains(t, want.edges, site)
+		}
+		stdlib := fnValueRegistration(sites[2], "After", calls[2].To, 0.45, graph.OriginASTInferred, 1)
+		require.Contains(t, want.edges, stdlib)
+		winner := fnValueRegistration(sites[0], "Alpha", calls[0].To, 0.45, graph.OriginASTInferred, 1)
+		rebound := rebindExternalCallEdge(winner, externalCallNodeID("dep", pkg), "go").Edge
+		require.Contains(t, want.edges, rebound)
+		for _, edge := range want.edges {
+			require.False(t, edge.From == caller.ID && edge.Kind == graph.EdgeReferences &&
+				(edge.To == calls[0].To || edge.To == calls[1].To))
+		}
+	}
+}
+
 func TestRebuildExternalCallConvergenceSQLiteOracle(t *testing.T) {
 	const file, lang, pkg = "m.go", "go", "acme.tools"
 	caller := rebuildEventNode(file, "invoke", lang, "")
