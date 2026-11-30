@@ -1,0 +1,4 @@
+# fork-test D26 product pilot (negative control) for gtx-2xj.46, base 2019d0579575ede0b3f1a6d1da2da9c80a199689, patch sha256 d34910c7038ac9a28406ce756ca072f086b88fc370154dbea5359a81c7a0ddd9
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3CIProductD26Mixed$
