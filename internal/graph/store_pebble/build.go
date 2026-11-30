@@ -226,12 +226,11 @@ func (b *BuildStore) provedBuiltinSourceOwner(e *graph.Edge) (sourceOwner, error
 	if c.proof != rebuildProofGoBuiltinSource {
 		return sourceOwner{}, invalid("unproved builtin source repoint")
 	}
-	file, err := pendingGet(b.pending, pendingNodeKey(e.FilePath), decodeNodeLight)
+	file, err := readRebuildGoBuiltinRecordingFile(b.pending, e.FilePath)
 	if err != nil {
 		return sourceOwner{}, err
 	}
-	if file == nil || file.ID != e.FilePath || file.FilePath != e.FilePath || file.Kind != graph.KindFile ||
-		file.Language != "go" || entry.ID(file.RepoPrefix) != e.From {
+	if file == nil || entry.ID(file.RepoPrefix) != e.From {
 		return sourceOwner{}, invalid("builtin source recording scope differs")
 	}
 	return sourceOwner{repo: file.RepoPrefix, present: true}, nil

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
+	"github.com/zzet/gortex/internal/fixtures"
 	"github.com/zzet/gortex/internal/graph"
 )
 
@@ -134,17 +135,48 @@ func (b *BuildStore) validateRebuildPlatformEdge(reader rebuildPlatformReader, e
 	return checkRebuildWebBuiltinTarget(reader, e, revision, extractorOf)
 }
 
+// The fixture classifier retags the extractor's file node in place.
+// Only that file-shaped marker can stand in for a regular Go file node.
+func readRebuildGoBuiltinRecordingFile(reader pebble.Reader, path string) (*graph.Node, error) {
+	key := pendingNodeKey(path)
+	return pendingGet(reader, key, func(raw []byte) (*graph.Node, error) {
+		file, err := decodeNodeLight(raw)
+		if err != nil {
+			return nil, err
+		}
+		if file.ID != path || file.FilePath != path || file.Language != "go" {
+			return nil, nil
+		}
+		if file.Kind == graph.KindFile {
+			return file, nil
+		}
+		if file.Kind != graph.KindFixture || !fixtures.IsFixturePath(path) {
+			return nil, nil
+		}
+		if len(key)+len(raw) > 16<<20 {
+			return nil, fmt.Errorf("%w: Go builtin fixture file", ErrRebuildLinkInputSize)
+		}
+		file, err = decodeNode(raw)
+		if err != nil {
+			return nil, err
+		}
+		if file.Meta["fixture"] != true {
+			return nil, nil
+		}
+		return file, nil
+	})
+}
+
 func (b *BuildStore) checkGoBuiltinTargetScope(reader rebuildPlatformReader, e *graph.Edge, entry graph.PlatformBuiltin, extractorOf func(string) string) error {
 	if extractorOf == nil || extractorOf(e.FilePath) != "go" {
 		return invalid("Go builtin target is not a recorded Go site")
 	}
-	file, err := pendingGet(reader, pendingNodeKey(e.FilePath), decodeNodeLight)
+	file, err := readRebuildGoBuiltinRecordingFile(reader, e.FilePath)
 	if err != nil {
 		return err
 	}
-	if file == nil || file.ID != e.FilePath || file.FilePath != e.FilePath || file.Kind != graph.KindFile ||
-		file.Language != "go" || entry.ID(file.RepoPrefix) != e.To {
-		return invalid("Go builtin target recording scope differs")
+	if file == nil || entry.ID(file.RepoPrefix) != e.To {
+		return fmt.Errorf("%w: Go builtin target recording scope differs: %+v", errInvalidRecord, graph.EdgeIdentityFor(e))
 	}
 	if !graph.IsBuiltinStub(e.From) {
 		owner, err := pendingGet(reader, pendingNodeKey(e.From), decodeNodeLight)
@@ -152,7 +184,7 @@ func (b *BuildStore) checkGoBuiltinTargetScope(reader rebuildPlatformReader, e *
 			return err
 		}
 		if owner != nil && owner.RepoPrefix != file.RepoPrefix {
-			return invalid("Go builtin target caller scope differs")
+			return fmt.Errorf("%w: Go builtin target caller scope differs: %+v", errInvalidRecord, graph.EdgeIdentityFor(e))
 		}
 	}
 	return nil
@@ -233,7 +265,7 @@ func checkRebuildWebBuiltinTarget(reader rebuildPlatformReader, e *graph.Edge, r
 	}
 	if file == nil || file.ID != e.FilePath || file.FilePath != e.FilePath || file.Kind != graph.KindFile ||
 		file.Language != recordingLanguage || file.RepoPrefix != source.RepoPrefix {
-		return invalid("web builtin target recording scope differs")
+		return fmt.Errorf("%w: web builtin target recording scope differs: %+v", errInvalidRecord, graph.EdgeIdentityFor(e))
 	}
 	hint, _ := e.BuiltinReceiverHint()
 	candidate, want := graph.LookupPlatformCall(revision, language, name, hint)

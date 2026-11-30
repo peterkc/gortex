@@ -1,6 +1,8 @@
 package store_pebble
 
 import (
+	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -242,6 +244,153 @@ func TestRebuildPlatformWebCallRefusals(t *testing.T) {
 	require.ErrorContains(t, worker.validateRebuildPlatformEdge(worker.pending, &invalidRole, revision, js), "role, scope or status differs")
 	invalidRole.Meta = call.Meta
 	require.ErrorContains(t, worker.validateRebuildPlatformEdge(worker.pending, &invalidRole, revision, js), "link_status outside a builtin Call")
+}
+
+func TestRebuildPlatformGoFixtureRelations(t *testing.T) {
+	ctx := t.Context()
+	const revision = graph.PlatformCatalogRevision
+	const builtin = "old::builtin::go::make"
+	worker, head, base, owner, _, file, _ := relationsStageFixtureFile(t, FullProfile, revision, "testdata/example.go", "go")
+	worker.AddNode(&graph.Node{ID: file.Path, FilePath: file.Path, Kind: graph.KindFixture, Language: "go",
+		RepoPrefix: owner.RepoPrefix, Meta: map[string]any{"fixture": true}})
+	extractor := func(path string) string {
+		if path == file.Path {
+			return "go"
+		}
+		return ""
+	}
+	raw := &graph.Edge{From: owner.ID, To: "unresolved::make", Kind: graph.EdgeCalls, FilePath: file.Path, Line: 7}
+	raw.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: "go", Form: "unbound", Name: "make"})
+	raw.Meta["return_usage"] = "assigned"
+	call := *raw
+	call.To = builtin
+	require.NoError(t, worker.withWrites(func() error {
+		return worker.putEdgeWithCustody(&call, rebuildEdgeCustody{raw: pendingEdgeKey(raw)})
+	}))
+	var uses []*graph.Edge
+	for _, kind := range []graph.EdgeKind{graph.EdgeReferences, graph.EdgeTypedAs, graph.EdgeReturns} {
+		edge := &graph.Edge{From: owner.ID, To: "old::builtin::go::type::int", Kind: kind, FilePath: file.Path, Line: 8}
+		worker.AddEdge(edge)
+		uses = append(uses, edge)
+	}
+	arg := &graph.Edge{From: owner.ID, To: builtin, Kind: graph.EdgeArgOf, FilePath: file.Path, Line: call.Line}
+	worker.AddEdge(arg)
+	lift := &graph.Edge{From: builtin, To: owner.ID, Kind: graph.EdgeReturnsTo, FilePath: file.Path, Line: call.Line}
+	worker.AddEdge(lift)
+	_, err := worker.provedBuiltinSourceOwner(lift)
+	require.ErrorIs(t, err, errInvalidRecord)
+	require.ErrorContains(t, err, "unproved builtin source repoint")
+	require.NoError(t, worker.withWrites(func() error {
+		return worker.putEdgeWithCustody(lift, rebuildEdgeCustody{proof: rebuildProofGoBuiltinSource})
+	}))
+
+	require.NoError(t, worker.SettleRebuildPlatformCalls(ctx, extractor))
+	key := pendingEdgeKey(&call)
+	saved, err := worker.pendingEdge(key)
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	call.Meta = maps.Clone(call.Meta)
+	call.Meta[graph.MetaLinkStatus] = string(graph.LinkStatusProbablePlatform)
+	require.Equal(t, &call, saved)
+	custody, err := readRebuildEdgeCustody(worker.pending, key)
+	require.NoError(t, err)
+	require.Equal(t, pendingEdgeKey(raw), custody.raw)
+	before := rebuildFrameworkCustodyRows(t, worker)
+	require.NoError(t, worker.ValidateRebuildCallDelta(ctx, saved, revision, extractor))
+	require.NoError(t, worker.SettleRebuildPlatformCalls(ctx, extractor))
+	require.Equal(t, before, rebuildFrameworkCustodyRows(t, worker))
+
+	stage, err := worker.PrepareRelations(ctx, t.TempDir(), base, extractor)
+	require.NoError(t, err)
+	_, err = head.PublishStage(ctx, stage)
+	require.NoError(t, err)
+	snap := stageRead(t, head)
+	require.Nil(t, snap.GetNode(builtin))
+	require.ElementsMatch(t, []*graph.Edge{&call, arg}, snap.GetInEdges(builtin))
+	require.ElementsMatch(t, uses, snap.GetInEdges("old::builtin::go::type::int"))
+	owned, _, err := snap.GetInEdgesByNodeIDsFromRepos([]string{owner.ID}, []string{owner.RepoPrefix})
+	require.NoError(t, err)
+	require.Equal(t, []*graph.Edge{lift}, owned[owner.ID])
+	foreign, _, err := snap.GetInEdgesByNodeIDsFromRepos([]string{owner.ID}, []string{"foreign"})
+	require.NoError(t, err)
+	require.Empty(t, foreign[owner.ID])
+}
+
+func TestRebuildPlatformGoFixtureRecordingRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		edit       func(*graph.Node)
+	}{
+		{"outside testdata", "mytestdata/example.go", func(*graph.Node) {}},
+		{"wrong kind", "testdata/example.go", func(n *graph.Node) { n.Kind = graph.KindFunction }},
+		{"wrong path", "testdata/example.go", func(n *graph.Node) { n.FilePath = "testdata/different.go" }},
+		{"wrong language", "testdata/example.go", func(n *graph.Node) { n.Language = "javascript" }},
+		{"wrong repo", "testdata/example.go", func(n *graph.Node) { n.RepoPrefix = "foreign" }},
+		{"missing tag", "testdata/example.go", func(n *graph.Node) { n.Meta = nil }},
+		{"string tag", "testdata/example.go", func(n *graph.Node) { n.Meta["fixture"] = "true" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker := newBuild(t, FullProfile)
+			n := &graph.Node{ID: tc.path, FilePath: tc.path, Kind: graph.KindFixture, Language: "go",
+				RepoPrefix: "old", Meta: map[string]any{"fixture": true}}
+			tc.edit(n)
+			owner := &graph.Node{ID: tc.path + "::f", FilePath: tc.path, Kind: graph.KindFunction, Language: "go", RepoPrefix: "old"}
+			edge := &graph.Edge{From: owner.ID, To: "old::builtin::go::make", Kind: graph.EdgeCalls, FilePath: tc.path, Line: 7}
+			worker.AddBatch([]*graph.Node{n, owner}, []*graph.Edge{edge})
+			before := rebuildFrameworkCustodyRows(t, worker)
+			extractor := func(string) string { return "go" }
+			for _, err := range []error{
+				worker.SettleRebuildPlatformCalls(t.Context(), extractor),
+				worker.ValidateRebuildCallDelta(t.Context(), edge, graph.PlatformCatalogRevision, extractor),
+			} {
+				require.ErrorIs(t, err, errInvalidRecord)
+				require.ErrorContains(t, err, "Go builtin target recording scope differs")
+			}
+			require.Equal(t, before, rebuildFrameworkCustodyRows(t, worker))
+		})
+	}
+}
+
+func TestRebuildPlatformGoFixtureMetadataBound(t *testing.T) {
+	worker := newBuild(t, FullProfile)
+	const path = "testdata/large.go"
+	marker := &graph.Node{ID: path, FilePath: path, Kind: graph.KindFixture, Language: "go", RepoPrefix: "old",
+		Meta: map[string]any{"fixture": true, "data": strings.Repeat("a", 16<<20)}}
+	edge := &graph.Edge{From: path, To: "old::builtin::go::make", Kind: graph.EdgeCalls, FilePath: path, Line: 1}
+	worker.AddBatch([]*graph.Node{marker}, []*graph.Edge{edge})
+	err := worker.SettleRebuildPlatformCalls(t.Context(), func(string) string { return "go" })
+	require.ErrorIs(t, err, ErrRebuildLinkInputSize)
+	require.ErrorContains(t, err, "Go builtin fixture file")
+}
+
+func TestRebuildPlatformScopeErrorsNameEdge(t *testing.T) {
+	for _, tc := range []struct {
+		name, language, target, callerRepo, fileRepo, want string
+	}{
+		{"Go recording scope", "go", "other::builtin::go::len", "repo", "repo", "Go builtin target recording scope differs"},
+		{"Go caller scope", "go", "repo::builtin::go::len", "other", "repo", "Go builtin target caller scope differs"},
+		{"web recording scope", "javascript", "repo::builtin::js::array::push", "repo", "other", "web builtin target recording scope differs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			worker := newBuild(t, FullProfile)
+			file := &graph.Node{ID: "site", FilePath: "site", Kind: graph.KindFile, Language: tc.language, RepoPrefix: tc.fileRepo}
+			caller := &graph.Node{ID: "site::caller", FilePath: file.FilePath, Kind: graph.KindFunction, Language: tc.language, RepoPrefix: tc.callerRepo}
+			e := &graph.Edge{From: caller.ID, To: tc.target, Kind: graph.EdgeCalls, FilePath: file.FilePath, Line: 7}
+			worker.AddBatch([]*graph.Node{file, caller}, []*graph.Edge{e})
+			before := rebuildFrameworkCustodyRows(t, worker)
+			extractor := func(string) string { return tc.language }
+			for _, err := range []error{
+				worker.SettleRebuildPlatformCalls(ctx, extractor),
+				worker.ValidateRebuildCallDelta(ctx, e, graph.PlatformCatalogRevision, extractor),
+			} {
+				require.ErrorIs(t, err, errInvalidRecord)
+				require.ErrorContains(t, err, tc.want)
+				require.ErrorContains(t, err, fmt.Sprintf("%+v", graph.EdgeIdentityFor(e)))
+			}
+			require.Equal(t, before, rebuildFrameworkCustodyRows(t, worker))
+		})
+	}
 }
 
 func TestRebuildPlatformCallRejectsSizeBeforeDecode(t *testing.T) {
