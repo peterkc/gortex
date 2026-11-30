@@ -368,16 +368,16 @@ func (r *rebuildTS7Run) declaration(handle, name string) (string, error) {
 	return d.ID, nil
 }
 
-// rebuildTS7Collect runs the reference set over a fresh connection. A use is
-// a site whose symbol's (alias-resolved) first declaration is not the site
-// itself.
-func rebuildTS7Collect(c *rebuildTS7Client, root string) ([]rebuildRelation, []rebuildDeclaration, map[string]int, error) {
+// rebuildTS7Open starts a session on a fresh connection: initialize,
+// updateSnapshot opening <root>/tsconfig.json, getSourceFileNames. It
+// returns the run and the project's in-scope files.
+func rebuildTS7Open(c *rebuildTS7Client, root string) (*rebuildTS7Run, []string, error) {
 	r := &rebuildTS7Run{c: c, root: root, names: map[string]string{}, files: map[string]*rebuildTS7File{}, tables: map[string][]byte{}, resolved: map[string]string{}, aliases: map[uint64]*rebuildTS7Symbol{}, decls: map[string]rebuildDeclaration{}, stats: map[string]int{}}
 	var init struct {
 		UseCaseSensitiveFileNames bool `json:"useCaseSensitiveFileNames"`
 	}
 	if err := c.call("initialize", nil, &init); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	r.caseSensitive = init.UseCaseSensitiveFileNames
 	config := filepath.Join(root, "tsconfig.json")
@@ -389,7 +389,7 @@ func rebuildTS7Collect(c *rebuildTS7Client, root string) ([]rebuildRelation, []r
 		} `json:"projects"`
 	}
 	if err := c.call("updateSnapshot", map[string]any{"openProjects": []string{config}}, &snap); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	r.snapshot = snap.Snapshot
 	for _, p := range snap.Projects {
@@ -398,13 +398,12 @@ func rebuildTS7Collect(c *rebuildTS7Client, root string) ([]rebuildRelation, []r
 		}
 	}
 	if r.project == "" {
-		return nil, nil, nil, fmt.Errorf("updateSnapshot: no project for %s among %d", config, len(snap.Projects))
+		return nil, nil, fmt.Errorf("updateSnapshot: no project for %s among %d", config, len(snap.Projects))
 	}
 	var names []string
 	if err := c.call("getSourceFileNames", map[string]any{"snapshot": r.snapshot, "project": r.project}, &names); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	inProject := map[string]bool{}
 	var measured []string
 	for _, name := range names {
 		key := name
@@ -413,11 +412,61 @@ func rebuildTS7Collect(c *rebuildTS7Client, root string) ([]rebuildRelation, []r
 		}
 		r.names[key] = name
 		if rel, ok := r.rel(name); ok && rebuildTS7InScope(rel) {
-			inProject[rel] = true
 			measured = append(measured, name)
 		}
 	}
 	r.stats["project_files"], r.stats["measured_files"] = len(names), len(measured)
+	return r, measured, nil
+}
+
+// symbolsAt is one getSymbolsAtPositions call: one symbol or nil per position.
+func (r *rebuildTS7Run) symbolsAt(name string, positions []uint32) ([]*rebuildTS7Symbol, error) {
+	var symbols []*rebuildTS7Symbol
+	if err := r.c.call("getSymbolsAtPositions", map[string]any{"snapshot": r.snapshot, "project": r.project, "file": name, "positions": positions}, &symbols); err != nil {
+		return nil, err
+	}
+	if len(symbols) != len(positions) {
+		return nil, fmt.Errorf("getSymbolsAtPositions %s: %d symbols for %d positions", name, len(symbols), len(positions))
+	}
+	return symbols, nil
+}
+
+// resolve maps a position's symbol to its declaration ID through the alias
+// target and the first declaration; ok is false without a symbol or a
+// declaration.
+func (r *rebuildTS7Run) resolve(sym *rebuildTS7Symbol) (target string, ok bool, err error) {
+	if sym != nil && sym.Flags&rebuildTS7AliasFlag != 0 {
+		r.stats["alias_sites"]++
+		if _, ok := r.aliases[sym.ID]; !ok {
+			var target *rebuildTS7Symbol
+			if err := r.c.call("getAliasedSymbol", map[string]any{"snapshot": r.snapshot, "project": r.project, "symbol": sym.ID}, &target); err != nil {
+				return "", false, err
+			}
+			r.aliases[sym.ID] = target
+		}
+		sym = r.aliases[sym.ID]
+	}
+	if sym == nil || len(sym.Declarations) == 0 {
+		r.stats["unresolved_positions"]++
+		return "", false, nil
+	}
+	target, err = r.declaration(sym.Declarations[0], sym.Name)
+	return target, err == nil, err
+}
+
+// rebuildTS7Collect runs the reference set over a fresh connection. A use is
+// a site whose symbol's (alias-resolved) first declaration is not the site
+// itself.
+func rebuildTS7Collect(c *rebuildTS7Client, root string) ([]rebuildRelation, []rebuildDeclaration, map[string]int, error) {
+	r, measured, err := rebuildTS7Open(c, root)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	inProject := map[string]bool{}
+	for _, name := range measured {
+		rel, _ := r.rel(name)
+		inProject[rel] = true
+	}
 	if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -445,33 +494,18 @@ func rebuildTS7Collect(c *rebuildTS7Client, root string) ([]rebuildRelation, []r
 			for i, s := range chunk {
 				positions[i] = s.UTF16
 			}
-			var symbols []*rebuildTS7Symbol
-			if err := c.call("getSymbolsAtPositions", map[string]any{"snapshot": r.snapshot, "project": r.project, "file": name, "positions": positions}, &symbols); err != nil {
+			symbols, err := r.symbolsAt(name, positions)
+			if err != nil {
 				return nil, nil, nil, err
-			}
-			if len(symbols) != len(chunk) {
-				return nil, nil, nil, fmt.Errorf("getSymbolsAtPositions %s: %d symbols for %d positions", name, len(symbols), len(chunk))
 			}
 			r.stats["positions"] += len(chunk)
 			for i, sym := range symbols {
-				if sym != nil && sym.Flags&rebuildTS7AliasFlag != 0 {
-					r.stats["alias_sites"]++
-					if _, ok := r.aliases[sym.ID]; !ok {
-						var target *rebuildTS7Symbol
-						if err := c.call("getAliasedSymbol", map[string]any{"snapshot": r.snapshot, "project": r.project, "symbol": sym.ID}, &target); err != nil {
-							return nil, nil, nil, err
-						}
-						r.aliases[sym.ID] = target
-					}
-					sym = r.aliases[sym.ID]
-				}
-				if sym == nil || len(sym.Declarations) == 0 {
-					r.stats["unresolved_positions"]++
-					continue
-				}
-				target, err := r.declaration(sym.Declarations[0], sym.Name)
+				target, ok, err := r.resolve(sym)
 				if err != nil {
 					return nil, nil, nil, err
+				}
+				if !ok {
+					continue
 				}
 				s := chunk[i]
 				if target == rebuildTS7ID(rel, s.Line, s.Column, s.Name) {
@@ -588,6 +622,103 @@ func rebuildTS7Fake(t *testing.T, handle func(method string, params json.RawMess
 	return &rebuildTS7Client{w: clientOut, r: bufio.NewReader(clientIn)}
 }
 
+// rebuildTS7FakeProject writes the controls' project: a.ts imports b and C
+// from b.ts with non-ASCII text before its identifiers, plus a declaration
+// file and a file the project does not list. It returns the root, the file
+// texts and a constructor for fake API connections that answer for it.
+func rebuildTS7FakeProject(t *testing.T) (string, map[string]string, func() *rebuildTS7Client) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	files := map[string]string{
+		"b.ts":       "export function b() {\n  return \"😀😀😀😀\"\n}\nexport class C {}\n",
+		"a.ts":       "// é 😀\nimport { b, C } from \"./b\"\nconst s = \"😀\"\nexport function a() { b(); return new C() }\nconsole.log(a, s)\n",
+		"types.d.ts": "export {}\n",
+		"extra.ts":   "export const x = 1\n",
+	}
+	for name, text := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0o644))
+	}
+	abs := func(name string) string { return filepath.Join(root, name) }
+	u16 := func(text string) int { return len(utf16.Encode([]rune(text))) }
+	// Each declaration is node 1 or 2 of its file, spanning its statement.
+	statements := map[string][]string{"b.ts": {"export function b() {\n  return \"😀😀😀😀\"\n}", "export class C {}"}, "a.ts": {"const s = \"😀\"", "export function a() { b(); return new C() }"}}
+	handle := func(name string, node int) string { return fmt.Sprintf("%d.0.%s", node, abs(name)) }
+	symbols := map[string]map[string]*rebuildTS7Symbol{
+		"a.ts": {
+			"b":       {ID: 1, Name: "b", Flags: rebuildTS7AliasFlag, Declarations: []string{handle("a.ts", 9)}},
+			"C":       {ID: 2, Name: "C", Flags: rebuildTS7AliasFlag, Declarations: []string{handle("a.ts", 9)}},
+			"s":       {ID: 3, Name: "s", Declarations: []string{handle("a.ts", 1)}},
+			"a":       {ID: 4, Name: "a", Declarations: []string{handle("a.ts", 2)}},
+			"console": {ID: 5, Name: "console", Declarations: []string{"4.0./lib/lib.d.ts"}},
+		},
+		"b.ts": {
+			"b": {ID: 6, Name: "b", Declarations: []string{handle("b.ts", 1)}},
+			"C": {ID: 7, Name: "C", Declarations: []string{handle("b.ts", 2)}},
+		},
+	}
+	aliased := map[uint64]*rebuildTS7Symbol{1: symbols["b.ts"]["b"], 2: symbols["b.ts"]["C"]}
+	config := abs("tsconfig.json")
+	handler := func(method string, raw json.RawMessage) (any, string) {
+		var p struct {
+			Snapshot  uint64   `json:"snapshot"`
+			Project   string   `json:"project"`
+			File      string   `json:"file"`
+			Positions []int    `json:"positions"`
+			Symbol    uint64   `json:"symbol"`
+			Open      []string `json:"openProjects"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if method != "initialize" && method != "updateSnapshot" && (p.Snapshot != 7 || p.Project != "p1") {
+			t.Errorf("%s params %s", method, raw)
+		}
+		switch method {
+		case "initialize":
+			return map[string]any{"useCaseSensitiveFileNames": true, "currentDirectory": root}, ""
+		case "updateSnapshot":
+			if !slices.Equal([]string{config}, p.Open) {
+				t.Errorf("updateSnapshot openProjects %v", p.Open)
+			}
+			return map[string]any{"snapshot": 7, "projects": []map[string]any{{"id": "p1", "configFileName": config}}}, ""
+		case "getSourceFileNames":
+			return []string{abs("a.ts"), abs("b.ts"), abs("types.d.ts"), abs("node_modules/m/index.ts"), "/lib/lib.d.ts"}, ""
+		case "getSymbolsAtPositions":
+			// Read the identifier at each UTF-16 position on its own.
+			text := utf16.Encode([]rune(files[filepath.Base(p.File)]))
+			ident := func(c uint16) bool {
+				return c == '_' || c < 128 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')
+			}
+			out := make([]*rebuildTS7Symbol, len(p.Positions))
+			for i, pos := range p.Positions {
+				end := pos
+				for end < len(text) && ident(text[end]) {
+					end++
+				}
+				if end == pos || pos > 0 && ident(text[pos-1]) {
+					return nil, fmt.Sprintf("position %d in %s is not an identifier start", pos, p.File)
+				}
+				out[i] = symbols[filepath.Base(p.File)][string(utf16.Decode(text[pos:end]))]
+			}
+			return out, ""
+		case "getAliasedSymbol":
+			return aliased[p.Symbol], ""
+		case "getSourceFile":
+			text := files[filepath.Base(p.File)]
+			data := make([]byte, 44+3*rebuildTS7NodeSize)
+			binary.LittleEndian.PutUint32(data[rebuildTS7NodesOffset:], 44)
+			for i, stmt := range statements[filepath.Base(p.File)] {
+				node := data[44+(i+1)*rebuildTS7NodeSize:]
+				start := u16(text[:strings.Index(text, stmt)])
+				binary.LittleEndian.PutUint32(node[4:], uint32(start))
+				binary.LittleEndian.PutUint32(node[8:], uint32(start+u16(stmt)))
+			}
+			return map[string]string{"data": base64.StdEncoding.EncodeToString(data)}, ""
+		}
+		return nil, "unexpected method " + method
+	}
+	return root, files, func() *rebuildTS7Client { return rebuildTS7Fake(t, handler) }
+}
+
 func TestRebuildTS7Controls(t *testing.T) {
 	t.Run("skips-without-binary", func(t *testing.T) {
 		skipped := false
@@ -598,97 +729,9 @@ func TestRebuildTS7Controls(t *testing.T) {
 		require.True(t, skipped)
 	})
 	t.Run("fake-server-maps-uses", func(t *testing.T) {
-		// Given a project where a.ts imports b and C from b.ts, with
-		// non-ASCII text before its identifiers, a declaration file, and a
-		// file the project does not list.
-		root, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err)
-		files := map[string]string{
-			"b.ts":       "export function b() {\n  return \"😀😀😀😀\"\n}\nexport class C {}\n",
-			"a.ts":       "// é 😀\nimport { b, C } from \"./b\"\nconst s = \"😀\"\nexport function a() { b(); return new C() }\nconsole.log(a, s)\n",
-			"types.d.ts": "export {}\n",
-			"extra.ts":   "export const x = 1\n",
-		}
-		for name, text := range files {
-			require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0o644))
-		}
-		abs := func(name string) string { return filepath.Join(root, name) }
-		u16 := func(text string) int { return len(utf16.Encode([]rune(text))) }
-		// Each declaration is node 1 or 2 of its file, spanning its statement.
-		statements := map[string][]string{"b.ts": {"export function b() {\n  return \"😀😀😀😀\"\n}", "export class C {}"}, "a.ts": {"const s = \"😀\"", "export function a() { b(); return new C() }"}}
-		handle := func(name string, node int) string { return fmt.Sprintf("%d.0.%s", node, abs(name)) }
-		symbols := map[string]map[string]*rebuildTS7Symbol{
-			"a.ts": {
-				"b":       {ID: 1, Name: "b", Flags: rebuildTS7AliasFlag, Declarations: []string{handle("a.ts", 9)}},
-				"C":       {ID: 2, Name: "C", Flags: rebuildTS7AliasFlag, Declarations: []string{handle("a.ts", 9)}},
-				"s":       {ID: 3, Name: "s", Declarations: []string{handle("a.ts", 1)}},
-				"a":       {ID: 4, Name: "a", Declarations: []string{handle("a.ts", 2)}},
-				"console": {ID: 5, Name: "console", Declarations: []string{"4.0./lib/lib.d.ts"}},
-			},
-			"b.ts": {
-				"b": {ID: 6, Name: "b", Declarations: []string{handle("b.ts", 1)}},
-				"C": {ID: 7, Name: "C", Declarations: []string{handle("b.ts", 2)}},
-			},
-		}
-		aliased := map[uint64]*rebuildTS7Symbol{1: symbols["b.ts"]["b"], 2: symbols["b.ts"]["C"]}
-		config := abs("tsconfig.json")
-		client := rebuildTS7Fake(t, func(method string, raw json.RawMessage) (any, string) {
-			var p struct {
-				Snapshot  uint64   `json:"snapshot"`
-				Project   string   `json:"project"`
-				File      string   `json:"file"`
-				Positions []int    `json:"positions"`
-				Symbol    uint64   `json:"symbol"`
-				Open      []string `json:"openProjects"`
-			}
-			_ = json.Unmarshal(raw, &p)
-			if method != "initialize" && method != "updateSnapshot" && (p.Snapshot != 7 || p.Project != "p1") {
-				t.Errorf("%s params %s", method, raw)
-			}
-			switch method {
-			case "initialize":
-				return map[string]any{"useCaseSensitiveFileNames": true, "currentDirectory": root}, ""
-			case "updateSnapshot":
-				if !slices.Equal([]string{config}, p.Open) {
-					t.Errorf("updateSnapshot openProjects %v", p.Open)
-				}
-				return map[string]any{"snapshot": 7, "projects": []map[string]any{{"id": "p1", "configFileName": config}}}, ""
-			case "getSourceFileNames":
-				return []string{abs("a.ts"), abs("b.ts"), abs("types.d.ts"), abs("node_modules/m/index.ts"), "/lib/lib.d.ts"}, ""
-			case "getSymbolsAtPositions":
-				// Read the identifier at each UTF-16 position on its own.
-				text := utf16.Encode([]rune(files[filepath.Base(p.File)]))
-				ident := func(c uint16) bool {
-					return c == '_' || c < 128 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')
-				}
-				out := make([]*rebuildTS7Symbol, len(p.Positions))
-				for i, pos := range p.Positions {
-					end := pos
-					for end < len(text) && ident(text[end]) {
-						end++
-					}
-					if end == pos || pos > 0 && ident(text[pos-1]) {
-						return nil, fmt.Sprintf("position %d in %s is not an identifier start", pos, p.File)
-					}
-					out[i] = symbols[filepath.Base(p.File)][string(utf16.Decode(text[pos:end]))]
-				}
-				return out, ""
-			case "getAliasedSymbol":
-				return aliased[p.Symbol], ""
-			case "getSourceFile":
-				text := files[filepath.Base(p.File)]
-				data := make([]byte, 44+3*rebuildTS7NodeSize)
-				binary.LittleEndian.PutUint32(data[rebuildTS7NodesOffset:], 44)
-				for i, stmt := range statements[filepath.Base(p.File)] {
-					node := data[44+(i+1)*rebuildTS7NodeSize:]
-					start := u16(text[:strings.Index(text, stmt)])
-					binary.LittleEndian.PutUint32(node[4:], uint32(start))
-					binary.LittleEndian.PutUint32(node[8:], uint32(start+u16(stmt)))
-				}
-				return map[string]string{"data": base64.StdEncoding.EncodeToString(data)}, ""
-			}
-			return nil, "unexpected method " + method
-		})
+		// Given the fake project and its API server.
+		root, _, connect := rebuildTS7FakeProject(t)
+		client := connect()
 		// When the reference set is collected.
 		facts, decls, stats, err := rebuildTS7Collect(client, root)
 		require.NoError(t, err)
