@@ -105,6 +105,7 @@ type rebuildTS7Client struct {
 	w    io.Writer
 	r    *bufio.Reader
 	next int
+	rtt  time.Duration // summed time from request write to response read
 }
 
 // call fails on a server error with the server's code, message and data.
@@ -118,10 +119,12 @@ func (c *rebuildTS7Client) call(method string, params, result any) error {
 	if err != nil {
 		return err
 	}
+	t0 := time.Now()
 	if err := rebuildTS7Write(c.w, body); err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
 	data, err := rebuildTS7Read(c.r)
+	c.rtt += time.Since(t0)
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
