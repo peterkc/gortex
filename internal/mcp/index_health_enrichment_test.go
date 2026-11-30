@@ -282,4 +282,5 @@ func TestIndexHealth_InertDegradedForAbsentLanguageStaysOK(t *testing.T) {
 	rec, _ := payload["recommendation"].(string)
 	assert.NotContains(t, rec, "produced nothing",
 		"an absent language must not raise the inert-enrichment alarm, got: %q", rec)
+	assert.NotContains(t, rec, "still landed edges", "a pass that landed nothing must not be reported as landing edges")
 }

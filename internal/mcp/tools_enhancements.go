@@ -3674,6 +3674,9 @@ func (s *Server) buildIndexHealthBasePayloadCtx(ctx context.Context) (map[string
 			}
 			continue
 		}
+		if landed == 0 {
+			continue // a language the graph does not hold: nothing to report
+		}
 		if st.Provider != "lsp-clangd" {
 			reducedReasons = append(reducedReasons, label+": "+cmp.Or(st.DegradedReason, "no reason reported"))
 			continue
