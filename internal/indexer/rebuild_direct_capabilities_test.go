@@ -243,22 +243,27 @@ func TestRebuildDirectCapabilitiesNodeProcess(t *testing.T) {
 		member     = "unresolved::*.execFileSync"
 		structured = "unresolved::extern::node:child_process::execFileSync"
 		terminal   = "stdlib::node:child_process::execFileSync"
-		mechanism  = "child_process.execFileSync"
-		process    = "string::process::" + mechanism
 		module     = "external::node:child_process"
 	)
 	for _, tc := range []struct {
-		name, statement, call, raw, settled string
-		imports                             []string
+		name, statement, call, raw, settled, symbol string
+		imports                                     []string
+		barrel                                      bool
 	}{
-		{"js-named", `import { execFileSync } from "node:child_process";`, `execFileSync("tool")`, bare, bare, []string{module, module + "::execFileSync"}},
-		{"js-default", `import cp from "node:child_process";`, `cp.execFileSync("tool")`, member, member, []string{module}},
-		{"js-namespace", `import * as cp from "node:child_process";`, `cp.execFileSync("tool")`, member, member, []string{module}},
-		{"js-require", `const { execFileSync } = require("node:child_process");`, `execFileSync("tool")`, bare, bare, []string{module}},
-		{"ts-named", `import { execFileSync } from "node:child_process";`, `execFileSync("tool")`, bare, bare, []string{module, module + "::execFileSync"}},
-		{"ts-default", `import cp from "node:child_process";`, `cp.execFileSync("tool")`, structured, terminal, []string{module}},
-		{"ts-namespace", `import * as cp from "node:child_process";`, `cp.execFileSync("tool")`, structured, terminal, []string{module}},
-		{"ts-require", `const { execFileSync } = require("node:child_process");`, `execFileSync("tool")`, bare, bare, nil},
+		{"js-named", `import { execFileSync } from "node:child_process";`, `execFileSync("tool")`, bare, bare, "execFileSync", []string{module, module + "::execFileSync"}, false},
+		{"js-default", `import cp from "node:child_process";`, `cp.execFileSync("tool")`, member, member, "execFileSync", []string{module}, false},
+		{"js-namespace", `import * as cp from "node:child_process";`, `cp.execFileSync("tool")`, member, member, "execFileSync", []string{module}, false},
+		{"js-require", `const { execFileSync } = require("node:child_process");`, `execFileSync("tool")`, bare, bare, "execFileSync", []string{module}, false},
+		{"ts-named", `import { execFileSync } from "node:child_process";`, `execFileSync("tool")`, bare, bare, "execFileSync", []string{module, module + "::execFileSync"}, false},
+		{"ts-default", `import cp from "node:child_process";`, `cp.execFileSync("tool")`, structured, terminal, "execFileSync", []string{module}, false},
+		{"ts-namespace", `import * as cp from "node:child_process";`, `cp.execFileSync("tool")`, structured, terminal, "execFileSync", []string{module}, false},
+		{"ts-require", `const { execFileSync } = require("node:child_process");`, `execFileSync("tool")`, bare, bare, "execFileSync", nil, false},
+		{"ts-package-default-execSync", `import cp from "other-process";`, `cp.execSync("tool")`, "unresolved::extern::other-process::execSync", "stdlib::other-process::execSync", "execSync", []string{"external::other-process"}, false},
+		{"ts-package-namespace-spawnSync", `import * as cp from "other-process";`, `cp.spawnSync("tool")`, "unresolved::extern::other-process::spawnSync", "stdlib::other-process::spawnSync", "spawnSync", []string{"external::other-process"}, false},
+		{"ts-package-namespace-execFileSync", `import * as cp from "other-process";`, `cp.execFileSync("tool")`, "unresolved::extern::other-process::execFileSync", "stdlib::other-process::execFileSync", "execFileSync", []string{"external::other-process"}, false},
+		{"ts-relative-namespace-execSync", `import * as cp from "./u";`, `cp.execSync("tool")`, "unresolved::extern::./u::execSync", "dep::./u::execSync", "execSync", []string{"u.ts"}, true},
+		{"ts-relative-default-spawnSync", `import cp from "./u";`, `cp.spawnSync("tool")`, "unresolved::extern::./u::spawnSync", "dep::./u::spawnSync", "spawnSync", []string{"u.ts"}, true},
+		{"ts-relative-default-execFileSync", `import cp from "./u";`, `cp.execFileSync("tool")`, "unresolved::extern::./u::execFileSync", "dep::./u::execFileSync", "execFileSync", []string{"u.ts"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -268,12 +273,21 @@ func TestRebuildDirectCapabilitiesNodeProcess(t *testing.T) {
 				file, ext = "work.ts", languages.NewTypeScriptExtractor()
 			}
 			caller := file + "::callHook"
+			mechanism := "child_process." + tc.symbol
+			process := "string::process::" + mechanism
 			source := []byte(tc.statement + "\nfunction callHook() { return " + tc.call + "; }\n")
+			const barrelPath, barrelSource = "u.ts", `export { default } from "another-module"; export * from "another-module";`
 			nativeFacts, err := ext.Extract(file, source)
 			require.NoError(t, err)
 			defer nativeFacts.ReleaseTree()
 			native := newFTSStore(t)
 			require.NoError(t, native.AddBatchChecked(nativeFacts.Nodes, nativeFacts.Edges))
+			if tc.barrel {
+				extracted, err := ext.Extract(barrelPath, []byte(barrelSource))
+				require.NoError(t, err)
+				defer extracted.ReleaseTree()
+				require.NoError(t, native.AddBatchChecked(extracted.Nodes, extracted.Edges))
+			}
 			stats, err := resolver.New(native).ResolveAllContext(ctx)
 			require.NoError(t, err)
 			require.False(t, stats.Incomplete)
@@ -292,8 +306,14 @@ func TestRebuildDirectCapabilitiesNodeProcess(t *testing.T) {
 			}
 			require.Equal(t, []graph.EdgeIdentity{call}, rawCalls)
 			build, dir := openRebuildTestFileStore(t)
-			receipts := seedRebuildTestSymbolReceipts(t, build, []store_pebble.ParseFacts{facts})
-			// The one-file fixture has no alias, workspace or dependency manifests.
+			var companions []store_pebble.ParseFacts
+			if tc.barrel {
+				barrel, err := idx.extractPreparedRebuildFile(ctx, barrelPath, ext, []byte(barrelSource))
+				require.NoError(t, err)
+				companions = append(companions, barrel)
+			}
+			receipts := seedRebuildTestSymbolReceipts(t, build, append(slices.Clone(companions), facts))
+			// These fixtures have no alias, workspace or dependency manifests.
 			miss := func(string, string) (string, string, error) { return "", "", nil }
 			require.NoError(t, resolver.RunRebuildMain(ctx, build, store_pebble.RebuildLinkOptions{ScratchParent: dir, SpillBytes: 1 << 20}, resolver.RebuildMainInputs{
 				SelectCallers:            func(page []*graph.Edge) ([]*graph.Edge, error) { return page, nil },
@@ -358,15 +378,22 @@ func TestRebuildDirectCapabilitiesNodeProcess(t *testing.T) {
 			for i, e := range unowned.Edges {
 				if e.Kind == graph.EdgeCalls && e.From == caller {
 					decoy := *e
-					decoy.To = member
-					if tc.raw == member {
-						decoy.To = bare
+					decoy.To = "unresolved::*." + tc.symbol
+					if tc.raw == decoy.To {
+						decoy.To = "unresolved::" + tc.symbol
 					}
 					unowned.Edges[i] = &decoy
 				}
 			}
-			refuse := func(read iter.Seq2[store_pebble.ParseFacts, error]) {
+			refuse := func(changed ...store_pebble.ParseFacts) {
 				t.Helper()
+				read := func(yield func(store_pebble.ParseFacts, error) bool) {
+					for _, receipt := range slices.Concat(companions, changed) {
+						if !yield(receipt, nil) {
+							return
+						}
+					}
+				}
 				_, err := build.RebuildCapabilities(ctx, read, processExecMechanism, rebuildProcessImport, rebuildReceiverRules(), 1<<20)
 				var refusal *store_pebble.RebuildUnknownProvenanceError
 				require.ErrorAs(t, err, &refusal)
@@ -374,25 +401,32 @@ func TestRebuildDirectCapabilitiesNodeProcess(t *testing.T) {
 				require.Equal(t, call, refusal.First)
 				requireRebuildTestFileRows(t, build, nodes, before)
 			}
-			refuse(func(yield func(store_pebble.ParseFacts, error) bool) { yield(unowned, nil) })
+			refuse(unowned)
 			// An exact conflicting recorder from a held/wrong receipt still vetoes.
-			refuse(func(yield func(store_pebble.ParseFacts, error) bool) {
-				if yield(facts, nil) {
-					deferred := facts
-					deferred.EffectiveLanguage = "python"
-					deferred.File.FilePath = "held.py"
-					deferred.Nodes = nil
-					yield(deferred, nil)
+			deferred := facts
+			deferred.EffectiveLanguage = "python"
+			deferred.File.FilePath = "held.py"
+			deferred.Nodes = nil
+			refuse(facts, deferred)
+			if tc.name == "js-named" {
+				// Only the target receipt conflicts. The live callee is still absent,
+				// and both the caller and the call recorder are exact.
+				targetClaim := store_pebble.ParseFacts{
+					EffectiveLanguage: "python",
+					File:              graph.FileMetaRow{FilePath: "held.py", NodeCount: 1},
+					Nodes: []*graph.Node{{ID: call.To, Kind: graph.KindFunction, Name: tc.symbol,
+						FilePath: "held.py", Language: "python"}},
 				}
-			})
-			if tc.raw == structured {
+				refuse(facts, targetClaim)
+			}
+			if tc.raw != tc.settled {
 				// A structured external move must still have the exact module
 				// receipt; the bare name is not sufficient evidence.
 				withoutImport := facts
 				withoutImport.Nodes = slices.DeleteFunc(slices.Clone(facts.Nodes), func(n *graph.Node) bool {
 					return n.Kind == graph.KindImport
 				})
-				refuse(func(yield func(store_pebble.ParseFacts, error) bool) { yield(withoutImport, nil) })
+				refuse(withoutImport)
 			}
 			_, err = build.RebuildCapabilities(ctx, receipts, processExecMechanism, rebuildProcessImport, rebuildReceiverRules(), 1<<20)
 			require.NoError(t, err)

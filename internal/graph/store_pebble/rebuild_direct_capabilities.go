@@ -550,7 +550,12 @@ func (s rebuildCapabilityScratch) record(ctx context.Context, facts ParseFacts,
 		if path == "" {
 			continue
 		}
+		// Match the native extern terminal rule: the first path component
+		// decides stdlib vs dep. The Go classifier only admits stdlib paths.
 		target := graph.StubID(caller.RepoPrefix, graph.StubKindStdlib, path, symbol)
+		if first, _, _ := strings.Cut(path, "/"); first == "" || strings.Contains(first, ".") {
+			target = "dep::" + path + "::" + symbol
+		}
 		if err := s.note(rebuildCapabilityExternal(e, target), proved); err != nil {
 			return err
 		}
@@ -609,6 +614,9 @@ func (s rebuildCapabilityScratch) proves(e *graph.Edge, processImport func(strin
 	// Decode the same exact settled spelling that the receipt matched. Go
 	// additionally requires the live symbol materialized by the prior tail.
 	prefix := graph.StubID(caller.RepoPrefix, graph.StubKindStdlib) + "::"
+	if caller.Language != "go" && strings.HasPrefix(e.To, "dep::") {
+		prefix = "dep::"
+	}
 	name, ok := strings.CutPrefix(e.To, prefix)
 	if !ok {
 		return false, nil
@@ -618,7 +626,7 @@ func (s rebuildCapabilityScratch) proves(e *graph.Edge, processImport func(strin
 		return false, nil
 	}
 	if caller.Language != "go" {
-		// Node stdlib externs are node-less at this point in the cold tail.
+		// JS/TS stdlib and dep externs are node-less at this cut.
 		return n == nil, nil
 	}
 	return n != nil && n.Kind == graph.KindFunction && n.FilePath == "" && n.Name == symbol &&

@@ -21,8 +21,8 @@ func rebuildReceiverRules() store_pebble.ReceiverMutationRules {
 	}
 }
 
-// Only the structured extractor form can prove a call's import. The
-// name matcher alone also accepts bare calls and third-party lookalikes.
+// Only the structured extractor form can prove a call's import. Native's
+// specific JS/TS sync names also match third-party and relative modules.
 func rebuildProcessImport(language, target string) (string, string) {
 	name, ok := strings.CutPrefix(target, "unresolved::extern::")
 	if !ok {
@@ -49,7 +49,8 @@ func rebuildProcessImport(language, target string) (string, string) {
 			}
 		}
 	case "javascript", "typescript":
-		if (path == "child_process" || path == "node:child_process") && processExecAPIs["child_process."+symbol] != "" {
+		if strings.HasPrefix(processExecBareNames[symbol], "child_process.") ||
+			(path == "child_process" || path == "node:child_process") && processExecAPIs["child_process."+symbol] != "" {
 			return path, symbol
 		}
 	}
