@@ -201,6 +201,35 @@ func Use() int {
 	require.Contains(t, refs, "third/dep/dep.go::N")
 }
 
+// Given a replace target whose field Box.N has the node
+// third/dep/dep.go::Box.N, and a store holding the go-types edge from Use to
+// ext::...::Box.N that a pass loading the module as a dependency wrote, when
+// the full pass runs, then that edge is refuted and the in-repo field edge
+// lands: formerExternalID names the field's owner as the external pass did.
+func TestFullPassRefutesAFormerExternalFieldEdge(t *testing.T) {
+	root := nestedBuildFixture(t)
+	g := useHandleGraph()
+	for _, n := range []*graph.Node{
+		{ID: "third/dep/dep.go", Kind: graph.KindFile, Name: "dep.go", FilePath: "third/dep/dep.go", StartLine: 1, EndLine: 8, Language: "go"},
+		{ID: "third/dep/dep.go::Box", Kind: graph.KindType, Name: "Box", FilePath: "third/dep/dep.go", StartLine: 3, EndLine: 3, Language: "go"},
+		{ID: "third/dep/dep.go::Box.N", Kind: graph.KindField, Name: "N", FilePath: "third/dep/dep.go", StartLine: 3, EndLine: 3, Language: "go"},
+		{ID: "third/dep/dep.go::Make", Kind: graph.KindFunction, Name: "Make", FilePath: "third/dep/dep.go", StartLine: 5, EndLine: 8, Language: "go"},
+	} {
+		g.AddNode(n)
+	}
+	const former = "ext::go:example.com/dep::Box.N"
+	g.AddNode(&graph.Node{ID: former, Kind: graph.KindField, Name: "N", FilePath: externalFilePath("example.com/dep"), Language: "go"})
+	g.AddEdge(&graph.Edge{From: "use/use.go::Use", To: former, Kind: graph.EdgeReferences, FilePath: "use/use.go", Line: 7,
+		Confidence: 1.0, Origin: graph.OriginLSPResolved, Meta: map[string]any{"semantic_source": "go-types"}})
+
+	result, err := newTestProvider(t).EnrichRepoContext(context.Background(), g, "", root, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.EdgesRefuted)
+	refs := outEdges(g, "use/use.go::Use", graph.EdgeReferences)
+	require.NotContains(t, refs, former)
+	require.Contains(t, refs, "third/dep/dep.go::Box.N")
+}
+
 // Given a replace target whose function Close has a node and whose unnamed
 // interface's method Close has none, so both name the external node
 // ext::...::Close (an unnamed interface has no receiver type to qualify by),

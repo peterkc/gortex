@@ -2,6 +2,7 @@ package goanalysis
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 
@@ -863,12 +864,49 @@ func (e *externalsAttribution) externalOwner(obj types.Object) string {
 }
 
 // fieldOwnersOf maps every field reachable from pkg's package scope to its
-// owner: the struct's type name (a defining name before any alias, so
-// `type A = S` leaves S's fields under S; an alias names only a struct no
-// defined type names), or a package var's name for a var of struct type,
-// extended by the field names of anonymous structs nested in fields
-// ("T.Inner").
+// owner. A struct is reached by a package-level type name, defined or alias,
+// whose underlying type is the struct, and by a package var whose type,
+// after Unalias, is the struct; through pointer, slice, array and map value
+// types too (anonymousStruct), so `var V []struct{ Name string }` reaches
+// it. The owner of a struct's fields is the reaching name with the greatest
+// position at or before the struct's first field (export data keeps lines,
+// not columns, so a one-line `type T struct{ X int }` puts T and X at one
+// position): the `type T struct{` or
+// `var V struct{` that declares it, not a later `type Alpha T` or
+// `var Default T`. When no reaching name has such a position (positions are
+// missing), defined types win over aliases and aliases over vars, each in
+// name order. The fields of an anonymous struct reached from a field extend
+// that field's path ("T.Inner", "T.Items" for `Items []struct{ Name string }`),
+// unless a package-level name reaches that struct too: then that name owns it.
 func fieldOwnersOf(pkg *types.Package) map[*types.Var]string {
+	type candidate struct {
+		name string
+		pos  token.Pos
+		rank int // 0 defined type, 1 alias, 2 var
+	}
+	reached := map[*types.Struct][]candidate{}
+	var order []*types.Struct
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		var s *types.Struct
+		rank := 2
+		switch obj := scope.Lookup(name).(type) {
+		case *types.TypeName:
+			s, rank = anonymousStruct(obj.Type().Underlying()), 0
+			if obj.IsAlias() {
+				rank = 1
+			}
+		case *types.Var:
+			s = anonymousStruct(obj.Type())
+		}
+		if s == nil || s.NumFields() == 0 {
+			continue
+		}
+		if _, ok := reached[s]; !ok {
+			order = append(order, s)
+		}
+		reached[s] = append(reached[s], candidate{name, scope.Lookup(name).Pos(), rank})
+	}
 	owners := map[*types.Var]string{}
 	var walk func(owner string, s *types.Struct)
 	walk = func(owner string, s *types.Struct) {
@@ -877,33 +915,55 @@ func fieldOwnersOf(pkg *types.Package) map[*types.Var]string {
 				continue
 			}
 			owners[field] = owner
-			if nested, ok := field.Type().(*types.Struct); ok {
+			// A struct that a package-level name reaches is walked under
+			// its own owner, even through an alias (`B Base` with
+			// `type Base = struct{ X int }`).
+			if nested := anonymousStruct(field.Type()); nested != nil && reached[nested] == nil {
 				walk(owner+"."+field.Name(), nested)
 			}
 		}
 	}
-	scope := pkg.Scope()
-	for _, aliases := range []bool{false, true} {
-		for _, name := range scope.Names() {
-			switch obj := scope.Lookup(name).(type) {
-			case *types.TypeName:
-				if obj.IsAlias() != aliases {
-					continue
-				}
-				if s, ok := obj.Type().Underlying().(*types.Struct); ok {
-					walk(name, s)
-				}
-			case *types.Var:
-				if aliases {
-					continue
-				}
-				if s, ok := types.Unalias(obj.Type()).(*types.Struct); ok {
-					walk(name, s)
+	for _, s := range order {
+		cands, first := reached[s], s.Field(0).Pos()
+		best := -1
+		for i, c := range cands {
+			if first.IsValid() && c.pos.IsValid() && c.pos <= first && (best < 0 || c.pos > cands[best].pos) {
+				best = i
+			}
+		}
+		if best < 0 {
+			best = 0
+			for i, c := range cands {
+				if c.rank < cands[best].rank {
+					best = i
 				}
 			}
 		}
+		walk(cands[best].name, s)
 	}
 	return owners
+}
+
+// anonymousStruct returns the struct a type literal reaches through
+// pointer, slice, array and map value types, or nil when it reaches a named
+// type or no struct.
+func anonymousStruct(t types.Type) *types.Struct {
+	for {
+		switch u := types.Unalias(t).(type) {
+		case *types.Struct:
+			return u
+		case *types.Pointer:
+			t = u.Elem()
+		case *types.Slice:
+			t = u.Elem()
+		case *types.Array:
+			t = u.Elem()
+		case *types.Map:
+			t = u.Elem()
+		default:
+			return nil
+		}
+	}
 }
 
 // externalNodeKind classifies a types.Object into the matching graph

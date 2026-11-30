@@ -122,18 +122,33 @@ func TestExternalFieldAndSameNamedFuncClaimTheirOwnStubs(t *testing.T) {
 // Given a dependency whose fields share names with its package var, const,
 // embedded type and one another, when the pass runs, then each field gets a
 // node named after its owner: a named struct, an anonymous struct nested in
-// one, a package var of struct type, a generic struct through its origin,
-// the struct that declares a promoted field, and struct{} for a struct with
-// no package-level owner. An alias that sorts first (A = S) does not take
-// S's fields.
+// one (also through a slice), a package var of struct type (also through a
+// pointer), a generic struct through its origin, the struct that declares a
+// promoted field, an alias that is a struct's only type name, and struct{}
+// for a struct with no package-level owner. A struct an alias names keeps
+// that owner when another struct's field reaches it first (AWrap.B is a
+// Zbase, so Z is Zbase.Z). Other names of S's struct
+// (Before, Alpha, A) do not take its fields, whether they sort, or are
+// declared, before or after S; a var of an alias type takes neither the
+// alias's fields. Early, declared before the one-line One, does not take
+// One's fields: export data puts One and K on one position.
 func TestExternalFieldNodesNameTheirOwner(t *testing.T) {
 	root := externalDepFixture(t, `package dep
+
+type Before S
+
+type Early One
+
+type One struct{ K int }
 
 type S struct {
 	N, C  int
 	Inner struct{ X int }
+	Items []struct{ Name string }
 	E
 }
+
+type Alpha S
 
 type E struct{ F int }
 
@@ -141,32 +156,50 @@ type A = S
 
 type G[T any] struct{ V T }
 
+type P = struct{ Q int }
+
+type Config = struct{ Port int }
+
+var Default Config
+
 var N = 1
 
 const C = 2
 
 var Cfg struct{ Port int }
 
+var Ptr *struct{ Host string }
+
 func Pair() struct{ P int } { return struct{ P int }{1} }
+
+type AWrap = struct{ B Zbase }
+
+type Zbase = struct{ Z int }
 `, `package use
 
 import "example.com/dep"
 
 func Use(s dep.S) int {
 	g := dep.G[int]{V: 1}
-	return s.N + s.C + dep.N + dep.C + s.Inner.X + s.F + s.E.F + g.V + dep.Cfg.Port + dep.Pair().P
+	return s.N + s.C + dep.N + dep.C + s.Inner.X + s.F + s.E.F + g.V + dep.Cfg.Port + dep.Pair().P +
+		dep.P{}.Q + dep.Default.Port + len(s.Items[0].Name) + len(dep.Ptr.Host) + dep.AWrap{}.B.Z + dep.One{}.K
 }
 `)
-	g := useGraph(8)
+	g := useGraph(9)
 	_, err := newTestProvider(t).EnrichRepoContext(context.Background(), g, "", root, nil)
 	require.NoError(t, err)
 	const dep = "ext::go:example.com/dep::"
 	require.Equal(t, map[string]graph.NodeKind{
-		dep + "S": graph.KindType, dep + "G": graph.KindType,
+		dep + "S": graph.KindType, dep + "G": graph.KindType, dep + "P": graph.KindType,
 		dep + "N": graph.KindVariable, dep + "C": graph.KindConstant, dep + "Cfg": graph.KindVariable,
+		dep + "Default": graph.KindVariable, dep + "Ptr": graph.KindVariable,
 		dep + "S.N": graph.KindField, dep + "S.C": graph.KindField, dep + "S.Inner": graph.KindField,
-		dep + "S.Inner.X": graph.KindField, dep + "S.E": graph.KindField, dep + "E.F": graph.KindField,
-		dep + "G.V": graph.KindField, dep + "Cfg.Port": graph.KindField, dep + "struct{}.P": graph.KindField,
+		dep + "S.Inner.X": graph.KindField, dep + "S.Items": graph.KindField, dep + "S.Items.Name": graph.KindField,
+		dep + "S.E": graph.KindField, dep + "E.F": graph.KindField, dep + "G.V": graph.KindField,
+		dep + "Cfg.Port": graph.KindField, dep + "struct{}.P": graph.KindField, dep + "P.Q": graph.KindField,
+		dep + "Config.Port": graph.KindField, dep + "Ptr.Host": graph.KindField,
+		dep + "AWrap": graph.KindType, dep + "AWrap.B": graph.KindField, dep + "Zbase.Z": graph.KindField,
+		dep + "One": graph.KindType, dep + "One.K": graph.KindField,
 	}, externalNodeKinds(t, g, graph.EdgeReferences))
 	require.Equal(t, []string{dep + "Pair"}, outEdges(g, "use/use.go::Use", graph.EdgeCalls))
 	field := g.GetNode(dep + "S.Inner.X")
