@@ -71,6 +71,10 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 // root holding tsconfig.json, equal to Root) drive the opt-in TypeScript 7
 // reference run, TestRebuildTS7Reference (rebuild_ts7_test.go);
 // TS7TimeoutSeconds bounds it (default 3600).
+// IndexOnly only indexes Root and writes the native graph and
+// execution.json, for a corpus another oracle measures (the TypeScript 7
+// reference run): no Go program, compiler oracle, CodeGraph, SavedOracle,
+// SavedGraph or Provider.
 // With Provider, these are off by default:
 //   - FallbackCounts counts the Go files the provider's loads leave to the
 //     heuristic graph and their edges (rebuildFallback);
@@ -85,17 +89,21 @@ type rebuildOptions struct {
 	Harness, InputManifest, GOOS, CGOEnabled, TS7Binary, TS7Project       string
 	TS7TimeoutSeconds                                                     int
 	BuildTags                                                             []string
-	Provider, FallbackCounts, EditProbe, ProviderRepeat                   bool
+	Provider, FallbackCounts, EditProbe, ProviderRepeat, IndexOnly        bool
 	ProviderTests                                                         *bool
 	ExpectUsageReferences                                                 *rebuildCounts
 }
 
-// rebuildCheckRecipe refuses a recipe without a corpus commit, a CGOEnabled
-// other than "", "0" or "1", a Gortex corpus whose recipe does not name the
-// harness file, and a named harness file the corpus does not hold.
+// rebuildCheckRecipe refuses a recipe without a corpus commit, an IndexOnly
+// recipe with a compiler-side field, a CGOEnabled other than "", "0" or "1",
+// a Gortex corpus whose recipe does not name the harness file, and a named
+// harness file the corpus does not hold.
 func rebuildCheckRecipe(opts rebuildOptions) error {
 	if opts.InputCommit == "" {
 		return errors.New("recipe needs InputCommit")
+	}
+	if opts.IndexOnly && (opts.Provider || opts.SavedOracle != "" || opts.SavedGraph != "" || opts.CodeGraph != "") {
+		return errors.New("recipe IndexOnly takes no Provider, SavedOracle, SavedGraph or CodeGraph")
 	}
 	if opts.CGOEnabled != "" && opts.CGOEnabled != "0" && opts.CGOEnabled != "1" {
 		return fmt.Errorf("recipe CGOEnabled %q: want \"\", \"0\" or \"1\"", opts.CGOEnabled)
@@ -1130,6 +1138,45 @@ func (*T) Ping() {}
 // fixtures, without the corpus.
 func TestRebuildAccuracyControls(t *testing.T) {
 	rebuildControls(t)
+	t.Run("index-only", func(t *testing.T) {
+		// Given a TypeScript corpus, with no go.mod, and an IndexOnly recipe.
+		root, out := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(root, "a.ts"), []byte("export function callee() {}\nexport function caller() { callee() }\n"), 0o644))
+		opts := rebuildOptions{Root: root, Out: out, InputCommit: "c", IndexOnly: true}
+		require.NoError(t, rebuildCheckRecipe(opts))
+		// When it runs.
+		rebuildIndexOnlyRun(t, opts)
+		// Then the graph files hold the functions and the call, and
+		// execution.json the recipe.
+		var callee string
+		for _, n := range rebuildReadJSONL[graph.Node](t, filepath.Join(out, "gortex-nodes.jsonl")) {
+			if n.Kind == graph.KindFunction && n.Name == "callee" && n.FilePath == "a.ts" {
+				callee = n.ID
+			}
+		}
+		require.NotEmpty(t, callee)
+		calls := 0
+		for _, e := range rebuildReadJSONL[graph.Edge](t, filepath.Join(out, "gortex-edges.jsonl")) {
+			if e.Kind == graph.EdgeCalls && e.To == callee {
+				calls++
+			}
+		}
+		require.Equal(t, 1, calls)
+		var execution struct {
+			Recipe      rebuildOptions `json:"recipe"`
+			InputCommit string         `json:"input_commit"`
+			ElapsedNS   int64          `json:"elapsed_ns"`
+		}
+		data, err := os.ReadFile(filepath.Join(out, "execution.json"))
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(data, &execution))
+		require.Equal(t, []any{opts, "c", true}, []any{execution.Recipe, execution.InputCommit, execution.ElapsedNS > 0})
+		// And IndexOnly refuses the compiler-side fields.
+		for _, bad := range []rebuildOptions{{Provider: true}, {SavedOracle: out}, {SavedGraph: out}, {CodeGraph: out}} {
+			bad.InputCommit, bad.IndexOnly = "c", true
+			require.ErrorContains(t, rebuildCheckRecipe(bad), "IndexOnly takes no", bad)
+		}
+	})
 }
 
 func rebuildNodeKind(k string) string {
@@ -2045,6 +2092,10 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 		fmt.Printf("P0_INPUT_MANIFEST input_commit=%s extra_go_files=%d\n", opts.InputCommit, len(extra))
 		rebuildJSON(t, filepath.Join(opts.Out, "input-manifest-check.json"), map[string]any{"input_commit": opts.InputCommit, "manifest": opts.InputManifest, "matched": true, "extra_go_files": extra})
 	}
+	if opts.IndexOnly {
+		rebuildIndexOnlyRun(t, opts)
+		return
+	}
 	controlsStart := time.Now()
 	controls := rebuildControls(t)
 	controlsNS := time.Since(controlsStart).Nanoseconds()
@@ -2171,6 +2222,16 @@ func rebuildNativeIndex(t *testing.T, opts rebuildOptions) (*graph.Graph, config
 	rebuildJSONL(t, filepath.Join(opts.Out, "gortex-nodes.jsonl"), nodes)
 	rebuildJSONL(t, filepath.Join(opts.Out, "gortex-edges.jsonl"), edges)
 	return store, cfg, indexResult, indexNS
+}
+
+// rebuildIndexOnlyRun is the IndexOnly recipe: the native graph and
+// execution.json, with no Go program, compiler oracle or controls.
+func rebuildIndexOnlyRun(t *testing.T, opts rebuildOptions) {
+	t.Helper()
+	started := time.Now()
+	store, cfg, indexResult, indexNS := rebuildNativeIndex(t, opts)
+	rebuildJSON(t, filepath.Join(opts.Out, "execution.json"), map[string]any{"recipe": opts, "input_commit": opts.InputCommit, "runtime": runtime.Version(), "elapsed_ns": time.Since(started).Nanoseconds(), "native_backend": "graph.New in-memory; not SQLite timing evidence", "native_index_ns": indexNS, "native_index_result": indexResult, "native_index_config": cfg, "nodes": store.NodeCount(), "edges": store.EdgeCount()})
+	fmt.Printf("P0_INDEX_ONLY input_commit=%s nodes=%d edges=%d index_ns=%d\n", opts.InputCommit, store.NodeCount(), store.EdgeCount(), indexNS)
 }
 
 // rebuildSavedOracleRun is the measurement with the compiler side read from a
