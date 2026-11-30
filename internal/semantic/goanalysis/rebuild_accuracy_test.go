@@ -3,14 +3,18 @@ package goanalysis
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
 	goparser "go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,10 +53,105 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 // ExpectUsageReferences fails a saved-oracle run whose find_usages-view
 // reference precision or recall differs from these counts' by more than
 // rebuildUsageTolerance.
+// InputCommit names the corpus commit the recipe measures (required).
+// Harness is the corpus path of this harness file when the corpus is Gortex
+// itself (rebuildHarness): the compiler sees it as an ignored stub and the
+// index excludes it. Other corpora leave it empty.
+// ProviderTests sets the provider phase's includeTest; absent means true.
+// InputManifest, when set, names a JSON list of the corpus files (path,
+// bytes, sha256) that Root must match (rebuildCheckManifest).
 type rebuildOptions struct {
 	Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string
+	Harness, InputManifest                                                string
 	Provider                                                              bool
+	ProviderTests                                                         *bool
 	ExpectUsageReferences                                                 *rebuildCounts
+}
+
+// rebuildCheckRecipe refuses a recipe without a corpus commit, a Gortex
+// corpus whose recipe does not name the harness file, and a named harness
+// file the corpus does not hold.
+func rebuildCheckRecipe(opts rebuildOptions) error {
+	if opts.InputCommit == "" {
+		return errors.New("recipe needs InputCommit")
+	}
+	if opts.Harness == "" {
+		if _, err := os.Stat(filepath.Join(opts.Root, filepath.FromSlash(rebuildHarness))); err == nil {
+			return fmt.Errorf("the corpus holds %s: a Gortex recipe must name it as Harness", rebuildHarness)
+		}
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(opts.Root, filepath.FromSlash(opts.Harness))); err != nil {
+		return fmt.Errorf("recipe Harness %s: %w", opts.Harness, err)
+	}
+	return nil
+}
+
+// rebuildManifestFile is one entry of an input manifest.
+type rebuildManifestFile struct {
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
+// rebuildCheckManifest checks that every file the manifest lists is in root
+// with the listed size and sha256, and returns the .go files under root the
+// manifest does not list (the harness file aside), sorted.
+func rebuildCheckManifest(root, manifest, harness string) ([]string, error) {
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		return nil, err
+	}
+	var files []rebuildManifestFile
+	if err := json.Unmarshal(data, &files); err != nil {
+		return nil, fmt.Errorf("input manifest %s: %w", manifest, err)
+	}
+	listed := make(map[string]bool, len(files))
+	for _, f := range files {
+		listed[f.Path] = true
+		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.Path)))
+		if err != nil {
+			return nil, fmt.Errorf("input manifest file %s: %w", f.Path, err)
+		}
+		sum := sha256.Sum256(content)
+		if int64(len(content)) != f.Bytes || hex.EncodeToString(sum[:]) != f.SHA256 {
+			return nil, fmt.Errorf("input manifest file %s: %d bytes, sha256 %x; manifest has %d bytes, sha256 %s", f.Path, len(content), sum, f.Bytes, f.SHA256)
+		}
+	}
+	var extra []string
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel := relativePath(path, root)
+		if strings.HasSuffix(rel, ".go") && !listed[rel] && rel != harness {
+			extra = append(extra, rel)
+		}
+		return nil
+	})
+	sort.Strings(extra)
+	return extra, err
+}
+
+// rebuildProviderTests is the provider phase's includeTest.
+func rebuildProviderTests(opts rebuildOptions) bool {
+	return opts.ProviderTests == nil || *opts.ProviderTests
+}
+
+// rebuildIndexExcludes is the native index's exclude list: the built-ins,
+// plus the harness file when the corpus holds it.
+func rebuildIndexExcludes(harness string) []string {
+	out := append([]string(nil), excludes.Builtin...)
+	if harness != "" {
+		out = append(out, harness)
+	}
+	return out
 }
 
 // rebuildUsageTolerance is the allowed gap between a run's find_usages-view
@@ -684,6 +783,128 @@ func (*T) Ping() {}
 		require.Equal(t, []rebuildPackageSize{{Path: "m/b", Bytes: 200, Files: 1}, {Path: "m/a", Bytes: 180, Files: 3}}, got)
 		result["largest-packages-rank"] = true
 	})
+	t.Run("recipe-names-its-corpus", func(t *testing.T) {
+		// Given a Gortex-shaped corpus (it holds the harness file) and another one.
+		gortexRoot, otherRoot := t.TempDir(), t.TempDir()
+		harness := filepath.Join(gortexRoot, filepath.FromSlash(rebuildHarness))
+		require.NoError(t, os.MkdirAll(filepath.Dir(harness), 0o755))
+		require.NoError(t, os.WriteFile(harness, []byte("package goanalysis\n"), 0o644))
+		// Then a recipe needs its commit, a Gortex recipe must name the
+		// harness file, a named harness file must exist, and another corpus
+		// runs without one.
+		require.ErrorContains(t, rebuildCheckRecipe(rebuildOptions{Root: otherRoot}), "InputCommit")
+		require.ErrorContains(t, rebuildCheckRecipe(rebuildOptions{Root: gortexRoot, InputCommit: "c"}), "must name it as Harness")
+		require.NoError(t, rebuildCheckRecipe(rebuildOptions{Root: gortexRoot, InputCommit: "c", Harness: rebuildHarness}))
+		require.ErrorContains(t, rebuildCheckRecipe(rebuildOptions{Root: otherRoot, InputCommit: "c", Harness: rebuildHarness}), "recipe Harness")
+		require.NoError(t, rebuildCheckRecipe(rebuildOptions{Root: otherRoot, InputCommit: "c"}))
+		result["recipe-names-its-corpus"] = true
+	})
+	t.Run("non-gortex-recipe-classifies-without-overlay", func(t *testing.T) {
+		// Given a tiny module that is not Gortex and a recipe without Harness.
+		root := t.TempDir()
+		writeGoMod(t, root, "example.com/tiny")
+		writeFile(t, root, "tiny.go", "package tiny\n\nfunc A() {}\n\nfunc Caller() { A() }\n")
+		opts := rebuildOptions{Root: root, InputCommit: "tiny"}
+		require.NoError(t, rebuildCheckRecipe(opts))
+		// When the compiler side loads through the harness loader.
+		var overlays []map[string][]byte
+		load := rebuildPackagesLoad(root, opts.Harness)
+		provider := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
+		t.Cleanup(func() { require.NoError(t, provider.Close()) })
+		provider.packagesLoad = func(c *packages.Config, patterns ...string) ([]*packages.Package, error) {
+			pkgs, err := load(c, patterns...)
+			overlays = append(overlays, c.Overlay)
+			return pkgs, err
+		}
+		program, e := provider.loadCompilerProgram(context.Background(), root, nil, "./...")
+		require.NoError(t, e)
+		facts, decls, _ := rebuildProject(t, program, root)
+		// Then no overlay is installed, the native index excludes only the
+		// built-ins, and the classify path compares the call.
+		require.NotEmpty(t, overlays)
+		for _, overlay := range overlays {
+			require.Empty(t, overlay)
+		}
+		require.Equal(t, excludes.Builtin, rebuildIndexExcludes(opts.Harness))
+		require.Equal(t, append(append([]string(nil), excludes.Builtin...), rebuildHarness), rebuildIndexExcludes(rebuildHarness))
+		gortexConfig := &packages.Config{}
+		_, _ = rebuildPackagesLoad(root, rebuildHarness)(gortexConfig, "./...")
+		require.Contains(t, gortexConfig.Overlay, filepath.Join(root, filepath.FromSlash(rebuildHarness)), "a Gortex recipe keeps the overlay")
+		store := graph.New()
+		reg := parser.NewRegistry()
+		languages.RegisterAll(reg)
+		cfg := config.Default().Index
+		cfg.Exclude = rebuildIndexExcludes(opts.Harness)
+		idx := indexer.New(store, reg, cfg, zap.NewNop())
+		idx.SetRootPath(root)
+		_, e = idx.IndexCtx(context.Background(), root)
+		require.NoError(t, e)
+		covered := map[string]bool{"tiny.go": true}
+		got := rebuildClassify(t, "tiny", t.TempDir(), store.AllNodes(), store.AllEdges(), decls, covered, facts)
+		require.Equal(t, rebuildCounts{Agree: 1}, got["counts"].(map[graph.EdgeKind]rebuildCounts)[graph.EdgeCalls])
+		result["non-gortex-recipe-classifies-without-overlay"] = true
+	})
+	t.Run("provider-tests-recipe", func(t *testing.T) {
+		// Given recipes without ProviderTests, with it on and with it off.
+		on, off := true, false
+		// Then absent means today's includeTest=true, and provider.json's
+		// fidelity lines name the recipe values.
+		require.True(t, rebuildProviderTests(rebuildOptions{}))
+		require.True(t, rebuildProviderTests(rebuildOptions{ProviderTests: &on}))
+		require.False(t, rebuildProviderTests(rebuildOptions{ProviderTests: &off}))
+		require.Contains(t, rebuildTestsFidelity(true), "includeTest=true")
+		require.Contains(t, rebuildTestsFidelity(false), "includeTest=false")
+		require.Contains(t, rebuildBuildFidelity(""), "no harness overlay")
+		require.Contains(t, rebuildBuildFidelity(rebuildHarness), "harness file overlaid")
+		result["provider-tests-recipe"] = true
+	})
+	t.Run("provider-scope-without-tests", func(t *testing.T) {
+		// Given covered files and facts in a source file and a test file.
+		covered := map[string]bool{"a.go": true, "a_test.go": true}
+		facts := []rebuildRelation{{Kind: graph.EdgeCalls, File: "a.go"}, {Kind: graph.EdgeCalls, File: "a_test.go"}}
+		// When the provider phase runs with tests on and with tests off.
+		sameCovered, sameFacts := rebuildProviderScope(covered, facts, true)
+		scopedCovered, scopedFacts := rebuildProviderScope(covered, facts, false)
+		// Then tests on keeps both, tests off drops the test file from both
+		// sides, and the inputs are unchanged.
+		require.Equal(t, covered, sameCovered)
+		require.Equal(t, facts, sameFacts)
+		require.Equal(t, map[string]bool{"a.go": true}, scopedCovered)
+		require.Equal(t, []rebuildRelation{{Kind: graph.EdgeCalls, File: "a.go"}}, scopedFacts)
+		require.Len(t, covered, 2)
+		require.Len(t, facts, 2)
+		result["provider-scope-without-tests"] = true
+	})
+	t.Run("input-manifest-matches-corpus", func(t *testing.T) {
+		// Given a corpus with a listed file, an unlisted .go file, the
+		// harness file and an unlisted non-Go file, and a manifest of the
+		// listed file.
+		root := t.TempDir()
+		writeFile(t, root, "a.go", "package a\n")
+		writeFile(t, root, "extra/b.go", "package b\n")
+		writeFile(t, root, rebuildHarness, "package goanalysis\n")
+		writeFile(t, root, "README.md", "x\n")
+		sum := sha256.Sum256([]byte("package a\n"))
+		manifest := filepath.Join(t.TempDir(), "manifest.json")
+		write := func(files []rebuildManifestFile) {
+			data, e := json.Marshal(files)
+			require.NoError(t, e)
+			require.NoError(t, os.WriteFile(manifest, data, 0o644))
+		}
+		write([]rebuildManifestFile{{Path: "a.go", Bytes: 10, SHA256: hex.EncodeToString(sum[:])}})
+		// Then the corpus matches, and the unlisted .go file is reported.
+		extra, e := rebuildCheckManifest(root, manifest, rebuildHarness)
+		require.NoError(t, e)
+		require.Equal(t, []string{"extra/b.go"}, extra)
+		// And a changed file or a missing file fails the check.
+		writeFile(t, root, "a.go", "package A\n")
+		_, e = rebuildCheckManifest(root, manifest, rebuildHarness)
+		require.ErrorContains(t, e, "input manifest file a.go")
+		write([]rebuildManifestFile{{Path: "gone.go", Bytes: 1, SHA256: "00"}})
+		_, e = rebuildCheckManifest(root, manifest, rebuildHarness)
+		require.ErrorContains(t, e, "input manifest file gone.go")
+		result["input-manifest-matches-corpus"] = true
+	})
 	return result
 }
 
@@ -1072,12 +1293,15 @@ func rebuildLargestPackages(pkgs []rebuildCoveragePackage, sizes map[string]int6
 }
 
 // rebuildPackagesLoad is the provider's package loader for harness runs:
-// one build job, a read-only module graph, and the harness file in the
-// corpus overlaid with an ignored stub so the compiler does not see it.
-func rebuildPackagesLoad(root string) func(*packages.Config, ...string) ([]*packages.Package, error) {
+// one build job, a read-only module graph, and, when harness names the
+// harness file in the corpus, that file overlaid with an ignored stub so the
+// compiler does not see it.
+func rebuildPackagesLoad(root, harness string) func(*packages.Config, ...string) ([]*packages.Package, error) {
 	return func(c *packages.Config, patterns ...string) ([]*packages.Package, error) {
 		c.BuildFlags = append(c.BuildFlags, "-p=1", "-mod=readonly")
-		c.Overlay = map[string][]byte{filepath.Join(root, filepath.FromSlash(rebuildHarness)): []byte("//go:build ignore\n\npackage goanalysis\n")}
+		if harness != "" {
+			c.Overlay = map[string][]byte{filepath.Join(root, filepath.FromSlash(harness)): []byte("//go:build ignore\n\npackage goanalysis\n")}
+		}
 		return packages.Load(c, patterns...)
 	}
 }
@@ -1128,6 +1352,45 @@ func rebuildHeapPeak(work func() error) (uint64, int, error) {
 // heuristic edges it confirmed) and the whole graph after enrichment. It
 // records the pass's wall time, Go heap peak, process memory and graph
 // counts.
+// rebuildProviderScope is the covered set and compiler facts the provider
+// phase is compared on: without test files when the provider loads none, so
+// their facts do not count as provider misses and their graph rows count as
+// outside coverage. The inputs are not changed.
+func rebuildProviderScope(covered map[string]bool, facts []rebuildRelation, includeTest bool) (map[string]bool, []rebuildRelation) {
+	if includeTest {
+		return covered, facts
+	}
+	scoped := make(map[string]bool, len(covered))
+	for file, ok := range covered {
+		if !strings.HasSuffix(file, "_test.go") {
+			scoped[file] = ok
+		}
+	}
+	kept := make([]rebuildRelation, 0, len(facts))
+	for _, fact := range facts {
+		if !strings.HasSuffix(fact.File, "_test.go") {
+			kept = append(kept, fact)
+		}
+	}
+	return scoped, kept
+}
+
+// rebuildTestsFidelity names the provider phase's includeTest for provider.json.
+func rebuildTestsFidelity(includeTest bool) string {
+	if includeTest {
+		return "test files and external test variants loaded (NewProvider includeTest=true, recipe ProviderTests); a default daemon pass leaves them out unless GORTEX_GO_TYPES_TESTS=1 (internal/serverstack/shared_server.go goTypesIncludeTests)"
+	}
+	return "test files and external test variants not loaded (NewProvider includeTest=false, recipe ProviderTests), as in a default daemon pass (internal/serverstack/shared_server.go goTypesIncludeTests)"
+}
+
+// rebuildBuildFidelity names the provider phase's package-load setup.
+func rebuildBuildFidelity(harness string) string {
+	if harness == "" {
+		return "go/packages build flags -p=1 -mod=readonly, no harness overlay (non-Gortex corpus) (rebuildPackagesLoad)"
+	}
+	return "go/packages build flags -p=1 -mod=readonly, harness file overlaid with an ignored stub (rebuildPackagesLoad)"
+}
+
 func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, store graph.Store, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
 	t.Helper()
 	nodesBefore, edgesBefore := store.NodeCount(), store.EdgeCount()
@@ -1163,8 +1426,8 @@ func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, s
 	fmt.Printf("P0_PROVIDER_USAGE %v\nP0_ENRICHED_USAGE %v\n", fromProvider["rates"], enriched["rates"])
 	return map[string]any{
 		"fidelity": map[string]string{
-			"tests":   "test files and external test variants loaded (NewProvider includeTest=true); a default daemon pass leaves them out unless GORTEX_GO_TYPES_TESTS=1 (internal/serverstack/shared_server.go goTypesIncludeTests)",
-			"build":   "go/packages build flags -p=1 -mod=readonly, harness file overlaid with an ignored stub (rebuildPackagesLoad)",
+			"tests":   rebuildTestsFidelity(rebuildProviderTests(opts)),
+			"build":   rebuildBuildFidelity(opts.Harness),
 			"store":   "in-memory graph.New store; the heap peak and process memory are absolute and include the indexed graph and the oracle data held by the run",
 			"context": "context.Background: no enrichment admission hint (node census) and no apply gate on the context",
 		},
@@ -1254,7 +1517,13 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &opts))
 	require.False(t, opts.Provider && (opts.SavedOracle == "" || opts.SavedGraph != ""), "Provider needs SavedOracle and a fresh index (no SavedGraph)")
 	require.NoError(t, os.MkdirAll(opts.Out, 0700))
-	require.Equal(t, "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69", opts.InputCommit)
+	require.NoError(t, rebuildCheckRecipe(opts))
+	if opts.InputManifest != "" {
+		extra, e := rebuildCheckManifest(opts.Root, opts.InputManifest, opts.Harness)
+		require.NoError(t, e)
+		fmt.Printf("P0_INPUT_MANIFEST input_commit=%s extra_go_files=%d\n", opts.InputCommit, len(extra))
+		rebuildJSON(t, filepath.Join(opts.Out, "input-manifest-check.json"), map[string]any{"input_commit": opts.InputCommit, "manifest": opts.InputManifest, "matched": true, "extra_go_files": extra})
+	}
 	controlsStart := time.Now()
 	controls := rebuildControls(t)
 	controlsNS := time.Since(controlsStart).Nanoseconds()
@@ -1295,7 +1564,7 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	}
 	provider := NewProvider(ModeTypeCheck, true, zap.NewNop())
 	t.Cleanup(func() { require.NoError(t, provider.Close()) })
-	provider.packagesLoad = rebuildPackagesLoad(opts.Root)
+	provider.packagesLoad = rebuildPackagesLoad(opts.Root, opts.Harness)
 	oracleStart := time.Now()
 	program, e := provider.loadCompilerProgram(context.Background(), opts.Root, nil, "./...")
 	require.NoError(t, e)
@@ -1315,7 +1584,9 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	}
 	require.Positive(t, program.packages)
 	require.NotEmpty(t, covered)
-	require.False(t, covered[rebuildHarness], "harness overlay must remove the added file from compiler input")
+	if opts.Harness != "" {
+		require.False(t, covered[opts.Harness], "harness overlay must remove the added file from compiler input")
+	}
 	facts, decls, projectionStats := rebuildProject(t, program, opts.Root)
 	require.NotEmpty(t, facts, "zero facts is no work")
 	rebuildJSONL(t, filepath.Join(opts.Out, "compiler-facts.jsonl"), facts)
@@ -1331,7 +1602,7 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	reg := parser.NewRegistry()
 	languages.RegisterAll(reg)
 	cfg := config.Default().Index
-	cfg.Exclude = append(append([]string(nil), excludes.Builtin...), rebuildHarness)
+	cfg.Exclude = rebuildIndexExcludes(opts.Harness)
 	idx := indexer.New(store, reg, cfg, zap.NewNop())
 	idx.SetRootPath(opts.Root)
 	require.Nil(t, idx.SemanticManager())
@@ -1343,7 +1614,9 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	require.NotEmpty(t, nodes)
 	require.NotEmpty(t, edges)
 	for _, n := range nodes {
-		require.NotEqual(t, rebuildHarness, n.FilePath)
+		if opts.Harness != "" {
+			require.NotEqual(t, opts.Harness, n.FilePath)
+		}
 	}
 	rebuildJSONL(t, filepath.Join(opts.Out, "gortex-nodes.jsonl"), nodes)
 	rebuildJSONL(t, filepath.Join(opts.Out, "gortex-edges.jsonl"), edges)
@@ -1355,9 +1628,13 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	nodes = nil
 	edges = nil
 	runtime.GC()
-	cgNodes, cgEdges := rebuildCodeGraph(t, opts.CodeGraph)
-	cg := rebuildClassify(t, "codegraph", opts.Out, cgNodes, cgEdges, decls, covered, rebuildReadRelations(t, filepath.Join(opts.Out, "compiler-facts.jsonl")))
-	fmt.Printf("P0_CODEGRAPH_COUNTS %v\n", cg["counts"])
+	// CodeGraph is optional: without it the run only saves a corpus's
+	// compiler facts and native graph, for later saved-oracle runs.
+	if opts.CodeGraph != "" {
+		cgNodes, cgEdges := rebuildCodeGraph(t, opts.CodeGraph)
+		cg := rebuildClassify(t, "codegraph", opts.Out, cgNodes, cgEdges, decls, covered, rebuildReadRelations(t, filepath.Join(opts.Out, "compiler-facts.jsonl")))
+		fmt.Printf("P0_CODEGRAPH_COUNTS %v\n", cg["counts"])
+	}
 	var after runtime.MemStats
 	runtime.ReadMemStats(&after)
 	finishSampler()
@@ -1394,7 +1671,7 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	reg := parser.NewRegistry()
 	languages.RegisterAll(reg)
 	cfg := config.Default().Index
-	cfg.Exclude = append(append([]string(nil), excludes.Builtin...), rebuildHarness)
+	cfg.Exclude = rebuildIndexExcludes(opts.Harness)
 	var indexResult any
 	var indexNS int64
 	var nodes []*graph.Node
@@ -1417,7 +1694,9 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	require.NotEmpty(t, edges)
 	goFiles := map[string]bool{}
 	for _, n := range nodes {
-		require.NotEqual(t, rebuildHarness, n.FilePath)
+		if opts.Harness != "" {
+			require.NotEqual(t, opts.Harness, n.FilePath)
+		}
 		if strings.HasSuffix(n.FilePath, ".go") {
 			goFiles[n.FilePath] = true
 		}
@@ -1471,16 +1750,17 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	runtime.GC()
 	var providerRun map[string]any
 	if opts.Provider {
-		provider := NewProvider(ModeTypeCheck, true, zap.NewNop())
+		provider := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
 		t.Cleanup(func() { require.NoError(t, provider.Close()) })
-		provider.packagesLoad = rebuildPackagesLoad(opts.Root)
-		providerRun = rebuildProviderRun(t, provider, opts, store, decls, covered, saved)
+		provider.packagesLoad = rebuildPackagesLoad(opts.Root, opts.Harness)
+		providerCovered, providerFacts := rebuildProviderScope(covered, saved, rebuildProviderTests(opts))
+		providerRun = rebuildProviderRun(t, provider, opts, store, decls, providerCovered, providerFacts)
 		store = nil
 		runtime.GC()
 		// A fresh provider, so no cache warmed by the full pass serves a sample.
-		sampler := NewProvider(ModeTypeCheck, true, zap.NewNop())
+		sampler := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
 		t.Cleanup(func() { require.NoError(t, sampler.Close()) })
-		sampler.packagesLoad = rebuildPackagesLoad(opts.Root)
+		sampler.packagesLoad = rebuildPackagesLoad(opts.Root, opts.Harness)
 		providerRun["package_samples"] = rebuildPackageSamples(t, sampler, opts.Root, coverage.Packages)
 		rebuildJSON(t, filepath.Join(opts.Out, "provider.json"), providerRun)
 	}
