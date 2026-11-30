@@ -65,7 +65,7 @@ func TestExternalFieldAndSameNamedFuncGetDistinctNodesInEitherOrder(t *testing.T
 	typesPkg.Scope().Insert(fn)
 
 	for _, order := range [][]types.Object{{field, fn}, {fn, field}} {
-		externals := newExternalsAttribution(graph.New(), nil, "go-types", "", map[string]*packages.Package{importPath: pkg})
+		externals := newExternalsAttribution(graph.New(), nil, "go-types", "", "", map[string]*packages.Package{importPath: pkg})
 		ids := map[types.Object]string{}
 		uses := map[types.Object]*externalUseIdentity{}
 		for _, obj := range order {

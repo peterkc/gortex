@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -69,6 +70,11 @@ type externalsAttribution struct {
 	// form, which graph.IsStdlibStub / friends still recognise.
 	repoPrefix string
 
+	// repoRoot is the indexed repository's directory, symlinks resolved;
+	// inRepoDirs caches inRepoModule per module directory.
+	repoRoot   string
+	inRepoDirs map[string]bool
+
 	// edgeCandidates is replaced for each loaded package by EnrichRepo. The
 	// SQLite backend fills it with predicate-shaped queries, so stub claiming
 	// never issues GetOutEdges once per go/types use or retains a repository's
@@ -101,7 +107,9 @@ type externalsAttribution struct {
 // roots' Imports maps hold ID-only stubs with an empty PkgPath, so the walk
 // alone would leave every dependency unclassifiable. Roots overlay the index
 // entries — they carry the fuller (typed) package for their own path.
-func newExternalsAttribution(g graph.Store, roots []*packages.Package, provider, repoPrefix string, depIndex map[string]*packages.Package) *externalsAttribution {
+// repoRoot is the indexed repository's directory ("" in projection tests):
+// a module below it is the repository's own (inRepoModule).
+func newExternalsAttribution(g graph.Store, roots []*packages.Package, provider, repoPrefix, repoRoot string, depIndex map[string]*packages.Package) *externalsAttribution {
 	pkgByPath := make(map[string]*packages.Package, len(depIndex))
 	var visit func(p *packages.Package)
 	visit = func(p *packages.Package) {
@@ -126,8 +134,13 @@ func newExternalsAttribution(g graph.Store, roots []*packages.Package, provider,
 			pkgByPath[path] = pkg
 		}
 	}
+	if resolved, err := filepath.EvalSymlinks(repoRoot); err == nil {
+		repoRoot = resolved
+	}
 	return &externalsAttribution{
 		g:            g,
+		repoRoot:     repoRoot,
+		inRepoDirs:   make(map[string]bool),
 		pkgByPath:    pkgByPath,
 		moduleByPath: make(map[string]string),
 		extByObj:     make(map[types.Object]string),
@@ -160,7 +173,7 @@ func (e *externalsAttribution) existingNodeIDs(pkgs []*packages.Package, objToNo
 				continue
 			}
 			pkg := e.pkgByPath[obj.Pkg().Path()]
-			moduleID := externalModuleNodeID(pkg)
+			moduleID := e.externalModuleNodeID(pkg)
 			if moduleID == "" || externalNodeKind(obj) == "" {
 				continue
 			}
@@ -463,7 +476,7 @@ func (e *externalsAttribution) ensureModuleNode(pkg *packages.Package) string {
 		return stdlibModuleID
 	}
 
-	if pkg.Module.Main {
+	if pkg.Module.Main || e.inRepoModule(pkg.Module) {
 		// The indexed repo itself — caller should treat this obj as
 		// internal and look it up in objToNode instead.
 		e.moduleByPath[importPath] = ""
@@ -503,14 +516,14 @@ func (e *externalsAttribution) ensureModuleNode(pkg *packages.Package) string {
 	return moduleID
 }
 
-func externalModuleNodeID(pkg *packages.Package) string {
+func (e *externalsAttribution) externalModuleNodeID(pkg *packages.Package) string {
 	if pkg == nil {
 		return ""
 	}
 	if pkg.Module == nil {
 		return stdlibModuleID
 	}
-	if pkg.Module.Main {
+	if pkg.Module.Main || e.inRepoModule(pkg.Module) {
 		return ""
 	}
 	mod := pkg.Module
@@ -518,6 +531,35 @@ func externalModuleNodeID(pkg *packages.Package) string {
 		mod = mod.Replace
 	}
 	return goModuleNodeID(mod.Path, mod.Version)
+}
+
+// inRepoModule reports a module whose directory (its replacement's, for a
+// replaced module) lies in the indexed repository: a local replace target the
+// repository holds. Its objects are the repository's own, as the main
+// module's are, so one without a graph node gets no external node either. A
+// replace target outside the repository (`=> ../dep`) stays external.
+func (e *externalsAttribution) inRepoModule(mod *packages.Module) bool {
+	if mod == nil || e.repoRoot == "" {
+		return false
+	}
+	dir := mod.Dir
+	if mod.Replace != nil && mod.Replace.Dir != "" {
+		dir = mod.Replace.Dir
+	}
+	if dir == "" {
+		return false
+	}
+	if in, ok := e.inRepoDirs[dir]; ok {
+		return in
+	}
+	resolved := dir
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		resolved = r
+	}
+	rel, err := filepath.Rel(e.repoRoot, resolved)
+	in := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	e.inRepoDirs[dir] = in
+	return in
 }
 
 // drainPendingAdds performs the final missing-node recheck immediately before
