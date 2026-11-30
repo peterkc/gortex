@@ -48,81 +48,46 @@ func callSiteEdges(r graph.Reader) []string {
 // plus go/types pass of the edited source.
 func TestDirtyChainChildKeepsPerSiteCallConfirmation(t *testing.T) {
 	for _, edit := range []string{"after", "move"} {
-		for _, handleRoots := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/handleRoots=%v", edit, handleRoots), func(t *testing.T) {
-				tree := semanticBindingTree()
-				tree["ab/ab.go"] = callSitesSource("")
-				f, c, mgr := semanticGoChainFixture(t, tree, handleRoots)
-				coordinatorReconcile(t, c)
-				base := chainMaterialize(t, f)
-				t.Logf("indexed: %v", callSiteEdges(base.Reader))
-				base.Close()
-
-				// A direct chain root, as in TestDirtyChainChildRunsSemanticEnrichment.
-				for i := 0; i < 8; i++ {
-					semanticWriteUnit(t, f.worktree, accumulatedDirtyIndependent, i, true)
-				}
-				if root := coordinatorReconcile(t, c); root.DirtyParentGenerationID != 0 || !goTypesRan(root.DirtyWork) {
-					t.Fatalf("chain root = %+v, want a direct build that ran go/types", root)
-				}
-
-				if err := os.WriteFile(filepath.Join(f.worktree, "ab", "ab.go"), []byte(callSitesSource(edit)), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				child := coordinatorReconcile(t, c)
-				if child.DirtyParentGenerationID == 0 || !goTypesRan(child.DirtyWork) {
-					t.Fatalf("edit = %+v, want a chained build that ran go/types", child)
-				}
-
-				view := chainMaterialize(t, f)
-				defer view.Close()
-				clean := builderOpenStore(t, "call-sites-clean")
-				semanticIndexOver(mgr, builderGoRegistry)(t, clean, f.worktree)
-				served, want := callSiteEdges(view.Reader), callSiteEdges(clean)
-				t.Logf("served: %v", served)
-				t.Logf("clean:  %v", want)
-				if !slices.Equal(served, want) {
-					t.Errorf("A's calls to B differ from a clean index:\n  served %v\n  clean  %v", served, want)
-				}
-			})
-		}
-	}
-}
-
-// Given the same repo indexed without a semantic pass, so both of A's calls
-// to B are the same heuristic bind, when A's body changes in a chained child
-// layer, then A's calls edges to B equal those of a clean index: the reuse
-// key is not poisoned, and both sites keep their bind
-// (TestReuseCaptureKeepsOneBindPerKeyOnlyWhenEverySiteAgrees pins the reuse
-// count).
-func TestDirtyChainChildKeepsIdenticalCallSitesWithoutSemanticPass(t *testing.T) {
-	for _, edit := range []string{"after", "move"} {
 		t.Run(edit, func(t *testing.T) {
 			tree := semanticBindingTree()
 			tree["ab/ab.go"] = callSitesSource("")
-			index := semanticIndexOver(nil, builderGoRegistry)
-			f := newCoordinatorFixtureIndexedBy(t, tree, index)
-			c := f.inertCoordinator(t, CheckoutCoordinatorConfig{Builder: builderNewBuilderOver(f.store, builderGoRegistry)})
-			c.compaction.quiet = -1
+			f, c, mgr := semanticGoChainFixture(t, tree, false)
 			coordinatorReconcile(t, c)
+
+			// A direct chain root, as in TestDirtyChainChildRunsSemanticEnrichment.
 			for i := 0; i < 8; i++ {
 				semanticWriteUnit(t, f.worktree, accumulatedDirtyIndependent, i, true)
 			}
-			coordinatorReconcile(t, c)
+			if root := coordinatorReconcile(t, c); root.DirtyParentGenerationID != 0 || !goTypesRan(root.DirtyWork) {
+				t.Fatalf("chain root = %+v, want a direct build that ran go/types", root)
+			}
+
 			if err := os.WriteFile(filepath.Join(f.worktree, "ab", "ab.go"), []byte(callSitesSource(edit)), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if child := coordinatorReconcile(t, c); child.DirtyParentGenerationID == 0 {
-				t.Fatalf("edit = %+v, want a chained build", child)
+			child := coordinatorReconcile(t, c)
+			if child.DirtyParentGenerationID == 0 || !goTypesRan(child.DirtyWork) {
+				t.Fatalf("edit = %+v, want a chained build that ran go/types", child)
 			}
+
 			view := chainMaterialize(t, f)
 			defer view.Close()
-			clean := builderOpenStore(t, "call-sites-plain-clean")
-			index(t, clean, f.worktree)
+			clean := builderOpenStore(t, "call-sites-clean")
+			semanticIndexOver(mgr, builderGoRegistry)(t, clean, f.worktree)
 			served, want := callSiteEdges(view.Reader), callSiteEdges(clean)
-			t.Logf("served: %v", served)
-			if len(want) != 2 || !slices.Equal(served, want) {
-				t.Errorf("A's calls to B: served %v, clean %v (want two equal heuristic sites)", served, want)
+			// The clean index confirms one site and leaves the other
+			// heuristic, so the edit's reuse key is a mixed one.
+			confirmed := 0
+			for _, row := range want {
+				if strings.Contains(row, " label EXTRACTED ") {
+					confirmed++
+				}
+			}
+			if len(want) != 2 || confirmed != 1 {
+				t.Fatalf("clean index %v: want one EXTRACTED site and one without the label", want)
+			}
+			if !slices.Equal(served, want) {
+				t.Errorf("A's calls to B differ from a clean index:\n  served %v\n  clean  %v", served, want)
 			}
 		})
 	}

@@ -22,9 +22,11 @@ import (
 // captured resolution is pre-pointed at that target before it enters the
 // graph, so the resolver skips it and only touches genuinely-new edges.
 //
-// Correctness is conservative by construction: a shape that resolved to two
-// different targets (the key cannot tell them apart) is dropped and re-resolved
-// from scratch, and a captured target that no longer exists is ignored. The
+// Correctness is conservative by construction: a shape whose resolved edges
+// differ in target, confidence, origin or confidence label (the key cannot
+// tell them apart: one call site confirmed by a semantic pass and another left
+// at its heuristic tier share it) is dropped and re-resolved from scratch
+// (reuseBindDiffers), and a captured target that no longer exists is ignored. The
 // reuse therefore can only ever reproduce a prior resolution or fall back to
 // the full resolver — never invent a wrong target.
 
