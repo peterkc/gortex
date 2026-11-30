@@ -399,5 +399,5 @@ func formerExternalID(externals *externalsAttribution, obj types.Object) string 
 	if pkg == nil || pkg.Module == nil || pkg.Module.Main {
 		return ""
 	}
-	return externalNodeID(obj.Pkg().Path(), obj)
+	return externals.externalNodeID(obj.Pkg().Path(), obj)
 }

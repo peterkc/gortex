@@ -1498,7 +1498,8 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 					// pass gave the target is replaced by the in-repo edge.
 					// An external use of this pass may write that very edge: the
 					// external ID of a node-less object can equal the former one
-					// (two same-named fields of one package share it).
+					// (a method of an unnamed interface and a same-named function
+					// share it, as do same-named fields of unowned structs).
 					if use.staleExternalID != "" && !externalWrites[goUseEdge{use.callerID, use.staleExternalID, use.kind}] {
 						for _, stale := range candidates.EndpointKindEdges(use.callerID, use.staleExternalID, use.kind) {
 							if _, dup := staleSeen[stale]; !dup && stale.Meta["semantic_source"] == p.Name() {
