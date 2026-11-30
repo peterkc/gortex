@@ -1126,6 +1126,13 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		Language: "go",
 		Compiler: compiler,
 	}
+	// Hard load errors leave those packages' files without compiler links;
+	// the edges of the packages that loaded still land below. pkgs holds only
+	// packages with type information (loadCompilerProgram), so a package that
+	// failed too early to have any is counted in neither number.
+	if loadErrs.hard > 0 {
+		result.Degraded, result.DegradedReason = true, loadErrs.degradedReason(len(pkgs), absRoot)
+	}
 
 	// Keep compiler/heavy admission for the complete lifetime of pkgs, but hold
 	// the graph resolve mutex only for bounded store-dependent slices. CPU-only
@@ -3321,6 +3328,7 @@ type loadErrorSummary struct {
 	hard   int
 	kinds  map[string]int
 	sample []string
+	failed []string // paths of the packages with a hard error, sorted
 }
 
 const loadErrorSampleSize = 5
@@ -3333,12 +3341,19 @@ func classifyLoadErrors(pkgs []*packages.Package) loadErrorSummary {
 			continue
 		}
 		soft := make(map[string]int, len(pkg.TypeErrors))
+		softLines := make(map[string]bool, len(pkg.TypeErrors))
 		for _, terr := range pkg.TypeErrors {
 			if terr.Soft && terr.Fset != nil {
-				soft[terr.Fset.Position(terr.Pos).String()+"\x00"+terr.Msg]++
+				pos := terr.Fset.Position(terr.Pos)
+				soft[pos.String()+"\x00"+terr.Msg]++
+				softLines[fmt.Sprintf("%s:%d:%d: %s", filepath.Base(pos.Filename), pos.Line, pos.Column, terr.Msg)] = true
 			}
 		}
+		hard := out.hard
 		for _, e := range pkg.Errors {
+			if e.Kind == packages.ListError && listEchoesSoft(e.Msg, softLines) {
+				continue
+			}
 			if key := e.Pos + "\x00" + e.Msg; e.Kind == packages.TypeError && soft[key] > 0 {
 				soft[key]--
 				out.soft++
@@ -3353,11 +3368,49 @@ func classifyLoadErrors(pkgs []*packages.Package) loadErrorSummary {
 				out.sample = append(out.sample, e.Pos+": "+e.Msg)
 			}
 		}
+		if out.hard > hard {
+			out.failed = append(out.failed, pkg.PkgPath)
+		}
 	}
+	sort.Strings(out.failed)
 	if out.hard == 0 {
 		out.sample = softSample
 	}
 	return out
+}
+
+// listEchoesSoft reports a list error that only repeats the package's soft
+// type errors: go list's compile output ("# <package>", then one
+// "<file>:<line>:<col>: <message>" line per error), each line naming a soft
+// type error's file, position and message.
+func listEchoesSoft(msg string, softLines map[string]bool) bool {
+	header, body, ok := strings.Cut(msg, "\n")
+	if !ok || !strings.HasPrefix(header, "# ") {
+		return false
+	}
+	for line := range strings.Lines(body) {
+		path, rest, ok := strings.Cut(strings.TrimSpace(line), ".go:")
+		if !ok || !softLines[filepath.Base(path)+".go:"+rest] {
+			return false
+		}
+	}
+	return true
+}
+
+// degradedReason is the EnrichResult reason for a load with hard errors: the
+// failed and loaded package counts, the first failed paths and the first
+// error, its position relative to root when it lies under it.
+func (s loadErrorSummary) degradedReason(loaded int, root string) string {
+	paths, more := s.failed, ""
+	if len(paths) > loadErrorSampleSize {
+		paths, more = paths[:loadErrorSampleSize], ", ..."
+	}
+	first := s.sample[0]
+	if rel, ok := strings.CutPrefix(first, root+string(filepath.Separator)); ok {
+		first = rel
+	}
+	return fmt.Sprintf("go/packages: %d of %d packages failed to load (%s%s): %s; compiler links in their files may be missing",
+		len(s.failed), loaded, strings.Join(paths, ", "), more, first)
 }
 
 func loadErrorKind(kind packages.ErrorKind) string {
