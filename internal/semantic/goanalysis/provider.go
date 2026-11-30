@@ -1133,7 +1133,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// failed too early to have any is counted in neither number; test
 	// variants of a package count once.
 	if loadErrs.hard > 0 {
-		result.Degraded, result.DegradedReason = true, loadErrs.degradedReason(absRoot, loadDir)
+		result.Degraded, result.DegradedReason = true, loadErrs.degradedReason(absRoot, loadDir, filepath.Separator)
 	}
 
 	// Keep compiler/heavy admission for the complete lifetime of pkgs, but hold
@@ -3443,23 +3443,28 @@ func firstLoadErrorLine(e packages.Error, softLines map[string]bool) loadErrorLi
 
 // degradedReason is the EnrichResult reason for a load with hard errors: the
 // failed and loaded package counts, the first failed paths, and the first
-// listed package's first error. In that line a go list position relative to
-// loadDir becomes relative to root, and root's own prefix is removed
-// wherever it appears; the line is cut at loadErrorLineBytes.
-func (s loadErrorSummary) degradedReason(root, loadDir string) string {
+// listed package's first error. That line, root and loadDir use sep (the
+// caller passes filepath.Separator) and are read in slash form, so the
+// reason reads the same on every OS. In the line a go list position
+// relative to loadDir becomes relative to root, and root's own prefix is
+// removed wherever it appears; the line is cut at loadErrorLineBytes.
+func (s loadErrorSummary) degradedReason(root, loadDir string, sep rune) string {
 	paths, more := s.failed, ""
 	if len(paths) > loadErrorSampleSize {
 		paths, more = paths[:loadErrorSampleSize], ", ..."
 	}
+	slash := func(p string) string { return strings.ReplaceAll(p, string(sep), "/") }
+	root = slash(root)
 	first := s.first[s.failed[0]]
-	text := first.text
+	text := slash(first.text)
 	if first.loadRelative {
 		text = strings.TrimPrefix(text, "./")
-		if rel, err := filepath.Rel(root, loadDir); err == nil && rel != "." {
-			text = filepath.ToSlash(rel) + "/" + text
+		// loadDir is root or a module directory below it (goLoadDir).
+		if rel, ok := strings.CutPrefix(slash(loadDir), root+"/"); ok {
+			text = rel + "/" + text
 		}
 	}
-	text = strings.ReplaceAll(text, root+string(filepath.Separator), "")
+	text = strings.ReplaceAll(text, root+"/", "")
 	if len(text) > loadErrorLineBytes {
 		cut := loadErrorLineBytes
 		for cut > 0 && !utf8.RuneStart(text[cut]) {

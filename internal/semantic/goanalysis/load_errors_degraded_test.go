@@ -99,19 +99,16 @@ func TestEnrichDegradedCountsPackagesNotTestVariants(t *testing.T) {
 	require.Equal(t, "go/packages: 1 of 2 packages failed to load (example.com/tests): p.go:3:12: undefined: undefinedName; compiler links in their files may be missing", res.DegradedReason)
 }
 
-// The reason's error line: one line, relative to the repository root
-// wherever the root appears, a go list position joined to the module
-// directory below the root, a compiler echo's first line that is not a soft
-// error's, and at most 200 bytes cut on a rune boundary.
+// The reason's error line: one line in slash form, relative to the
+// repository root wherever the root appears, a go list position joined to
+// the module directory below the root, a compiler echo's first line that is
+// not a soft error's, and at most 200 bytes cut on a rune boundary. Each case
+// names its path separator, so every case runs the same on every OS.
 func TestDegradedReasonLine(t *testing.T) {
 	fset := token.NewFileSet()
 	file := fset.AddFile("/repo/backend/x.go", -1, 100)
 	file.SetLines([]int{0, 20})
 	unused := types.Error{Fset: fset, Pos: file.Pos(0), Msg: "\"fmt\" imported and not used", Soft: true}
-	reason := func(loadDir string, pkg *packages.Package) string {
-		pkg.ID, pkg.PkgPath = "example.com/x", "example.com/x"
-		return classifyLoadErrors([]*packages.Package{pkg}).degradedReason("/repo", loadDir)
-	}
 	for _, tc := range []struct {
 		name, loadDir string
 		pkg           *packages.Package
@@ -127,9 +124,20 @@ func TestDegradedReasonLine(t *testing.T) {
 		}}, "backend/x.go:2:2: missing function body"},
 		{"cut on a rune boundary", "/repo", &packages.Package{Errors: []packages.Error{{Kind: packages.ListError, Pos: "-", Msg: "x" + strings.Repeat("é", 150)}}},
 			"x" + strings.Repeat("é", 99)},
+		{"windows list position below the root", `C:\repo\backend`, &packages.Package{Errors: []packages.Error{{Kind: packages.ListError, Pos: `a\a.go:3:8`, Msg: "no required module provides package m; to add it:"}}},
+			"backend/a/a.go:3:8: no required module provides package m; to add it:"},
+		{"windows compiler echo", `C:\repo`, &packages.Package{Errors: []packages.Error{{Kind: packages.ListError, Msg: "# example.com/x\n.\\x.go:2:2: missing function body"}}},
+			"x.go:2:2: missing function body"},
+		{"windows absolute in-root position and path", `C:\repo`, &packages.Package{Errors: []packages.Error{{Kind: packages.TypeError, Pos: `C:\repo\x\x.go:2:3`, Msg: `could not import z (open C:\repo\z\go.mod)`}}},
+			"x/x.go:2:3: could not import z (open z/go.mod)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := reason(tc.loadDir, tc.pkg)
+			root, sep := "/repo", '/'
+			if strings.HasPrefix(tc.loadDir, `C:\`) { // a Windows case
+				root, sep = `C:\repo`, '\\'
+			}
+			tc.pkg.ID, tc.pkg.PkgPath = "example.com/x", "example.com/x"
+			got := classifyLoadErrors([]*packages.Package{tc.pkg}).degradedReason(root, tc.loadDir, sep)
 			require.True(t, utf8.ValidString(got))
 			require.Equal(t, "go/packages: 1 of 1 packages failed to load (example.com/x): "+tc.want+"; compiler links in their files may be missing", got)
 		})
