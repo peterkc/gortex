@@ -426,6 +426,7 @@ type rebuildTS7Run struct {
 	files         map[string]*rebuildTS7File
 	tables        map[string][]byte
 	resolved      map[string]string
+	prefixes      map[string]string // handle → ext:: prefix of an ext:: target
 	aliases       map[uint64]*rebuildTS7Symbol
 	decls         map[string]rebuildTS7Decl
 	stats         map[string]int
@@ -541,7 +542,7 @@ func (r *rebuildTS7Run) declaration(handle string, sym *rebuildTS7Symbol) (strin
 	if ext, stat := rebuildTS7External(rel, inside, filepath.Base(fileName)); ext != "" {
 		r.stats[stat]++
 		id := ext + ":" + rebuildTS7Name(sym)
-		r.resolved[handle] = id
+		r.resolved[handle], r.prefixes[handle] = id, ext
 		return id, nil
 	}
 	table, err := r.table(fileName)
@@ -608,7 +609,7 @@ func (r *rebuildTS7Run) shorthandValue(fileName string, s rebuildTS7Site) (*rebu
 // updateSnapshot opening <root>/tsconfig.json, getSourceFileNames. It
 // returns the run and the project's in-scope files, sorted.
 func rebuildTS7Open(c *rebuildTS7Client, root string) (*rebuildTS7Run, []string, error) {
-	r := &rebuildTS7Run{c: c, root: root, names: map[string]string{}, files: map[string]*rebuildTS7File{}, tables: map[string][]byte{}, resolved: map[string]string{}, aliases: map[uint64]*rebuildTS7Symbol{}, decls: map[string]rebuildTS7Decl{}, stats: map[string]int{}}
+	r := &rebuildTS7Run{c: c, root: root, names: map[string]string{}, files: map[string]*rebuildTS7File{}, tables: map[string][]byte{}, resolved: map[string]string{}, prefixes: map[string]string{}, aliases: map[uint64]*rebuildTS7Symbol{}, decls: map[string]rebuildTS7Decl{}, stats: map[string]int{}}
 	var init struct {
 		UseCaseSensitiveFileNames bool `json:"useCaseSensitiveFileNames"`
 	}
@@ -881,7 +882,7 @@ func rebuildTS7Reference(t *testing.T, opts rebuildOptions) {
 	rebuildJSONL(t, filepath.Join(opts.Out, "compiler-facts.jsonl"), res.Facts)
 	rebuildJSON(t, filepath.Join(opts.Out, "compiler-declarations.json"), res.Decls)
 	rebuildJSON(t, filepath.Join(opts.Out, "ts7-files.json"), map[string]any{"measured": res.Measured, "walked_not_in_project": res.Unlisted})
-	rebuildJSON(t, filepath.Join(opts.Out, "ts7-execution.json"), map[string]any{"recipe": opts, "tsc_version": strings.TrimSpace(string(version)), "collect_wall_ns": collectNS, "collect_wall": "tsc start to exit: project load, listing, every query and the server timing call", "server_timing": serverTiming, "tsc_peak_rss_bytes": peakRSS, "facts": len(res.Facts), "declarations": len(res.Decls), "counts": res.Stats})
+	rebuildJSON(t, filepath.Join(opts.Out, "ts7-execution.json"), map[string]any{"recipe": opts, "tsc_version": strings.TrimSpace(string(version)), "collect_wall_ns": collectNS, "collect_wall": "tsc start to exit: project load, listing, every query and the server timing call, with the client's tree-sitter parsing and the root walk", "collect_rtt_ns": client.rtt.Nanoseconds(), "collect_rtt": "the client's summed server round trips (request write to response read)", "server_timing": serverTiming, "tsc_peak_rss_bytes": peakRSS, "facts": len(res.Facts), "declarations": len(res.Decls), "counts": res.Stats})
 	fmt.Printf("P0_TS7 collect_wall_ns=%d peak_rss=%d facts=%d declarations=%d %v\n", collectNS, peakRSS, len(res.Facts), len(res.Decls), res.Stats)
 }
 
