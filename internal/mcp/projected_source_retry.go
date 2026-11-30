@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,16 @@ type projectedSourceAllowance struct {
 	attempts       atomic.Int32
 	tool           string
 	symbolMetadata bool // Bound once to the actual audited full-JSON request.
+	// restartable marks an allowance withProjectedSourceReadBudget created:
+	// its deadline was fixed at request entry, before the view was bound. A
+	// caller that supplies its own allowance keeps its own deadline.
+	// outer is the deadline the request inherited; zero when it had none.
+	// readDeadline is the private read budget, started once after the view
+	// is bound (restartProjectedSourceBudget) and shared by every attempt.
+	restartable  bool
+	outer        time.Time
+	readOnce     sync.Once
+	readDeadline time.Time
 }
 
 // Only these nonpaginated reads have audited replay-safe response work.
@@ -77,14 +88,37 @@ func (s *Server) withProjectedSourceReadBudget(next mcpserver.ToolHandlerFunc) m
 		}
 		if _, exists := ctx.Value(projectedSourceAllowanceKey{}).(*projectedSourceAllowance); !exists {
 			deadline := time.Now().Add(projectedReadBudget)
-			if prior, ok := ctx.Value(projectedSourceDeadlineKey{}).(time.Time); ok && prior.Before(deadline) {
+			prior, hasPrior := ctx.Value(projectedSourceDeadlineKey{}).(time.Time)
+			if hasPrior && prior.Before(deadline) {
 				deadline = prior
 			}
+			allowance := &projectedSourceAllowance{tool: legacy, symbolMetadata: legacy == "get_symbol" && auditedProjectionReadRetry(legacy, req), restartable: true}
+			if hasPrior {
+				allowance.outer = prior
+			}
 			ctx = context.WithValue(ctx, projectedSourceDeadlineKey{}, deadline)
-			ctx = context.WithValue(ctx, projectedSourceAllowanceKey{}, &projectedSourceAllowance{tool: legacy, symbolMetadata: legacy == "get_symbol" && auditedProjectionReadRetry(legacy, req)})
+			ctx = context.WithValue(ctx, projectedSourceAllowanceKey{}, allowance)
 		}
 		return next(ctx, req)
 	}
+}
+
+// restartProjectedSourceBudget starts the private read budget once the
+// request's view is bound and its freshness wait has returned, so neither is
+// charged to the read. It starts once per request: retries and nested calls
+// share that deadline. A deadline the request inherited still caps it.
+func restartProjectedSourceBudget(ctx context.Context) context.Context {
+	allowance, ok := ctx.Value(projectedSourceAllowanceKey{}).(*projectedSourceAllowance)
+	if !ok || !allowance.restartable {
+		return ctx
+	}
+	allowance.readOnce.Do(func() {
+		allowance.readDeadline = time.Now().Add(projectedReadBudget)
+		if !allowance.outer.IsZero() && allowance.outer.Before(allowance.readDeadline) {
+			allowance.readDeadline = allowance.outer
+		}
+	})
+	return context.WithValue(ctx, projectedSourceDeadlineKey{}, allowance.readDeadline)
 }
 
 func (a *projectedSourceAllowance) claim() bool {
