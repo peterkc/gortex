@@ -4,12 +4,12 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/semantic"
 )
 
@@ -70,8 +70,9 @@ type externalsAttribution struct {
 	// form, which graph.IsStdlibStub / friends still recognise.
 	repoPrefix string
 
-	// repoRoot is the indexed repository's directory, symlinks resolved;
-	// inRepoDirs caches inRepoModule per module directory.
+	// repoRoot is the indexed repository's directory, canonical
+	// (pathkey.CanonicalPath), or "" for none; inRepoDirs caches
+	// inRepoModule per replacement directory.
 	repoRoot   string
 	inRepoDirs map[string]bool
 
@@ -134,8 +135,8 @@ func newExternalsAttribution(g graph.Store, roots []*packages.Package, provider,
 			pkgByPath[path] = pkg
 		}
 	}
-	if resolved, err := filepath.EvalSymlinks(repoRoot); err == nil {
-		repoRoot = resolved
+	if repoRoot != "" {
+		repoRoot = pathkey.CanonicalPath(repoRoot)
 	}
 	return &externalsAttribution{
 		g:            g,
@@ -234,9 +235,10 @@ func (e *externalsAttribution) resolveSymbol(obj types.Object) string {
 	}
 	moduleID := e.ensureModuleNode(pkg)
 	if moduleID == "" {
-		// pkg belongs to the indexed repo (Main module). Caller should
-		// have routed obj through objToNode before falling back to
-		// externals — return "" so the caller drops the use.
+		// pkg belongs to the indexed repo: the main module or an in-repo
+		// replace target (inRepoModule). Caller should have routed obj
+		// through objToNode before falling back to externals — return ""
+		// so the caller drops the use.
 		return ""
 	}
 
@@ -431,7 +433,8 @@ func stubTargetTrailingNameMatches(to, name string) bool {
 
 // ensureModuleNode finds (or creates) the KindModule node for pkg's owning
 // module. Returns the module node ID, or "" when pkg belongs to the
-// indexed repo's main module (no externalisation needed).
+// indexed repo: the main module or an in-repo replace target (inRepoModule);
+// no externalisation needed.
 //
 // The stdlib (pkg.Module == nil for stdlib) shares one synthetic
 // "module::go:stdlib" node so callers can group stdlib references under
@@ -516,6 +519,8 @@ func (e *externalsAttribution) ensureModuleNode(pkg *packages.Package) string {
 	return moduleID
 }
 
+// externalModuleNodeID is the side-effect-free twin of ensureModuleNode for
+// the prefetch, which is why both check inRepoModule.
 func (e *externalsAttribution) externalModuleNodeID(pkg *packages.Package) string {
 	if pkg == nil {
 		return ""
@@ -533,31 +538,23 @@ func (e *externalsAttribution) externalModuleNodeID(pkg *packages.Package) strin
 	return goModuleNodeID(mod.Path, mod.Version)
 }
 
-// inRepoModule reports a module whose directory (its replacement's, for a
-// replaced module) lies in the indexed repository: a local replace target the
-// repository holds. Its objects are the repository's own, as the main
-// module's are, so one without a graph node gets no external node either. A
-// replace target outside the repository (`=> ../dep`) stays external.
+// inRepoModule reports a module replaced by a directory that lies in the
+// indexed repository: a local replace target the repository holds. Its
+// objects are the repository's own, as the main module's are, so one without
+// a graph node gets no external node either. A replace target outside the
+// repository (`=> ../dep`), a versioned replace and a module that is not
+// replaced (its Dir is in the module cache, which may sit under the
+// repository) stay external. The containment check is the one
+// findNestedBuildModules uses; with no repoRoot, relativePath reports none.
 func (e *externalsAttribution) inRepoModule(mod *packages.Module) bool {
-	if mod == nil || e.repoRoot == "" {
+	if mod.Replace == nil || mod.Replace.Version != "" || mod.Replace.Dir == "" {
 		return false
 	}
-	dir := mod.Dir
-	if mod.Replace != nil && mod.Replace.Dir != "" {
-		dir = mod.Replace.Dir
-	}
-	if dir == "" {
-		return false
-	}
+	dir := mod.Replace.Dir
 	if in, ok := e.inRepoDirs[dir]; ok {
 		return in
 	}
-	resolved := dir
-	if r, err := filepath.EvalSymlinks(dir); err == nil {
-		resolved = r
-	}
-	rel, err := filepath.Rel(e.repoRoot, resolved)
-	in := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	in := relativePath(pathkey.CanonicalPath(dir), e.repoRoot) != ""
 	e.inRepoDirs[dir] = in
 	return in
 }

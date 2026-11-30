@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/semantic"
@@ -77,20 +78,26 @@ func externalIDs(g graph.Store) []string {
 // in-repo edges. The same holds when the pass is given the repository through a symlink.
 func TestFullPassKeepsInRepoReplaceTargetObjectsInternal(t *testing.T) {
 	root, depNodes := inRepoReplaceFixture(t)
-	link := filepath.Join(resolvedTempDir(t), "link")
-	require.NoError(t, os.Symlink(root, link))
-	for _, dir := range []string{root, link} {
+	run := func(t *testing.T, dir string) {
 		g := useHandleGraph()
 		for _, n := range depNodes {
 			g.AddNode(n)
 		}
 		_, err := newTestProvider(t).EnrichRepoContext(context.Background(), g, "", dir, nil)
 		require.NoError(t, err)
-		require.Empty(t, externalIDs(g), dir)
+		require.Empty(t, externalIDs(g))
 		require.Equal(t, []string{"third/dep/dep.go::Make"}, outEdges(g, "use/use.go::Use", graph.EdgeCalls))
 		require.Equal(t, []string{"third/dep/dep.go::Box.N", "third/dep/dep.go::Cfg", "third/dep/dep.go::Closer"}, outEdges(g, "use/use.go::Use", graph.EdgeReferences))
 		require.Equal(t, []string{"third/dep/dep.go::Box", "third/dep/dep.go::Box.N"}, outEdges(g, "third/dep/dep.go::Make", graph.EdgeReferences))
 	}
+	run(t, root)
+	t.Run("symlink", func(t *testing.T) {
+		link := filepath.Join(resolvedTempDir(t), "link")
+		if err := os.Symlink(root, link); err != nil {
+			t.Skipf("symlink fixture unavailable: %v", err)
+		}
+		run(t, link)
+	})
 }
 
 // Given the same repository and a checkout handle that carries only
@@ -125,4 +132,31 @@ func TestReplaceTargetBesideTheRepositoryStaysExternal(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"ext::go:example.com/dep::F"}, outEdges(g, "use/use.go::Use", graph.EdgeCalls))
 	require.Equal(t, []string{"ext::go:example.com/dep::S", "ext::go:example.com/dep::S.N"}, outEdges(g, "use/use.go::Use", graph.EdgeReferences))
+}
+
+// Given a repository root, when modules whose directories lie under it are
+// checked, then only a directory replacement counts as in-repo: a module that
+// is not replaced (its Dir is the module cache, here under the root, as with
+// GOPATH inside the repository) and a versioned replace (its Dir is also the
+// module cache) stay external, and keep their module node IDs.
+func TestInRepoModuleNeedsADirectoryReplacement(t *testing.T) {
+	root := resolvedTempDir(t)
+	cached := filepath.Join(root, "go", "pkg", "mod", "example.com", "dep@v1.0.0")
+	local := filepath.Join(root, "third", "dep")
+	e := newExternalsAttribution(graph.New(), nil, "go-types", "", root, nil)
+	for _, tc := range []struct {
+		name string
+		mod  *packages.Module
+		want string
+	}{
+		{name: "not_replaced", mod: &packages.Module{Path: "example.com/dep", Version: "v1.0.0", Dir: cached}, want: "module::go:example.com/dep@v1.0.0"},
+		{name: "versioned_replace", mod: &packages.Module{Path: "example.com/dep", Version: "v1.0.0", Dir: cached,
+			Replace: &packages.Module{Path: "example.com/fork", Version: "v1.2.3", Dir: cached}}, want: "module::go:example.com/fork@v1.2.3"},
+		{name: "directory_replace", mod: &packages.Module{Path: "example.com/dep", Version: "v1.0.0", Dir: local,
+			Replace: &packages.Module{Path: "./third/dep", Dir: local}}, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, e.externalModuleNodeID(&packages.Package{PkgPath: "example.com/dep", Module: tc.mod}))
+		})
+	}
 }
