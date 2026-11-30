@@ -1,0 +1,5 @@
+# fork-test for fix/go-types-external-field-id head f469c95c480fd478fe75a62ecad789cb535df785
+# one job per package (distinct filters)
+pkg ./internal/mcp .
+pkg ./internal/semantic/goanalysis
+pkg ./... ^$
