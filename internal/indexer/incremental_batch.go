@@ -1014,7 +1014,7 @@ func captureIncrementalStateFromView(
 			}
 			key := reuseKey{from: edge.From, kind: edge.Kind, recv: edgeReceiverType(edge), name: target.Name}
 			if current, seen := reuse[key]; seen {
-				if current != nil && current.to != edge.To {
+				if current != nil && reuseBindDiffers(current, edge) {
 					reuse[key] = nil
 				}
 				continue
