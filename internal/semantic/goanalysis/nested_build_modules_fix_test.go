@@ -152,10 +152,11 @@ func Use() int {
 }
 
 // Given a replace target whose package variable N has a node and whose
-// field Box.N has none, so both name the external node ext::...::N, and a
-// store holding this provider's edge from Use to that node, when the full
-// pass runs, then the edge stays: the field's use writes it in this pass.
-func TestFullPassKeepsAFormerEdgeItWritesAgain(t *testing.T) {
+// field Box.N has none, and a store holding this provider's edge from Use to
+// ext::...::N, the node an older pass gave both, when the full pass runs,
+// then that edge is refuted: the var's use lands on its node and the field's
+// on its own external node ext::...::Box.N.
+func TestFullPassRefutesAFormerEdgeTheFieldNoLongerWrites(t *testing.T) {
 	root := nestedBuildFixture(t)
 	writeFile(t, root, "third/dep/dep.go", `package dep
 
@@ -191,11 +192,55 @@ func Use() int {
 	g.AddEdge(&graph.Edge{From: "use/use.go::Use", To: shared, Kind: graph.EdgeReferences, FilePath: "use/use.go", Line: 7,
 		Confidence: 1.0, Origin: graph.OriginLSPResolved, Meta: map[string]any{"semantic_source": "go-types"}})
 
+	result, err := newTestProvider(t).EnrichRepoContext(context.Background(), g, "", root, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.EdgesRefuted)
+	refs := outEdges(g, "use/use.go::Use", graph.EdgeReferences)
+	require.NotContains(t, refs, shared, "no use of this pass writes the former edge")
+	require.Contains(t, refs, "ext::go:example.com/dep::Box.N")
+	require.Contains(t, refs, "third/dep/dep.go::N")
+}
+
+// Given a replace target whose function Close has a node and whose unnamed
+// interface's method Close has none, so both name the external node
+// ext::...::Close (an unnamed interface has no receiver type to qualify by),
+// and a store holding this provider's edge from Use to that node, when the
+// full pass runs, then the edge stays: the method's use writes it in this
+// pass.
+func TestFullPassKeepsAFormerEdgeItWritesAgain(t *testing.T) {
+	root := nestedBuildFixture(t)
+	writeFile(t, root, "third/dep/dep.go", `package dep
+
+var Closer interface{ Close() int }
+
+func Close() int { return 0 }
+`)
+	writeFile(t, root, "use/use.go", `package use
+
+import "example.com/dep"
+
+func Use() int {
+	return dep.Closer.Close() + dep.Close()
+}
+`)
+	g := useHandleGraph()
+	for _, n := range []*graph.Node{
+		{ID: "third/dep/dep.go", Kind: graph.KindFile, Name: "dep.go", FilePath: "third/dep/dep.go", StartLine: 1, EndLine: 5, Language: "go"},
+		{ID: "third/dep/dep.go::Closer", Kind: graph.KindVariable, Name: "Closer", FilePath: "third/dep/dep.go", StartLine: 3, EndLine: 3, Language: "go"},
+		{ID: "third/dep/dep.go::Close", Kind: graph.KindFunction, Name: "Close", FilePath: "third/dep/dep.go", StartLine: 5, EndLine: 5, Language: "go"},
+	} {
+		g.AddNode(n)
+	}
+	const shared = "ext::go:example.com/dep::Close"
+	g.AddNode(&graph.Node{ID: shared, Kind: graph.KindFunction, Name: "Close", FilePath: externalFilePath("example.com/dep"), Language: "go"})
+	g.AddEdge(&graph.Edge{From: "use/use.go::Use", To: shared, Kind: graph.EdgeCalls, FilePath: "use/use.go", Line: 6,
+		Confidence: 1.0, Origin: graph.OriginLSPResolved, Meta: map[string]any{"semantic_source": "go-types"}})
+
 	_, err := newTestProvider(t).EnrichRepoContext(context.Background(), g, "", root, nil)
 	require.NoError(t, err)
-	refs := outEdges(g, "use/use.go::Use", graph.EdgeReferences)
-	require.Contains(t, refs, shared, "the field's external edge stays")
-	require.Contains(t, refs, "third/dep/dep.go::N")
+	calls := outEdges(g, "use/use.go::Use", graph.EdgeCalls)
+	require.Contains(t, calls, shared, "the method's external edge stays")
+	require.Contains(t, calls, "third/dep/dep.go::Close")
 }
 
 // Given a handle with a file under a nested module the build includes and a
