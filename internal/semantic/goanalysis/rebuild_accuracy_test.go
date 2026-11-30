@@ -783,6 +783,26 @@ func (*T) Ping() {}
 		require.Equal(t, []rebuildPackageSize{{Path: "m/b", Bytes: 200, Files: 1}, {Path: "m/a", Bytes: 180, Files: 3}}, got)
 		result["largest-packages-rank"] = true
 	})
+	t.Run("largest-packages-without-tests", func(t *testing.T) {
+		// Given package a whose test file and test main outweigh package b,
+		// and a's test variant and external test package.
+		pkgs := []rebuildCoveragePackage{
+			{ID: "m/a", Path: "m/a", CompiledFiles: []string{"/r/a/a.go"}},
+			{ID: "m/a [m/a.test]", Path: "m/a", CompiledFiles: []string{"/r/a/a.go", "/r/a/a_test.go"}},
+			{ID: "m/a_test [m/a.test]", Path: "m/a_test", CompiledFiles: []string{"/r/a/ext_test.go"}},
+			{ID: "m/a.test", Path: "m/a.test", CompiledFiles: []string{"/cache/a.test/testmain.go"}},
+			{ID: "m/b", Path: "m/b", CompiledFiles: []string{"/r/b/b.go"}},
+		}
+		sizes := map[string]int64{"/r/a/a.go": 100, "/r/a/a_test.go": 300, "/r/a/ext_test.go": 50, "/cache/a.test/testmain.go": 500, "/r/b/b.go": 200}
+		// When the provider loads tests, the test main and a's test file
+		// lead the ranking.
+		require.Equal(t, []rebuildPackageSize{{Path: "m/a.test", Bytes: 500, Files: 1}, {Path: "m/a", Bytes: 400, Files: 2}}, rebuildLargestPackages(rebuildCoverageScope(pkgs, true), sizes, 2))
+		// Then without tests, b leads, a counts only a.go, and no test
+		// package is ranked.
+		require.Equal(t, []rebuildPackageSize{{Path: "m/b", Bytes: 200, Files: 1}, {Path: "m/a", Bytes: 100, Files: 1}}, rebuildLargestPackages(rebuildCoverageScope(pkgs, false), sizes, 5))
+		require.Len(t, pkgs, 5, "the input is not changed")
+		result["largest-packages-without-tests"] = true
+	})
 	t.Run("recipe-names-its-corpus", func(t *testing.T) {
 		// Given a Gortex-shaped corpus (it holds the harness file) and another one.
 		gortexRoot, otherRoot := t.TempDir(), t.TempDir()
@@ -827,7 +847,7 @@ func (*T) Ping() {}
 		}
 		require.Equal(t, excludes.Builtin, rebuildIndexExcludes(opts.Harness))
 		require.Equal(t, append(append([]string(nil), excludes.Builtin...), rebuildHarness), rebuildIndexExcludes(rebuildHarness))
-		gortexConfig := &packages.Config{}
+		gortexConfig := &packages.Config{Dir: root}
 		_, _ = rebuildPackagesLoad(root, rebuildHarness)(gortexConfig, "./...")
 		require.Contains(t, gortexConfig.Overlay, filepath.Join(root, filepath.FromSlash(rebuildHarness)), "a Gortex recipe keeps the overlay")
 		store := graph.New()
@@ -1253,6 +1273,7 @@ func rebuildFuncValueReferences(heuristic, compiler []rebuildRelation, declared 
 // rebuildCoveragePackage is one package entry of the saved oracle's
 // compiler-coverage.json; test variants repeat the path.
 type rebuildCoveragePackage struct {
+	ID            string   `json:"id"`
 	Path          string   `json:"path"`
 	CompiledFiles []string `json:"compiled_files"`
 }
@@ -1290,6 +1311,25 @@ func rebuildLargestPackages(pkgs []rebuildCoveragePackage, sizes map[string]int6
 		return out[i].Path < out[j].Path
 	})
 	return out[:min(n, len(out))]
+}
+
+// rebuildCoverageScope is the saved coverage's package list the provider
+// phase sizes and ranks: without test variants ("p [p.test]" IDs, external
+// test packages included) and test mains when the provider loads no tests,
+// so test bytes do not choose or size a sampled package. go/packages lists
+// _test.go files only in those entries.
+func rebuildCoverageScope(pkgs []rebuildCoveragePackage, includeTest bool) []rebuildCoveragePackage {
+	if includeTest {
+		return pkgs
+	}
+	out := make([]rebuildCoveragePackage, 0, len(pkgs))
+	for _, p := range pkgs {
+		if strings.Contains(p.ID, " [") || strings.HasSuffix(p.Path, ".test") {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // rebuildPackagesLoad is the provider's package loader for harness runs:
@@ -1761,7 +1801,7 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 		sampler := NewProvider(ModeTypeCheck, rebuildProviderTests(opts), zap.NewNop())
 		t.Cleanup(func() { require.NoError(t, sampler.Close()) })
 		sampler.packagesLoad = rebuildPackagesLoad(opts.Root, opts.Harness)
-		providerRun["package_samples"] = rebuildPackageSamples(t, sampler, opts.Root, coverage.Packages)
+		providerRun["package_samples"] = rebuildPackageSamples(t, sampler, opts.Root, rebuildCoverageScope(coverage.Packages, rebuildProviderTests(opts)))
 		rebuildJSON(t, filepath.Join(opts.Out, "provider.json"), providerRun)
 	}
 	// The global linker's requests: unresolved:: targets the Go extractor
