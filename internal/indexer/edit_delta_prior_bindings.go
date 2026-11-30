@@ -169,10 +169,11 @@ func stagePriorBindings(g graph.Store, stages []*incrementalBatchStage, view inc
 				continue
 			}
 			out[resolver.PriorBindingKey(edge.From, edge.Kind, edge.Line, edge.To)] = resolver.PriorBinding{
-				To:         chosen.target,
-				Origin:     chosen.edge.Origin,
-				Confidence: chosen.edge.Confidence,
-				Meta:       resolutionMetaAdded(chosen.edge.Meta, edge.Meta),
+				To:              chosen.target,
+				Origin:          chosen.edge.Origin,
+				Confidence:      chosen.edge.Confidence,
+				ConfidenceLabel: chosen.edge.ConfidenceLabel,
+				Meta:            resolutionMetaAdded(chosen.edge.Meta, edge.Meta),
 			}
 		}
 	}

@@ -22,9 +22,11 @@ import (
 // captured resolution is pre-pointed at that target before it enters the
 // graph, so the resolver skips it and only touches genuinely-new edges.
 //
-// Correctness is conservative by construction: a shape that resolved to two
-// different targets (the key cannot tell them apart) is dropped and re-resolved
-// from scratch, and a captured target that no longer exists is ignored. The
+// Correctness is conservative by construction: a shape whose resolved edges
+// differ in target, confidence, origin or confidence label (the key cannot
+// tell them apart: one call site confirmed by a semantic pass and another left
+// at its heuristic tier share it) is dropped and re-resolved from scratch
+// (reuseBindDiffers), and a captured target that no longer exists is ignored. The
 // reuse therefore can only ever reproduce a prior resolution or fall back to
 // the full resolver — never invent a wrong target.
 
@@ -148,7 +150,7 @@ func captureIncrementalState(g graph.Store, graphPath string) (reuse map[reuseKe
 			}
 			k := reuseKey{from: e.From, kind: e.Kind, recv: edgeReceiverType(e), name: tgt.Name}
 			if cur, seen := reuse[k]; seen {
-				if cur != nil && cur.to != e.To {
+				if cur != nil && reuseBindDiffers(cur, e) {
 					reuse[k] = nil // ambiguous -> never reuse
 				}
 				continue
@@ -410,6 +412,15 @@ func (idx *Indexer) reresolveCSharpGlobalUsingDependents(changed []string, exclu
 	}
 	idx.observeIncrementalCatchup("resolve", resolveList)
 	idx.resolver.ResolveFilesAndIncoming(resolveList)
+}
+
+// reuseBindDiffers reports an edge whose bind a key's captured value cannot
+// stand for: another target, or the same target at another confidence,
+// origin or label. The key carries no line, so one call site confirmed by a
+// semantic pass and another left at its heuristic tier share it; reusing
+// either bind for both would move the confirmation between sites.
+func reuseBindDiffers(cur *reuseVal, e *graph.Edge) bool {
+	return cur.to != e.To || cur.confidence != e.Confidence || cur.origin != e.Origin || cur.confLabel != e.ConfidenceLabel
 }
 
 func reusableResolvedEdge(e *graph.Edge) bool {
