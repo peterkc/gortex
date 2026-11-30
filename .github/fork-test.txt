@@ -1,0 +1,4 @@
+# fork-test D26 product pilot R41 for gtx-2xj.46, base dcf56bc3b43091c0cc1563bdb3e343380c0360b7, patch sha256 089658372deff1502e7eb316b2a4cd93c01c87811f3c00784b588c77d7c61805
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3CIProductD26Mixed$
