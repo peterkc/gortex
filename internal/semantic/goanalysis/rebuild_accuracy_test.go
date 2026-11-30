@@ -2118,8 +2118,37 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	oracleNS := time.Since(oracleStart).Nanoseconds()
 	fmt.Printf("P0_COMPILER_FACTS_SAVED facts=%d declarations=%d covered_files=%d load_errors=%d\n", len(saved), len(decls), len(covered), len(loadErrors))
 	runtime.GC()
-	// No semantic manager, LSP helper, SCIP provider or embedder is installed.
-	store := graph.New() // Existing native heap route, not the SQLite scorecard.
+	store, cfg, indexResult, indexNS := rebuildNativeIndex(t, opts)
+	nodes, edges := store.AllNodes(), store.AllEdges()
+	beforeNodes, beforeEdges := len(nodes), len(edges)
+	native := rebuildClassify(t, "gortex", opts.Out, nodes, edges, decls, covered, saved)
+	require.Equal(t, beforeNodes, len(store.AllNodes()))
+	require.Equal(t, beforeEdges, len(store.AllEdges()))
+	fmt.Printf("P0_GORTEX_COUNTS %v\n", native["counts"])
+	nodes = nil
+	edges = nil
+	runtime.GC()
+	// CodeGraph is optional: without it the run only saves a corpus's
+	// compiler facts and native graph, for later saved-oracle runs.
+	if opts.CodeGraph != "" {
+		cgNodes, cgEdges := rebuildCodeGraph(t, opts.CodeGraph)
+		cg := rebuildClassify(t, "codegraph", opts.Out, cgNodes, cgEdges, decls, covered, rebuildReadRelations(t, filepath.Join(opts.Out, "compiler-facts.jsonl")))
+		fmt.Printf("P0_CODEGRAPH_COUNTS %v\n", cg["counts"])
+	}
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	finishSampler()
+	rebuildJSON(t, filepath.Join(opts.Out, "execution.json"), map[string]any{"recipe": opts, "runtime": runtime.Version(), "elapsed_ns": time.Since(started).Nanoseconds(), "oracle_ns": oracleNS, "controls_ns": controlsNS, "forced_gc_calls": 2, "native_backend": "graph.New in-memory; not SQLite timing evidence", "native_index_ns": indexNS, "native_index_result": indexResult, "native_index_config": cfg, "semantic_manager": false, "resolver_lsp_helper": false, "scip": false, "embedder": false, "memory_before": before, "memory_after": after, "peak_heap_alloc_sampled": peakHeap, "heap_sample_count": samples, "heap_sampler_ns": sampleNS, "os_memory": platform.ReadProcessMemory(), "pebble_cache_memtables": "not applicable: native in-memory graph", "native_graph_unchanged_by_comparison": true})
+}
+
+// rebuildNativeIndex indexes Root into a fresh in-memory graph (the existing
+// native heap route, not the SQLite scorecard) with the native index config;
+// no semantic manager, LSP helper, SCIP provider or embedder is installed.
+// It refuses an empty graph or one holding the harness file, and writes
+// gortex-nodes.jsonl and gortex-edges.jsonl to Out.
+func rebuildNativeIndex(t *testing.T, opts rebuildOptions) (*graph.Graph, config.IndexConfig, *indexer.IndexResult, int64) {
+	t.Helper()
+	store := graph.New()
 	reg := parser.NewRegistry()
 	languages.RegisterAll(reg)
 	cfg := config.Default().Index
@@ -2141,25 +2170,7 @@ func TestRebuildGoLinkAccuracy(t *testing.T) {
 	}
 	rebuildJSONL(t, filepath.Join(opts.Out, "gortex-nodes.jsonl"), nodes)
 	rebuildJSONL(t, filepath.Join(opts.Out, "gortex-edges.jsonl"), edges)
-	beforeNodes, beforeEdges := len(nodes), len(edges)
-	native := rebuildClassify(t, "gortex", opts.Out, nodes, edges, decls, covered, saved)
-	require.Equal(t, beforeNodes, len(store.AllNodes()))
-	require.Equal(t, beforeEdges, len(store.AllEdges()))
-	fmt.Printf("P0_GORTEX_COUNTS %v\n", native["counts"])
-	nodes = nil
-	edges = nil
-	runtime.GC()
-	// CodeGraph is optional: without it the run only saves a corpus's
-	// compiler facts and native graph, for later saved-oracle runs.
-	if opts.CodeGraph != "" {
-		cgNodes, cgEdges := rebuildCodeGraph(t, opts.CodeGraph)
-		cg := rebuildClassify(t, "codegraph", opts.Out, cgNodes, cgEdges, decls, covered, rebuildReadRelations(t, filepath.Join(opts.Out, "compiler-facts.jsonl")))
-		fmt.Printf("P0_CODEGRAPH_COUNTS %v\n", cg["counts"])
-	}
-	var after runtime.MemStats
-	runtime.ReadMemStats(&after)
-	finishSampler()
-	rebuildJSON(t, filepath.Join(opts.Out, "execution.json"), map[string]any{"recipe": opts, "runtime": runtime.Version(), "elapsed_ns": time.Since(started).Nanoseconds(), "oracle_ns": oracleNS, "controls_ns": controlsNS, "forced_gc_calls": 2, "native_backend": "graph.New in-memory; not SQLite timing evidence", "native_index_ns": indexNS, "native_index_result": indexResult, "native_index_config": cfg, "semantic_manager": false, "resolver_lsp_helper": false, "scip": false, "embedder": false, "memory_before": before, "memory_after": after, "peak_heap_alloc_sampled": peakHeap, "heap_sample_count": samples, "heap_sampler_ns": sampleNS, "os_memory": platform.ReadProcessMemory(), "pebble_cache_memtables": "not applicable: native in-memory graph", "native_graph_unchanged_by_comparison": true})
+	return store, cfg, indexResult, indexNS
 }
 
 // rebuildSavedOracleRun is the measurement with the compiler side read from a
@@ -2193,8 +2204,6 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	fmt.Printf("P0_SAVED_ORACLE facts=%d declarations=%d covered_files=%d\n", len(saved), len(decls), len(covered))
 	runtime.GC()
 	store := graph.New()
-	reg := parser.NewRegistry()
-	languages.RegisterAll(reg)
 	cfg := config.Default().Index
 	cfg.Exclude = rebuildIndexExcludes(opts.Harness)
 	var indexResult any
@@ -2206,13 +2215,7 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 		edges = rebuildReadJSONL[graph.Edge](t, filepath.Join(opts.SavedGraph, "gortex-edges.jsonl"))
 		fmt.Printf("P0_SAVED_GRAPH nodes=%d edges=%d\n", len(nodes), len(edges))
 	} else {
-		idx := indexer.New(store, reg, cfg, zap.NewNop())
-		idx.SetRootPath(opts.Root)
-		require.Nil(t, idx.SemanticManager())
-		indexStart := time.Now()
-		result, e := idx.IndexCtx(context.Background(), opts.Root)
-		require.NoError(t, e)
-		indexResult, indexNS = result, time.Since(indexStart).Nanoseconds()
+		store, cfg, indexResult, indexNS = rebuildNativeIndex(t, opts)
 		nodes, edges = store.AllNodes(), store.AllEdges()
 	}
 	require.NotEmpty(t, nodes)
@@ -2225,10 +2228,6 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 		if strings.HasSuffix(n.FilePath, ".go") {
 			goFiles[n.FilePath] = true
 		}
-	}
-	if opts.SavedGraph == "" {
-		rebuildJSONL(t, filepath.Join(opts.Out, "gortex-nodes.jsonl"), nodes)
-		rebuildJSONL(t, filepath.Join(opts.Out, "gortex-edges.jsonl"), edges)
 	}
 	beforeNodes, beforeEdges := len(nodes), len(edges)
 	native := rebuildClassify(t, "gortex", opts.Out, nodes, edges, decls, covered, saved)
