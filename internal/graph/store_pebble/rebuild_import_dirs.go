@@ -2,6 +2,7 @@ package store_pebble
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,7 +39,7 @@ const (
 )
 
 // RebuildImportDirectoryStats describes a completed census. SpillBytes counts
-// closed threshold-triggered runs and excludes the final drain and merged SST.
+// closed threshold-triggered runs and excludes the final drain and merged SSTs.
 type RebuildImportDirectoryStats struct {
 	Files, Rows int
 	SpillBytes  int64
@@ -78,7 +79,7 @@ func (v RebuildView) WithImportDirectories(ctx context.Context, scratchParent st
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 	p := importDirectorySort{
 		dir: dir, limit: min(spillAt, importDirBuffer), remaining: importDirDiskBytes,
-		runs: sortedRuns{options: headOptions()}, stats: &stats,
+		stats: &stats,
 	}
 	if err := p.collect(ctx, v); err != nil {
 		return stats, err
@@ -173,12 +174,19 @@ func readImportDirectoryFile(key, value []byte) (graph.FileNodeIdentity, error) 
 	return file, d.finish()
 }
 
+type importDirectoryRun struct {
+	path string
+	size int64
+}
+
 type importDirectorySort struct {
-	dir               string
-	limit, totalBytes int
-	remaining         int64
-	runs              sortedRuns
-	stats             *RebuildImportDirectoryStats
+	dir                      string
+	limit, bytes, totalBytes int
+	remaining                int64
+	rows                     []row
+	runs                     []importDirectoryRun
+	nextRun                  int
+	stats                    *RebuildImportDirectoryStats
 }
 
 func (p *importDirectorySort) collect(ctx context.Context, v RebuildView) error {
@@ -247,59 +255,89 @@ func (p *importDirectorySort) add(ctx context.Context, key, value []byte) error 
 	if size > importDirRowBytes || size > importDirInputBytes-p.totalBytes {
 		return invalid("import directory census exceeds encoded row or total sort bound")
 	}
-	if len(p.runs.rows) > 0 && size > p.limit-p.runs.bytes {
-		before := p.remaining
-		if err := p.flush(ctx); err != nil {
+	if len(p.rows) > 0 && size > p.limit-p.bytes {
+		if err := p.flush(ctx, true); err != nil {
 			return err
 		}
-		p.stats.SpillBytes += before - p.remaining
 	}
-	p.runs.rows = append(p.runs.rows, row{key, value})
-	p.runs.bytes += size
+	p.rows = append(p.rows, row{key, value})
+	p.bytes += size
 	p.totalBytes += size
 	p.stats.Rows++
 	return nil
 }
 
-// Use the existing run merge, but supply its paths ourselves: sortedRuns.flush
-// uses an uncapped file writer. No rows remain for merge's implicit flush.
-func (p *importDirectorySort) flush(ctx context.Context) (err error) {
-	if len(p.runs.paths) == importDirRuns {
-		return invalid("import directory census exceeds sorted run bound")
+func (p *importDirectorySort) runPath() string {
+	p.nextRun++
+	return filepath.Join(p.dir, fmt.Sprintf("run-%06d.sst", p.nextRun))
+}
+
+func (p *importDirectorySort) flush(ctx context.Context, spilled bool) error {
+	if len(p.runs) == importDirRuns {
+		// Keep the merge fan-in bounded, not the number of threshold flushes.
+		// Merge the smallest half to avoid rewriting the large runs each time.
+		slices.SortFunc(p.runs, func(a, b importDirectoryRun) int { return cmp.Compare(a.size, b.size) })
+		file := p.runPath()
+		before := p.remaining
+		if err := p.merge(ctx, file, p.runs[:importDirRuns/2]); err != nil {
+			return err
+		}
+		p.runs = append(slices.Delete(p.runs, 0, importDirRuns/2), importDirectoryRun{file, before - p.remaining})
 	}
-	file := filepath.Join(p.dir, fmt.Sprintf("run-%03d.sst", len(p.runs.paths)))
+	file := p.runPath()
+	before := p.remaining
+	if err := p.writeRun(ctx, file); err != nil {
+		return err
+	}
+	size := before - p.remaining
+	p.runs = append(p.runs, importDirectoryRun{file, size})
+	if spilled {
+		p.stats.SpillBytes += size
+	}
+	clear(p.rows)
+	p.rows = p.rows[:0]
+	p.bytes = 0
+	return nil
+}
+
+func (p *importDirectorySort) writeRun(ctx context.Context, file string) (err error) {
 	w, err := newImportDirectoryTable(ctx, file, &p.remaining)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, w.Close()) }()
-	slices.SortFunc(p.runs.rows, func(a, b row) int { return bytes.Compare(a.key, b.key) })
-	for _, r := range p.runs.rows {
+	slices.SortFunc(p.rows, func(a, b row) int { return bytes.Compare(a.key, b.key) })
+	for _, r := range p.rows {
 		if err := w.Set(r.key, r.value); err != nil {
 			return err
 		}
 	}
-	p.runs.paths = append(p.runs.paths, file)
-	clear(p.runs.rows)
-	p.runs.rows = p.runs.rows[:0]
-	p.runs.bytes = 0
 	return nil
 }
 
 func (p *importDirectorySort) seal(ctx context.Context, file string) error {
-	if err := p.flush(ctx); err != nil {
+	if err := p.flush(ctx, false); err != nil {
 		return err
 	}
-	p.runs.rows = nil
+	p.rows = nil
+	return p.merge(ctx, file, p.runs)
+}
+
+func (p *importDirectorySort) merge(ctx context.Context, file string, inputs []importDirectoryRun) error {
+	// Only closed paths are passed to sortedRuns; its uncapped flush is a no-op.
+	runs := sortedRuns{options: headOptions(), paths: make([]string, 0, len(inputs))}
+	for _, run := range inputs {
+		runs.paths = append(runs.paths, run.path)
+	}
 	w, err := newImportDirectoryTable(ctx, file, &p.remaining)
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(p.runs.merge(ctx, func(r row) error { return w.Set(r.key, r.value) }), w.Close()); err != nil {
+	if err := errors.Join(runs.merge(ctx, func(r row) error { return w.Set(r.key, r.value) }), w.Close()); err != nil {
 		return err
 	}
-	for _, run := range p.runs.paths {
-		if err := os.Remove(run); err != nil {
+	for _, run := range inputs {
+		if err := os.Remove(run.path); err != nil {
 			return err
 		}
 	}
