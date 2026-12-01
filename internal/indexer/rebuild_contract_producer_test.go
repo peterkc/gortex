@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"iter"
 	"os"
@@ -18,6 +19,10 @@ import (
 
 func TestRebuildContractProducerNativeSeal(t *testing.T) {
 	const route, partial, env, bean = "http::POST::/items", "http::POST::/partial", "env::PY_KEEP", "di::Service"
+	var firstCharge int
+	var firstReplay string
+	var firstRecords int
+	var firstInput string
 	for _, spillAt := range []int{1, 1 << 20} {
 		t.Run(fmt.Sprint(spillAt), func(t *testing.T) {
 			ctx, root, lease := t.Context(), t.TempDir(), t.TempDir()
@@ -85,7 +90,9 @@ func Register(m *http.ServeMux) {
 			census := &rebuildExtractorCensus{byPath: map[string]string{}, originByGraphPath: map[string]string{}}
 			var manifestFiles []store_pebble.ManifestFile
 			native := contracts.NewRegistry()
+			inputHash := sha256.New()
 			for _, src := range sources {
+				fmt.Fprintf(inputHash, "%q %q %x\n", src.file, src.language, sha256.Sum256([]byte(src.text)))
 				raw := []byte(src.text)
 				require.NoError(t, os.WriteFile(filepath.Join(root, src.file), raw, 0o600))
 				ext, ok := idx.registry.GetByLanguage(src.language)
@@ -151,13 +158,29 @@ func Register(m *http.ServeMux) {
 			}
 			parsedBefore := parser.ParseCount()
 			var tables store_pebble.StageTables
+			var records, charged, batch, expectedRuns int
+			replayHash := sha256.New()
 			stats, err := r.withRebuildContractSources(ctx, b, lease, rebuildGoManifest{Path: "go.mod"}, spillAt, func(read func(func(contracts.Contract) error) error) error {
 				early, err := earlyFacts.finish(ctx, b.RebuildView(), "", "", "")
 				if err != nil {
 					return err
 				}
 				require.Equal(t, wantIDs, early)
-				return r.withRebuildContractProducer(ctx, b, read, early, func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
+				countedRead := func(yield func(contracts.Contract) error) error {
+					return read(func(c contracts.Contract) error {
+						size, hash := r51LateSourceFixtureCharge(t, c)
+						records++
+						charged += size
+						if batch != 0 && batch+size > spillAt {
+							expectedRuns++
+							batch = 0
+						}
+						batch += size
+						fmt.Fprintf(replayHash, "%x\n", hash)
+						return yield(c)
+					})
+				}
+				return r.withRebuildContractProducer(ctx, b, countedRead, early, func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 					for range 2 {
 						var nodes, edges, shapes int
 						for batch, err := range preflight {
@@ -195,7 +218,22 @@ func Register(m *http.ServeMux) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, parsedBefore, parser.ParseCount())
-			require.Positive(t, stats.SpillRuns)
+			fixture := fmt.Sprintf("%x", inputHash.Sum(nil))
+			replay := fmt.Sprintf("%x", replayHash.Sum(nil))
+			require.Equal(t, stats.Records, records)
+			require.GreaterOrEqual(t, records, 80)
+			require.Greater(t, charged, 1<<20)
+			require.Positive(t, expectedRuns)
+			require.Equal(t, expectedRuns, stats.SpillRuns, "the last drain is not a threshold run")
+			if spillAt == 1 {
+				require.Equal(t, records-1, stats.SpillRuns)
+				firstInput, firstReplay, firstCharge, firstRecords = fixture, replay, charged, records
+			} else {
+				require.Equal(t, firstInput, fixture)
+				require.Equal(t, firstReplay, replay)
+				require.Equal(t, firstCharge, charged)
+				require.Equal(t, firstRecords, records)
+			}
 			require.Positive(t, stats.SpillBytes)
 			t.Logf("source spill: threshold=%d records=%d runs=%d bytes=%d peakBatch=%d", spillAt, stats.Records, stats.SpillRuns, stats.SpillBytes, stats.PeakBatchBytes)
 			require.EqualValues(t, 1, tables.Witness.Contracts.OmittedRecords)
@@ -232,6 +270,7 @@ func Register(m *http.ServeMux) {
 			partialScope, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{ContractIDs: []string{partial}}, true)
 			require.True(t, partialScope)
 			require.ErrorIs(t, err, contracts.ErrContractCoverageIncomplete)
+			t.Logf("R51_FR47 stage=late-contract fixture=%s threshold=%d offers=%d charged=%d runs=%d physical=%d peak=%d parity=selected", fixture, spillAt, records, charged, stats.SpillRuns, stats.SpillBytes, stats.PeakBatchBytes)
 		})
 	}
 }
@@ -340,4 +379,30 @@ func TestRebuildContractUnprovedShapeRefLabelsTypeFile(t *testing.T) {
 			return nil
 		})
 	}))
+}
+
+// The late-source writer and full parse-facts encoder use writeFactRecord.
+// A single non-nil record adds only its record bytes; counts 0 and 1 use
+// one byte. This fixture has no scope fields or Laravel answer dependencies.
+func r51LateSourceFixtureCharge(t *testing.T, c contracts.Contract) (int, [32]byte) {
+	t.Helper()
+	base := store_pebble.ParseFacts{
+		EffectiveLanguage: "go",
+		File:              graph.FileMetaRow{FilePath: c.FilePath},
+	}
+	facts := &contracts.FileFacts{
+		Records:  []contracts.Contract{},
+		Shapes:   map[string]*contracts.Shape{},
+		Handlers: map[string]contracts.HandlerFacts{},
+		// The receipt validator requires a router answer for some HTTP records
+		// and router-census paths. It is shared by both encodings.
+		Router: &contracts.RouterFacts{},
+	}
+	empty, err := store_pebble.EncodeContractParseFacts(base, facts)
+	require.NoError(t, err)
+	facts.Records = append(facts.Records, c)
+	withRecord, err := store_pebble.EncodeContractParseFacts(base, facts)
+	require.NoError(t, err)
+	require.Greater(t, len(withRecord), len(empty))
+	return 8 + len(withRecord) - len(empty) + 48, sha256.Sum256(withRecord)
 }
