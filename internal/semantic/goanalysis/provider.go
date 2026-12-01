@@ -173,9 +173,13 @@ func (p *Provider) Languages() []string { return []string{"go"} }
 // OutputVersion is the version of what the go-types pass writes. Raise it in
 // the same change that alters what the pass writes for an unchanged corpus: an
 // edge or node added, removed, retargeted or re-keyed, or given another kind,
-// line, origin, confidence or Meta. #102, #103, #105, #109 and #112 each
-// qualified. Raising it re-parses every Go file once on the first start of the
-// new binary, which drops the pass's old output before it runs again
+// line, origin, confidence or Meta. Version 2 covers the fixes that confirm
+// only verified implements edges, follow the default build in partial loads,
+// load nested modules of the main build, give external struct fields their own
+// node, and keep in-repo replace targets out of external nodes. After a raise,
+// the first warm reconcile of the whole repository re-parses every Go file
+// once, which drops the pass's old output before it runs again; a scoped
+// reconcile leaves that to the next whole-repository one
 // (indexer.SetProviderOutputVersions).
 const OutputVersion = 2
 

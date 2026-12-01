@@ -121,6 +121,27 @@ func (idx *Indexer) forceReparseDropsResolutions(filePath string) bool {
 	return forced
 }
 
+// withForcedReparse runs run with paths added to forcedReparse and restores
+// the prior set afterwards, also when run panics: a recovered storage panic
+// keeps the Indexer in use (repository_mutation_coordinator.go).
+func (idx *Indexer) withForcedReparse(paths []string, run func()) {
+	if len(paths) == 0 {
+		run()
+		return
+	}
+	prior := idx.forcedReparse
+	forced := make(map[string]struct{}, len(prior)+len(paths))
+	for path := range prior {
+		forced[path] = struct{}{}
+	}
+	for _, path := range paths {
+		forced[filepath.Clean(path)] = struct{}{}
+	}
+	idx.forcedReparse = forced
+	defer func() { idx.forcedReparse = prior }()
+	run()
+}
+
 // withoutEdgesRecordedAt drops, from an in-edge index, the edges recorded at
 // the given graph paths.
 func withoutEdgesRecordedAt(in map[string][]*graph.Edge, paths map[string]struct{}) map[string][]*graph.Edge {

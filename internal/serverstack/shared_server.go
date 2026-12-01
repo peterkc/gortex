@@ -197,6 +197,21 @@ func (s *SharedServer) addCleanup(name string, close func() error) {
 	s.cleanup = append(s.cleanup, sharedCleanup{name: name, close: close})
 }
 
+// useSemanticManager gives idx the shared semantic manager. Before any index
+// runs, it records the versioned providers' output versions, so a provider
+// whose output version moved restages its languages' files once (indexer
+// extractor versions). The process-wide set is restored on close, after the
+// indexers stop.
+func (s *SharedServer) useSemanticManager(idx *indexer.Indexer, semMgr *semantic.Manager) {
+	prior := indexer.ProviderOutputVersions()
+	indexer.SetProviderOutputVersions(semMgr.ProviderOutputVersions())
+	s.addCleanup("provider_output_versions", func() error {
+		indexer.SetProviderOutputVersions(prior)
+		return nil
+	})
+	idx.SetSemanticManager(semMgr)
+}
+
 // BeginSemanticClose interrupts semantic passes and legacy provider calls
 // before warmup/lifecycle joins can wait on them. Actual completion and errors
 // remain the named semantic_manager cleanup step before the backend closes.
@@ -576,10 +591,7 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 			autoRegistered = lspRouter.RegisterAvailable(disabled)
 		}
 
-		// Before any index runs: a provider whose output version moved
-		// restages its languages' files once (indexer extractor versions).
-		indexer.SetProviderOutputVersions(semMgr.ProviderOutputVersions())
-		idx.SetSemanticManager(semMgr)
+		s.useSemanticManager(idx, semMgr)
 
 		if !IsFalsyEnv("GORTEX_LSP_RESOLVER") {
 			s.ResolverLSPRegistry = lsp.NewResolverHelperRegistry()

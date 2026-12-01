@@ -37,37 +37,37 @@ func isReservedVersionKey(key string) bool {
 	return strings.HasPrefix(key, "_")
 }
 
-// providerOutputVersion is one provider whose output carries a version: its
-// reserved snapshot key, the languages its output covers and the version.
-type providerOutputVersion struct {
-	key       string
-	languages []string
-	version   int
-}
-
-// providerOutputVersions holds this process's versioned providers. The daemon
-// sets it once at startup; while it is empty the snapshot carries no provider
-// key and nothing changes.
-var providerOutputVersions atomic.Pointer[[]providerOutputVersion]
+// providerOutputVersions holds this process's versioned providers, sorted by
+// name. The daemon sets it once at startup; while it is empty the snapshot
+// carries no provider key and nothing changes.
+var providerOutputVersions atomic.Pointer[[]semantic.ProviderOutputVersion]
 
 // SetProviderOutputVersions records the semantic providers whose output
 // carries a version (semantic.Manager.ProviderOutputVersions). Call it once,
 // before indexing starts: the extractor-version snapshot, the Merkle salts and
 // the checkout layer identities read it.
 func SetProviderOutputVersions(versions []semantic.ProviderOutputVersion) {
-	out := make([]providerOutputVersion, 0, len(versions))
+	out := make([]semantic.ProviderOutputVersion, 0, len(versions))
 	for _, v := range versions {
-		out = append(out, providerOutputVersion{key: providerOutputKeyPrefix + v.Provider, languages: slices.Clone(v.Languages), version: v.Version})
+		v.Languages = slices.Clone(v.Languages)
+		out = append(out, v)
 	}
-	slices.SortFunc(out, func(a, b providerOutputVersion) int { return cmp.Compare(a.key, b.key) })
+	slices.SortFunc(out, func(a, b semantic.ProviderOutputVersion) int { return cmp.Compare(a.Provider, b.Provider) })
 	providerOutputVersions.Store(&out)
 }
 
-func currentProviderOutputVersions() []providerOutputVersion {
+// ProviderOutputVersions returns the versioned providers SetProviderOutputVersions
+// recorded, sorted by name; nil before any call.
+func ProviderOutputVersions() []semantic.ProviderOutputVersion {
 	if versions := providerOutputVersions.Load(); versions != nil {
 		return *versions
 	}
 	return nil
+}
+
+// providerOutputKey is a provider's reserved snapshot key.
+func providerOutputKey(provider string) string {
+	return providerOutputKeyPrefix + provider
 }
 
 // extractorVersions records the logic version of each language's
@@ -184,9 +184,9 @@ func merkleSaltFor(rel string) string {
 	if v := extractorVersionForLang(lang); v > 1 {
 		salt += "|" + lang + "@" + strconv.Itoa(v)
 	}
-	for _, provider := range currentProviderOutputVersions() {
-		if provider.version > 1 && slices.Contains(provider.languages, lang) {
-			salt += "|" + provider.key + "@" + strconv.Itoa(provider.version)
+	for _, provider := range ProviderOutputVersions() {
+		if provider.Version > 1 && slices.Contains(provider.Languages, lang) {
+			salt += "|" + providerOutputKey(provider.Provider) + "@" + strconv.Itoa(provider.Version)
 		}
 	}
 	return salt
@@ -277,25 +277,19 @@ func staleLangsBetween(stored, current map[string]int) []string {
 
 // providerOutputStaleLangsBetween returns the languages of every versioned
 // provider whose current key is ahead of stored; a missing stored key has the
-// baseline version 1. An empty stored map is no baseline and returns nil.
+// baseline version 1. Callers handle an empty stored map (no baseline).
 func providerOutputStaleLangsBetween(stored, current map[string]int) []string {
-	if len(stored) == 0 {
-		return nil
-	}
 	var stale []string
-	for _, provider := range currentProviderOutputVersions() {
-		cur, tracked := current[provider.key]
-		if !tracked {
-			continue
-		}
-		storedV, recorded := stored[provider.key]
+	for _, provider := range ProviderOutputVersions() {
+		key := providerOutputKey(provider.Provider)
+		storedV, recorded := stored[key]
 		if !recorded {
 			storedV = 1
 		}
-		if storedV >= cur {
+		if storedV >= current[key] {
 			continue
 		}
-		for _, lang := range provider.languages {
+		for _, lang := range provider.Languages {
 			if _, ok := current[lang]; ok && !slices.Contains(stale, lang) {
 				stale = append(stale, lang)
 			}
@@ -312,7 +306,7 @@ func providerOutputStaleLangsBetween(stored, current map[string]int) []string {
 // would otherwise keep the provider's old output.
 func (idx *Indexer) providerOutputStaleLangSet() map[string]struct{} {
 	stored := idx.storedExtractorVersions()
-	if stored == nil {
+	if len(stored) == 0 {
 		return nil
 	}
 	langs := providerOutputStaleLangsBetween(stored, extractorVersionsSnapshot())
@@ -324,6 +318,37 @@ func (idx *Indexer) providerOutputStaleLangSet() map[string]struct{} {
 		set[lang] = struct{}{}
 	}
 	return set
+}
+
+// providerForcedFiles returns the staged files whose prior provider output
+// must be dropped (forcedReparse): those of a provider-stale language, and
+// every failure-ledger retry in a versioned provider's language. A file that
+// failed during a forced restage keeps its old rows and stored fingerprints,
+// and the version is re-stamped once the failure is ledgered, so its retry
+// would otherwise be inert and keep the provider's old output. The ledger
+// already persists that retry, so forcing it needs no new state.
+func (idx *Indexer) providerForcedFiles(staged []string, staleLangs map[string]struct{}, failureRetries []string) []string {
+	var forced []string
+	for _, path := range staged {
+		if extractorLangStale(staleLangs, idx.relKey(path)) {
+			forced = append(forced, path)
+		}
+	}
+	if len(failureRetries) == 0 {
+		return forced
+	}
+	versioned := make(map[string]struct{})
+	for _, provider := range ProviderOutputVersions() {
+		for _, lang := range provider.Languages {
+			versioned[lang] = struct{}{}
+		}
+	}
+	for _, path := range failureRetries {
+		if extractorLangStale(versioned, idx.relKey(path)) {
+			forced = append(forced, path)
+		}
+	}
+	return forced
 }
 
 // storedExtractorVersions returns the repo's persisted extractor versions, or
@@ -401,8 +426,8 @@ func extractorVersionsSnapshot() map[string]int {
 		out[lang] = extractorVersionForLang(lang)
 	}
 	out[postExtractionPolicySnapshotKey] = postExtractionPolicyVersion
-	for _, provider := range currentProviderOutputVersions() {
-		out[provider.key] = provider.version
+	for _, provider := range ProviderOutputVersions() {
+		out[providerOutputKey(provider.Provider)] = provider.Version
 	}
 	return out
 }

@@ -38,7 +38,9 @@ type Provider interface {
 
 // OutputVersioner is a Provider whose output carries a version. A change of
 // version makes the indexer re-parse the files of the provider's languages
-// once, so the provider's old output is dropped before it runs again.
+// once, so the provider's old output is dropped before it runs again. Each of
+// those languages must be one the indexer versions per language (its extractor
+// version map); the indexer neither salts nor restages any other language.
 type OutputVersioner interface {
 	OutputVersion() int
 }
