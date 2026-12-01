@@ -1,0 +1,6 @@
+# fork-test R51 D98-rebound native lineage (index 07d121e6), base 1a742a09
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph ^TestR51NativeLineage(Writer|RefusesPartial)$
+pkg ./internal/indexer ^Test(MaterializeDataflowParams_(ArgOfLifted|ReturnsToLifted)|SynthesizeCapabilityEdges)$
+pkg ./internal/resolver ^TestResolveFnValueCallbacksBatchesOnlyTheCertainGlobalNameLookups$
