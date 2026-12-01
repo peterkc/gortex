@@ -75,6 +75,9 @@ func ResolveFabricComponents(g graph.Store) int {
 	}
 
 	for _, e := range batch {
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("fabric-proposal", e.From, e)
+		}
 		g.AddEdge(e)
 	}
 	return bound

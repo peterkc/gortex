@@ -1258,7 +1258,15 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 				kept := perWorkerJobs[i][:0]
 				for _, j := range perWorkerJobs[i] {
 					if validateLiveJobs && !liveJobs.contains(j) {
+						graph.R51Observe("resolver.main", "dropped-liveness", func() map[string]any {
+							return map[string]any{"old": graph.R51Edge(j.edge), "decided_to": j.newTo, "decided_kind": j.kind}
+						})
 						continue
+					}
+					var r51Before *graph.Edge
+					if graph.R51Capturing() {
+						old := *j.edge
+						r51Before = &old
 					}
 					j.edge.To = j.newTo
 					j.edge.Kind = j.kind
@@ -1269,6 +1277,9 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 					if j.hasModuleLabel {
 						j.edge.ConfidenceLabel = j.moduleLabel
 					}
+					graph.R51Observe("resolver.main", "kept", func() map[string]any {
+						return map[string]any{"old": graph.R51Edge(r51Before), "new": graph.R51Edge(j.edge), "ordinal": len(reindexBatch), "scan_worker": i}
+					})
 					reindexBatch = append(reindexBatch, graph.EdgeReindex{Edge: j.edge, OldTo: j.oldTo, OldKind: j.oldKind})
 					if graph.IsUnresolvedTarget(j.oldTo) && !graph.IsUnresolvedTarget(j.newTo) {
 						reindexConversions++

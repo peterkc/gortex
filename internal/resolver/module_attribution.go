@@ -68,6 +68,16 @@ func (r *Resolver) attributeNonGoModuleImports() {
 		if !ok {
 			continue
 		}
+		graph.R51Observe("module-non-go", "input", func() map[string]any {
+			return map[string]any{
+				"import_edge": graph.R51Edge(e),
+				"file_language": lang,
+				"import_path": importPath,
+				"module_id": moduleID,
+				"module_language": mlang,
+				"rewrites_ordinal": len(rewrites),
+			}
+		})
 		rewrites = append(rewrites, pendingEdge{
 			edge:     e,
 			oldTo:    e.To,
@@ -99,10 +109,27 @@ func (r *Resolver) attributeNonGoModuleImports() {
 	}
 	moduleBatch := make([]*graph.Node, 0, moduleBatchCapacity)
 	for _, seed := range moduleSeeds {
-		if _, ok := existing[seed.id]; ok {
+		if node, ok := existing[seed.id]; ok {
+			graph.R51Observe("module-non-go", "existing-node", func() map[string]any {
+				return map[string]any{
+					"node": graph.R51Node(node),
+					"module_id": seed.id,
+				}
+			})
+
 			continue
 		}
-		moduleBatch = append(moduleBatch, buildNonGoModuleNode(seed))
+		node := buildNonGoModuleNode(seed)
+		graph.R51Observe("module-non-go", "offer-node", func() map[string]any {
+			return map[string]any{
+				"node": graph.R51Node(node),
+				"seed_id": seed.id,
+				"seed_path": seed.path,
+				"seed_language": seed.language,
+				"ordinal": len(moduleBatch),
+			}
+		})
+		moduleBatch = append(moduleBatch, node)
 		if len(moduleBatch) >= moduleAttributionWriteBatchSize {
 			r.graph.AddBatch(moduleBatch, nil)
 			moduleBatch = moduleBatch[:0]
@@ -131,6 +158,14 @@ func (r *Resolver) attributeNonGoModuleImports() {
 			set = make(map[string]struct{})
 			existingDepends[e.From] = set
 		}
+		graph.R51Observe("module-non-go", "incumbent-dependency", func() map[string]any {
+			return map[string]any{
+				"from": e.From,
+				"to": e.To,
+				"file": e.FilePath,
+				"line": e.Line,
+			}
+		})
 		set[e.To] = struct{}{}
 	}
 
@@ -154,6 +189,16 @@ func (r *Resolver) attributeNonGoModuleImports() {
 			dependsSeen[p.edge.From] = set
 		}
 		if _, dup := set[p.moduleID]; dup {
+			graph.R51Observe("module-non-go", "duplicate-dependency", func() map[string]any {
+				return map[string]any{
+					"source": p.edge.From,
+					"old_target": p.oldTo,
+					"file": p.edge.FilePath,
+					"line": p.edge.Line,
+					"module_id": p.moduleID,
+					"reason": "earlier_rewrite",
+				}
+			})
 			continue
 		}
 		set[p.moduleID] = struct{}{}
@@ -163,10 +208,20 @@ func (r *Resolver) attributeNonGoModuleImports() {
 		// against the pre-built existingDepends index.
 		if existing, ok := existingDepends[p.edge.From]; ok {
 			if _, dup := existing[p.moduleID]; dup {
+				graph.R51Observe("module-non-go", "duplicate-dependency", func() map[string]any {
+					return map[string]any{
+						"source": p.edge.From,
+						"old_target": p.oldTo,
+						"file": p.edge.FilePath,
+						"line": p.edge.Line,
+						"module_id": p.moduleID,
+						"reason": "existing_dependency",
+					}
+				})
 				continue
 			}
 		}
-		dependsBatch = append(dependsBatch, &graph.Edge{
+		depends := &graph.Edge{
 			From:            p.edge.From,
 			To:              p.moduleID,
 			Kind:            graph.EdgeDependsOnModule,
@@ -175,7 +230,18 @@ func (r *Resolver) attributeNonGoModuleImports() {
 			Confidence:      1.0,
 			ConfidenceLabel: "EXTRACTED",
 			Origin:          graph.OriginASTResolved,
+		}
+		graph.R51Observe("module-non-go", "offer", func() map[string]any {
+			return map[string]any{
+				"source": p.edge.From,
+				"old_target": p.oldTo,
+				"file": p.edge.FilePath,
+				"line": p.edge.Line,
+				"edge": graph.R51Edge(depends),
+				"ordinal": len(dependsBatch),
+			}
 		})
+		dependsBatch = append(dependsBatch, depends)
 		if len(dependsBatch) >= moduleAttributionWriteBatchSize {
 			r.graph.AddBatch(nil, dependsBatch)
 			dependsBatch = dependsBatch[:0]
@@ -195,6 +261,12 @@ func (r *Resolver) attributeNonGoModuleImports() {
 func (r *Resolver) collectFileLanguages() map[string]string {
 	out := map[string]string{}
 	for file := range graph.FileLanguageNodesSeq(r.graph) {
+		graph.R51Observe("module-non-go", "file-language", func() map[string]any {
+			return map[string]any{
+				"file_id": file.ID,
+				"language": file.Language,
+			}
+		})
 		out[file.ID] = file.Language
 	}
 	return out
