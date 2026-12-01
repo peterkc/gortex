@@ -1,0 +1,5 @@
+# fork-test focused arm64 run for rebuild b2 head 019f9b9cb3d94b32d2b26f96cd4143c39c6b5e8c
+pkg ./internal/graph/store_pebble Clone
+pkg ./internal/indexer Clone
+race false
+os ubuntu-24.04-arm
