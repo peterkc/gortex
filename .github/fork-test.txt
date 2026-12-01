@@ -1,0 +1,5 @@
+# fork-test R51 K3 Spring codec fixture v2 on range 51, head e6a607f0, patch sha256 d34a47e03f1a1f77108709e330820df6bbf4ebe2e21b765b17abfeed1b2acb23
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_pebble ^TestW3K3SpringCodec(Rejects|Descriptors)?$
+timeout 40
