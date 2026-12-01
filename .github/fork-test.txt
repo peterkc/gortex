@@ -1,0 +1,5 @@
+# fork-test gtx-khco compile-only ./... for fix/go-types-output-version bb4c8da0
+os ubuntu-24.04
+race false
+compile-only true
+pkg ./...
