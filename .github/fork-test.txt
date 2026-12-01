@@ -1,0 +1,5 @@
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_pebble ^TestW3K3(JoinedSynthetic|PublicationRead|SupportedProductQueries|Serving(EdgeCodec|Projection(Rejects|HeldWitness)?)|SpringCodec(Rejects|Descriptors|HeldWitness)?|SeparateGeneratedDescriptors)$
+pkg ./internal/indexer ^TestW3C5FactsControls$
+timeout 40
