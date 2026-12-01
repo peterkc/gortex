@@ -1,0 +1,12 @@
+# fork-test gtx-khco tests (race on ubuntu) for fix/go-types-output-version 8f128c9e
+# internal/indexer whole in two jobs split by test name (each pattern once);
+# about 34 min of race-on tests each, so the timeout is 60.
+os ubuntu-24.04
+race true
+timeout 60
+pkg ./internal/indexer ^Test[A-C]
+pkg ./internal/indexer/ ^(Test[D-Z_a-z0-9]|Example|Fuzz)
+pkg ./internal/semantic
+pkg ./internal/semantic/goanalysis
+pkg ./internal/serverstack
+pkg ./internal/mcp Freshness|Rider
