@@ -154,8 +154,9 @@ func Use() int {
 // Given a replace target whose package variable N has a node and whose
 // field Box.N has none, and a store holding this provider's edge from Use to
 // ext::...::N, the node an older pass gave both, when the full pass runs,
-// then that edge is refuted: the var's use lands on its node and the field's
-// on its own external node ext::...::Box.N.
+// then that edge is refuted: the var's use lands on its node, and the
+// field's use, an in-repo object without a node, gets no edge, as in the main
+// module.
 func TestFullPassRefutesAFormerEdgeTheFieldNoLongerWrites(t *testing.T) {
 	root := nestedBuildFixture(t)
 	writeFile(t, root, "third/dep/dep.go", `package dep
@@ -197,7 +198,7 @@ func Use() int {
 	require.Equal(t, 1, result.EdgesRefuted)
 	refs := outEdges(g, "use/use.go::Use", graph.EdgeReferences)
 	require.NotContains(t, refs, shared, "no use of this pass writes the former edge")
-	require.Contains(t, refs, "ext::go:example.com/dep::Box.N")
+	require.NotContains(t, refs, "ext::go:example.com/dep::Box.N")
 	require.Contains(t, refs, "third/dep/dep.go::N")
 }
 
@@ -231,12 +232,12 @@ func TestFullPassRefutesAFormerExternalFieldEdge(t *testing.T) {
 }
 
 // Given a replace target whose function Close has a node and whose unnamed
-// interface's method Close has none, so both name the external node
-// ext::...::Close (an unnamed interface has no receiver type to qualify by),
-// and a store holding this provider's edge from Use to that node, when the
-// full pass runs, then the edge stays: the method's use writes it in this
-// pass.
-func TestFullPassKeepsAFormerEdgeItWritesAgain(t *testing.T) {
+// interface's method Close has none (an older pass, loading the module as a
+// dependency, gave both the external node ext::...::Close), and a store
+// holding this provider's edge from Use to that node, when the full pass
+// runs, then the edge is refuted: the function's use lands on its node, and
+// the method, an in-repo object without a node, writes no external edge.
+func TestFullPassRefutesAFormerEdgeOfAnInRepoNameShare(t *testing.T) {
 	root := nestedBuildFixture(t)
 	writeFile(t, root, "third/dep/dep.go", `package dep
 
@@ -265,11 +266,10 @@ func Use() int {
 	g.AddEdge(&graph.Edge{From: "use/use.go::Use", To: shared, Kind: graph.EdgeCalls, FilePath: "use/use.go", Line: 6,
 		Confidence: 1.0, Origin: graph.OriginLSPResolved, Meta: map[string]any{"semantic_source": "go-types"}})
 
-	_, err := newTestProvider(t).EnrichRepoContext(context.Background(), g, "", root, nil)
+	result, err := newTestProvider(t).EnrichRepoContext(context.Background(), g, "", root, nil)
 	require.NoError(t, err)
-	calls := outEdges(g, "use/use.go::Use", graph.EdgeCalls)
-	require.Contains(t, calls, shared, "the method's external edge stays")
-	require.Contains(t, calls, "third/dep/dep.go::Close")
+	require.Equal(t, 1, result.EdgesRefuted)
+	require.Equal(t, []string{"third/dep/dep.go::Close"}, outEdges(g, "use/use.go::Use", graph.EdgeCalls))
 }
 
 // Given a handle with a file under a nested module the build includes and a

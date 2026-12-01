@@ -1281,7 +1281,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	}
 
 	refsStart := time.Now()
-	externals = newExternalsAttribution(g, pkgs, p.Name(), repoPrefix, depIndex)
+	externals = newExternalsAttribution(g, pkgs, p.Name(), repoPrefix, absRoot, depIndex)
 	// Prefetch only the externals a projected use can name: resolveGoUse
 	// drops a use outside a function of a file the projection indexes
 	// before it asks the externals attribution for anything.
@@ -1496,10 +1496,11 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 					// retarget it, so a min_tier query still tells the two apart.
 					// This provider's own edge to the external node an earlier
 					// pass gave the target is replaced by the in-repo edge.
-					// An external use of this pass may write that very edge: the
-					// external ID of a node-less object can equal the former one
-					// (a method of an unnamed interface and a same-named function
-					// share it, as do same-named fields of unowned structs).
+					// An external use of this pass may write that very edge only
+					// when inRepoModule cannot place the target's module in the
+					// repository (its directory does not resolve under the root);
+					// the check stays so a refute never removes an edge this pass
+					// writes.
 					if use.staleExternalID != "" && !externalWrites[goUseEdge{use.callerID, use.staleExternalID, use.kind}] {
 						for _, stale := range candidates.EndpointKindEdges(use.callerID, use.staleExternalID, use.kind) {
 							if _, dup := staleSeen[stale]; !dup && stale.Meta["semantic_source"] == p.Name() {
