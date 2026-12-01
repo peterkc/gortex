@@ -90,7 +90,12 @@ const rebuildHarness = "internal/semantic/goanalysis/rebuild_accuracy_test.go"
 //   - ProviderSameSiteVariant measures the enriched usage edges without the
 //     other sources' edges that sit at a provider edge's site but name another
 //     target (rebuildSameSiteVariant). It is omitted from the recorded recipe
-//     when off, so outputs without it stay unchanged.
+//     when off, so outputs without it stay unchanged;
+//   - ProviderPairAwareDrop measures the enriched usage edges without those
+//     same-site edges whose caller, target and kind no provider edge has on
+//     any line (rebuildPairAwareVariant), and records pair-level rates
+//     (rebuildPairRates) for every usage score of the run. It is omitted from
+//     the recorded recipe when off, so outputs without it stay unchanged.
 type rebuildOptions struct {
 	Root, Out, CodeGraph, SourceSHA, InputCommit, SavedOracle, SavedGraph string
 	Harness, InputManifest, GOOS, CGOEnabled, TS7Binary, TS7Project       string
@@ -101,6 +106,7 @@ type rebuildOptions struct {
 	ExpectUsageReferences                                                 *rebuildCounts
 	ProviderEdgeDump                                                      bool `json:",omitempty"`
 	ProviderSameSiteVariant                                               bool `json:",omitempty"`
+	ProviderPairAwareDrop                                                 bool `json:",omitempty"`
 }
 
 // rebuildCheckRecipe refuses a recipe without a corpus commit, an IndexOnly
@@ -2064,9 +2070,8 @@ type rebuildSameSiteSampleEdge struct {
 // "enriched-usage-samesite-dropped". Retargeting a dropped edge to the
 // provider's target at its site gives the same relation set, since the
 // provider edge is already there.
-func rebuildSameSiteVariant(t *testing.T, provider, out string, nodes []*graph.Node, usage []*graph.Edge, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
+func rebuildSameSiteVariant(t *testing.T, groups []rebuildSameSiteGroup, out string, nodes []*graph.Node, usage []*graph.Edge, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
 	t.Helper()
-	groups := rebuildSameSite(usage, provider)
 	rebuildJSON(t, filepath.Join(out, "same-site-counts.json"), rebuildSameSiteCounts(groups))
 	n := min(50, len(groups))
 	samples := make([]rebuildSameSiteSample, 0, n)
@@ -2127,6 +2132,113 @@ func TestRebuildSameSiteGroups(t *testing.T) {
 	}, rebuildSameSiteCounts(groups))
 }
 
+// rebuildPairAwareDrop returns the dropped edges of the mixed groups that no
+// provider edge stands for: a dropped edge stays when a provider edge in
+// usage has its From, To and Kind on any line, and kept counts those.
+func rebuildPairAwareDrop(groups []rebuildSameSiteGroup, usage []*graph.Edge, provider string) (drop []*graph.Edge, kept int) {
+	type pair struct {
+		from, to string
+		kind     graph.EdgeKind
+	}
+	own := map[pair]bool{}
+	for _, e := range usage {
+		if e.Meta["semantic_source"] == provider {
+			own[pair{e.From, e.To, e.Kind}] = true
+		}
+	}
+	for _, g := range groups {
+		for _, e := range g.Dropped {
+			if own[pair{e.From, e.To, e.Kind}] {
+				kept++
+				continue
+			}
+			drop = append(drop, e)
+		}
+	}
+	return drop, kept
+}
+
+// rebuildPairAwareVariant writes pair-aware-counts.json and classifies the
+// enriched usage edges without the pair-aware drop (rebuildPairAwareDrop) as
+// "enriched-usage-pairaware-dropped".
+func rebuildPairAwareVariant(t *testing.T, provider string, groups []rebuildSameSiteGroup, out string, nodes []*graph.Node, usage []*graph.Edge, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
+	t.Helper()
+	drop, kept := rebuildPairAwareDrop(groups, usage, provider)
+	rebuildJSON(t, filepath.Join(out, "pair-aware-counts.json"), map[string]any{"mixed_groups": len(groups), "dropped_edges": len(drop), "kept_pair_on_another_line": kept})
+	dropped := make(map[*graph.Edge]bool, len(drop))
+	for _, e := range drop {
+		dropped[e] = true
+	}
+	rest := make([]*graph.Edge, 0, len(usage))
+	for _, e := range usage {
+		if !dropped[e] {
+			rest = append(rest, e)
+		}
+	}
+	result := rebuildClassify(t, "enriched-usage-pairaware-dropped", out, nodes, rest, decls, covered, saved)
+	return map[string]any{"rates": result["rates"], "references_split": result["references_split"]}
+}
+
+// rebuildPairRates compares heuristic and compiler relations at pair level: a
+// relation is its kind, source and target, whatever its file and line.
+func rebuildPairRates(h, c []rebuildRelation) map[graph.EdgeKind]rebuildRate {
+	pairs := func(rs []rebuildRelation) []rebuildRelation {
+		out := make([]rebuildRelation, len(rs))
+		for i, r := range rs {
+			out[i] = rebuildRelation{Kind: r.Kind, Source: r.Source, Target: r.Target}
+		}
+		return out
+	}
+	counts, _ := rebuildCompare(pairs(h), pairs(c))
+	return map[graph.EdgeKind]rebuildRate{graph.EdgeCalls: rebuildRateOf(counts[graph.EdgeCalls]), graph.EdgeReferences: rebuildRateOf(counts[graph.EdgeReferences])}
+}
+
+// rebuildPairRatesOf reads the relations rebuildClassify wrote under name and
+// rates them at pair level (rebuildPairRates).
+func rebuildPairRatesOf(t *testing.T, out, name string) map[graph.EdgeKind]rebuildRate {
+	t.Helper()
+	return rebuildPairRates(rebuildReadRelations(t, filepath.Join(out, name+"-mapped-relations.jsonl")), rebuildReadRelations(t, filepath.Join(out, name+"-comparable-compiler.jsonl")))
+}
+
+// Given hand-built usage edges with one mixed site, when the pair-aware drop
+// runs, then a heuristic edge whose caller, target and kind a provider edge
+// has on another line stays, one whose pair no provider edge has is dropped,
+// and a provider edge of the same pair under another kind is no match.
+func TestRebuildPairAwareDrop(t *testing.T) {
+	own := map[string]any{"semantic_source": "go-types"}
+	edges := []*graph.Edge{
+		{From: "a.go::A", To: "b.go::X", Kind: graph.EdgeReferences, Line: 5, Meta: own},
+		{From: "a.go::A", To: "b.go::Y", Kind: graph.EdgeReferences, Line: 5, Origin: "ast_resolved"},
+		{From: "a.go::A", To: "b.go::Z", Kind: graph.EdgeReferences, Line: 5, Origin: "ast_resolved"},
+		{From: "a.go::A", To: "b.go::W", Kind: graph.EdgeReferences, Line: 5, Origin: "ast_resolved"},
+		{From: "a.go::A", To: "b.go::Y", Kind: graph.EdgeReferences, Line: 9, Meta: own},
+		{From: "a.go::A", To: "b.go::W", Kind: graph.EdgeCalls, Line: 9, Meta: own},
+	}
+	groups := rebuildSameSite(edges, "go-types")
+	require.Len(t, groups, 1)
+	drop, kept := rebuildPairAwareDrop(groups, edges, "go-types")
+	require.Equal(t, []*graph.Edge{edges[2], edges[3]}, drop)
+	require.Equal(t, 1, kept)
+}
+
+// Given the same caller-target pair on two lines on both sides and a pair only
+// the heuristic side holds, when rated at pair level, then the two lines count
+// once and the precision is one of two pairs.
+func TestRebuildPairRates(t *testing.T) {
+	h := []rebuildRelation{
+		{Kind: graph.EdgeCalls, Source: "A", File: "a.go", Line: 3, Target: "X"},
+		{Kind: graph.EdgeCalls, Source: "A", File: "a.go", Line: 4, Target: "X"},
+		{Kind: graph.EdgeCalls, Source: "A", File: "a.go", Line: 5, Target: "Y"},
+	}
+	c := []rebuildRelation{
+		{Kind: graph.EdgeCalls, Source: "A", File: "a.go", Line: 3, Target: "X"},
+		{Kind: graph.EdgeCalls, Source: "A", File: "a.go", Line: 7, Target: "X"},
+	}
+	rates := rebuildPairRates(h, c)[graph.EdgeCalls]
+	require.Equal(t, rebuildCounts{Agree: 1, HeuristicOnly: 1}, rates.rebuildCounts)
+	require.Equal(t, []float64{0.5, 1}, []float64{rates.Precision, rates.Recall})
+}
+
 func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, store graph.Store, decls []rebuildDeclaration, covered map[string]bool, saved []rebuildRelation) map[string]any {
 	t.Helper()
 	nodesBefore, edgesBefore := store.NodeCount(), store.EdgeCount()
@@ -2178,8 +2290,22 @@ func rebuildProviderRun(t *testing.T, provider *Provider, opts rebuildOptions, s
 		"provider_usage": map[string]any{"rates": fromProvider["rates"], "references_split": fromProvider["references_split"]},
 		"enriched_usage": map[string]any{"rates": enriched["rates"], "references_split": enriched["references_split"]},
 	}
+	if !opts.ProviderSameSiteVariant && !opts.ProviderPairAwareDrop {
+		return run
+	}
+	groups := rebuildSameSite(usage, provider.Name())
+	scored := []string{"provider-usage", "enriched-usage"}
 	if opts.ProviderSameSiteVariant {
-		run["enriched_usage_samesite_dropped"] = rebuildSameSiteVariant(t, provider.Name(), opts.Out, nodes, usage, decls, covered, saved)
+		run["enriched_usage_samesite_dropped"] = rebuildSameSiteVariant(t, groups, opts.Out, nodes, usage, decls, covered, saved)
+		scored = append(scored, "enriched-usage-samesite-dropped")
+	}
+	if opts.ProviderPairAwareDrop {
+		run["enriched_usage_pairaware_dropped"] = rebuildPairAwareVariant(t, provider.Name(), groups, opts.Out, nodes, usage, decls, covered, saved)
+		pairRates := map[string]any{}
+		for _, name := range append(scored, "enriched-usage-pairaware-dropped") {
+			pairRates[name] = rebuildPairRatesOf(t, opts.Out, name)
+		}
+		run["pair_rates"] = pairRates
 	}
 	return run
 }
