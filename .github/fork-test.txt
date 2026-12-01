@@ -1,0 +1,5 @@
+# fork-test R51 U1 gaps calibration shadow64m shadow-on, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 13c00d15f6c4c0a5f1e5f0ee8baf40359834085f9b87eb27a772c30906c70b52
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestR51GapCalibrationNativeShadowOn$
+timeout 90
