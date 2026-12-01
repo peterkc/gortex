@@ -28,6 +28,9 @@ func emitGoFunctionShape(ownerID string, defNode *sitter.Node, paramsCap, result
 	if defNode == nil {
 		return
 	}
+	// The dataflow block below runs only for a body, and a method with a body
+	// takes the capture-plan path, which binds the receiver there.
+	emitGoReceiverNode(ownerID, defNode, src, filePath, result)
 	emitGoParamNodes(ownerID, paramsCap, src, filePath, declLine, result)
 	emitGoReturnEdges(ownerID, resultCap, src, filePath, declLine, result)
 	emitGoGenericParamNodes(ownerID, defNode, src, filePath, declLine, result)
@@ -259,6 +262,63 @@ func emitGoParamNodes(ownerID string, paramsCap *parser.CapturedNode, src []byte
 			}
 		}
 	}
+}
+
+// emitGoReceiverNode emits a method's named receiver as a KindParam node,
+// `<method-id>#param:<name>`, and returns its name and canonical type ("" for
+// a function, or an unnamed or blank receiver). Rust's self and Python's
+// self/cls get no node, but a Go receiver is an ordinary named variable the
+// body reads like any parameter, so its reads need a node to bind to. It is
+// no declared parameter: it is linked by EdgeMemberOf, not EdgeParamOf, and
+// carries Meta receiver=true and no position, so parameter counts, signature
+// shapes and argument positions stay those of the declared parameters. Go
+// forbids a parameter with the receiver's name, so the ID is unique.
+func emitGoReceiverNode(ownerID string, defNode *sitter.Node, src []byte, filePath string, result *parser.ExtractionResult) (string, string) {
+	list := defNode.ChildByFieldName("receiver")
+	if list == nil {
+		return "", ""
+	}
+	for i, _nc := 0, int(list.NamedChildCount()); i < _nc; i++ {
+		decl := list.NamedChild(i)
+		if decl == nil || decl.Type() != "parameter_declaration" {
+			continue
+		}
+		typeNode := decl.ChildByFieldName("type")
+		typeName := ""
+		if typeNode != nil {
+			typeName = canonicalizeGoTypeRef(typeNode.Content(src))
+		}
+		for j, _nc := 0, int(decl.NamedChildCount()); j < _nc; j++ {
+			c := decl.NamedChild(j)
+			if c == nil || c == typeNode || c.Type() != "identifier" {
+				continue
+			}
+			name := c.Content(src)
+			if name == "" || name == "_" {
+				return "", ""
+			}
+			id := goParamNodeID(ownerID, name, 0)
+			line := int(c.StartPoint().Row) + 1
+			meta := map[string]any{"receiver": true}
+			if typeName != "" {
+				meta["type"] = typeName
+			}
+			result.Nodes = append(result.Nodes, &graph.Node{
+				ID: id, Kind: graph.KindParam, Name: name, FilePath: filePath,
+				StartLine: line, EndLine: int(c.EndPoint().Row) + 1, Language: "go", Meta: meta,
+			})
+			result.Edges = append(result.Edges, &graph.Edge{
+				From: id, To: ownerID, Kind: graph.EdgeMemberOf, FilePath: filePath, Line: line, Origin: graph.OriginASTResolved,
+			})
+			if typeName != "" {
+				result.Edges = append(result.Edges, &graph.Edge{
+					From: id, To: "unresolved::" + typeName, Kind: graph.EdgeTypedAs, FilePath: filePath, Line: line, Origin: graph.OriginASTInferred,
+				})
+			}
+			return name, typeName
+		}
+	}
+	return "", ""
 }
 
 // emitGoReturnEdges emits one EdgeReturns per declared return type.
