@@ -44,6 +44,7 @@ type sqliteReindexRow struct {
 	resolveTerminalReason sql.NullString
 	semanticSource        sql.NullString
 	receiptEdge           *graph.Edge
+	r51Ordinal            int
 }
 
 type sqliteReindexMutation struct {
@@ -102,6 +103,7 @@ func (s *Store) reindexEdgesSetOriented(batch []graph.EdgeReindex) (sqliteReinde
 		txStats, err := s.reindexEdgesSetChunk(batch[txStart:txEnd])
 		stats.add(txStats)
 		if err != nil {
+			graph.R51Abort(fmt.Errorf("R51 SQLite reindex chunk [%d,%d): %w", txStart, txEnd, err))
 			if txStart > 0 && errors.Is(err, errReindexWriterGateContended) {
 				// Earlier chunks committed on their own; say how far the batch got
 				// so the dropped remainder is not mistaken for the whole batch.
@@ -192,6 +194,32 @@ func (s *Store) reindexEdgesSetTransactionLocked(ctx context.Context, batch []gr
 		}
 	}()
 	receipt = s.prepareSQLiteReindexReceiptTx(tx, batch)
+	w := newR51SQLiteWriter("sqlite.reindex-write", 0, s.viewGen)
+	if w.active() {
+		for i := range mutations {
+			mutations[i].newRow.r51Ordinal = i
+		}
+		defer func() {
+			if err != nil {
+				w.fail(err)
+			}
+		}()
+	}
+	var r51Window uint64
+	if w != nil {
+		r51Window = w.window
+	}
+	var r51Keys []sqliteReindexKey
+	var r51Before, r51After map[sqliteReindexKey]sqliteReindexRow
+	if r51Window != 0 {
+		r51Keys = sqliteReindexKeys(mutations)
+		// Use the current transaction, not an extra connection or a later
+		// cut. The observer must not change the native variable-limit cache.
+		limit := variableLimit
+		var readErr error
+		r51Before, _, readErr = sqliteReindexRowsTxLimited(tx, s.viewGen, r51Keys, &limit)
+		if readErr != nil { graph.R51Abort(fmt.Errorf("R51 SQLite preimage: %w", readErr)) }
+	}
 
 	conversionPlan, resolvedConversionFastPath := sqliteResolvedConversionUpdatePlan(mutations)
 	// A reverse conversion creates a new unresolved edge. While a mutation
@@ -212,7 +240,7 @@ func (s *Store) reindexEdgesSetTransactionLocked(ctx context.Context, batch []gr
 		inserts = conversionPlan.fallbackInserts
 
 		updated, statements, repairDeletes, repairInserts, updateErr :=
-			updateSQLiteResolvedConversionsTxLimited(tx, s.viewGen, mutations, conversionPlan, false)
+			updateSQLiteResolvedConversionsTxLimited(tx, s.viewGen, mutations, conversionPlan, false, w)
 		if updateErr != nil {
 			return stats, false, false, nil, updateErr
 		}
@@ -222,7 +250,7 @@ func (s *Store) reindexEdgesSetTransactionLocked(ctx context.Context, batch []gr
 		inserts = append(inserts, repairInserts...)
 
 		updated, statements, repairDeletes, repairInserts, updateErr =
-			updateSQLiteResolvedConversionsTxLimited(tx, s.viewGen, mutations, conversionPlan, true)
+			updateSQLiteResolvedConversionsTxLimited(tx, s.viewGen, mutations, conversionPlan, true, w)
 		if updateErr != nil {
 			return stats, false, false, nil, updateErr
 		}
@@ -243,11 +271,11 @@ func (s *Store) reindexEdgesSetTransactionLocked(ctx context.Context, batch []gr
 		deletes, inserts = simulateSQLiteReindexSet(initial, keys, mutations)
 	}
 
-	stats.deletedRows, stats.deleteStatements, err = deleteSQLiteReindexRowsTxLimited(tx, s.viewGen, deletes, &variableLimit)
+	stats.deletedRows, stats.deleteStatements, err = deleteSQLiteReindexRowsTxLimited(tx, s.viewGen, deletes, &variableLimit, w)
 	if err != nil {
 		return stats, false, false, nil, err
 	}
-	stats.insertedRows, stats.insertStatements, err = insertSQLiteReindexRowsTxLimited(tx, s.viewGen, inserts, &variableLimit)
+	stats.insertedRows, stats.insertStatements, err = insertSQLiteReindexRowsTxLimited(tx, s.viewGen, inserts, &variableLimit, w)
 	if err != nil {
 		return stats, false, false, nil, err
 	}
@@ -272,11 +300,48 @@ func (s *Store) reindexEdgesSetTransactionLocked(ctx context.Context, batch []gr
 	for _, row := range inserts {
 		receipt.recordInserted(row.receiptEdge, true)
 	}
+	if r51Window != 0 {
+		limit := variableLimit
+		var readErr error
+		r51After, _, readErr = sqliteReindexRowsTxLimited(tx, s.viewGen, r51Keys, &limit)
+		if readErr != nil { graph.R51Abort(fmt.Errorf("R51 SQLite postimage: %w", readErr)) }
+	}
 	if err := s.commitPayloadTx(tx); err != nil {
 		return stats, false, false, nil, err
 	}
 	committed = true
+	w.commit()
+	if r51Window != 0 {
+		for ordinal, m := range mutations {
+			graph.R51Observe("sqlite.reindex", "offer", func() map[string]any {
+				return map[string]any{"window": r51Window, "ordinal": ordinal, "old_key": r51SQLiteKey(m.oldKey), "offer": r51SQLiteValue(m.newRow, true), "logical_offer": graph.R51Edge(m.newRow.receiptEdge)}
+			})
+		}
+		for _, k := range r51Keys {
+			before, foundBefore := r51Before[k]
+			after, foundAfter := r51After[k]
+			graph.R51Observe("sqlite.reindex", "row", func() map[string]any {
+				return map[string]any{"window": r51Window, "key": r51SQLiteKey(k), "before": r51SQLiteValue(before, foundBefore), "after": r51SQLiteValue(after, foundAfter)}
+			})
+		}
+		graph.R51Observe("sqlite.reindex", "committed", func() map[string]any {
+			return map[string]any{"window": r51Window, "offered": len(mutations), "keys": len(r51Keys), "inserted": stats.insertedRows, "deleted": stats.deletedRows, "updated": stats.updatedRows}
+		})
+	}
 	return stats, changed, invalidatedAnalysis, receipt, nil
+}
+
+func r51SQLiteKey(k sqliteReindexKey) [5]any {
+	return [5]any{k.fromID, k.kind, k.toID, k.filePath, k.line}
+}
+
+func r51SQLiteValue(row sqliteReindexRow, found bool) any {
+	if !found { return nil }
+	return map[string]any{
+		"key": r51SQLiteKey(row.key), "confidence": graph.R51Meta(row.confidence), "confidence_label": row.confidenceLabel,
+		"origin": row.origin, "tier": row.tier, "cross_repo": row.crossRepo, "meta_blob": row.meta,
+		"resolve_terminal": row.resolveTerminal, "resolve_terminal_reason": row.resolveTerminalReason, "semantic_source": row.semanticSource,
+	}
 }
 
 func sqliteReindexMutations(batch []graph.EdgeReindex) ([]sqliteReindexMutation, error) {
@@ -432,6 +497,7 @@ func updateSQLiteResolvedConversionsTxLimited(
 	mutations []sqliteReindexMutation,
 	plan sqliteResolvedConversionPlan,
 	updateKind bool,
+	observed ...*r51SQLiteWriter,
 ) (
 	updatedRows int,
 	statements int,
@@ -458,12 +524,22 @@ func updateSQLiteResolvedConversionsTxLimited(
 		}
 		candidates = append(candidates, mutation)
 	}
+	w := r51OptionalWriter(observed)
+	ctx := context.Background()
 	query := sqliteResolvedConversionUpdateJSONStatement(updateKind)
 	for start := 0; start < len(candidates); {
 		payload, rowCount, encodeErr := encodeResolvedConversionRows(candidates[start:], updateKind)
 		if encodeErr != nil {
 			return updatedRows, statements, repairDeletes, repairInserts, encodeErr
 		}
+		var offers []r51WriteOffer
+		if w.active() {
+			for _, mutation := range candidates[start : start+rowCount] {
+				row := mutation.newRow
+				offers = append(offers, r51WriteOffer{ordinal: row.r51Ordinal, key: mutation.oldKey, row: row, logical: row.receiptEdge})
+			}
+		}
+		before := w.exact(ctx, tx, offers)
 		result, execErr := countEdgeWrite(tx.Exec(query, payload, viewGen))
 		if execErr != nil {
 			return updatedRows, statements, repairDeletes, repairInserts, execErr
@@ -480,6 +556,11 @@ func updateSQLiteResolvedConversionsTxLimited(
 				affected, rowCount,
 			)
 		}
+		transport := "json-target"
+		if updateKind {
+			transport = "json-target-kind"
+		}
+		w.statement("update", transport, offers, before, w.exact(ctx, tx, offers), affected64)
 		updatedRows += affected
 		if affected != rowCount {
 			// UPDATE OR IGNORE cannot identify which rows were skipped without
@@ -801,7 +882,7 @@ func equalSQLiteReindexRows(left, right sqliteReindexRow) bool {
 		left.semanticSource == right.semanticSource
 }
 
-func deleteSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, keys []sqliteReindexKey, variableLimit *int) (int, int, error) {
+func deleteSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, keys []sqliteReindexKey, variableLimit *int, observed ...*r51SQLiteWriter) (int, int, error) {
 	if len(keys) == 0 {
 		return 0, 0, nil
 	}
@@ -811,6 +892,8 @@ func deleteSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, keys []sqliteRe
 	}
 
 	rowLimit := batchRowsForVariableLimit(*variableLimit, reindexKeyParamsPerRow, len(keys))
+	w := r51OptionalWriter(observed)
+	ctx := context.Background()
 	changed := 0
 	statements := 0
 	for pos := 0; pos < len(keys); {
@@ -833,6 +916,8 @@ func deleteSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, keys []sqliteRe
 		}
 		args = append(args, viewGen)
 
+		offers := w.deleteOffers(keys[chunkStart:pos])
+		before := w.exact(ctx, tx, offers)
 		query := edgeExactDeleteByIdentitySQL(multiValues(rowCount, reindexKeyParamsPerRow))
 		result, err := countEdgeWrite(tx.Exec(query, args...))
 		if tooManySQLVariables(err) && rowCount > 1 {
@@ -848,12 +933,13 @@ func deleteSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, keys []sqliteRe
 		if err != nil {
 			return changed, statements, err
 		}
+		w.statement("delete", "values", offers, before, w.exact(ctx, tx, offers), rows)
 		changed += int(rows)
 	}
 	return changed, statements, nil
 }
 
-func insertSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, rows []sqliteReindexRow, variableLimit *int) (int, int, error) {
+func insertSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, rows []sqliteReindexRow, variableLimit *int, observed ...*r51SQLiteWriter) (int, int, error) {
 	if len(rows) == 0 {
 		return 0, 0, nil
 	}
@@ -863,6 +949,8 @@ func insertSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, rows []sqliteRe
 	}
 
 	rowLimit := batchRowsForVariableLimit(*variableLimit, reindexRowParamsPerRow, reindexRowMaxChunkSize)
+	w := r51OptionalWriter(observed)
+	ctx := context.Background()
 	changed := 0
 	statements := 0
 	for pos := 0; pos < len(rows); {
@@ -889,6 +977,8 @@ func insertSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, rows []sqliteRe
 			argBytes += rowBytes
 		}
 
+		offers := w.insertOffers(rows[chunkStart:pos])
+		before := w.exact(ctx, tx, offers)
 		query := `INSERT OR IGNORE INTO edges (` + edgeInsertColumns + `) VALUES ` + multiValues(rowCount, reindexRowParamsPerRow)
 		result, err := countEdgeWrite(tx.Exec(query, args...))
 		if tooManySQLVariables(err) && rowCount > 1 {
@@ -904,6 +994,7 @@ func insertSQLiteReindexRowsTxLimited(tx *sql.Tx, viewGen int64, rows []sqliteRe
 		if err != nil {
 			return changed, statements, err
 		}
+		w.statement("insert", "values", offers, before, w.exact(ctx, tx, offers), inserted)
 		changed += int(inserted)
 	}
 	return changed, statements, nil

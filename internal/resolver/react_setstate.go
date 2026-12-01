@@ -81,6 +81,19 @@ func resolveSetStateLifecycleCalls(
 	}
 	sort.Strings(candidateIDs)
 	outByMethod := g.GetOutEdgesByNodeIDs(candidateIDs)
+	if W3NativeFrameworkEvent != nil {
+		for _, id := range candidateIDs {
+			var memberships []*graph.Edge
+			for _, e := range outByMethod[id] {
+				if e != nil && e.Kind == graph.EdgeMemberOf {
+					memberships = append(memberships, e)
+				}
+			}
+			if len(memberships) > 1 {
+				W3NativeFrameworkEvent("setstate-membership-order", id, memberships)
+			}
+		}
+	}
 
 	classByMethod := make(map[string]string, len(candidateIDs))
 	for _, methodID := range candidateIDs {

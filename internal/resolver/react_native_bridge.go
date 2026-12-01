@@ -72,6 +72,9 @@ func ResolveReactNativeBridge(g graph.Store) int {
 		if mod == "" || meth == "" {
 			continue
 		}
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("rn-input", e.From, e)
+		}
 		for _, native := range nativeByKey[modKey{mod, meth}] {
 			if native.ID == "" || native.ID == e.From {
 				continue
@@ -104,6 +107,9 @@ func ResolveReactNativeBridge(g graph.Store) int {
 	}
 
 	for _, e := range batch {
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("rn-proposal", e.From, e)
+		}
 		g.AddEdge(e)
 	}
 	return synthesized

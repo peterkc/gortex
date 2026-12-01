@@ -1,5 +1,10 @@
 package graph
 
+import (
+	"encoding/json"
+	"fmt"
+)
+
 // ExactEdgeBatchRemover is an optional backend capability for deleting a
 // bounded set of complete logical edge identities in one operation. Unlike
 // RemoveEdge, it distinguishes sibling call sites that share from/to/kind but
@@ -40,14 +45,17 @@ func (g *Graph) RemoveEdgesExact(edges []*Edge) int {
 	}
 	g.markMutationReceiptsIncomplete()
 
+	window := R51Window()
 	removed := 0
 	seen := make(map[edgeKey]struct{}, len(edges))
-	for _, edge := range edges {
+	for ordinal, edge := range edges {
 		if edge == nil {
+			if window != 0 { observeR51ShadowWrite("shadow.remove-exact", window, 0, ordinal, "refused", edge, nil, nil) }
 			continue
 		}
 		identity := keyOf(edge)
 		if _, duplicate := seen[identity]; duplicate {
+			if window != 0 { observeR51ShadowWrite("shadow.remove-exact", window, 0, ordinal, "duplicate", edge, nil, nil) }
 			continue
 		}
 		seen[identity] = struct{}{}
@@ -56,10 +64,15 @@ func (g *Graph) RemoveEdgesExact(edges []*Edge) int {
 		key := hashEdgeKey(identity)
 		pos, ok := sFrom.outEdgeIdx[edge.From][key]
 		if !ok || pos >= len(sFrom.outEdges[edge.From]) {
+			if window != 0 { observeR51ShadowWrite("shadow.remove-exact", window, 0, ordinal, "absent", edge, nil, nil) }
 			unlock()
 			continue
 		}
 		stored := sFrom.outEdges[edge.From][pos]
+		var before json.RawMessage
+		if window != 0 {
+			before = r51ShadowSnapshot(stored)
+		}
 		var srcRepo string
 		if src := sFrom.nodes[edge.From]; src != nil {
 			srcRepo = src.RepoPrefix
@@ -67,6 +80,12 @@ func (g *Graph) RemoveEdgesExact(edges []*Edge) int {
 		removeEdgeFromBucket(sFrom.outEdges, sFrom.outEdgeKeys, sFrom.outEdgeIdx, edge.From, key)
 		sTo := g.shardFor(edge.To)
 		removeEdgeFromBucket(sTo.inEdges, sTo.inEdgeKeys, sTo.inEdgeIdx, edge.To, key)
+		if window != 0 {
+			if _, remains := sFrom.outEdgeIdx[edge.From][key]; remains || keyOf(stored) != identity {
+				R51Abort(fmt.Errorf("R51 shadow exact remove: ambiguous outbound slot"))
+			}
+			observeR51ShadowWrite("shadow.remove-exact", window, 0, ordinal, "deleted", edge, before, nil)
+		}
 		sFrom.repoEdgeRemove(srcRepo, stored)
 		unlock()
 		removed++
@@ -74,6 +93,7 @@ func (g *Graph) RemoveEdgesExact(edges []*Edge) int {
 	if removed > 0 {
 		g.edgeMutGen.Add(uint64(removed))
 	}
+	closeR51ShadowWrite("shadow.remove-exact", window, 0, len(edges), removed)
 	return removed
 }
 

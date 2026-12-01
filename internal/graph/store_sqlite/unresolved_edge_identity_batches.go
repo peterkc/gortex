@@ -146,6 +146,7 @@ func (s sqliteUnresolvedTargetReindexStats) writeStatements() int {
 // payloads remain in SQLite and are never decoded by this path.
 func (s *Store) ReindexUnresolvedEdgeTargets(batch []graph.UnresolvedEdgeTargetReindex) {
 	if _, err := s.reindexUnresolvedEdgeTargetsOriented(batch); err != nil {
+		graph.R51Abort(err)
 		if errors.Is(err, errReindexWriterGateContended) {
 			log.Printf("store_sqlite: unresolved target writer gate contended, dropping %d rebind(s) — a later resolve pass rebinds them: %v", len(batch), err)
 			return
@@ -160,6 +161,12 @@ func (s *Store) reindexUnresolvedEdgeTargetsOriented(
 	var stats sqliteUnresolvedTargetReindexStats
 	mutations, err := sqliteUnresolvedTargetMutations(batch)
 	if err != nil || len(mutations) == 0 {
+		if err != nil && graph.R51Capturing() {
+			graph.R51Observe("sqlite.reindex-write", "refused-target", func() map[string]any {
+				return map[string]any{"offers": len(batch), "reason": err.Error()}
+			})
+			graph.R51Abort(err)
+		}
 		return stats, err
 	}
 
@@ -212,6 +219,18 @@ func (s *Store) reindexUnresolvedEdgeTargetsTransactionLocked(
 	invalidatedAnalysis bool,
 	err error,
 ) {
+	w := newR51SQLiteWriter("sqlite.reindex-write", 0, s.viewGen)
+	if w.active() {
+		w.targetOrdinals = make(map[sqliteReindexKey]int, len(mutations))
+		for ordinal, mutation := range mutations {
+			w.targetOrdinals[mutation.oldKey] = ordinal
+		}
+		defer func() {
+			if err != nil {
+				w.fail(err)
+			}
+		}()
+	}
 	tx, err := s.beginWriteContext(ctx)
 	if err != nil {
 		return stats, false, false, err
@@ -225,12 +244,12 @@ func (s *Store) reindexUnresolvedEdgeTargetsTransactionLocked(
 
 	var repairDeletes []sqliteReindexKey
 	stats.updatedRows, stats.updateStatements, repairDeletes, err =
-		updateSQLiteUnresolvedTargetsTxLimited(tx, s.viewGen, mutations, variableLimit)
+		updateSQLiteUnresolvedTargetsTxLimited(tx, s.viewGen, mutations, variableLimit, w)
 	if err != nil {
 		return stats, false, false, err
 	}
 	stats.deletedRows, stats.deleteStatements, err =
-		deleteSQLiteReindexRowsTxLimited(tx, s.viewGen, repairDeletes, variableLimit)
+		deleteSQLiteReindexRowsTxLimited(tx, s.viewGen, repairDeletes, variableLimit, w)
 	if err != nil {
 		return stats, false, false, err
 	}
@@ -245,6 +264,7 @@ func (s *Store) reindexUnresolvedEdgeTargetsTransactionLocked(
 		return stats, false, false, err
 	}
 	committed = true
+	w.commit()
 	return stats, changed, invalidatedAnalysis, nil
 }
 
@@ -288,6 +308,7 @@ func updateSQLiteUnresolvedTargetsTxLimited(
 	viewGen int64,
 	mutations []sqliteUnresolvedTargetMutation,
 	variableLimit *int,
+	observed ...*r51SQLiteWriter,
 ) (updatedRows, statements int, repairDeletes []sqliteReindexKey, err error) {
 	if len(mutations) == 0 {
 		return 0, 0, nil, nil
@@ -297,6 +318,8 @@ func updateSQLiteUnresolvedTargetsTxLimited(
 		variableLimit = &fallback
 	}
 
+	w := r51OptionalWriter(observed)
+	ctx := context.Background()
 	rowLimit := batchRowsForVariableLimit(
 		*variableLimit, unresolvedTargetUpdateParamsPerRow, reindexRowMaxChunkSize,
 	)
@@ -322,6 +345,17 @@ func updateSQLiteUnresolvedTargetsTxLimited(
 			argBytes += rowBytes
 		}
 		args = append(args, viewGen)
+		var offers []r51WriteOffer
+		if w.active() {
+			offers = make([]r51WriteOffer, 0, rowCount)
+			for ordinal := chunkStart; ordinal < pos; ordinal++ {
+				mutation := mutations[ordinal]
+				newKey := mutation.oldKey
+				newKey.toID = mutation.newTo
+				offers = append(offers, r51WriteOffer{ordinal: ordinal, key: mutation.oldKey, row: sqliteReindexRow{key: newKey}})
+			}
+		}
+		before := w.exact(ctx, tx, offers)
 
 		query := `WITH patch(old_from_id, old_to_id, kind, file_path, line, new_to_id) AS (VALUES ` +
 			multiValues(rowCount, unresolvedTargetUpdateParamsPerRow) + `)
@@ -354,6 +388,7 @@ func updateSQLiteUnresolvedTargetsTxLimited(
 				"store_sqlite: compact target update affected %d of %d rows", affected, rowCount,
 			)
 		}
+		w.statement("target-update", "values", offers, before, w.exact(ctx, tx, offers), affected64)
 		updatedRows += affected
 		if affected != rowCount {
 			// Successful updates no longer match their old identity, so deleting

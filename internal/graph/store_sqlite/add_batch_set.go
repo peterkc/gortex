@@ -412,7 +412,8 @@ func insertEdgeChunksTxLimited(tx *sql.Tx, viewGen int64, edges []*graph.Edge, r
 	return insertEdgeChunksTxLimitedContext(context.Background(), tx, viewGen, edges, returnInserted, variableLimit)
 }
 
-func insertEdgeChunksTxLimitedContext(ctx context.Context, tx *sql.Tx, viewGen int64, edges []*graph.Edge, returnInserted bool, variableLimit *int) (rowsInserted, statements int, insertedKeys map[sqliteEdgeIdentity]int, err error) {
+func insertEdgeChunksTxLimitedContext(ctx context.Context, tx *sql.Tx, viewGen int64, edges []*graph.Edge, returnInserted bool, variableLimit *int, observed ...*r51SQLiteWriter) (rowsInserted, statements int, insertedKeys map[sqliteEdgeIdentity]int, err error) {
+	w := r51OptionalWriter(observed)
 	if returnInserted {
 		insertedKeys = make(map[sqliteEdgeIdentity]int)
 	}
@@ -437,6 +438,7 @@ func insertEdgeChunksTxLimitedContext(ctx context.Context, tx *sql.Tx, viewGen i
 		chunk := make([]*graph.Edge, 0, rowLimit)
 		args := make([]any, 0, rowLimit*edgeInsertParams)
 		argBytes := 0
+		var offers []r51WriteOffer
 		for pos < len(edges) && len(chunk) < rowLimit {
 			if err := ctx.Err(); err != nil {
 				return rowsInserted, statements, insertedKeys, err
@@ -453,6 +455,9 @@ func insertEdgeChunksTxLimitedContext(ctx context.Context, tx *sql.Tx, viewGen i
 			rowBytes := sqliteBoundArgsBytes(candidate[len(args):])
 			if len(chunk) > 0 && argBytes+rowBytes > sqliteBatchMaxBoundBytes {
 				break
+			}
+			if w.active() {
+				offers = append(offers, r51SQLiteBoundOffer(candidate[len(args):], w.ordinal(pos), edge))
 			}
 			pos++
 			args = candidate
@@ -496,6 +501,7 @@ func insertEdgeChunksTxLimitedContext(ctx context.Context, tx *sql.Tx, viewGen i
 			stmt = fullStmt
 		}
 
+		before := w.exact(ctx, tx, offers)
 		if returnInserted {
 			rowsAt := rowsInserted
 			var rows *sql.Rows
@@ -527,6 +533,7 @@ func insertEdgeChunksTxLimitedContext(ctx context.Context, tx *sql.Tx, viewGen i
 				return rowsInserted, statements, insertedKeys, closeErr
 			}
 			edgeRowsWritten.Add(int64(rowsInserted - rowsAt))
+			w.statement("insert", "values-returning", offers, before, w.exact(ctx, tx, offers), int64(rowsInserted-rowsAt))
 			continue
 		}
 
@@ -546,6 +553,7 @@ func insertEdgeChunksTxLimitedContext(ctx context.Context, tx *sql.Tx, viewGen i
 		if rowsErr != nil {
 			return rowsInserted, statements, insertedKeys, rowsErr
 		}
+		w.statement("insert", "values", offers, before, w.exact(ctx, tx, offers), inserted)
 		rowsInserted += int(inserted)
 	}
 	return rowsInserted, statements, insertedKeys, nil
@@ -586,6 +594,7 @@ func (s *Store) addBatchSetOrientedContext(ctx context.Context, nodes []*graph.N
 	// and AddBatch route here; the bulk JSONB chunks are emitted below).
 	// See graph.StructuralEdgeTargetInvalid for the mapper-bug class this
 	// stops at the door.
+	offeredEdges := edges
 	if kept, rejected := graph.FilterStructuralEdgeViolations(edges); len(rejected) > 0 {
 		edges = kept
 		inputRepos := structuralInputNodeRepos(nodes)
@@ -659,6 +668,19 @@ func (s *Store) addBatchSetOrientedContext(ctx context.Context, nodes []*graph.N
 	if err := ctx.Err(); err != nil {
 		return stats, err
 	}
+	var w *r51SQLiteWriter
+	if len(offeredEdges) > 0 {
+		w = newR51SQLiteWriter("sqlite.add-batch", graph.R51WriterBatch(ctx), s.viewGen)
+	}
+	if w.active() {
+		w.drain = graph.R51DrainWriter(ctx)
+		w.batchOffers(offeredEdges, edges)
+		defer func() {
+			if err != nil {
+				w.fail(err)
+			}
+		}()
+	}
 	hasGraphInput := false
 	for _, node := range nodes {
 		if node != nil && node.ID != "" && !graph.IsProxyNode(node) {
@@ -675,6 +697,9 @@ func (s *Store) addBatchSetOrientedContext(ctx context.Context, nodes []*graph.N
 		}
 	}
 	if !hasGraphInput {
+		if w.active() {
+			w.event("no-write", map[string]any{"offers": len(offeredEdges)})
+		}
 		return stats, nil
 	}
 	for _, edge := range edges {
@@ -854,9 +879,9 @@ func (s *Store) addBatchSetOrientedContext(ctx context.Context, nodes []*graph.N
 	}
 	var insertedEdgeKeys map[sqliteEdgeIdentity]int
 	if useJSONB {
-		stats.edgeRowsInserted, stats.edgeStatements, insertedEdgeKeys, err = insertEdgeChunksJSONBTxWithBuffersContext(ctx, tx, s.viewGen, edges, receiptDelta != nil, &s.jsonbIngestBuffers)
+		stats.edgeRowsInserted, stats.edgeStatements, insertedEdgeKeys, err = insertEdgeChunksJSONBTxWithBuffersContext(ctx, tx, s.viewGen, edges, receiptDelta != nil, &s.jsonbIngestBuffers, w)
 	} else {
-		stats.edgeRowsInserted, stats.edgeStatements, insertedEdgeKeys, err = insertEdgeChunksTxLimitedContext(ctx, tx, s.viewGen, edges, receiptDelta != nil, &variableLimit)
+		stats.edgeRowsInserted, stats.edgeStatements, insertedEdgeKeys, err = insertEdgeChunksTxLimitedContext(ctx, tx, s.viewGen, edges, receiptDelta != nil, &variableLimit, w)
 	}
 	if err != nil {
 		return stats, err
@@ -887,6 +912,10 @@ func (s *Store) addBatchSetOrientedContext(ctx context.Context, nodes []*graph.N
 		return stats, err
 	}
 	builtinKeysCommitted = true
+	w.commit()
+	if w.active() && w.drain {
+		graph.R51MarkDrainWriterCommitted(ctx)
+	}
 	changed := stats.nodeRowsChanged > 0 || stats.edgeRowsInserted > 0
 	s.finishAnalysisMutationLocked(changed)
 	if changed {

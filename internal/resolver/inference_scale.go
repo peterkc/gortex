@@ -156,6 +156,12 @@ func collectImplementationInterfaces(store graph.Store, repos []string) map[stri
 		if len(methods) == 0 {
 			continue
 		}
+		graph.R51Observe("inference-implements", "interface", func() map[string]any {
+			return map[string]any{
+				"node": graph.R51Node(node),
+				"required": methods,
+			}
+		})
 		byRepo[node.RepoPrefix] = append(byRepo[node.RepoPrefix], implementationInterface{
 			id: node.ID, methods: methods,
 		})
@@ -189,6 +195,13 @@ func collectImplementationTypes(store graph.Store, repos []string, ifacesByRepo 
 			typeInfo = &implementationType{node: owner, methods: make(map[string]struct{})}
 			types[owner.ID] = typeInfo
 		}
+		graph.R51Observe("inference-implements", "member", func() map[string]any {
+			return map[string]any{
+				"owner": graph.R51Node(owner),
+				"method": graph.R51Node(method),
+				"member_edge": graph.R51Edge(row.Edge),
+			}
+		})
 		typeInfo.methods[method.Name] = struct{}{}
 	}
 	return byRepo
@@ -228,6 +241,12 @@ func collectImplementationTypesProjected(
 		}
 		typeInfo := &implementationType{node: owner, methods: make(map[string]struct{})}
 		for _, method := range rowsByType[typeID] {
+			graph.R51Observe("inference-implements", "projected-member", func() map[string]any {
+				return map[string]any{
+					"owner": graph.R51Node(owner),
+					"row": method,
+				}
+			})
 			typeInfo.methods[method.Name] = struct{}{}
 		}
 		types[typeID] = typeInfo
@@ -239,6 +258,11 @@ func collectExistingImplementationPairs(store graph.Store, repos []string) map[s
 	existing := make(map[string]struct{})
 	for row := range graph.EdgesInScopeSeq(store, repos, nil, graph.EdgeImplements) {
 		if row.Edge != nil {
+			graph.R51Observe("inference-implements", "existing", func() map[string]any {
+				return map[string]any{
+					"edge": graph.R51Edge(row.Edge),
+				}
+			})
 			existing[inferencePairKey(row.Edge.From, row.Edge.To)] = struct{}{}
 		}
 	}
@@ -356,28 +380,48 @@ func (r *Resolver) inferImplementationsByRepo(scopeTypes, scopeIfaces map[string
 	existing := collectExistingImplementationPairs(r.graph, repos)
 	added := 0
 	batch := make([]*graph.Edge, 0, inferenceMutationBatchSize)
+	batchWindow := graph.R51Window()
 	flush := func() {
 		if len(batch) == 0 {
 			return
 		}
-		r.graph.AddBatch(nil, batch)
+		graph.R51AddBatch(r.graph, batchWindow, nil, batch)
 		batch = make([]*graph.Edge, 0, inferenceMutationBatchSize)
+		batchWindow = graph.R51Window()
 	}
 	visitImplementationMatches(typesByRepo, ifacesByRepo, scopeTypes, scopeIfaces,
 		func(typeInfo *implementationType, iface implementationInterface) {
 			key := inferencePairKey(typeInfo.node.ID, iface.id)
 			if _, found := existing[key]; found {
+				graph.R51Observe("inference-implements", "satisfied-existing", func() map[string]any {
+					return map[string]any{
+						"type_id": typeInfo.node.ID,
+						"interface_id": iface.id,
+						"required": iface.methods,
+					}
+				})
 				return
 			}
-			existing[key] = struct{}{}
-			batch = append(batch, &graph.Edge{
+			edge := &graph.Edge{
 				From:     typeInfo.node.ID,
 				To:       iface.id,
 				Kind:     graph.EdgeImplements,
 				FilePath: typeInfo.node.FilePath,
 				Line:     typeInfo.node.StartLine,
 				Meta:     map[string]any{"via": MetaViaMethodSetInference},
+			}
+			graph.R51Observe("inference-implements", "offer", func() map[string]any {
+				return map[string]any{
+					"batch": batchWindow,
+					"type": graph.R51Node(typeInfo.node),
+					"interface_id": iface.id,
+					"required": iface.methods,
+					"edge": graph.R51Edge(edge),
+					"ordinal": len(batch),
+				}
 			})
+			existing[key] = struct{}{}
+			batch = append(batch, edge)
 			added++
 			if len(batch) == inferenceMutationBatchSize {
 				flush()
@@ -445,6 +489,14 @@ func collectOverrideMethods(store graph.Store, repos []string) map[string]map[st
 		}
 		// Projection order is edge-ID order, matching MemberMethodsByType's
 		// stable last-row winner for duplicate method names.
+		graph.R51Observe("inference-overrides", "member-election", func() map[string]any {
+			return map[string]any{
+				"owner": graph.R51Node(owner),
+				"method": graph.R51Node(method),
+				"member_edge": graph.R51Edge(row.Edge),
+				"incumbent": graph.R51Node(methods[method.Name]),
+			}
+		})
 		methods[method.Name] = method
 	}
 	return byType
@@ -466,6 +518,18 @@ func collectOverrideMethodsProjected(store graph.Store) (map[string]map[string]*
 			if row.MethodID == "" {
 				continue
 			}
+			graph.R51Observe("inference-overrides", "projected-member-election", func() map[string]any {
+				return map[string]any{
+					"owner_id": typeID,
+					"row": row,
+					"prior_method_id": func() string {
+					if prior := methods[row.Name]; prior != nil {
+						return prior.ID
+					}
+					return ""
+				}(),
+				}
+			})
 			methods[row.Name] = &graph.Node{
 				ID: row.MethodID, Kind: graph.KindMethod, Name: row.Name,
 				FilePath: row.FilePath, StartLine: row.StartLine, RepoPrefix: row.RepoPrefix,
@@ -499,6 +563,12 @@ func (r *Resolver) flushOverrideCandidates(candidates []overrideCandidate) int {
 				continue
 			}
 			key := inferencePairKey(edge.From, edge.To)
+			graph.R51Observe("inference-overrides", "existing-election", func() map[string]any {
+				return map[string]any{
+					"edge": graph.R51Edge(edge),
+					"incumbent": graph.R51Edge(existing[key]),
+				}
+			})
 			if existing[key] == nil {
 				existing[key] = edge
 			}
@@ -511,6 +581,15 @@ func (r *Resolver) flushOverrideCandidates(candidates []overrideCandidate) int {
 	added := 0
 	for _, candidate := range candidates {
 		key := inferencePairKey(candidate.from.ID, candidate.to.ID)
+		graph.R51Observe("inference-overrides", "candidate", func() map[string]any {
+			return map[string]any{
+				"from": candidate.from.ID,
+				"to": candidate.to.ID,
+				"origin": candidate.origin,
+				"existing": graph.R51Edge(existing[key]),
+				"staged": graph.R51Edge(staged[key]),
+			}
+		})
 		if edge := existing[key]; edge != nil {
 			if graph.OriginRank(edge.Origin) < graph.OriginRank(candidate.origin) {
 				update := provenance[key]
@@ -541,7 +620,17 @@ func (r *Resolver) flushOverrideCandidates(candidates []overrideCandidate) int {
 		added++
 	}
 	if len(edges) > 0 {
-		r.graph.AddBatch(nil, edges)
+		batch := graph.R51Window()
+		for ordinal, edge := range edges {
+			graph.R51Observe("inference-overrides", "offer", func() map[string]any {
+				return map[string]any{
+					"batch": batch,
+					"edge": graph.R51Edge(edge),
+					"ordinal": ordinal,
+				}
+			})
+		}
+		graph.R51AddBatch(r.graph, batch, nil, edges)
 	}
 	if len(provenance) > 0 {
 		keys := make([]string, 0, len(provenance))
@@ -551,6 +640,13 @@ func (r *Resolver) flushOverrideCandidates(candidates []overrideCandidate) int {
 		sort.Strings(keys)
 		updates := make([]graph.EdgeProvenanceUpdate, 0, len(keys))
 		for _, key := range keys {
+			graph.R51Observe("inference-overrides", "offer-provenance", func() map[string]any {
+				return map[string]any{
+					"before": graph.R51Edge(provenance[key].Edge),
+					"new_origin": provenance[key].NewOrigin,
+					"ordinal": len(updates),
+				}
+			})
 			updates = append(updates, provenance[key])
 		}
 		r.graph.SetEdgeProvenanceBatch(updates)
@@ -596,7 +692,7 @@ func (r *Resolver) inferOverridesByRepo(scope map[string]bool) int {
 		added += r.flushOverrideCandidates(candidates)
 		candidates = make([]overrideCandidate, 0, inferenceMutationBatchSize)
 	}
-	visitParent := func(fromID, toID, parentOrigin string) {
+	visitParent := func(fromID, toID, parentOrigin string, projected *graph.StructuralParentEdgeRow, full *graph.Edge) {
 		if fromID == toID {
 			return
 		}
@@ -616,6 +712,19 @@ func (r *Resolver) inferOverridesByRepo(scope map[string]bool) int {
 			if child == nil || parent == nil || parent.ID == child.ID {
 				continue
 			}
+			graph.R51Observe("inference-overrides", "parent-match", func() map[string]any {
+				return map[string]any{
+					"structural_projection": projected,
+					"parent_edge": graph.R51Edge(full),
+					"child_owner": fromID,
+					"parent_owner": toID,
+					"child_method": child.ID,
+					"parent_method": parent.ID,
+					"method_name": name,
+					"origin": origin,
+					"ordinal": len(candidates),
+				}
+			})
 			candidates = append(candidates, overrideCandidate{from: child, to: parent, origin: origin})
 			if len(candidates) == inferenceMutationBatchSize {
 				flush()
@@ -629,7 +738,7 @@ func (r *Resolver) inferOverridesByRepo(scope map[string]bool) int {
 					(row.ToKind != graph.KindType && row.ToKind != graph.KindInterface) {
 					continue
 				}
-				visitParent(row.FromID, row.ToID, row.Origin)
+				visitParent(row.FromID, row.ToID, row.Origin, &row, nil)
 			}
 			flush()
 			return added
@@ -640,7 +749,7 @@ func (r *Resolver) inferOverridesByRepo(scope map[string]bool) int {
 		if !relevantOverrideParent(row, scope) {
 			continue
 		}
-		visitParent(row.Edge.From, row.Edge.To, row.Edge.Origin)
+		visitParent(row.Edge.From, row.Edge.To, row.Edge.Origin, nil, row.Edge)
 	}
 	flush()
 	return added

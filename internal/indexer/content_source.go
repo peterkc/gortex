@@ -111,6 +111,7 @@ func (idx *Indexer) readFileWithVersion(absPath string, reads ...*relationsReadF
 // root manifests the per-save module relink reads, contract sources and the
 // like are as much the payload's inputs as the parsed files.
 func (idx *Indexer) readFileContent(absPath string) ([]byte, error) {
+	if w3K3Source != nil { return w3K3Source(idx, absPath) }
 	if idx.contentSource() == nil {
 		data, err := os.ReadFile(absPath)
 		idx.contentProof.recordRead(absPath, data, err)

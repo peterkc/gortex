@@ -2551,7 +2551,15 @@ func (s *Store) insertEdgeLocked(stmt *sql.Stmt, e *graph.Edge) (bool, error) {
 // statements. This preserves single-row UPSERT/IGNORE semantics while avoiding
 // one SQLite execution per corpus row.
 func (s *Store) AddBatch(nodes []*graph.Node, edges []*graph.Edge) {
-	if _, err := s.addBatchSetOriented(nodes, edges); err != nil {
+	s.R51AddBatch(0, nodes, edges)
+}
+
+func (s *Store) R51AddBatch(batch uint64, nodes []*graph.Node, edges []*graph.Edge) {
+	ctx := graph.R51WriterContext(context.Background(), batch)
+	if _, err := s.addBatchSetOrientedContext(ctx, nodes, edges); err != nil {
+		if batch != 0 {
+			graph.R51Abort(err)
+		}
 		panicOnFatal(err)
 	}
 }
@@ -3393,6 +3401,74 @@ func (s *Store) queryEdges(stmt *sql.Stmt, args ...any) []*graph.Edge {
 	return out
 }
 
+// W3ProjectionContent is only available in the disposable evidence export.
+// Match the current store generation and preserve FTS row and owner identities.
+func (s *Store) W3ProjectionContent(ctx context.Context, emit func(id, file, repo, body string, rowID, viewGen, ordinal int64)) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT f.node_id, f.file_path, f.repo_prefix,
+       f.body, f.rowid, owner.view_gen, f.ordinal, owner.file_path, owner.repo_prefix
+FROM content_fts AS f
+JOIN content_fts_rowid AS owner ON owner.fts_rowid = f.rowid
+WHERE owner.view_gen = ?
+ORDER BY f.rowid`, s.viewGen)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, file, repo, body, ownerFile, ownerRepo string
+		var rowID, viewGen, ordinal int64
+		if err := rows.Scan(&id, &file, &repo, &body, &rowID, &viewGen, &ordinal, &ownerFile, &ownerRepo); err != nil {
+			return err
+		}
+		if id == "" || file == "" || rowID <= 0 || file != ownerFile || repo != ownerRepo || viewGen != s.viewGen {
+			return fmt.Errorf("W3 invalid content FTS ownership for row %d", rowID)
+		}
+		emit(id, file, repo, body, rowID, viewGen, ordinal)
+	}
+	return rows.Err()
+}
+
+// W3ProjectionVisit is available only in the disposable evidence export.
+// Stream the native base statements without changing cursor order.
+func (s *Store) W3ProjectionVisit(node func(*graph.Node), edge func(*graph.Edge)) error {
+	nodes, err := s.stmtAllNodes.Query(s.viewGen)
+	if err != nil {
+		return err
+	}
+	defer nodes.Close()
+	for nodes.Next() {
+		n, err := scanNodeCursor(nodes)
+		if err != nil {
+			return err
+		}
+		node(n)
+	}
+	if err := nodes.Err(); err != nil {
+		return err
+	}
+	if err := nodes.Close(); err != nil {
+		return err
+	}
+	edges, err := s.stmtAllEdges.Query(s.viewGen)
+	if err != nil {
+		return err
+	}
+	defer edges.Close()
+	for edges.Next() {
+		e, err := s.scanEdgeCursor(edges)
+		if err != nil {
+			return err
+		}
+		if e != nil {
+			edge(e)
+		}
+	}
+	if err := edges.Err(); err != nil {
+		return err
+	}
+	return edges.Close()
+}
+
 // -- counts and stats -----------------------------------------------------
 
 func (s *Store) NodeCount() int {
@@ -4089,6 +4165,46 @@ func (s *Store) GetNodesByIDs(ids []string) map[string]*graph.Node {
 // by name. The (name) index makes the SELECT seek-driven, and the
 // caller sees the same map[name][]*Node it would have built by
 // calling FindNodesByName N times.
+// W3NativeNodePlan explains the same SQL and binds on this store after the real
+// read. It does not reissue the data query or replace the observed return order.
+func (s *Store) W3NativeNodePlan(kind string, keys []string) any {
+	plans := []map[string]any{}
+	explain := func(query string, args ...any) {
+		plan := map[string]any{"sql": query, "args": args}
+		plans = append(plans, plan)
+		rows, err := s.db.Query("EXPLAIN QUERY PLAN " + query, args...)
+		if err != nil { plan["error"] = err.Error(); return }
+		defer rows.Close()
+		var steps []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil { plan["error"] = err.Error(); return }
+			steps = append(steps, detail)
+		}
+		if err := rows.Err(); err != nil { plan["error"] = err.Error(); return }
+		plan["steps"] = steps
+	}
+	if kind == "file" && len(keys) == 1 {
+		explain(`SELECT `+lookupNodeCols+` FROM nodes WHERE file_path = ? AND view_gen = ?`, keys[0], s.viewGen)
+	} else if kind == "names" {
+		// Match FindNodesByNames' first occurrence and chunk boundaries.
+		seen := map[string]bool{}
+		var uniq []string
+		for _, key := range keys {
+			if key != "" && !seen[key] { seen[key] = true; uniq = append(uniq, key) }
+		}
+		for i := 0; i < len(uniq); i += lookupChunkSize {
+			chunk := uniq[i:minInt(i+lookupChunkSize, len(uniq))]
+			placeholders := strings.Repeat(",?", len(chunk))[1:]
+			args := make([]any, 0, len(chunk)+1)
+			for _, key := range chunk { args = append(args, key) }
+			explain(`SELECT `+lookupNodeCols+` FROM nodes WHERE name IN (`+placeholders+`) AND view_gen = ?`, append(args, s.viewGen)...)
+		}
+	}
+	return map[string]any{"traversal": "sqlite", "explain": plans}
+}
+
 func (s *Store) FindNodesByNames(names []string) map[string][]*graph.Node {
 	if len(names) == 0 {
 		return nil

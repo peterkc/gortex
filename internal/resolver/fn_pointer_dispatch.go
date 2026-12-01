@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -63,6 +64,9 @@ func resolveFnPointerDispatch(g graph.Store, cands *frameworkPassCandidates) int
 		regStream = frameworkEdgeSeq(cands.refs)
 	}
 	var regReindex []graph.EdgeReindex
+	if graph.W3NativeOrder != nil {
+		graph.W3NativeOrder("#30", "registration-scan", "references", map[string]any{"framework_census": cands != nil, "store_type": fmt.Sprintf("%T", g)})
+	}
 	for e := range regStream {
 		if e == nil || e.Meta == nil {
 			continue
@@ -79,6 +83,9 @@ func resolveFnPointerDispatch(g graph.Store, cands *frameworkPassCandidates) int
 		if cs, _ := e.Meta["fnptr_copy_struct"].(string); cs != "" {
 			cf, _ := e.Meta["fnptr_copy_field"].(string)
 			copies = append(copies, copyEdge{to: key, from: cs + "\x00" + cf})
+			if graph.W3NativeOrder != nil {
+				graph.W3NativeOrder("#30", "copy", len(copies), map[string]any{"row": graph.W3NativeOrderEdge(e), "from_slot": cs + "\x00" + cf, "to_slot": key})
+			}
 			continue
 		}
 		fn, _ := e.Meta["fnptr_fn"].(string)
@@ -86,6 +93,9 @@ func resolveFnPointerDispatch(g graph.Store, cands *frameworkPassCandidates) int
 			continue
 		}
 		target := fnPtrFunctionByName(g, e, fn)
+		if graph.W3NativeOrder != nil {
+			graph.W3NativeOrder("#30", "seed-lookup", key, map[string]any{"row": graph.W3NativeOrderEdge(e), "target": target})
+		}
 		if target == nil {
 			continue
 		}
@@ -118,6 +128,9 @@ func resolveFnPointerDispatch(g graph.Store, cands *frameworkPassCandidates) int
 				}
 			}
 		}
+		if graph.W3NativeOrder != nil {
+			graph.W3NativeOrder("#30", "sweep", iter+1, map[string]any{"changed": changed, "copies": len(copies)})
+		}
 		if !changed {
 			break
 		}
@@ -145,6 +158,10 @@ func resolveFnPointerDispatch(g graph.Store, cands *frameworkPassCandidates) int
 		fns := fnPtrSortedSlot(slotFns[st+"\x00"+field])
 		if len(fns) > fnPointerFanoutCap {
 			fns = fns[:fnPointerFanoutCap]
+		}
+		if graph.W3NativeOrder != nil {
+			graph.W3NativeOrder("#30", "dispatch", [5]any{e.From, e.Kind, e.To, e.FilePath, e.Line},
+				map[string]any{"row": graph.W3NativeOrderEdge(e), "targets": fns, "cap": fnPointerFanoutCap})
 		}
 		if len(fns) == 0 {
 			resolved += fnPtrRebind(e, nil, &reindex)

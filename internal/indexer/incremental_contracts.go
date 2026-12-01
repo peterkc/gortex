@@ -414,6 +414,7 @@ func contractGraphRows(store graph.Store, all []contracts.Contract, includeDepen
 	edges = make([]*graph.Edge, 0, len(all)*2)
 	for i, c := range all {
 		ownerID := contractOwnerEndpoint(c, fileOwners, symbolOwners)
+		if w3K3Election != nil { w3K3Election(c, i, ownerID, i == 0 || all[i-1].ID != c.ID) }
 		if ownerID == "" {
 			missingSourceOwners++
 		}

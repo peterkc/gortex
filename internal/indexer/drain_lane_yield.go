@@ -105,6 +105,12 @@ func drainAddBatch(ctx context.Context, target graph.Store, nodes []*graph.Node,
 	if !drainYieldable(ctx) && wanted == nil {
 		return drainWrite(ctx, target, nodes, edges)
 	}
+	if graph.R51DrainWriter(ctx) {
+		graph.R51Observe("shadow.drain", "unsupported", func() map[string]any {
+			return map[string]any{"batch": graph.R51WriterBatch(ctx), "route": "cooperative-drain"}
+		})
+		graph.R51Abort(fmt.Errorf("R51 shadow drain: cooperative sub-batch occurrence is unsupported"))
+	}
 	step := drainYieldRows
 	if step <= 0 {
 		step = 1024
@@ -149,11 +155,23 @@ type drainCheckedWriter interface {
 // write itself never observes ctx's cancellation: a drain stops between
 // batches, never inside one.
 func drainWrite(ctx context.Context, target graph.Store, nodes []*graph.Node, edges []*graph.Edge) error {
+	var err error
 	if checked, ok := target.(drainCheckedWriter); ok {
-		return checked.AddBatchCheckedContext(context.WithoutCancel(ctx), nodes, edges)
+		err = checked.AddBatchCheckedContext(context.WithoutCancel(ctx), nodes, edges)
+	} else {
+		target.AddBatch(nodes, edges)
 	}
-	target.AddBatch(nodes, edges)
-	return nil
+	if graph.R51DrainWriter(ctx) {
+		if err != nil {
+			graph.R51Abort(err)
+		} else if !graph.R51DrainWriterCommitted(ctx) {
+			graph.R51Observe("shadow.drain", "unsupported", func() map[string]any {
+				return map[string]any{"batch": graph.R51WriterBatch(ctx), "route": fmt.Sprintf("backend %T", target)}
+			})
+			graph.R51Abort(fmt.Errorf("R51 shadow drain: no committed writer occurrence from %T", target))
+		}
+	}
+	return err
 }
 
 // drainBatchError wraps a drainAddBatch error for the build's result: a

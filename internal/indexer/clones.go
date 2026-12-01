@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -414,6 +415,15 @@ func finaliseCloneCorpusCtx(ctx context.Context, g graph.Store, repoPrefix strin
 	baseline.lsh = clones.NewStratifiedIndex()
 	baseline.shingles = make(map[string][]uint64, cloneCorpusFinalizeBatch)
 	addItem := func(item clones.Item) {
+		graph.R51Observe("clone-detection", "lsh-item", func() map[string]any {
+			return map[string]any{
+				"repo": repoPrefix,
+				"id": item.ID,
+				"signature": clones.EncodeSignature(item.Sig),
+				"tokens": item.TokenCount,
+				"ordinal": baseline.itemCount,
+			}
+		})
 		baseline.lsh.Add(item)
 		baseline.itemCount++
 	}
@@ -506,6 +516,12 @@ func finaliseCloneCorpusCtx(ctx context.Context, g graph.Store, repoPrefix strin
 		return baseline
 	}
 
+	graph.R51Observe("clone-detection", "lsh-reset", func() map[string]any {
+		return map[string]any{
+			"repo": repoPrefix,
+			"discarded_items": baseline.itemCount,
+		}
+	})
 	baseline.lsh = clones.NewStratifiedIndex()
 	baseline.itemCount = 0
 	useFilter := corpus >= cmsMinCorpus
@@ -758,20 +774,55 @@ func detectClonesAndEmitEdgesWithBaselineCtx(ctx context.Context, g graph.Store,
 		stats.Items = len(baseline.items)
 	}
 	if stats.Items < 2 {
+		if observe := w3R51NativeClonePairs; observe != nil {
+			observe(g, repoPrefix, threshold, baseline, stats, nil)
+		}
 		return stats, baseline
 	}
 
 	reporter.Report("clones: LSH + Jaccard filter", stats.Items, 0)
 	var detected []clones.Pair
 	var sb, sbi int
-	if baseline.complete && baseline.lsh != nil {
+	retained := baseline.complete && baseline.lsh != nil
+	graph.R51Observe("clone-detection", "selection-start", func() map[string]any {
+		return map[string]any{
+			"repo": repoPrefix,
+			"retained_lsh": retained,
+			"threshold_bits": math.Float64bits(threshold),
+			"items": stats.Items,
+			"corpus": baseline.corpus,
+		}
+	})
+	if retained {
 		detected, sb, sbi = baseline.lsh.DetectPairsWithStats(threshold)
 	} else {
+		for ordinal, item := range baseline.items {
+			graph.R51Observe("clone-detection", "slice-item", func() map[string]any {
+				return map[string]any{
+					"repo": repoPrefix,
+					"id": item.ID,
+					"signature": clones.EncodeSignature(item.Sig),
+					"tokens": item.TokenCount,
+					"ordinal": ordinal,
+				}
+			})
+		}
 		detected, sb, sbi = clones.DetectPairsStratifiedWithStats(baseline.items, threshold)
 	}
+	graph.R51Observe("clone-detection", "selection-result", func() map[string]any {
+		return map[string]any{
+			"repo": repoPrefix,
+			"skipped_buckets": sb,
+			"skipped_items": sbi,
+			"pairs": len(detected),
+		}
+	})
 	stats.SkippedBuckets = sb
 	stats.SkippedBucketItems = sbi
 	stats.Pairs = len(detected)
+	if observe := w3R51NativeClonePairs; observe != nil {
+		observe(g, repoPrefix, threshold, baseline, stats, detected)
+	}
 	reporter.Report("clones: emit similarity edges", len(detected), 0)
 	directPairs := make(map[[2]string]struct{}, len(detected))
 	_, stats.Edges = materializeClonePairs(g, detected, graph.EdgeSimilarTo, directPairs)
@@ -937,6 +988,15 @@ func diffuseSimilarityEdges(g graph.Store, pairs []clones.Pair, directPairs map[
 		}
 		return ranked[i].B < ranked[j].B
 	})
+	graph.R51Observe("clone-diffusion", "ranked", func() map[string]any {
+		return map[string]any{
+			"ranked_pairs": len(ranked),
+			"cap": diffusionMaxPairs,
+			"threshold_bits": math.Float64bits(diffusionThreshold),
+			"damping_bits": math.Float64bits(diffusionDamping),
+			"max_neighbors": diffusionMaxNeighbors,
+		}
+	})
 	if len(ranked) > diffusionMaxPairs {
 		ranked = ranked[:diffusionMaxPairs]
 	}
@@ -983,14 +1043,35 @@ func materializeClonePairs(g graph.Store, pairs []clones.Pair, kind graph.EdgeKi
 		// Dedupe before the endpoint query. A duplicate already materialised
 		// by an earlier chunk is known to have valid endpoints, so it still
 		// contributes to the logical counters without another read or write.
-		for _, pair := range pairs[start:end] {
+		for offset, pair := range pairs[start:end] {
 			key := canonicalPair(pair.A, pair.B)
 			if _, seen := seenPairs[key]; seen {
+				graph.R51Observe("clone-materialize", "already-materialized", func() map[string]any {
+					return map[string]any{
+						"a": pair.A,
+						"b": pair.B,
+						"similarity_bits": math.Float64bits(pair.Similarity),
+						"kind": kind,
+						"ordinal": start + offset,
+					}
+				})
 				materializedPairs++
 				logicalEdges += 2
 				continue
 			}
-			if pos, exists := pendingByKey[key]; exists {
+			pos, exists := pendingByKey[key]
+			graph.R51Observe("clone-materialize", "pair-election", func() map[string]any {
+				return map[string]any{
+					"a": pair.A,
+					"b": pair.B,
+					"similarity_bits": math.Float64bits(pair.Similarity),
+					"kind": kind,
+					"ordinal": start + offset,
+					"duplicate_in_batch": exists,
+					"prior_position": pos,
+				}
+			})
+			if exists {
 				pending[pos].occurrences++
 				continue
 			}
@@ -1016,6 +1097,7 @@ func materializeClonePairs(g graph.Store, pairs []clones.Pair, kind graph.EdgeKi
 		nodes := g.GetNodesByIDs(ids)
 
 		edges := make([]*graph.Edge, 0, 2*len(pending))
+		batch := graph.R51Window()
 		edgeSeen := make(map[edgeIdentity]struct{}, 2*len(pending))
 		stage := func(from, to *graph.Node, similarity float64) {
 			edge := cloneRelationEdge(kind, from, to, similarity)
@@ -1023,12 +1105,33 @@ func materializeClonePairs(g graph.Store, pairs []clones.Pair, kind graph.EdgeKi
 			if _, duplicate := edgeSeen[key]; duplicate {
 				return
 			}
+			graph.R51Observe("clone-materialize", "offer", func() map[string]any {
+				return map[string]any{
+					"batch": batch,
+					"from_node": graph.R51Node(from),
+					"to_node": graph.R51Node(to),
+					"edge": graph.R51Edge(edge),
+					"batch_start": start,
+					"ordinal": len(edges),
+				}
+			})
 			edgeSeen[key] = struct{}{}
 			edges = append(edges, edge)
 		}
 		for _, item := range pending {
 			from := nodes[item.pair.A]
 			to := nodes[item.pair.B]
+			graph.R51Observe("clone-materialize", "endpoint-election", func() map[string]any {
+				return map[string]any{
+					"a": item.pair.A,
+					"b": item.pair.B,
+					"kind": kind,
+					"has_a": from != nil,
+					"has_b": to != nil,
+					"occurrences": item.occurrences,
+					"batch_start": start,
+				}
+			})
 			if from == nil || to == nil {
 				continue
 			}
@@ -1039,7 +1142,7 @@ func materializeClonePairs(g graph.Store, pairs []clones.Pair, kind graph.EdgeKi
 			stage(to, from, item.pair.Similarity)
 		}
 		if len(edges) > 0 {
-			g.AddBatch(nil, edges)
+			graph.R51AddBatch(g, batch, nil, edges)
 		}
 	}
 	return materializedPairs, logicalEdges
