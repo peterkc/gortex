@@ -1,0 +1,77 @@
+name: fork-stale-branches
+
+# Fork-only (peterkc/gortex), not for upstream. Once a week, list branches
+# that have no open pull request and no commit for 14 days, so their owners
+# can delete them. Delete only gortex-ops's own ci/** and lint/** branches
+# after 7 idle days, unless KEEP names them or a run on them is not finished.
+# Other branches are never deleted here. A manual run is a dry run unless
+# dry_run is false.
+on:
+  schedule:
+    - cron: '0 16 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: List only; delete nothing
+        type: boolean
+        default: true
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: fork-stale-branches
+  cancel-in-progress: false
+
+jobs:
+  stale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+      REPORT_DAYS: '14'
+      DELETE_DAYS: '7'
+      # Long-lived refs that stay even when idle.
+      KEEP: ci/w3/d26-native ci/w3/d26-pilot ci/w3/r51 ci/storage/rebuild-b2 lint/storage/rebuild-b2
+    steps:
+      - name: List and prune stale branches
+        run: |
+          set -euo pipefail
+          now=$(date -u +%s)
+          open=$(gh pr list -R "$GITHUB_REPOSITORY" --state open -L 200 --json headRefName --jq '.[].headRefName')
+          {
+            echo "### Branches with no open PR and no commit for ${REPORT_DAYS} days"
+            echo
+            echo "| Branch | Last commit | Idle days | Action |"
+            echo "| --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS=$'\t' read -r name date; do
+            [[ "$name" == main ]] && continue
+            grep -qxF "$name" <<<"$open" && continue
+            idle=$(( (now - $(date -u -d "$date" +%s)) / 86400 ))
+            action="report"
+            if [[ "$name" == ci/* || "$name" == lint/* ]] && (( idle >= DELETE_DAYS )) && [[ " $KEEP " != *" $name "* ]]; then
+              busy=$(gh run list -R "$GITHUB_REPOSITORY" --branch "$name" -L 20 --json status --jq '[.[] | select(.status != "completed")] | length')
+              if (( busy > 0 )); then
+                action="kept: run not finished"
+              elif [[ "$DRY_RUN" == true ]]; then
+                action="would delete"
+              else
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$name" >/dev/null
+                # A delete made with GITHUB_TOKEN starts no workflow, so
+                # fork-cache-cleanup does not run for it; drop the caches here.
+                gh cache list -R "$GITHUB_REPOSITORY" --ref "refs/heads/$name" -L 100 --json id --jq '.[].id' |
+                  while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY"; done
+                action="deleted"
+              fi
+            elif (( idle < REPORT_DAYS )); then
+              continue
+            fi
+            echo "| \`$name\` | ${date:0:10} | $idle | $action |" >> "$GITHUB_STEP_SUMMARY"
+          done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?per_page=100" --jq '.[].name' |
+            while read -r b; do
+              printf '%s\t%s\n' "$b" "$(gh api "repos/$GITHUB_REPOSITORY/commits/$b" --jq '.commit.committer.date')"
+            done)
