@@ -1,0 +1,5 @@
+# fork-test gtx-az4z synctest part 1 (count 20, race) for fix/mcp-symbol-acceptance-synctest 9e72a595
+os ubuntu-24.04
+race true
+pkg ./internal/mcp ^(TestRegisteredFullSymbolCommitsOnlyAcceptedAttempt|TestRegisteredMetadataEarlyScopeRetirementUsesExistingBoundedAttempt|TestRegisteredReadFreshnessRefusalCarriesTypedReason|TestRegisteredCallersEarlyBindPreservesTypedRetirement|TestRegisteredCallersProjectionTransitionBoundary)$
+count 20

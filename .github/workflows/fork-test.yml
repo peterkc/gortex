@@ -29,6 +29,11 @@ name: fork-test
 #   timeout <min>   go test -timeout in minutes, 40 (default) to 90 (at most
 #                   one); the job limit is this plus 5. Meant for long single
 #                   tests such as a full-corpus pilot, not for unit-test lists.
+#   count <n>       go test -count, 1 (default) to 50 (at most one); repeats
+#                   each selected test n times in one go test call, to measure
+#                   timing margins or flakiness. Not allowed with compile-only.
+#                   The timeout line covers all n repeats, so raise it when n
+#                   repeats may need more than 40 minutes.
 # Packages that share a filter form a group. Each group runs in its own job
 # per runner, all in parallel, so a fast group reports without waiting for a
 # slow one: one go test -list call and one go test call per job. Without
@@ -137,6 +142,7 @@ jobs:
       compile_only: ${{ steps.parse.outputs.compile_only }}
       race: ${{ steps.parse.outputs.race }}
       timeout: ${{ steps.parse.outputs.timeout }}
+      count: ${{ steps.parse.outputs.count }}
       job_timeout: ${{ steps.parse.outputs.job_timeout }}
       matrix: ${{ steps.parse.outputs.matrix }}
     steps:
@@ -163,7 +169,7 @@ jobs:
             echo "::error::.github/fork-test.txt is missing or not a regular file"; exit 1
           fi
           declare -A seen=()
-          pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false timeout=40 ntimeout=0
+          pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false timeout=40 ntimeout=0 count=1 ncount=0
           while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%%#*}"
             read -r key value extra rest <<<"$line" || true
@@ -195,12 +201,21 @@ jobs:
                   echo "::error::timeout must be a whole number of minutes from 40 to 90"; exit 1
                 fi
                 ntimeout=$((ntimeout + 1)); timeout="$value" ;;
+              count)
+                if [[ ! "$value" =~ ^[1-9][0-9]?$ ]] || (( value > 50 )); then
+                  echo "::error::count must be a whole number from 1 to 50"; exit 1
+                fi
+                ncount=$((ncount + 1)); count="$value" ;;
               *) echo "::error::unknown directive: $key"; exit 1 ;;
             esac
           done < .github/fork-test.txt
           (( ${#pkgs[@]} > 0 )) || { echo "::error::no pkg lines"; exit 1; }
           (( nrun <= 1 )) || { echo "::error::more than one run line"; exit 1; }
           (( ntimeout <= 1 )) || { echo "::error::more than one timeout line"; exit 1; }
+          (( ncount <= 1 )) || { echo "::error::more than one count line"; exit 1; }
+          if [[ "$compile" == true && "$count" != 1 ]]; then
+            echo "::error::compile-only true cannot be combined with a count line"; exit 1
+          fi
           if [[ "$compile" == true ]]; then
             if (( nrun > 0 )) || [[ "$hasregex" == true ]]; then
               echo "::error::compile-only true cannot be combined with a run line or package regex"; exit 1
@@ -231,6 +246,7 @@ jobs:
             echo "compile_only=$compile"
             echo "race=$race"
             echo "timeout=$timeout"
+            echo "count=$count"
             echo "job_timeout=$((timeout + 5))"
             echo "matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
@@ -238,7 +254,7 @@ jobs:
           {
             echo "### fork-test for H = \`$head\`"
             echo
-            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on ubuntu-24.04: \`$race\`. Compile-only: \`$compile\`. Test timeout: \`${timeout}m\`."
+            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on ubuntu-24.04: \`$race\`. Compile-only: \`$compile\`. Test timeout: \`${timeout}m\`. Count: \`$count\`."
             echo
             jq -r '.[] | "- Run filter `\(if .run == "" then "(all tests)" else .run end)`: `\(.pkgs | join(" "))`"' <<<"$groups"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -330,6 +346,7 @@ jobs:
           COMPILE_ONLY: ${{ needs.plan.outputs.compile_only }}
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
           TEST_TIMEOUT: ${{ needs.plan.outputs.timeout }}
+          TEST_COUNT: ${{ needs.plan.outputs.count }}
         run: |
           set -euo pipefail
           build=()
@@ -351,7 +368,7 @@ jobs:
           if [[ "$COMPILE_ONLY" != "true" && "$n" -eq 0 && "$run" != '^$' ]]; then
             echo "::error::group $GROUP: the run filter selects no tests"; exit 1
           fi
-          args=("${build[@]}" -count=1 "-timeout=${TEST_TIMEOUT}m")
+          args=("${build[@]}" "-count=${TEST_COUNT}" "-timeout=${TEST_TIMEOUT}m")
           if [[ -n "$run" ]]; then args+=("-run=$run"); fi
           echo "go test ${args[*]} ${pkgs[*]}"
           # -json for the failure summary; the text output is printed as it comes.
@@ -395,7 +412,7 @@ jobs:
               echo "- \`$test\` in \`$dir\`"
               echo '  ```'
               while IFS= read -r l; do echo "  $l"; done <<<"$first"
-              echo "  repro: go test ${build[*]} -count=1 -run '$runre' $dir"
+              echo "  repro: go test ${build[*]} -count=${TEST_COUNT} -run '$runre' $dir"
               echo '  ```'
             } >> "$GITHUB_STEP_SUMMARY"
           done
