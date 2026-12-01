@@ -164,6 +164,7 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 		ungated, _ := edge.Meta["fn_value_ungated"].(bool)
 		skipGate, _ := edge.Meta["skip_gate"].(bool)
 		var targets []string
+		w3SameFileTarget := ""
 		conf := 0.6
 		origin := graph.OriginASTInferred
 		switch {
@@ -180,7 +181,8 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 			if targets = resolveFnValueSelfMembersMemo(g, edge.From, name, nameMemo); len(targets) > 0 {
 				conf, origin = 0.85, graph.OriginASTResolved
 			} else {
-				targets = appendTarget(nil, sameFileTarget(edge.FilePath, name))
+				w3SameFileTarget = sameFileTarget(edge.FilePath, name)
+				targets = appendTarget(nil, w3SameFileTarget)
 			}
 		case recvHint != "":
 			if targets = resolveMembersByTypeMemo(g, recvHint, name, nameMemo); len(targets) > 0 {
@@ -190,7 +192,8 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 				conf = 0.45
 			}
 		default:
-			targets = appendTarget(nil, sameFileTarget(edge.FilePath, name))
+			w3SameFileTarget = sameFileTarget(edge.FilePath, name)
+			targets = appendTarget(nil, w3SameFileTarget)
 			if len(targets) == 0 && ungated {
 				targets = appendTarget(nil, resolveFnValueCrossModuleMemo(g, name, nameMemo))
 				conf = 0.45
@@ -230,6 +233,11 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 				Origin:          origin,
 				Meta:            meta,
 			})
+			if graph.W3NativeOrder != nil && w3SameFileTarget == target {
+				graph.W3NativeOrder("#47", "registration", [2]string{edge.FilePath, name}, map[string]any{
+					"placeholder": graph.W3NativeOrderEdge(edge), "registration": graph.W3NativeOrderEdge(landed[len(landed)-1]), "receiver_hint": recvHint,
+				})
+			}
 		}
 	}
 
@@ -257,13 +265,30 @@ type fnValueFileName struct {
 // overloads and malformed duplicate declarations remain byte-identical.
 func newFnValueSameFileTargetLookup(g graph.Store, candidates []*graph.Edge) func(string, string) string {
 	fileNodes := map[string][]*graph.Node{}
+	var w3Recorded map[fnValueFileName]bool
+	if graph.W3NativeOrder != nil { w3Recorded = make(map[fnValueFileName]bool) }
 	legacy := func(filePath, name string) string {
 		nodes, ok := fileNodes[filePath]
 		if !ok {
 			nodes = g.GetFileNodes(filePath)
 			fileNodes[filePath] = nodes
 		}
-		return resolveFnValueName(nodes, name)
+		selected := resolveFnValueName(nodes, name)
+		key := fnValueFileName{file: filePath, name: name}
+		if w3Recorded != nil && !w3Recorded[key] && selected != "" {
+			w3Recorded[key] = true
+			var w3Candidates []*graph.Node
+			for _, n := range nodes {
+				if n != nil && n.Name == name && (n.Kind == graph.KindFunction || n.Kind == graph.KindMethod) {
+					w3Candidates = append(w3Candidates, n)
+				}
+			}
+			if len(w3Candidates) > 1 {
+				graph.W3NativeOrder("#47", "same-file-lookup", [2]string{filePath, name},
+					map[string]any{"candidates": w3Candidates, "selected": selected, "plan": graph.W3NativeOrderLookup(g, "file", []string{filePath})})
+			}
+		}
+		return selected
 	}
 
 	sequencer, ok := g.(graph.CallableBindingNodeSequencer)
