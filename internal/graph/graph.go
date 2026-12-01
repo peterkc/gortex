@@ -724,6 +724,14 @@ func (g *Graph) ReindexEdges(batch []EdgeReindex) {
 // resolver work. DeltaWriter can therefore keep refresh receipts exact without
 // choosing a different convergence rule.
 func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
+	r51Window := R51Window()
+	r51Note := func(op string, ordinal int, oldKey *Edge, offer, observed *Edge) {
+		R51Observe("graph.reindex", op, func() map[string]any {
+			var key any
+			if oldKey != nil { key = [5]any{oldKey.From, oldKey.Kind, oldKey.To, oldKey.FilePath, oldKey.Line} }
+			return map[string]any{"window": r51Window, "ordinal": ordinal, "old_key": key, "offer": R51Edge(offer), "observed": R51Edge(observed)}
+		})
+	}
 	touched := make([]bool, g.shardCount)
 	mutated := false
 	for _, r := range batch {
@@ -766,6 +774,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 		updated        Edge
 		oldFrom        string
 		pos            int
+		r51Ordinal     int
 		oldKey, newKey edgeHash
 	}
 	pending := make([]pendingEdge, 0, len(batch))
@@ -794,7 +803,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 	if g.mutationReceipts.activeCount.Load() != 0 {
 		receiptRows = make(map[edgeHash]*Edge)
 	}
-	for _, r := range batch {
+	for ordinal, r := range batch {
 		if r.Edge == nil {
 			continue
 		}
@@ -815,9 +824,15 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 		sFrom := g.shardFor(old.From)
 		pos, exists := sFrom.outEdgeIdx[old.From][oldKey]
 		newKey := hashEdgeKey(keyOf(e))
+		var r51Observed *Edge
+		if r51Window != 0 && exists && pos < len(sFrom.outEdges[old.From]) {
+			r51Observed = sFrom.outEdges[old.From][pos]
+		}
+		r51Note("offer", ordinal, &old, e, r51Observed)
 		if !exists || pos >= len(sFrom.outEdges[old.From]) {
 			buildFoldIndexes()
 			if moving[oldKey] {
+				r51Note("consumed", ordinal, &old, e, nil)
 				continue // A preceding move already consumed this stored identity.
 			}
 			if i, ok := created[oldKey]; ok {
@@ -825,7 +840,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 				delete(created, oldKey)
 				p := pending[i]
 				pending[i].stored = nil
+				r51Note("fold", ordinal, &old, e, &p.updated)
 				p.updated = *e
+				p.r51Ordinal = ordinal
 				p.newKey = newKey
 				if _, exists := created[newKey]; !exists {
 					created[newKey] = len(pending)
@@ -838,7 +855,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 				// Preserve the To-only path's incoming update for detached edges.
 				sTo := g.shardFor(old.To)
 				removeEdgeFromBucket(sTo.inEdges, sTo.inEdgeKeys, sTo.inEdgeIdx, old.To, oldKey)
-				pending = append(pending, pendingEdge{stored: e, updated: *e, newKey: newKey})
+				pending = append(pending, pendingEdge{stored: e, updated: *e, newKey: newKey, r51Ordinal: ordinal})
+			} else {
+				r51Note("missing", ordinal, &old, e, nil)
 			}
 			continue
 		}
@@ -851,6 +870,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 			sFrom.repoEdgeRemove(repoOf(sFrom, old.From), stored)
 			*stored = *e
 			sFrom.repoEdgeAdd(repoOf(sFrom, e.From), stored)
+			r51Note("refreshed", ordinal, &old, e, stored)
 			continue
 		}
 		// Free only the old key; the slot stays until the second phase.
@@ -861,7 +881,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 				created[newKey] = len(pending)
 			}
 		}
-		pending = append(pending, pendingEdge{stored: stored, updated: *e, oldFrom: old.From, pos: pos, oldKey: oldKey, newKey: newKey})
+		pending = append(pending, pendingEdge{stored: stored, updated: *e, oldFrom: old.From, pos: pos, oldKey: oldKey, newKey: newKey, r51Ordinal: ordinal})
 		sFrom.repoEdgeRemove(repoOf(sFrom, old.From), &old)
 		sTo := g.shardFor(old.To)
 		removeEdgeFromBucket(sTo.inEdges, sTo.inEdgeKeys, sTo.inEdgeIdx, old.To, oldKey)
@@ -878,7 +898,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 		e := &p.updated
 		sFrom := g.shardFor(e.From)
 		newKey := p.newKey
-		_, taken := sFrom.outEdgeIdx[e.From][newKey]
+		pos, taken := sFrom.outEdgeIdx[e.From][newKey]
 		if p.oldFrom != "" && (p.oldFrom != e.From || taken) {
 			if dropped == nil {
 				dropped = map[string]map[int]bool{}
@@ -889,6 +909,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 			dropped[p.oldFrom][p.pos] = true
 		}
 		if taken {
+			if r51Window != 0 {
+				r51Note("collision", p.r51Ordinal, nil, e, sFrom.outEdges[e.From][pos])
+			}
 			// A stationary destination (possibly refreshed above) or the
 			// first mover owns this key. Losing rows create no resolver work.
 			continue
@@ -907,6 +930,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 		}
 		sTo := g.shardFor(e.To)
 		addEdgeToBucket(sTo.inEdges, sTo.inEdgeKeys, sTo.inEdgeIdx, e.To, e)
+		op := "applied"
+		if p.oldFrom == "" { op = "detached-incoming" }
+		r51Note(op, p.r51Ordinal, nil, &p.updated, e)
 		if receiptRows != nil {
 			receiptRows[newKey] = e
 		}
@@ -926,6 +952,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 			receiptEdges = append(receiptEdges, edge)
 		}
 	}
+	R51Observe("graph.reindex", "closed", func() map[string]any {
+		return map[string]any{"window": r51Window, "offered_slots": len(batch)}
+	})
 	return receiptEdges
 }
 
