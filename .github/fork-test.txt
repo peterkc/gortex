@@ -1,0 +1,4 @@
+os ubuntu-24.04
+os macos-latest
+pkg ./internal/indexer ^TestDeltaWriterCapabilityChecklistIsComplete$
+race false
