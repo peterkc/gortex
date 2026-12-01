@@ -27,6 +27,7 @@ type rebuildTransformBounds struct {
 }
 
 func (p *transformPipeline) runRebuild(ctx context.Context, path string, src []byte, bounds rebuildTransformBounds) ([]byte, int64, error) {
+	if err:=w3ProductRead("transform",path);err!=nil{return nil,0,err}
 	var spilled int64
 	data, err := p.runWith(path, src, func(t contentTransform, path string, in []byte) ([]byte, error) {
 		if err := ctx.Err(); err != nil {

@@ -22,6 +22,7 @@ const parseEntryFormat byte = 1
 const parseEntryHeader = 1 + 32 + 32 // format, key, compact-payload digest
 
 type rebuildParseStore struct {
+	w3HoldoutOmission bool
 	dir   string
 	limit int
 }
@@ -31,6 +32,9 @@ func (s rebuildParseStore) entry(key rebuildDigest) string {
 }
 
 func (s rebuildParseStore) read(key rebuildDigest) (payload []byte, err error) {
+	if err := w3HoldoutReadReceipt(key, s.w3HoldoutOmission, nil); err != nil {
+		return nil, err
+	}
 	name := s.entry(key)
 	f, err := os.Open(name)
 	if err != nil {
@@ -61,6 +65,9 @@ func (s rebuildParseStore) read(key rebuildDigest) (payload []byte, err error) {
 		return nil, fmt.Errorf("%w: %x: trailing data or read error: %v", errParseEntryCorrupt, key, err)
 	}
 	if err := checkRebuildParseEntryHeader(key, header[:], payload); err != nil {
+		return nil, err
+	}
+	if err := w3HoldoutReadReceipt(key, s.w3HoldoutOmission, payload); err != nil {
 		return nil, err
 	}
 	return payload, nil
