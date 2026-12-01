@@ -49,7 +49,6 @@ edge {"from":"parity.go::UserCtrl.Create","to":"parity.go::UserCtrl","kind":"mem
 edge {"from":"parity.go::UserCtrl.Create","to":"unresolved::CreateRes","kind":"returns","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":{"position":0}}
 edge {"from":"parity.go::UserCtrl.Create","to":"unresolved::error","kind":"references","file_path":"parity.go","line":29,"confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:c","to":"parity.go::UserCtrl.Create","kind":"member_of","file_path":"parity.go","line":29,"origin":"ast_resolved","confidence":0,"meta":null}
-edge {"from":"parity.go::UserCtrl.Create#param:c","to":"unresolved::UserCtrl","kind":"typed_as","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:ctx","to":"parity.go::UserCtrl.Create","kind":"param_of","file_path":"parity.go","line":29,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:ctx","to":"unresolved::Context","kind":"typed_as","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:req","to":"parity.go::UserCtrl.Create","kind":"param_of","file_path":"parity.go","line":29,"origin":"ast_resolved","confidence":0,"meta":null}

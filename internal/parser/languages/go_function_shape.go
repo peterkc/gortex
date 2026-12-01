@@ -271,8 +271,11 @@ func emitGoParamNodes(ownerID string, paramsCap *parser.CapturedNode, src []byte
 // body reads like any parameter, so its reads need a node to bind to. It is
 // no declared parameter: it is linked by EdgeMemberOf, not EdgeParamOf, and
 // carries Meta receiver=true and no position, so parameter counts, signature
-// shapes and argument positions stay those of the declared parameters. Go
-// forbids a parameter with the receiver's name, so the ID is unique.
+// shapes and argument positions stay those of the declared parameters. Its
+// type stays in Meta with no typed_as edge: the method's own member_of edge
+// already ties it to the type, so the type's usages do not depend on whether
+// receivers are named. In code that compiles, no parameter shares the
+// receiver's name, so the ID is unique.
 func emitGoReceiverNode(ownerID string, defNode *sitter.Node, src []byte, filePath string, result *parser.ExtractionResult) (string, string) {
 	list := defNode.ChildByFieldName("receiver")
 	if list == nil {
@@ -280,7 +283,7 @@ func emitGoReceiverNode(ownerID string, defNode *sitter.Node, src []byte, filePa
 	}
 	for i, _nc := 0, int(list.NamedChildCount()); i < _nc; i++ {
 		decl := list.NamedChild(i)
-		if decl == nil || decl.Type() != "parameter_declaration" {
+		if decl == nil {
 			continue
 		}
 		typeNode := decl.ChildByFieldName("type")
@@ -290,7 +293,7 @@ func emitGoReceiverNode(ownerID string, defNode *sitter.Node, src []byte, filePa
 		}
 		for j, _nc := 0, int(decl.NamedChildCount()); j < _nc; j++ {
 			c := decl.NamedChild(j)
-			if c == nil || c == typeNode || c.Type() != "identifier" {
+			if c == nil || c.Type() != "identifier" {
 				continue
 			}
 			name := c.Content(src)
@@ -310,11 +313,6 @@ func emitGoReceiverNode(ownerID string, defNode *sitter.Node, src []byte, filePa
 			result.Edges = append(result.Edges, &graph.Edge{
 				From: id, To: ownerID, Kind: graph.EdgeMemberOf, FilePath: filePath, Line: line, Origin: graph.OriginASTResolved,
 			})
-			if typeName != "" {
-				result.Edges = append(result.Edges, &graph.Edge{
-					From: id, To: "unresolved::" + typeName, Kind: graph.EdgeTypedAs, FilePath: filePath, Line: line, Origin: graph.OriginASTInferred,
-				})
-			}
 			return name, typeName
 		}
 	}
