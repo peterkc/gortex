@@ -12,7 +12,7 @@ import (
 )
 
 // visitRebuildCloneNodeStamps prepares replacement metadata for the checked
-// raw-body cohort only. It does not settle signature-only inputs or write to
+// clone cohort. It keeps existing signature-only signatures and does not write
 // the working graph or shingle sidecar. Discard tentative rows on failure.
 func visitRebuildCloneNodeStamps(ctx context.Context, build *store_pebble.BuildStore,
 	receipts iter.Seq2[store_pebble.ParseFacts, error], yield func(*graph.Node) error,
@@ -26,15 +26,21 @@ func visitRebuildCloneNodeStamps(ctx context.Context, build *store_pebble.BuildS
 func yieldRebuildCloneNodeStamp(ctx context.Context, view store_pebble.RebuildView,
 	row rebuildCloneInput, sig clones.Signature, kept bool, yield func(*graph.Node) error,
 ) error {
-	if row.Signed != nil {
-		return nil // native leaves signature-only metadata untouched
-	}
 	n, err := view.Node(ctx, row.ID)
 	if err != nil {
 		return err
 	}
 	if n == nil {
 		return fmt.Errorf("%w: missing checked clone body %q", store_pebble.ErrRebuildView, row.ID)
+	}
+	if row.Signed != nil {
+		// The signed-only input has already been checked. SQLite strips the
+		// parser token count even when there are no shingles to persist.
+		if _, exists := n.Meta[cloneTokensMetaKey]; !exists {
+			return nil
+		}
+		delete(n.Meta, cloneTokensMetaKey)
+		return yield(n)
 	}
 	// The receipt and sidecar have already matched. Check the live raw
 	// metadata as well: native node finalization reads it, not an alias.

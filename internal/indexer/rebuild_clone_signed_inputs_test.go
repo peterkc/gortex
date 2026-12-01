@@ -92,16 +92,23 @@ func TestRebuildSignedCloneInputsNativeParity(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.raw, counts.Corpus)
 			require.Equal(t, tc.raw, counts.Kept)
-			require.Len(t, stamps, tc.raw)
+			require.Len(t, stamps, len(before))
 			var wantStamps []*graph.Node
 			wantShingles := make(map[string][]uint64)
 			for _, f := range facts {
 				for id, values := range f.Shingles {
 					wantShingles[id] = values
-					wantStamps = append(wantStamps, oracle.GetNode(id))
+				}
+				for _, n := range f.Nodes {
+					want := *oracle.GetNode(n.ID)
+					want.Meta = maps.Clone(want.Meta)
+					// The Graph oracle decides signatures; SQLite strips the
+					// parser token field from raw and signed-only node rows.
+					delete(want.Meta, cloneTokensMetaKey)
+					wantStamps = append(wantStamps, &want)
 				}
 			}
-			require.ElementsMatch(t, wantStamps, stamps, "only raw bodies are stamped, even when they already have a signature")
+			require.ElementsMatch(t, wantStamps, stamps, "raw signatures settle; signed-only signatures stay unchanged")
 			gotShingles := make(map[string][]uint64)
 			require.NoError(t, view.VisitCloneShingles(t.Context(), "", func(id string, values []uint64) error {
 				gotShingles[id] = values

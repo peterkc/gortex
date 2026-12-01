@@ -92,14 +92,24 @@ func TestRebuildCloneNodeStampsRejectLiveMetadataDrift(t *testing.T) {
 			receipts := seedRebuildCloneInputReceipts(t, build, facts...)
 			view := build.RebuildView()
 
-			changed := facts[1].Nodes[0]
+			changed := *facts[1].Nodes[0]
+			changed.Meta = maps.Clone(changed.Meta)
 			if key == cloneShinglesMetaKey {
 				changed.Meta[key] = []uint64{20, 22, 23, 24, 25, 26, 27, 28, 29}
 			} else {
 				changed.Meta[key] = 81
 			}
-			build.AddNode(changed)
-			requireRebuildCloneNodeStampInputs(t, view, facts)
+			build.AddNode(&changed)
+			checkInputs := func() {
+				t.Helper()
+				requireRebuildCloneNodeStampInputs(t, view, facts[:1])
+				requireRebuildCloneNodeStampInputs(t, view, facts[2:])
+				live, err := view.Node(t.Context(), changed.ID)
+				require.NoError(t, err)
+				require.Equal(t, &changed, live)
+				require.NoError(t, view.CheckRebuildCloneInput(t.Context(), facts[1].Nodes[0], facts[1].Shingles[changed.ID]))
+			}
+			checkInputs()
 			require.NoError(t, visitRebuildCloneInputs(t.Context(), view, receipts, func(rebuildCloneInput) error { return nil }),
 				"the receipt and the sidecar still agree; only the live metadata differs")
 
@@ -108,8 +118,9 @@ func TestRebuildCloneNodeStampsRejectLiveMetadataDrift(t *testing.T) {
 				return nil
 			})
 			require.ErrorIs(t, err, store_pebble.ErrRebuildView)
+			require.ErrorContains(t, err, "clone body metadata differs from receipt")
 			require.Zero(t, counts)
-			requireRebuildCloneNodeStampInputs(t, view, facts)
+			checkInputs()
 		})
 	}
 }
