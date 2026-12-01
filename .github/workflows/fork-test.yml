@@ -42,10 +42,11 @@ name: fork-test
 # limit and each go test call keeps -timeout=40m, unless a timeout line
 # raises both.
 # Caches: ci/** refs only restore. A push to fork main runs the warm job,
-# which compiles every test binary for each runner and race mode that lists
-# use and saves one cache per configuration on main, where every ref can read
-# it. ci/** refs save nothing, so the repository stays under GitHub's 10 GB
-# cache limit; a list on a new ref starts from main's build instead of cold.
+# which compiles every test binary with race off on ubuntu-24.04 and
+# ubuntu-24.04-arm and saves one cache per runner on main, where every ref can
+# read it. ci/** refs save nothing, so the repository stays under GitHub's
+# 10 GB cache limit; a race-off list on a new ref starts from main's build
+# instead of cold. Race-on lists start cold: their cache cost about 1 GB.
 # The warm job deletes main's older fork-test caches after each save.
 on:
   push:
@@ -77,7 +78,6 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-24.04, race: false}
-          - {os: ubuntu-24.04, race: true}
           - {os: ubuntu-24.04-arm, race: false}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
