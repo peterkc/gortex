@@ -1,0 +1,4 @@
+# fork-test R51 H K1 sparse hints for b2r-w3packet, base 1fe15e63af0b80b14cf0896bcad8d1b3c9b226a0, patch sha256 1df8539ff95c5d99557ccb3f680d3a8cffd964200faa20ad16eaa547180c64f8
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3CIProductK1SparseHints$
