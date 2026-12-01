@@ -1,0 +1,7 @@
+# fork-test R51 U1 native gaps focused (jobs 1-3 of 4, one selector per job), native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 a64ae638d737d921c4a959bd3216638393f091f46477f271cbf0e7b4e15ad2e6
+os ubuntu-24.04-arm
+race false
+timeout 40
+pkg ./internal/graph ^TestR51NativeDerivedAddRemove$
+pkg ./internal/graph/store_sqlite ^TestR51NativeWriteOccurrence$
+pkg ./internal/resolver ^TestR51ResolverTokenElection$
