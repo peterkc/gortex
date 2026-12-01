@@ -1,0 +1,5 @@
+# fork-test FR-47 import-directory run-cap fix (index 18ae4951) on c6cf37e1
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_pebble ^Test(RebuildImportDirectories(Native|Refusals|DiskBound)|RebuildImportDirectorySortBounds)$
+timeout 40
