@@ -154,6 +154,9 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// revert + re-bucket follows. Both go in their respective
 		// batches so the whole pass commits in two chunks instead of
 		// 2×N per-edge transactions.
+		graph.R51Observe("resolver.guard", "reverted", func() map[string]any {
+			return map[string]any{"old": graph.R51Edge(j.edge), "unresolved_to": j.oldTo, "caller": graph.R51Node(callerNode), "target": graph.R51Node(target), "caller_file": callerFile, "ordinal": len(reindexBatch)}
+		})
 		oldResolved := j.edge.To
 		// Source reconciliation may already have lifted an arg_of/value_flow
 		// placeholder at this exact call site. Reverting only the call would

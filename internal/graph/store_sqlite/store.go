@@ -2551,7 +2551,15 @@ func (s *Store) insertEdgeLocked(stmt *sql.Stmt, e *graph.Edge) (bool, error) {
 // statements. This preserves single-row UPSERT/IGNORE semantics while avoiding
 // one SQLite execution per corpus row.
 func (s *Store) AddBatch(nodes []*graph.Node, edges []*graph.Edge) {
-	if _, err := s.addBatchSetOriented(nodes, edges); err != nil {
+	s.R51AddBatch(0, nodes, edges)
+}
+
+func (s *Store) R51AddBatch(batch uint64, nodes []*graph.Node, edges []*graph.Edge) {
+	ctx := graph.R51WriterContext(context.Background(), batch)
+	if _, err := s.addBatchSetOrientedContext(ctx, nodes, edges); err != nil {
+		if batch != 0 {
+			graph.R51Abort(err)
+		}
 		panicOnFatal(err)
 	}
 }

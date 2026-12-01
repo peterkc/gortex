@@ -2,6 +2,8 @@ package graph
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"iter"
 	"math/bits"
 	"os"
@@ -724,6 +726,14 @@ func (g *Graph) ReindexEdges(batch []EdgeReindex) {
 // resolver work. DeltaWriter can therefore keep refresh receipts exact without
 // choosing a different convergence rule.
 func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
+	r51Window := R51Window()
+	r51Note := func(op string, ordinal int, oldKey *Edge, offer, observed *Edge) {
+		R51Observe("graph.reindex", op, func() map[string]any {
+			var key any
+			if oldKey != nil { key = [5]any{oldKey.From, oldKey.Kind, oldKey.To, oldKey.FilePath, oldKey.Line} }
+			return map[string]any{"window": r51Window, "ordinal": ordinal, "old_key": key, "offer": R51Edge(offer), "observed": R51Edge(observed)}
+		})
+	}
 	touched := make([]bool, g.shardCount)
 	mutated := false
 	for _, r := range batch {
@@ -766,6 +776,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 		updated        Edge
 		oldFrom        string
 		pos            int
+		r51Ordinal     int
 		oldKey, newKey edgeHash
 	}
 	pending := make([]pendingEdge, 0, len(batch))
@@ -794,7 +805,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 	if g.mutationReceipts.activeCount.Load() != 0 {
 		receiptRows = make(map[edgeHash]*Edge)
 	}
-	for _, r := range batch {
+	for ordinal, r := range batch {
 		if r.Edge == nil {
 			continue
 		}
@@ -815,9 +826,15 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 		sFrom := g.shardFor(old.From)
 		pos, exists := sFrom.outEdgeIdx[old.From][oldKey]
 		newKey := hashEdgeKey(keyOf(e))
+		var r51Observed *Edge
+		if r51Window != 0 && exists && pos < len(sFrom.outEdges[old.From]) {
+			r51Observed = sFrom.outEdges[old.From][pos]
+		}
+		r51Note("offer", ordinal, &old, e, r51Observed)
 		if !exists || pos >= len(sFrom.outEdges[old.From]) {
 			buildFoldIndexes()
 			if moving[oldKey] {
+				r51Note("consumed", ordinal, &old, e, nil)
 				continue // A preceding move already consumed this stored identity.
 			}
 			if i, ok := created[oldKey]; ok {
@@ -825,7 +842,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 				delete(created, oldKey)
 				p := pending[i]
 				pending[i].stored = nil
+				r51Note("fold", ordinal, &old, e, &p.updated)
 				p.updated = *e
+				p.r51Ordinal = ordinal
 				p.newKey = newKey
 				if _, exists := created[newKey]; !exists {
 					created[newKey] = len(pending)
@@ -838,7 +857,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 				// Preserve the To-only path's incoming update for detached edges.
 				sTo := g.shardFor(old.To)
 				removeEdgeFromBucket(sTo.inEdges, sTo.inEdgeKeys, sTo.inEdgeIdx, old.To, oldKey)
-				pending = append(pending, pendingEdge{stored: e, updated: *e, newKey: newKey})
+				pending = append(pending, pendingEdge{stored: e, updated: *e, newKey: newKey, r51Ordinal: ordinal})
+			} else {
+				r51Note("missing", ordinal, &old, e, nil)
 			}
 			continue
 		}
@@ -851,6 +872,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 			sFrom.repoEdgeRemove(repoOf(sFrom, old.From), stored)
 			*stored = *e
 			sFrom.repoEdgeAdd(repoOf(sFrom, e.From), stored)
+			r51Note("refreshed", ordinal, &old, e, stored)
 			continue
 		}
 		// Free only the old key; the slot stays until the second phase.
@@ -861,7 +883,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 				created[newKey] = len(pending)
 			}
 		}
-		pending = append(pending, pendingEdge{stored: stored, updated: *e, oldFrom: old.From, pos: pos, oldKey: oldKey, newKey: newKey})
+		pending = append(pending, pendingEdge{stored: stored, updated: *e, oldFrom: old.From, pos: pos, oldKey: oldKey, newKey: newKey, r51Ordinal: ordinal})
 		sFrom.repoEdgeRemove(repoOf(sFrom, old.From), &old)
 		sTo := g.shardFor(old.To)
 		removeEdgeFromBucket(sTo.inEdges, sTo.inEdgeKeys, sTo.inEdgeIdx, old.To, oldKey)
@@ -878,7 +900,7 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 		e := &p.updated
 		sFrom := g.shardFor(e.From)
 		newKey := p.newKey
-		_, taken := sFrom.outEdgeIdx[e.From][newKey]
+		pos, taken := sFrom.outEdgeIdx[e.From][newKey]
 		if p.oldFrom != "" && (p.oldFrom != e.From || taken) {
 			if dropped == nil {
 				dropped = map[string]map[int]bool{}
@@ -889,6 +911,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 			dropped[p.oldFrom][p.pos] = true
 		}
 		if taken {
+			if r51Window != 0 {
+				r51Note("collision", p.r51Ordinal, nil, e, sFrom.outEdges[e.From][pos])
+			}
 			// A stationary destination (possibly refreshed above) or the
 			// first mover owns this key. Losing rows create no resolver work.
 			continue
@@ -907,6 +932,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 		}
 		sTo := g.shardFor(e.To)
 		addEdgeToBucket(sTo.inEdges, sTo.inEdgeKeys, sTo.inEdgeIdx, e.To, e)
+		op := "applied"
+		if p.oldFrom == "" { op = "detached-incoming" }
+		r51Note(op, p.r51Ordinal, nil, &p.updated, e)
 		if receiptRows != nil {
 			receiptRows[newKey] = e
 		}
@@ -926,6 +954,9 @@ func (g *Graph) reindexEdges(batch []EdgeReindex) []*Edge {
 			receiptEdges = append(receiptEdges, edge)
 		}
 	}
+	R51Observe("graph.reindex", "closed", func() map[string]any {
+		return map[string]any{"window": r51Window, "offered_slots": len(batch)}
+	})
 	return receiptEdges
 }
 
@@ -2694,12 +2725,34 @@ func keepSharedNodeCopy(prev, n *Node) bool {
 // that take the resolver mutex graph-wide, so no concurrent reader is
 // expected to depend on cross-side atomicity during warmup.
 func (g *Graph) AddBatch(nodes []*Node, edges []*Edge) {
+	g.R51AddBatch(0, nodes, edges)
+}
+
+func (g *Graph) R51AddBatch(batch uint64, nodes []*Node, edges []*Edge) {
 	if len(nodes) == 0 && len(edges) == 0 {
 		return
 	}
 	// Structural-shape backstop: the first rejecting boundary owns the event.
 	var rejected []*Edge
+	offered := edges
 	edges, rejected = FilterStructuralEdgeViolations(edges)
+	window := uint64(0)
+	var ordinals [][]int
+	affected := 0
+	if len(offered) != 0 {
+		window = R51Window()
+	}
+	if window != 0 {
+		ordinals = make([][]int, g.shardCount)
+		for i, e := range offered {
+			if e == nil || StructuralEdgeTargetInvalid(e.Kind, e.To) {
+				observeR51ShadowWrite("shadow.add-batch", window, batch, i, "refused", e, nil, nil)
+				continue
+			}
+			shard := g.shardIdx(e.From)
+			ordinals[shard] = append(ordinals[shard], i)
+		}
+	}
 	g.recordStructuralRejections(StructuralPathGraphAddBatch, rejected, nodes)
 	// Lazy builtin-sentinel materialization: see BuiltinStubNodes. The
 	// per-store seen-set keeps it one upsert per stub per store lifetime.
@@ -2762,7 +2815,7 @@ func (g *Graph) AddBatch(nodes []*Node, edges []*Edge) {
 		// signal that drives the identity-revision counter — the in-side
 		// write is bookkeeping only and charges neither (mirrors
 		// AddEdge's behaviour).
-		for _, e := range outEdgesByShard[i] {
+		for j, e := range outEdgesByShard[i] {
 			var old *Edge
 			h := hashEdgeKey(keyOf(e))
 			if positions := s.outEdgeIdx[e.From]; positions != nil {
@@ -2770,7 +2823,24 @@ func (g *Graph) AddBatch(nodes []*Node, edges []*Edge) {
 					old = s.outEdges[e.From][pos]
 				}
 			}
+			var before json.RawMessage
+			if window != 0 {
+				before = r51ShadowSnapshot(old)
+			}
 			inserted, originChanged := addEdgeToBucket(s.outEdges, s.outEdgeKeys, s.outEdgeIdx, e.From, e)
+			if window != 0 {
+				outcome := "replaced"
+				if inserted {
+					outcome = "inserted"
+				}
+				slot := s.outEdgeIdx[e.From][h]
+				after := s.outEdges[e.From][slot]
+				if (old != nil && keyOf(old) != keyOf(e)) || after != e {
+					R51Abort(fmt.Errorf("R51 shadow AddBatch: ambiguous outbound slot"))
+				}
+				observeR51ShadowWrite("shadow.add-batch", window, batch, ordinals[i][j], outcome, e, before, after)
+				affected++
+			}
 			if originChanged {
 				g.edgeIdentityRevisions.Add(1)
 			}
@@ -2818,6 +2888,7 @@ func (g *Graph) AddBatch(nodes []*Node, edges []*Edge) {
 		}
 		g.recordAddedEdgeForReceipts(e, file)
 	}
+	closeR51ShadowWrite("shadow.add-batch", window, batch, len(offered), affected)
 }
 
 // AddEdge inserts or updates a directed edge in the graph. Locks both
@@ -3349,6 +3420,17 @@ func (g *Graph) evictEdgesLocked(evictedIDs map[string]string) int {
 // (same from/to/kind but different file/line — rare but possible),
 // removes the first one encountered.
 func (g *Graph) RemoveEdge(from, to string, kind EdgeKind) bool {
+	window := R51Window()
+	removed := g.removeEdgeR51(from, to, kind, window, 0, 0, "shadow.remove-edge")
+	affected := 0
+	if removed {
+		affected = 1
+	}
+	closeR51ShadowWrite("shadow.remove-edge", window, 0, 1, affected)
+	return removed
+}
+
+func (g *Graph) removeEdgeR51(from, to string, kind EdgeKind, window, batch uint64, ordinal int, producer string) bool {
 	receiptActive := g.beginReceiptMutation()
 	if receiptActive {
 		defer g.endReceiptMutation()
@@ -3368,6 +3450,11 @@ func (g *Graph) RemoveEdge(from, to string, kind EdgeKind) bool {
 		}
 	}
 	if targetIdx < 0 {
+		if window != 0 {
+			R51Observe(producer, "row", func() map[string]any {
+				return map[string]any{"window": window, "batch": batch, "ordinal": ordinal, "outcome": "absent", "from": from, "to": to, "kind": kind}
+			})
+		}
 		return false
 	}
 
@@ -3382,10 +3469,20 @@ func (g *Graph) RemoveEdge(from, to string, kind EdgeKind) bool {
 
 	// Use the stored insertion-time key rather than keyOf(target) so
 	// removal is robust against in-flight Edge.To mutations.
+	var before json.RawMessage
+	if window != 0 {
+		before = r51ShadowSnapshot(removed)
+	}
 	k := outKeys[targetIdx]
 	removeEdgeFromBucket(sFrom.outEdges, sFrom.outEdgeKeys, sFrom.outEdgeIdx, from, k)
 	sTo := g.shardFor(to)
 	removeEdgeFromBucket(sTo.inEdges, sTo.inEdgeKeys, sTo.inEdgeIdx, to, k)
+	if window != 0 {
+		if _, remains := sFrom.outEdgeIdx[from][k]; remains || hashEdgeKey(keyOf(removed)) != k {
+			R51Abort(fmt.Errorf("R51 shadow remove: ambiguous outbound slot"))
+		}
+		observeR51ShadowWrite(producer, window, batch, ordinal, "deleted", nil, before, nil)
+	}
 	sFrom.repoEdgeRemove(srcRepo, removed)
 	g.edgeMutGen.Add(1)
 	return true
@@ -4996,4 +5093,54 @@ func (g *Graph) NodeDegreeByKinds(kinds []NodeKind, pathPrefix string) []NodeDeg
 		})
 	}
 	return out
+}
+
+// R51AddBatch carries an explicit producer occurrence to the unchanged native
+// batch path. It never substitutes one Store implementation for another.
+func R51AddBatch(s Store, batch uint64, nodes []*Node, edges []*Edge) {
+	if batch != 0 {
+		if observed, ok := s.(interface{ R51AddBatch(uint64, []*Node, []*Edge) }); ok {
+			observed.R51AddBatch(batch, nodes, edges)
+			return
+		}
+		R51Abort(fmt.Errorf("R51 batch writer: unsupported backend %T", s))
+	}
+	s.AddBatch(nodes, edges)
+}
+
+type r51WriterContextKey struct{}
+
+func R51WriterContext(ctx context.Context, batch uint64) context.Context {
+	if batch == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, r51WriterContextKey{}, batch)
+}
+
+func R51WriterBatch(ctx context.Context) uint64 {
+	batch, _ := ctx.Value(r51WriterContextKey{}).(uint64)
+	return batch
+}
+
+func r51ShadowSnapshot(edge *Edge) json.RawMessage {
+	value, err := json.Marshal(R51Edge(edge))
+	if err != nil {
+		R51Abort(fmt.Errorf("R51 shadow snapshot: %w", err))
+	}
+	return value
+}
+
+func observeR51ShadowWrite(producer string, window, batch uint64, ordinal int, outcome string, offer *Edge, before json.RawMessage, after *Edge) {
+	R51Observe(producer, "row", func() map[string]any {
+		return map[string]any{"window": window, "batch": batch, "ordinal": ordinal, "outcome": outcome,
+			"offer": R51Edge(offer), "before": before, "after": R51Edge(after)}
+	})
+}
+
+func closeR51ShadowWrite(producer string, window, batch uint64, offered, affected int) {
+	if window != 0 {
+		R51Observe(producer, "complete", func() map[string]any {
+			return map[string]any{"window": window, "batch": batch, "offered": offered, "affected": affected}
+		})
+	}
 }

@@ -10039,7 +10039,29 @@ func (idx *Indexer) extractOneModuleManifestSource(
 	}
 	allNodes := append([]*graph.Node{manifestNode}, nodes...)
 	idx.applyRepoPrefix(allNodes, edges)
-	idx.graph.AddBatch(allNodes, edges)
+	batch := graph.R51Window()
+	graph.R51Observe("module-manifest", "offer-batch", func() map[string]any {
+		return map[string]any{
+			"batch": batch,
+			"manifest": graph.R51Node(manifestNode),
+			"specs": specs,
+			"nodes": func() []any {
+				values := make([]any, 0, len(nodes))
+				for _, node := range nodes {
+					values = append(values, graph.R51Node(node))
+				}
+				return values
+			}(),
+			"edges": func() []any {
+				values := make([]any, 0, len(edges))
+				for _, edge := range edges {
+					values = append(values, graph.R51Edge(edge))
+				}
+				return values
+			}(),
+		}
+	})
+	graph.R51AddBatch(idx.graph, batch, allNodes, edges)
 
 	// Connect each KindImport node to its matching module via
 	// longest-prefix path resolution. Repo-internal imports (the
@@ -10064,6 +10086,13 @@ func (idx *Indexer) extractOneModuleManifestSource(
 			importNodes = append(importNodes, node)
 		}
 	}
+	graph.R51Observe("module-manifest", "link-dispatch", func() map[string]any {
+		return map[string]any{
+			"manifest": graph.R51Node(manifestNode),
+			"repo": idx.repoPrefix,
+			"own_module_path": ownModulePath,
+		}
+	})
 	modules.LinkImportsIn(idx.graph, importNodes, specs, ownModulePath)
 }
 

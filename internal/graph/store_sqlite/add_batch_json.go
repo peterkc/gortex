@@ -300,7 +300,11 @@ func nextJSONBNodePayloadContext(ctx context.Context, buffers *jsonbIngestBuffer
 	return buffers.payload.Bytes(), buffers.blobs.Bytes(), pos, rows, nil
 }
 
-func nextJSONBEdgePayloadContext(ctx context.Context, buffers *jsonbIngestBuffers, viewGen int64, edges []*graph.Edge, start int) (jsonPayload, blobPayload []byte, next, rows int, err error) {
+func nextJSONBEdgePayloadContext(ctx context.Context, buffers *jsonbIngestBuffers, viewGen int64, edges []*graph.Edge, start int, observed ...func(r51WriteOffer)) (jsonPayload, blobPayload []byte, next, rows int, err error) {
+	var capture func(r51WriteOffer)
+	if len(observed) != 0 {
+		capture = observed[0]
+	}
 	buffers.reset(edgeInsertParams + 1)
 	pos := start
 	for pos < len(edges) && rows < jsonbIngestEdgeRows {
@@ -317,12 +321,19 @@ func nextJSONBEdgePayloadContext(ctx context.Context, buffers *jsonbIngestBuffer
 			return nil, nil, start, 0, appendErr
 		}
 		buffers.args = args
+		var offer r51WriteOffer
+		if capture != nil {
+			offer = r51SQLiteBoundOffer(args, pos, edge)
+		}
 		added, appendErr := appendJSONBIngestRow(buffers, args, jsonbEdgeMetaIndex, rows)
 		if appendErr != nil {
 			return nil, nil, start, 0, appendErr
 		}
 		if !added {
 			break
+		}
+		if capture != nil {
+			capture(offer)
 		}
 		pos++
 		rows++
@@ -453,7 +464,9 @@ func insertEdgeChunksJSONBTxWithBuffersContext(
 	edges []*graph.Edge,
 	returnInserted bool,
 	buffers *jsonbIngestBuffers,
+	observed ...*r51SQLiteWriter,
 ) (rowsInserted, statements int, insertedKeys map[sqliteEdgeIdentity]int, err error) {
+	w := r51OptionalWriter(observed)
 	query := jsonbEdgeIngestSQL
 	if returnInserted {
 		query += " RETURNING from_id, to_id, kind, file_path, line"
@@ -465,7 +478,15 @@ func insertEdgeChunksJSONBTxWithBuffersContext(
 	}
 	defer func() { err = errors.Join(err, stmt.Close()) }()
 	for pos := 0; pos < len(edges); {
-		payload, blobs, next, rows, encodeErr := nextJSONBEdgePayloadContext(ctx, buffers, viewGen, edges, pos)
+		var offers []r51WriteOffer
+		var capture func(r51WriteOffer)
+		if w.active() {
+			capture = func(offer r51WriteOffer) {
+				offer.ordinal = w.ordinal(offer.ordinal)
+				offers = append(offers, offer)
+			}
+		}
+		payload, blobs, next, rows, encodeErr := nextJSONBEdgePayloadContext(ctx, buffers, viewGen, edges, pos, capture)
 		if encodeErr != nil {
 			return rowsInserted, statements, insertedKeys, encodeErr
 		}
@@ -473,6 +494,7 @@ func insertEdgeChunksJSONBTxWithBuffersContext(
 		if rows == 0 {
 			continue
 		}
+		before := w.exact(ctx, tx, offers)
 		if returnInserted {
 			rowsAt := rowsInserted
 			returned, queryErr := stmt.QueryContext(ctx, payload, blobs)
@@ -497,6 +519,7 @@ func insertEdgeChunksJSONBTxWithBuffersContext(
 				return rowsInserted, statements, insertedKeys, closeErr
 			}
 			edgeRowsWritten.Add(int64(rowsInserted - rowsAt))
+			w.statement("insert", "jsonb-returning", offers, before, w.exact(ctx, tx, offers), int64(rowsInserted-rowsAt))
 			continue
 		}
 		result, execErr := countEdgeWrite(stmt.ExecContext(ctx, payload, blobs))
@@ -508,6 +531,7 @@ func insertEdgeChunksJSONBTxWithBuffersContext(
 		if rowsErr != nil {
 			return rowsInserted, statements, insertedKeys, rowsErr
 		}
+		w.statement("insert", "jsonb", offers, before, w.exact(ctx, tx, offers), inserted)
 		rowsInserted += int(inserted)
 	}
 	return rowsInserted, statements, insertedKeys, nil
