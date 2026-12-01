@@ -11,6 +11,8 @@ import (
 func (r *Resolver) resolveVueTemplateImport(e *graph.Edge, name string, stats *ResolveStats) bool {
 	matched, target, invalid := false, "", false
 	importedPath := ""
+	var w3Template any
+	if graph.W3NativeOrder != nil { w3Template = graph.W3NativeOrderEdge(e) }
 	raw, _ := e.Meta["template_name"].(string)
 	for _, imp := range r.graph.GetOutEdges(e.FilePath) {
 		local, _ := imp.Meta["vue_default_import"].(string)
@@ -29,10 +31,13 @@ func (r *Resolver) resolveVueTemplateImport(e *graph.Edge, name string, stats *R
 			file = resolveJSTSImportTarget(r.cachedGetNode, r.pathAlias, e.FilePath, path)
 		}
 		id := ""
+		var w3Node *graph.Node
+		w3Route := ""
 		if file != "" {
 			for _, symbol := range []string{local, "default", importPathBasename(file)} {
 				if n := r.cachedGetNode(file + "::" + symbol); n != nil {
 					id = n.ID
+					w3Node, w3Route = n, "symbol:" + symbol
 					break
 				}
 			}
@@ -52,6 +57,7 @@ func (r *Resolver) resolveVueTemplateImport(e *graph.Edge, name string, stats *R
 					invalid = true
 				}
 				id = n.ID
+				w3Node, w3Route = n, "basename-and-vue-path"
 			}
 			if id == "" && strings.HasSuffix(path, ".vue") {
 				invalid = true
@@ -63,6 +69,16 @@ func (r *Resolver) resolveVueTemplateImport(e *graph.Edge, name string, stats *R
 			invalid = true
 		}
 		target = id
+		if graph.W3NativeOrder != nil {
+			graph.W3NativeOrder("Vue MC-3", "import-probe", [5]any{e.From, e.Kind, e.To, e.FilePath, e.Line}, map[string]any{
+				"template": w3Template, "import": graph.W3NativeOrderEdge(imp), "path": path, "file": file, "route": w3Route, "selected": w3Node, "invalid": invalid,
+			})
+		}
+	}
+	if graph.W3NativeOrder != nil && matched {
+		graph.W3NativeOrder("Vue MC-3", "vote", [5]any{e.From, e.Kind, e.To, e.FilePath, e.Line}, map[string]any{
+			"target": target, "bound": !invalid && target != "", "invalid": invalid,
+		})
 	}
 	if !matched || (!invalid && target == "") {
 		return false

@@ -51,6 +51,11 @@ func (idx *Indexer) extractDIContracts(reg *contracts.Registry) {
 			continue
 		}
 		discovered = append(discovered, c)
+		if w3NativeEvent != nil {
+			w3NativeEvent("k3-di-input", [5]any{e.From,e.Kind,e.To,e.FilePath,e.Line}, map[string]any{
+				"from":e.From,"to":e.To,"kind":e.Kind,"file_path":e.FilePath,"line":e.Line,"meta":e.Meta,"confidence":e.Confidence,"record":c,
+			})
+		}
 	}
 	if len(discovered) == 0 {
 		return
