@@ -50,6 +50,9 @@ func ResolveSQLCallsites(g graph.Store) int {
 		if fn == "" {
 			continue
 		}
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("sql-callsite-input", e.From, e)
+		}
 		var target *graph.Node
 		if cands := sqlFns[fn]; len(cands) == 1 {
 			target = cands[0]
@@ -78,6 +81,9 @@ func ResolveSQLCallsites(g graph.Store) int {
 			e.Confidence = 0
 			e.ConfidenceLabel = ""
 			UnstampSynthesized(e)
+		}
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("sql-callsite-move", e.From, map[string]any{"edge": e, "old_to": oldTo})
 		}
 		reindex = append(reindex, graph.EdgeReindex{Edge: e, OldTo: oldTo})
 	}
