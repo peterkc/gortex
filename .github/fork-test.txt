@@ -1,0 +1,5 @@
+# fork-test R51 CL Product clone capture for b2r-w3packet, base 1fe15e63af0b80b14cf0896bcad8d1b3c9b226a0, patch sha256 790ec4608b8a75e7b36d6ef8d7c6609df7eeb011162669e31c056327589f0a58
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_pebble ^(TestW3R51CloneProductPhysicalJoin|TestStagedCloneCorpusMatchesSQLite)$
+pkg ./internal/indexer ^(TestW3R51CloneProductCheckedProducer|TestW3R51CloneProductDisarmedKeepsProducer|TestRebuildCloneRelationsNativeParity)$
