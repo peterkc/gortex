@@ -1,0 +1,4 @@
+# fork-test R51 K3 native invocation 2 for b2r-c3, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 2a077e1dd611fc6524b96f09f0ed6de3962f828740bce14e0d92b4579aae0a7b
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3CIK3D26Selected$
