@@ -1,0 +1,5 @@
+# fork-test R51 Product supported ON diagnostic on_1048576, Product head c6cf37e1, patch sha256 d168c7f610db867435151b4370a9374001c4234e959ba614bd05201fed7aac0d
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3R51CalibrationProductSupportedOn1MiB$
+timeout 90
