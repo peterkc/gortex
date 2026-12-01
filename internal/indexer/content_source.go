@@ -79,6 +79,9 @@ func (idx *Indexer) sourceRelPath(absPath string) (string, bool) {
 // carrying no os.FileInfo, and accepted by every restat check without a
 // syscall.
 func (idx *Indexer) readFileWithVersion(absPath string, reads ...*relationsReadFrontier) ([]byte, fileReadVersion, error) {
+	if err := w3C5AfterParse("readFileWithVersion", absPath); err != nil {
+		return nil, fileReadVersion{}, err
+	}
 	src := idx.contentSource()
 	frontier := firstRelationsRead(reads)
 	if src == nil {
@@ -111,6 +114,9 @@ func (idx *Indexer) readFileWithVersion(absPath string, reads ...*relationsReadF
 // root manifests the per-save module relink reads, contract sources and the
 // like are as much the payload's inputs as the parsed files.
 func (idx *Indexer) readFileContent(absPath string) ([]byte, error) {
+	if err := w3C5AfterParse("readFileContent", absPath); err != nil {
+		return nil, err
+	}
 	if idx.contentSource() == nil {
 		data, err := os.ReadFile(absPath)
 		idx.contentProof.recordRead(absPath, data, err)

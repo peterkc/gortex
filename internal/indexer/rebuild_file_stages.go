@@ -182,7 +182,9 @@ func (idx *Indexer) buildRebuildFileStages(
 	if err := os.Mkdir(manifestDir, 0o700); err != nil {
 		return counts, err
 	}
+	w3FR47DonePrepareManifest := w3ProductStage("PrepareManifest")
 	manifest, err := store_pebble.PrepareManifest(ctx, manifestDir, files, job.witness, job.incarnation)
+	err = w3FR47DonePrepareManifest(err)
 	if err != nil {
 		return counts, err
 	}
@@ -302,18 +304,34 @@ func (idx *Indexer) buildRebuildFileStages(
 			private.AddNode(n)
 		}
 	}
+	if err := w3ProductCensus(&census); err != nil { return counts, err }
+	if err := private.W3ProductPrivate(ctx, "raw-admission", true); err != nil { return counts, err }
+	if err := private.W3ProductHeld(ctx, "raw-admission"); err != nil { return counts, err }
+	if err := idx.w3HoldoutFreezeReceipts(job, &census); err != nil {
+		return counts, err
+	}
+	if err := private.W3HoldoutRaw(ctx); err != nil {
+		return counts, err
+	}
+	if err := w3C5CloseParse(); err != nil {
+		return counts, err
+	}
 	graphDir := filepath.Join(job.workDir, store_pebble.StageFileGraph.String())
 	if err := os.Mkdir(graphDir, 0o700); err != nil {
 		return counts, err
 	}
+	w3FR47DonePrepareFileGraph := w3ProductStage("PrepareFileGraph")
 	fileGraph, err := private.PrepareFileGraph(ctx, graphDir, manifest.Witness, job.incarnation)
+	err = w3FR47DonePrepareFileGraph(err)
 	if err != nil {
 		return counts, err
 	}
 	if job.retainFileGraph {
 		// The owner consumes these names during send. Retain only when
 		// there is a later relation seal to consume the private base.
+		w3FR47DoneRetainFileGraph := w3ProductStage("RetainFileGraph")
 		counts.fileGraphBase, err = private.RetainFileGraph(ctx, fileGraph)
+		err = w3FR47DoneRetainFileGraph(err)
 		if err != nil {
 			return counts, err
 		}
@@ -323,18 +341,25 @@ func (idx *Indexer) buildRebuildFileStages(
 		return counts, err
 	}
 	if counts.publishRelations {
-		if trackIsolation {
+		if err := w3ProductRun("MarkRebuildRelationClosures", func() error {
+			if !trackIsolation {
+				return nil
+			}
 			deferred := rebuildRelationDeferred(&census, job.classifications)
 			rules := resolver.RebuildRelationClosureRules(idx.frameworkSynthesizerSelection(),
 				rebuildRelationImportObserver(ctx, job, &census, deferred, idx.repoPrefix))
 			counts.closure, err = private.MarkRebuildRelationClosures(ctx, deferred, rules)
-			if err != nil {
-				return counts, err
-			}
-		}
-		if err := private.IsolateRebuildLinks(ctx); err != nil {
+			return err
+		}); err != nil {
 			return counts, err
 		}
+		if err := w3ProductRun("IsolateRebuildLinks", func() error {
+			return private.IsolateRebuildLinks(ctx)
+		}); err != nil {
+			return counts, err
+		}
+		if err := private.W3ProductPrivate(ctx, "post-isolation", true); err != nil { return counts, err }
+		if err := private.W3ProductHeld(ctx, "post-isolation"); err != nil { return counts, err }
 		census.receipts = idx.rebuildSelectedDataflowReceipts(ctx, job, store, &census, private)
 	}
 	counts.census = &census

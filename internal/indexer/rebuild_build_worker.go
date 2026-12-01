@@ -56,7 +56,10 @@ func runRebuildBuild(
 	}
 	defer out.Close()
 	var diagnostic rebuildWorkerDiagnostic
-	cmd.Stdout, cmd.Stderr = childOut, io.MultiWriter(&diagnostic, os.Stderr)
+	cmd.Stdout, cmd.Stderr = childOut, &diagnostic
+	if os.Getenv("W3_R51_CALIBRATION") == "" {
+		cmd.Stderr = io.MultiWriter(&diagnostic, os.Stderr)
+	}
 	cmd.WaitDelay = time.Second // bound orphaned stderr after exit, as for transforms
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("%w: start process: %w", ErrRebuildWorker, errors.Join(err, childOut.Close()))
@@ -282,6 +285,9 @@ func buildRebuildStages(
 	openBuild func(string, store_pebble.Profile) (*store_pebble.BuildStore, error),
 	link store_pebble.RebuildLinkOptions, send func(store_pebble.StageTables) error,
 ) (err error) {
+	if err := w3FR47Identity("e6a607f03997da331d2ef1cbd6ddff51e6a4c7a3", "020227f2afdd5ff54592b680863f70e21099defe319784a7ecaea74f9eddad34", link.SpillBytes); err != nil {
+		return err
+	}
 	req, inputs, err := readRebuildBuildRequest(ctx, lease)
 	if err != nil {
 		return err
@@ -357,7 +363,9 @@ func buildRebuildStages(
 		witness: req.Witness, classifications: classifications, retainFileGraph: exactCheckout,
 	}
 	store := rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit}
+	w3DoneBuildRebuildFileStages := w3ProductStage("buildRebuildFileStages")
 	counts, err := idx.buildRebuildFileStages(ctx, src, store, private, job, send)
+	err = w3DoneBuildRebuildFileStages(err)
 	if c := counts.claims; err == nil || c != (store_pebble.RebuildSharedClaimStats{}) {
 		logger.Info("rebuild file graph receipt claims",
 			zap.Uint64("shadowed_id", c.Shadowed),
@@ -371,6 +379,9 @@ func buildRebuildStages(
 			zap.Uint64("claim_peak_row_bytes", c.PeakRowBytes))
 	}
 	if err != nil {
+		return err
+	}
+	if err := w3ProductResult("relationClosureDiagnostics", map[string]any{"logged":counts.closure.ProjectionTime != 0, "projection_elapsed_ns":counts.closure.ProjectionTime.Nanoseconds(), "name_hits":counts.closure.Name, "name_elapsed_ns":counts.closure.NameTime.Nanoseconds(), "path_hits":counts.closure.Path, "path_elapsed_ns":counts.closure.PathTime.Nanoseconds(), "pass_hits":counts.closure.Pass, "pass_elapsed_ns":counts.closure.PassTime.Nanoseconds(), "guard_reexport_hits":counts.closure.GuardReexport, "guard_reexport_elapsed_ns":counts.closure.GuardReexportTime.Nanoseconds(), "held_imports_exempted":counts.closure.GuardHeldImportsExempted, "held_imports_seeded":counts.closure.GuardHeldImportsSeeded}); err != nil {
 		return err
 	}
 	if counts.closure.ProjectionTime != 0 {
@@ -392,13 +403,20 @@ func buildRebuildStages(
 		var earlyFacts *rebuildEarlyContractFacts
 		var err error
 		if exactCheckout {
+			w3DoneReadRebuildEarlyContractFacts := w3ProductStage("readRebuildEarlyContractFacts")
 			earlyFacts, err = idx.readRebuildEarlyContractFacts(ctx, private.RebuildView(), job, store, counts.census, rootFact.DirectDeps, markIsolationAffected)
+			err = w3DoneReadRebuildEarlyContractFacts(err)
 			if err != nil {
 				return err
 			}
 		}
 
-		if err := runRebuildFrozenMain(ctx, lease, rebuildDigest(req.Witness.FrozenInputs), private, counts.census, classifications, link, req.SkipPlaceholderSources); err != nil {
+		if err := w3ProductRun("runRebuildFrozenMain", func() error {
+			return runRebuildFrozenMain(ctx, lease, rebuildDigest(req.Witness.FrozenInputs), private, counts.census, classifications, link, req.SkipPlaceholderSources)
+		}); err != nil {
+			return err
+		}
+		if err := private.W3ProductPrivate(ctx, "after-main", true); err != nil {
 			return err
 		}
 		// Rebuild leaves deferred-language file imports off. Native cold
@@ -406,35 +424,52 @@ func buildRebuildStages(
 		// As in native cold materialization, dataflow runs even if main had
 		// no pending frontier.
 		receipts := counts.census.receipts
-		if err := runRebuildArgOf(ctx, private, receipts); err != nil {
+		if err := w3ProductRun("runRebuildArgOf", func() error {
+			return runRebuildArgOf(ctx, private, receipts)
+		}); err != nil {
 			return err
 		}
-		if err := runRebuildReturnsTo(ctx, private, receipts); err != nil {
+		if err := w3ProductRun("runRebuildReturnsTo", func() error {
+			return runRebuildReturnsTo(ctx, private, receipts)
+		}); err != nil {
 			return err
 		}
-		if err := resolver.RunRebuildImplements(ctx, private, receipts); err != nil {
+		if err := w3ProductRun("RunRebuildImplements", func() error {
+			return resolver.RunRebuildImplements(ctx, private, receipts)
+		}); err != nil {
 			return err
 		}
-		if err := resolver.RunRebuildOverrides(ctx, private, receipts); err != nil {
+		if err := w3ProductRun("RunRebuildOverrides", func() error {
+			return resolver.RunRebuildOverrides(ctx, private, receipts)
+		}); err != nil {
 			return err
 		}
 		// Legacy test/standalone captures without a checkout namespace were never
 		// qualified to continue through the full native cold tail.
 		if exactCheckout && cfg.Coverage.IsEnabled("modules") {
 			digest := rebuildDigest(req.Witness.FrozenInputs)
-			if err := runRebuildModules(ctx, lease, digest, private, inputs); err != nil {
+			if err := w3ProductRun("runRebuildModules", func() error {
+				return runRebuildModules(ctx, lease, digest, private, inputs)
+			}); err != nil {
 				return err
 			}
-			if err := runRebuildPackageWorkspace(ctx, lease, digest, private); err != nil {
+			if err := w3ProductRun("runRebuildPackageWorkspace", func() error {
+				return runRebuildPackageWorkspace(ctx, lease, digest, private)
+			}); err != nil {
 				return err
 			}
 		}
 		if exactCheckout {
+			w3DoneFinish := w3ProductStage("finish")
 			ids, err := earlyFacts.finish(ctx, private.RebuildView(), idx.repoPrefix, idx.workspaceID, idx.projectID)
+			err = w3DoneFinish(err)
 			if err != nil {
 				return err
 			}
 			earlyIDs = ids
+			if err := w3ProductEarlyIDs("before-clones", ids); err != nil {
+				return err
+			}
 			if paths := earlyFacts.routerOverlapFiles; len(paths) != 0 {
 				logger.Info("rebuild router native map-order differences", zap.Int("files", len(paths)))
 				for _, path := range paths {
@@ -447,15 +482,24 @@ func buildRebuildStages(
 	}
 	runTail := func() error {
 		if exactCheckout {
-			if err := private.BeginRebuildContractOverlay(ctx, earlyIDs); err != nil {
+			if err := w3ProductRun("BeginRebuildContractOverlay", func() error {
+				return private.BeginRebuildContractOverlay(ctx, earlyIDs)
+			}); err != nil {
 				return err
 			}
 		}
-		if err := idx.runRebuildPrivateTail(ctx, lease, private, req, cfg, &counts, classifications, exactCheckout, earlyIDs, logger); err != nil {
+		if err := w3ProductRun("runRebuildPrivateTail", func() error {
+			return idx.runRebuildPrivateTail(ctx, lease, private, req, cfg, &counts, classifications, exactCheckout, earlyIDs, logger)
+		}); err != nil {
 			return err
 		}
 		if exactCheckout {
+			return w3ProductRun("EndRebuildContractOverlay", func() error {
+				if err := w3HoldoutCheckConsumerIDs(earlyIDs); err != nil {
+				return err
+			}
 			return private.EndRebuildContractOverlay(ctx)
+			})
 		}
 		return nil
 	}
@@ -492,24 +536,40 @@ func buildRebuildStages(
 			if err := runTail(); err != nil {
 				return err
 			}
-			if err := private.FinishRebuildRelationClosures(ctx); err != nil {
+			if err := w3ProductRun("FinishRebuildRelationClosures", func() error {
+				return private.FinishRebuildRelationClosures(ctx)
+			}); err != nil {
 				return err
 			}
-			if err := private.RestoreRebuildDeclarations(ctx); err != nil {
+			if err := private.W3ProductHeld(ctx, "before-restore"); err != nil {
 				return err
 			}
-			if err := private.CheckRebuildIsolationCoverage(deferred); err != nil {
+			if err := w3ProductRun("RestoreRebuildDeclarations", func() error {
+				return private.RestoreRebuildDeclarations(ctx)
+			}); err != nil {
+				return err
+			}
+			if err := private.W3ProductPrivate(ctx, "post-restore", true); err != nil {
+				return err
+			}
+			if err := w3ProductRun("CheckRebuildIsolationCoverage", func() error {
+				return private.CheckRebuildIsolationCoverage(deferred)
+			}); err != nil {
 				return err
 			}
 			relationsDir := filepath.Join(lease, store_pebble.StageRelations.String())
 			if err := os.Mkdir(relationsDir, 0o700); err != nil {
 				return err
 			}
+			w3DonePrepareRelations := w3ProductStage("PrepareRelations")
 			relations, err := private.PrepareRelations(ctx, relationsDir, counts.fileGraphBase, reader.extractorOf)
+			err = w3DonePrepareRelations(err)
 			if err != nil {
 				return err
 			}
+			w3DoneRetainRelations := w3ProductStage("RetainRelations")
 			base, err := private.RetainRelations(ctx, counts.fileGraphBase, relations)
+			err = w3DoneRetainRelations(err)
 			if err != nil {
 				return err
 			}
@@ -520,11 +580,19 @@ func buildRebuildStages(
 			if err := os.Mkdir(contractsDir, 0o700); err != nil {
 				return err
 			}
+			w3DoneSealContracts := w3ProductStage("sealContracts")
 			contractTables, err = seal(contractsDir, base)
+			err = w3DoneSealContracts(err)
 			return err
 		})
 	})
 	if err != nil {
+		return err
+	}
+	if err := w3ProductResult("contractSourceCapture", stats); err != nil {
+		return err
+	}
+	if err := w3ProductResult("isolationAffectedOmissions", isolationAffected); err != nil {
 		return err
 	}
 	logger.Info("rebuild contract source capture",
@@ -538,7 +606,9 @@ func buildRebuildStages(
 	if err := os.Mkdir(derivedDir, 0o700); err != nil {
 		return err
 	}
+	w3DonePrepareDeferredDerived := w3ProductStage("PrepareDeferredDerived")
 	derived, err := store_pebble.PrepareDeferredDerived(derivedDir, contractTables)
+	err = w3DonePrepareDeferredDerived(err)
 	if err != nil {
 		return err
 	}
@@ -549,11 +619,16 @@ func buildRebuildStages(
 	if err := os.Mkdir(searchDir, 0o700); err != nil {
 		return err
 	}
+	w3DonePrepareRebuildSearch := w3ProductStage("prepareRebuildSearch")
 	search, err := idx.prepareRebuildSearch(ctx, private, searchDir, derived.Witness, req.Incarnation, req.ProjectName)
+	err = w3DonePrepareRebuildSearch(err)
 	if err != nil {
 		return err
 	}
-	return send(search)
+	if err := send(search); err != nil {
+		return err
+	}
+	return w3OptionAWrite(link.SpillBytes)
 }
 
 // runRebuildPrivateTail preserves the native post-contract-ID turn order.
@@ -563,17 +638,35 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 ) error {
 	receipts := counts.census.receipts
 	skips := selectRebuildCheckedSkips(classifications, exactCheckout)
-	if err := runRebuildTestFiles(ctx, private, receipts, skips); err != nil {
+	if err := w3ProductRun("runRebuildTestFiles", func() error {
+		return runRebuildTestFiles(ctx, private, receipts, skips)
+	}); err != nil {
 		return err
 	}
-	if err := runRebuildTestSymbols(ctx, private, receipts); err != nil {
+	if err := w3ProductRun("runRebuildTestSymbols", func() error {
+		return runRebuildTestSymbols(ctx, private, receipts)
+	}); err != nil {
 		return err
 	}
 	// The hierarchy entry-point predecessor stamps only C# type metadata;
 	// neither capability election reads it.
+	w3DoneRebuildCapabilities := w3ProductStage("RebuildCapabilities")
+	receiverThreshold := w3OptionAReceiverThreshold(w3ProductSpill())
 	capability, err := private.RebuildCapabilities(ctx, receipts, processExecMechanism, rebuildProcessImport,
-		rebuildReceiverRules(), 1<<20)
+		rebuildReceiverRules(), receiverThreshold)
+	err = w3DoneRebuildCapabilities(err)
 	if err != nil {
+		return err
+	}
+	if store_pebble.W3OptionAActive() {
+		w3OptionAReceiverProof = w3OptionAReceiver{
+			ThresholdBytes: uint64(receiverThreshold),
+			ChargedBytes: capability.MaxSpilledSortInputBytes,
+			MaxChargedBytes: capability.MaxChargedSortBytes,
+			SpillBytes: capability.SpillBytes,
+		}
+	}
+	if err := w3ProductResult("RebuildCapabilities", capability); err != nil {
 		return err
 	}
 	logger.Info("rebuild capabilities applied to private build",
@@ -593,7 +686,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 		}
 		// Native cold detection still banks pre-signed callables when raw
 		// clone extraction is disabled.
+		w3DoneApplyRebuildCloneRelations := w3ProductStage("applyRebuildCloneRelations")
 		stats, err := applyRebuildCloneRelations(ctx, private, receipts, predecessors, cfg.Coverage.ClonesThreshold())
+		err = w3DoneApplyRebuildCloneRelations(err)
+		if err == nil { err = w3ProductResult("applyRebuildCloneRelations", stats) }
 		if err != nil {
 			return err
 		}
@@ -610,15 +706,21 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 		// Positions 1–12 preserve node Language, Kind and Name used by the live
 		// KMP and RN/Expo gates. Temporal can stamp node metadata.
 		requestedSelection := idx.frameworkSynthesizerSelection().WithRebuildEarlyContractIDs(earlyIDs)
+		w3DoneFreezeRebuildFrameworkFamilyGate := w3ProductStage("FreezeRebuildFrameworkFamilyGate")
 		familyGate, err := resolver.FreezeRebuildFrameworkFamilyGate(ctx, private.RebuildView(), requestedSelection)
+		err = w3DoneFreezeRebuildFrameworkFamilyGate(err)
 		if err != nil {
 			return err
 		}
+		w3DoneFreezeRebuildGDScriptReceiverGate := w3ProductStage("FreezeRebuildGDScriptReceiverGate")
 		gdReceiverGate, err := resolver.FreezeRebuildGDScriptReceiverGate(ctx, private.RebuildView(), requestedSelection)
+		err = w3DoneFreezeRebuildGDScriptReceiverGate(err)
 		if err != nil {
 			return err
 		}
+		w3DoneFreezeRebuildFrameworkSelection := w3ProductStage("FreezeRebuildFrameworkSelection")
 		selection, err := resolver.FreezeRebuildFrameworkSelection(ctx, private.RebuildView(), requestedSelection)
+		err = w3DoneFreezeRebuildFrameworkSelection(err)
 		if err != nil {
 			return err
 		}
@@ -633,28 +735,51 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			}
 			return ""
 		}
-		if err := resolver.FreezeRebuildFnPointerInputs(ctx, private, selection); err != nil {
+		if err := w3ProductRun("FreezeRebuildFnPointerInputs", func() error {
+			return resolver.FreezeRebuildFnPointerInputs(ctx, private, selection)
+		}); err != nil {
 			return err
 		}
-		if err := resolver.FreezeRebuildMacroExpansionInputs(ctx, private, receipts, selection); err != nil {
+		if err := w3ProductRun("FreezeRebuildMacroExpansionInputs", func() error {
+			return resolver.FreezeRebuildMacroExpansionInputs(ctx, private, receipts, selection)
+		}); err != nil {
 			return err
 		}
-		if err := resolver.FreezeRebuildReactResolveInputs(ctx, private, selection); err != nil {
+		if err := w3ProductRun("FreezeRebuildReactResolveInputs", func() error {
+			return resolver.FreezeRebuildReactResolveInputs(ctx, private, selection)
+		}); err != nil {
 			return err
 		}
-		if err := resolver.FreezeRebuildFastAPIInputs(ctx, private, selection); err != nil {
+		if err := w3ProductRun("FreezeRebuildFastAPIInputs", func() error {
+			return resolver.FreezeRebuildFastAPIInputs(ctx, private, selection)
+		}); err != nil {
 			return err
 		}
-		if err := resolver.FreezeRebuildRailsInputs(ctx, private, selection); err != nil {
+		if err := w3ProductRun("FreezeRebuildRailsInputs", func() error {
+			return resolver.FreezeRebuildRailsInputs(ctx, private, selection)
+		}); err != nil {
 			return err
 		}
-		if err := resolver.FreezeRebuildUIKitInputs(ctx, private, selection); err != nil {
+		if err := w3ProductRun("FreezeRebuildUIKitInputs", func() error {
+			return resolver.FreezeRebuildUIKitInputs(ctx, private, selection)
+		}); err != nil {
 			return err
 		}
-		if err := resolver.FreezeRebuildFactoryChainInputs(ctx, private, selection); err != nil {
+		if err := w3ProductRun("FreezeRebuildFactoryChainInputs", func() error {
+			return resolver.FreezeRebuildFactoryChainInputs(ctx, private, selection)
+		}); err != nil {
 			return err
 		}
+		if err := w3ProductEarlyIDs("pre-framework-1", earlyIDs); err != nil {
+			return err
+		}
+		if err := private.W3ProductPrivate(ctx, "pre-framework-1", true); err != nil {
+			return err
+		}
+		w3DoneRunRebuildGRPC := w3ProductStage("RunRebuildGRPC")
 		grpc, err := resolver.RunRebuildGRPC(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildGRPC(err)
+		if err == nil { err = w3ProductResult("RunRebuildGRPC", grpc) }
 		if err != nil {
 			return err
 		}
@@ -665,7 +790,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("resolved", grpc.Resolved),
 				zap.Uint64("moves", grpc.Moves))
 		}
-		temporal, err := resolver.RunRebuildTemporal(ctx, private, receipts, selection, 1<<20)
+		w3DoneRunRebuildTemporal := w3ProductStage("RunRebuildTemporal")
+		temporal, err := resolver.RunRebuildTemporal(ctx, private, receipts, selection, w3ProductSpill())
+		err = w3DoneRunRebuildTemporal(err)
+		if err == nil { err = w3ProductResult("RunRebuildTemporal", temporal) }
 		if err != nil {
 			return err
 		}
@@ -678,10 +806,15 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("moves", temporal.Moves),
 				zap.Uint64("spill_bytes", temporal.SpillBytes))
 		}
-		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthEventChannel, language, receipts); err != nil {
+		if err := w3ProductRun("MarkRebuildFrameworkIsolationEventChannel", func() error {
+			return resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthEventChannel, language, receipts)
+		}); err != nil {
 			return err
 		}
+		w3DoneRunRebuildEventChannel := w3FR47PendingStage("RunRebuildEventChannel", private)
 		eventChannel, err := resolver.RunRebuildEventChannel(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildEventChannel(err)
+		if err == nil { err = w3ProductResult("RunRebuildEventChannel", eventChannel) }
 		if err != nil {
 			return err
 		}
@@ -689,7 +822,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild event channel applied to private build",
 				zap.Uint64("pairs", eventChannel.Pairs))
 		}
+		w3DoneRunRebuildSwiftObjC := w3ProductStage("RunRebuildSwiftObjC")
 		swiftObjC, err := resolver.RunRebuildSwiftObjC(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildSwiftObjC(err)
+		if err == nil { err = w3ProductResult("RunRebuildSwiftObjC", swiftObjC) }
 		if err != nil {
 			return err
 		}
@@ -697,10 +833,18 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild Swift/ObjC applied to private build",
 				zap.Uint64("edges", swiftObjC.Edges))
 		}
-		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthReactNative, language, receipts); err != nil {
+		if err := w3ProductRun("MarkRebuildFrameworkIsolationReactNative", func() error {
+			return resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthReactNative, language, receipts)
+		}); err != nil {
 			return err
 		}
+		if err := private.W3ProductPrivate(ctx, "pre-05", false); err != nil {
+			return err
+		}
+		w3DoneRunRebuildReactNativeBridge := w3FR47PendingStage("RunRebuildReactNativeBridge", private)
 		reactNative, err := resolver.RunRebuildReactNativeBridge(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildReactNativeBridge(err)
+		if err == nil { err = w3ProductResult("RunRebuildReactNativeBridge", reactNative) }
 		if err != nil {
 			return err
 		}
@@ -708,7 +852,13 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild React Native bridge applied to private build",
 				zap.Uint64("edges", reactNative.Edges))
 		}
+		if err := private.W3ProductPrivate(ctx, "post-05", false); err != nil {
+			return err
+		}
+		w3DoneRunRebuildReactNativeNativePairing := w3ProductStage("RunRebuildReactNativeNativePairing")
 		nativePairing, err := resolver.RunRebuildReactNativeNativePairing(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildReactNativeNativePairing(err)
+		if err == nil { err = w3ProductResult("RunRebuildReactNativeNativePairing", nativePairing) }
 		if err != nil {
 			return err
 		}
@@ -716,7 +866,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild React Native native pairing applied to private build",
 				zap.Uint64("edges", nativePairing.Edges))
 		}
+		w3DoneRunRebuildObserver := w3FR47PendingStage("RunRebuildObserver", private)
 		observer, err := resolver.RunRebuildObserver(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildObserver(err)
+		if err == nil { err = w3ProductResult("RunRebuildObserver", observer) }
 		if err != nil {
 			return err
 		}
@@ -724,7 +877,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild Observer applied to private build",
 				zap.Uint64("edges", observer.Edges))
 		}
+		w3DoneRunRebuildClosureCollection := w3ProductStage("RunRebuildClosureCollection")
 		closureCollection, err := resolver.RunRebuildClosureCollection(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildClosureCollection(err)
+		if err == nil { err = w3ProductResult("RunRebuildClosureCollection", closureCollection) }
 		if err != nil {
 			return err
 		}
@@ -732,7 +888,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild closure collection applied to private build",
 				zap.Uint64("edges", closureCollection.Edges))
 		}
+		w3DoneRunRebuildReactSetState := w3FR47PendingStage("RunRebuildReactSetState", private)
 		reactSetState, err := resolver.RunRebuildReactSetState(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildReactSetState(err)
+		if err == nil { err = w3ProductResult("RunRebuildReactSetState", reactSetState) }
 		if err != nil {
 			return err
 		}
@@ -740,7 +899,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild React setState applied to private build",
 				zap.Uint64("edges", reactSetState.Edges))
 		}
+		w3DoneRunRebuildFlutterSetState := w3FR47PendingStage("RunRebuildFlutterSetState", private)
 		flutterSetState, err := resolver.RunRebuildFlutterSetState(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildFlutterSetState(err)
+		if err == nil { err = w3ProductResult("RunRebuildFlutterSetState", flutterSetState) }
 		if err != nil {
 			return err
 		}
@@ -748,7 +910,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild Flutter setState applied to private build",
 				zap.Uint64("edges", flutterSetState.Edges))
 		}
+		w3DoneRunRebuildKMPExpectActual := w3ProductStage("RunRebuildKMPExpectActual")
 		kmp, err := resolver.RunRebuildKMPExpectActual(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildKMPExpectActual(err)
+		if err == nil { err = w3ProductResult("RunRebuildKMPExpectActual", kmp) }
 		if err != nil {
 			return err
 		}
@@ -756,10 +921,18 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild KMP expect/actual applied to private build",
 				zap.Uint64("edges", kmp.Edges))
 		}
-		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthExpoModules, language, receipts); err != nil {
+		if err := w3ProductRun("MarkRebuildFrameworkIsolationExpoModules", func() error {
+			return resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthExpoModules, language, receipts)
+		}); err != nil {
 			return err
 		}
+		if err := private.W3ProductPrivate(ctx, "pre-12", false); err != nil {
+			return err
+		}
+		w3DoneRunRebuildExpoModuleBridge := w3ProductStage("RunRebuildExpoModuleBridge")
 		expoModules, err := resolver.RunRebuildExpoModuleBridge(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildExpoModuleBridge(err)
+		if err == nil { err = w3ProductResult("RunRebuildExpoModuleBridge", expoModules) }
 		if err != nil {
 			return err
 		}
@@ -767,10 +940,18 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild Expo module bridge applied to private build",
 				zap.Uint64("edges", expoModules.Edges))
 		}
-		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthFabric, language, receipts); err != nil {
+		if err := w3ProductRun("MarkRebuildFrameworkIsolationFabric", func() error {
+			return resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthFabric, language, receipts)
+		}); err != nil {
 			return err
 		}
+		if err := private.W3ProductPrivate(ctx, "post-12-pre-13", false); err != nil {
+			return err
+		}
+		w3DoneRunRebuildFabric := w3ProductStage("RunRebuildFabric")
 		fabric, err := resolver.RunRebuildFabric(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildFabric(err)
+		if err == nil { err = w3ProductResult("RunRebuildFabric", fabric) }
 		if err != nil {
 			return err
 		}
@@ -778,7 +959,13 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild Fabric applied to private build",
 				zap.Uint64("edges", fabric.Edges))
 		}
+		if err := private.W3ProductPrivate(ctx, "post-13-pre-14", false); err != nil {
+			return err
+		}
+		w3DoneRunRebuildMyBatis := w3ProductStage("RunRebuildMyBatis")
 		mybatis, err := resolver.RunRebuildMyBatis(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildMyBatis(err)
+		if err == nil { err = w3ProductResult("RunRebuildMyBatis", mybatis) }
 		if err != nil {
 			return err
 		}
@@ -787,10 +974,18 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", mybatis.Stubs), zap.Uint64("resolved", mybatis.Resolved),
 				zap.Uint64("moves", mybatis.Moves))
 		}
-		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthSQLCallsite, language, receipts); err != nil {
+		if err := w3ProductRun("MarkRebuildFrameworkIsolationSQLCallsite", func() error {
+			return resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthSQLCallsite, language, receipts)
+		}); err != nil {
 			return err
 		}
+		if err := private.W3ProductPrivate(ctx, "post-14-pre-15", false); err != nil {
+			return err
+		}
+		w3DoneRunRebuildSQLCallsites := w3ProductStage("RunRebuildSQLCallsites")
 		sqlCallsite, err := resolver.RunRebuildSQLCallsites(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildSQLCallsites(err)
+		if err == nil { err = w3ProductResult("RunRebuildSQLCallsites", sqlCallsite) }
 		if err != nil {
 			return err
 		}
@@ -799,7 +994,13 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", sqlCallsite.Stubs), zap.Uint64("resolved", sqlCallsite.Resolved),
 				zap.Uint64("moves", sqlCallsite.Moves))
 		}
+		if err := private.W3ProductPrivate(ctx, "post-15", false); err != nil {
+			return err
+		}
+		w3DoneRunRebuildStoreFactory := w3FR47PendingStage("RunRebuildStoreFactory", private)
 		storeFactory, err := resolver.RunRebuildStoreFactory(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildStoreFactory(err)
+		if err == nil { err = w3ProductResult("RunRebuildStoreFactory", storeFactory) }
 		if err != nil {
 			return err
 		}
@@ -808,7 +1009,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", storeFactory.Stubs), zap.Uint64("resolved", storeFactory.Resolved),
 				zap.Uint64("moves", storeFactory.Moves))
 		}
+		w3DoneRunRebuildReduxThunk := w3FR47PendingStage("RunRebuildReduxThunk", private)
 		reduxThunk, err := resolver.RunRebuildReduxThunk(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildReduxThunk(err)
+		if err == nil { err = w3ProductResult("RunRebuildReduxThunk", reduxThunk) }
 		if err != nil {
 			return err
 		}
@@ -817,7 +1021,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", reduxThunk.Stubs), zap.Uint64("resolved", reduxThunk.Resolved),
 				zap.Uint64("moves", reduxThunk.Moves))
 		}
+		w3DoneRunRebuildNgRxEffect := w3FR47PendingStage("RunRebuildNgRxEffect", private)
 		ngrxEffect, err := resolver.RunRebuildNgRxEffect(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildNgRxEffect(err)
+		if err == nil { err = w3ProductResult("RunRebuildNgRxEffect", ngrxEffect) }
 		if err != nil {
 			return err
 		}
@@ -826,7 +1033,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", ngrxEffect.Stubs), zap.Uint64("resolved", ngrxEffect.Resolved),
 				zap.Uint64("moves", ngrxEffect.Moves))
 		}
+		w3DoneRunRebuildObjectRegistry := w3FR47PendingStage("RunRebuildObjectRegistry", private)
 		objectRegistry, err := resolver.RunRebuildObjectRegistry(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildObjectRegistry(err)
+		if err == nil { err = w3ProductResult("RunRebuildObjectRegistry", objectRegistry) }
 		if err != nil {
 			return err
 		}
@@ -835,7 +1045,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", objectRegistry.Stubs), zap.Uint64("resolved", objectRegistry.Resolved),
 				zap.Uint64("moves", objectRegistry.Moves))
 		}
+		w3DoneRunRebuildRTKQuery := w3FR47PendingStage("RunRebuildRTKQuery", private)
 		rtkQuery, err := resolver.RunRebuildRTKQuery(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildRTKQuery(err)
+		if err == nil { err = w3ProductResult("RunRebuildRTKQuery", rtkQuery) }
 		if err != nil {
 			return err
 		}
@@ -843,10 +1056,15 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild RTK Query applied to private build",
 				zap.Uint64("resolved", rtkQuery.Resolved), zap.Uint64("moves", rtkQuery.Moves))
 		}
-		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthVuexDispatch, language, receipts); err != nil {
+		if err := w3ProductRun("MarkRebuildFrameworkIsolationVuexDispatch", func() error {
+			return resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthVuexDispatch, language, receipts)
+		}); err != nil {
 			return err
 		}
+		w3DoneRunRebuildVuexDispatch := w3FR47PendingStage("RunRebuildVuexDispatch", private)
 		vuexDispatch, err := resolver.RunRebuildVuexDispatch(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildVuexDispatch(err)
+		if err == nil { err = w3ProductResult("RunRebuildVuexDispatch", vuexDispatch) }
 		if err != nil {
 			return err
 		}
@@ -855,7 +1073,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", vuexDispatch.Stubs), zap.Uint64("resolved", vuexDispatch.Resolved),
 				zap.Uint64("moves", vuexDispatch.Moves))
 		}
+		w3DoneRunRebuildCelery := w3ProductStage("RunRebuildCelery")
 		celery, err := resolver.RunRebuildCelery(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildCelery(err)
+		if err == nil { err = w3ProductResult("RunRebuildCelery", celery) }
 		if err != nil {
 			return err
 		}
@@ -864,7 +1085,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", celery.Stubs), zap.Uint64("resolved", celery.Resolved),
 				zap.Uint64("moves", celery.Moves))
 		}
+		w3DoneRunRebuildSpringEvents := w3ProductStage("RunRebuildSpringEvents")
 		spring, err := resolver.RunRebuildSpringEvents(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildSpringEvents(err)
+		if err == nil { err = w3ProductResult("RunRebuildSpringEvents", spring) }
 		if err != nil {
 			return err
 		}
@@ -873,7 +1097,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", spring.Stubs), zap.Uint64("resolved", spring.Resolved),
 				zap.Uint64("moves", spring.Moves), zap.Uint64("adds", spring.Adds))
 		}
+		w3DoneRunRebuildMediatR := w3ProductStage("RunRebuildMediatR")
 		mediatr, err := resolver.RunRebuildMediatR(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildMediatR(err)
+		if err == nil { err = w3ProductResult("RunRebuildMediatR", mediatr) }
 		if err != nil {
 			return err
 		}
@@ -882,28 +1109,40 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", mediatr.Stubs), zap.Uint64("resolved", mediatr.Resolved),
 				zap.Uint64("moves", mediatr.Moves), zap.Uint64("adds", mediatr.Adds))
 		}
+		w3DoneRunRebuildCSharpDIIfaces := w3ProductStage("RunRebuildCSharpDIIfaces")
 		csharpDI, err := resolver.RunRebuildCSharpDIIfaces(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildCSharpDIIfaces(err)
+		if err == nil { err = w3ProductResult("RunRebuildCSharpDIIfaces", csharpDI) }
 		if err != nil {
 			return err
 		}
 		if csharpDI != 0 {
 			logger.Info("rebuild C# DI interfaces applied to private build", zap.Uint64("edges", csharpDI))
 		}
+		w3DoneRunRebuildCSharpIfaceDispatch := w3ProductStage("RunRebuildCSharpIfaceDispatch")
 		csharpIface, err := resolver.RunRebuildCSharpIfaceDispatch(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildCSharpIfaceDispatch(err)
+		if err == nil { err = w3ProductResult("RunRebuildCSharpIfaceDispatch", csharpIface) }
 		if err != nil {
 			return err
 		}
 		if csharpIface != 0 {
 			logger.Info("rebuild C# interface dispatch applied to private build", zap.Uint64("edges", csharpIface))
 		}
+		w3DoneRunRebuildEFCoreModels := w3ProductStage("RunRebuildEFCoreModels")
 		efModels, err := resolver.RunRebuildEFCoreModels(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildEFCoreModels(err)
+		if err == nil { err = w3ProductResult("RunRebuildEFCoreModels", efModels) }
 		if err != nil {
 			return err
 		}
 		if efModels != 0 {
 			logger.Info("rebuild EF Core models applied to private build", zap.Uint64("models", efModels))
 		}
+		w3DoneRunRebuildSidekiq := w3ProductStage("RunRebuildSidekiq")
 		sidekiq, err := resolver.RunRebuildSidekiq(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildSidekiq(err)
+		if err == nil { err = w3ProductResult("RunRebuildSidekiq", sidekiq) }
 		if err != nil {
 			return err
 		}
@@ -912,7 +1151,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", sidekiq.Stubs), zap.Uint64("resolved", sidekiq.Resolved),
 				zap.Uint64("moves", sidekiq.Moves))
 		}
+		w3DoneRunRebuildLaravelEvent := w3ProductStage("RunRebuildLaravelEvent")
 		laravel, err := resolver.RunRebuildLaravelEvent(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildLaravelEvent(err)
+		if err == nil { err = w3ProductResult("RunRebuildLaravelEvent", laravel) }
 		if err != nil {
 			return err
 		}
@@ -921,7 +1163,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("stubs", laravel.Stubs), zap.Uint64("resolved", laravel.Resolved),
 				zap.Uint64("moves", laravel.Moves), zap.Uint64("adds", laravel.Adds))
 		}
+		w3DoneRunRebuildFnPointerStage := w3ProductStage("RunRebuildFnPointerStage")
 		fnPointer, err := resolver.RunRebuildFnPointerStage(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildFnPointerStage(err)
+		if err == nil { err = w3ProductResult("RunRebuildFnPointerStage", fnPointer) }
 		if err != nil {
 			return err
 		}
@@ -931,7 +1176,10 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("moves", fnPointer.CallMoves), zap.Uint64("adds", fnPointer.Adds),
 				zap.Int("sweeps", fnPointer.Sweeps))
 		}
+		w3DoneRunRebuildMacroExpansion := w3ProductStage("RunRebuildMacroExpansion")
 		macroExpansion, err := resolver.RunRebuildMacroExpansion(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildMacroExpansion(err)
+		if err == nil { err = w3ProductResult("RunRebuildMacroExpansion", macroExpansion) }
 		if err != nil {
 			return err
 		}
@@ -940,14 +1188,20 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 				zap.Uint64("sites", macroExpansion.Sites), zap.Uint64("owned", macroExpansion.Owned),
 				zap.Uint64("adds", macroExpansion.Adds))
 		}
+		w3DoneRunRebuildGinMiddleware := w3FR47PendingStage("RunRebuildGinMiddleware", private)
 		ginOffers, err := resolver.RunRebuildGinMiddleware(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildGinMiddleware(err)
+		if err == nil { err = w3ProductResult("RunRebuildGinMiddleware", ginOffers) }
 		if err != nil {
 			return err
 		}
 		if ginOffers != 0 {
 			logger.Info("rebuild Gin middleware applied to private build", zap.Uint64("offers", ginOffers))
 		}
+		w3DoneRunRebuildExpress := w3FR47PendingStage("RunRebuildExpress", private)
 		express, err := resolver.RunRebuildExpress(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildExpress(err)
+		if err == nil { err = w3ProductResult("RunRebuildExpress", express) }
 		if err != nil {
 			return err
 		}
@@ -955,21 +1209,30 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild Express applied to private build",
 				zap.Uint64("stubs", express.Stubs), zap.Uint64("moves", express.Moves))
 		}
+		w3DoneRunRebuildReactResolve := w3FR47PendingStage("RunRebuildReactResolve", private)
 		reactResolveMoves, err := resolver.RunRebuildReactResolve(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildReactResolve(err)
+		if err == nil { err = w3ProductResult("RunRebuildReactResolve", reactResolveMoves) }
 		if err != nil {
 			return err
 		}
 		if reactResolveMoves != 0 {
 			logger.Info("rebuild React hooks and context applied to private build", zap.Uint64("moves", reactResolveMoves))
 		}
+		w3DoneRunRebuildFastAPI := w3ProductStage("RunRebuildFastAPI")
 		fastapiMoves, err := resolver.RunRebuildFastAPI(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildFastAPI(err)
+		if err == nil { err = w3ProductResult("RunRebuildFastAPI", fastapiMoves) }
 		if err != nil {
 			return err
 		}
 		if fastapiMoves != 0 {
 			logger.Info("rebuild FastAPI applied to private build", zap.Uint64("moves", fastapiMoves))
 		}
+		w3DoneRunRebuildRails := w3ProductStage("RunRebuildRails")
 		rails, err := resolver.RunRebuildRails(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildRails(err)
+		if err == nil { err = w3ProductResult("RunRebuildRails", rails) }
 		if err != nil {
 			return err
 		}
@@ -977,94 +1240,135 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild Rails applied to private build",
 				zap.Uint64("stubs", rails.Stubs), zap.Uint64("moves", rails.Moves))
 		}
+		w3DoneRunRebuildGodotAutoload := w3ProductStage("RunRebuildGodotAutoload")
 		godotAutoloadMoves, err := resolver.RunRebuildGodotAutoload(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildGodotAutoload(err)
+		if err == nil { err = w3ProductResult("RunRebuildGodotAutoload", godotAutoloadMoves) }
 		if err != nil {
 			return err
 		}
 		if godotAutoloadMoves != 0 {
 			logger.Info("rebuild Godot autoload applied to private build", zap.Uint64("moves", godotAutoloadMoves))
 		}
+		w3DoneRunRebuildGodotPreloadAlias := w3ProductStage("RunRebuildGodotPreloadAlias")
 		godotPreloadMoves, err := resolver.RunRebuildGodotPreloadAlias(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildGodotPreloadAlias(err)
+		if err == nil { err = w3ProductResult("RunRebuildGodotPreloadAlias", godotPreloadMoves) }
 		if err != nil {
 			return err
 		}
 		if godotPreloadMoves != 0 {
 			logger.Info("rebuild Godot preload alias applied to private build", zap.Uint64("moves", godotPreloadMoves))
 		}
+		w3DoneRunRebuildSwiftUI := w3ProductStage("RunRebuildSwiftUI")
 		swiftuiMoves, err := resolver.RunRebuildSwiftUI(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildSwiftUI(err)
+		if err == nil { err = w3ProductResult("RunRebuildSwiftUI", swiftuiMoves) }
 		if err != nil {
 			return err
 		}
 		if swiftuiMoves != 0 {
 			logger.Info("rebuild SwiftUI applied to private build", zap.Uint64("moves", swiftuiMoves))
 		}
+		w3DoneRunRebuildUIKit := w3ProductStage("RunRebuildUIKit")
 		uikitMoves, err := resolver.RunRebuildUIKit(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildUIKit(err)
+		if err == nil { err = w3ProductResult("RunRebuildUIKit", uikitMoves) }
 		if err != nil {
 			return err
 		}
 		if uikitMoves != 0 {
 			logger.Info("rebuild UIKit applied to private build", zap.Uint64("moves", uikitMoves))
 		}
+		w3DoneRunRebuildVapor := w3ProductStage("RunRebuildVapor")
 		vaporMoves, err := resolver.RunRebuildVapor(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildVapor(err)
+		if err == nil { err = w3ProductResult("RunRebuildVapor", vaporMoves) }
 		if err != nil {
 			return err
 		}
 		if vaporMoves != 0 {
 			logger.Info("rebuild Vapor applied to private build", zap.Uint64("moves", vaporMoves))
 		}
+		w3DoneRunRebuildGoFrame := w3FR47PendingStage("RunRebuildGoFrame", private)
 		goFrameMoves, err := resolver.RunRebuildGoFrame(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildGoFrame(err)
+		if err == nil { err = w3ProductResult("RunRebuildGoFrame", goFrameMoves) }
 		if err != nil {
 			return err
 		}
 		if goFrameMoves != 0 {
 			logger.Info("rebuild GoFrame applied to private build", zap.Uint64("moves", goFrameMoves))
 		}
-		if err := resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthSvelteKitLoad, language, receipts); err != nil {
+		if err := w3ProductRun("MarkRebuildFrameworkIsolationSvelteKitLoad", func() error {
+			return resolver.MarkRebuildFrameworkIsolation(ctx, private, requestedSelection, selection, resolver.SynthSvelteKitLoad, language, receipts)
+		}); err != nil {
 			return err
 		}
+		w3DoneRunRebuildSvelteKitLoad := w3FR47PendingStage("RunRebuildSvelteKitLoad", private)
 		svelteKitAdds, err := resolver.RunRebuildSvelteKitLoad(ctx, private, receipts, selection, rebuildCheckedSkips(skips))
+		err = w3DoneRunRebuildSvelteKitLoad(err)
+		if err == nil { err = w3ProductResult("RunRebuildSvelteKitLoad", svelteKitAdds) }
 		if err != nil {
 			return err
 		}
 		if svelteKitAdds != 0 {
 			logger.Info("rebuild SvelteKit load applied to private build", zap.Uint64("adds", svelteKitAdds))
 		}
+		w3DoneRunRebuildFactoryChain := w3FR47PendingStage("RunRebuildFactoryChain", private)
 		factoryMoves, err := resolver.RunRebuildFactoryChain(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildFactoryChain(err)
+		if err == nil { err = w3ProductResult("RunRebuildFactoryChain", factoryMoves) }
 		if err != nil {
 			return err
 		}
 		if factoryMoves != 0 {
 			logger.Info("rebuild factory chain applied to private build", zap.Uint64("moves", factoryMoves))
 		}
+		w3DoneRunRebuildFnValueCallbacks := w3FR47PendingStage("RunRebuildFnValueCallbacks", private)
 		fnValueAdds, err := resolver.RunRebuildFnValueCallbacks(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildFnValueCallbacks(err)
+		if err == nil { err = w3ProductResult("RunRebuildFnValueCallbacks", fnValueAdds) }
 		if err != nil {
 			return err
 		}
 		if fnValueAdds != 0 {
 			logger.Info("rebuild function-value callbacks applied to private build", zap.Uint64("adds", fnValueAdds))
 		}
+		w3DoneRunRebuildValueRefs := w3FR47PendingStage("RunRebuildValueRefs", private)
 		valueRefMoves, err := resolver.RunRebuildValueRefs(ctx, private, receipts, selection)
+		err = w3DoneRunRebuildValueRefs(err)
+		if err == nil { err = w3ProductResult("RunRebuildValueRefs", valueRefMoves) }
 		if err != nil {
 			return err
 		}
 		if valueRefMoves != 0 {
 			logger.Info("rebuild value refs applied to private build", zap.Uint64("moves", valueRefMoves))
 		}
+		w3DoneRunRebuildFrameworkFamilyGate := w3FR47PendingStage("RunRebuildFrameworkFamilyGate", private)
 		familyDrops, err := resolver.RunRebuildFrameworkFamilyGate(ctx, private, familyGate)
+		err = w3DoneRunRebuildFrameworkFamilyGate(err)
+		if err == nil { err = w3ProductResult("RunRebuildFrameworkFamilyGate", familyDrops) }
 		if err != nil {
 			return err
 		}
 		if familyDrops != 0 {
 			logger.Info("rebuild framework family gate applied to private build", zap.Uint64("drops", familyDrops))
 		}
+		w3DoneRunRebuildDjangoDescriptor := w3FR47PendingStage("RunRebuildDjangoDescriptor", private)
 		djangoClaims, err := resolver.RunRebuildDjangoDescriptor(ctx, private, receipts, requestedSelection)
+		err = w3DoneRunRebuildDjangoDescriptor(err)
+		if err == nil { err = w3ProductResult("RunRebuildDjangoDescriptor", djangoClaims) }
 		if err != nil {
 			return err
 		}
 		if djangoClaims != 0 {
 			logger.Info("rebuild Django descriptor applied to private build", zap.Uint64("claims", djangoClaims))
 		}
+		w3DoneRunRebuildGDScriptReceiverGate := w3ProductStage("RunRebuildGDScriptReceiverGate")
 		gdDemotions, err := resolver.RunRebuildGDScriptReceiverGate(ctx, private, gdReceiverGate)
+		err = w3DoneRunRebuildGDScriptReceiverGate(err)
+		if err == nil { err = w3ProductResult("RunRebuildGDScriptReceiverGate", gdDemotions) }
 		if err != nil {
 			return err
 		}
@@ -1072,7 +1376,15 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild GDScript receiver gate applied to private build", zap.Uint64("demotions", gdDemotions))
 		}
 		rewriteNpm := rebuildExternalNpmRewrite(ctx, lease, rebuildDigest(req.Witness.FrozenInputs), counts.census, classifications, private)
+		if os.Getenv("W3_CORPUS") == "gortex" && os.Getenv("W3_SCOPE") == "mixed" {
+			if err := private.W3ProductPrivate(ctx, "post-frameworks", true); err != nil {
+				return err
+			}
+		}
+		w3DoneRunRebuildExternalCallSynthesis := w3FR47PendingStage("RunRebuildExternalCallSynthesis", private)
 		externalCalls, err := resolver.RunRebuildExternalCallSynthesis(ctx, private, receipts, req.ExternalCallsEnabled, requestedSelection, selection, rewriteNpm)
+		err = w3DoneRunRebuildExternalCallSynthesis(err)
+		if err == nil { err = w3ProductResult("RunRebuildExternalCallSynthesis", externalCalls) }
 		if err != nil {
 			return err
 		}
@@ -1080,8 +1392,19 @@ func (idx *Indexer) runRebuildPrivateTail(ctx context.Context, lease string, pri
 			logger.Info("rebuild external-call synthesis applied to private build", zap.Uint64("external_calls", externalCalls))
 		}
 	}
-	if err := private.SettleRebuildPlatformCalls(ctx, func(p string) string {
-		return counts.census.byPath[counts.census.originByGraphPath[p]]
+	if os.Getenv("W3_CORPUS") == "gortex" && os.Getenv("W3_SCOPE") == "mixed" {
+		if err := private.W3ProductPrivate(ctx, "post-external-calls", true); err != nil {
+			return err
+		}
+	} else {
+		if err := private.W3ProductPrivate(ctx, "post-frameworks", true); err != nil {
+			return err
+		}
+	}
+	if err := w3ProductRun("SettleRebuildPlatformCalls", func() error {
+		return private.SettleRebuildPlatformCalls(ctx, func(p string) string {
+			return counts.census.byPath[counts.census.originByGraphPath[p]]
+		})
 	}); err != nil {
 		return fmt.Errorf("settle platform calls: %w", err)
 	}

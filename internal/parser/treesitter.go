@@ -123,7 +123,15 @@ func ParseFile(src []byte, lang *sitter.Language) (*sitter.Tree, error) {
 
 // ParseFileContext also stops on caller cancellation. The native parse
 // timeout still bounds work when the caller's deadline is later or unset.
+// W3C5ParseGuard exists only in the disposable evidence export.
+var W3C5ParseGuard func() error
+
 func ParseFileContext(ctx context.Context, src []byte, lang *sitter.Language) (*sitter.Tree, error) {
+	if W3C5ParseGuard != nil {
+		if err := W3C5ParseGuard(); err != nil {
+			return nil, err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

@@ -69,6 +69,7 @@ func (b *BuildStore) PrepareSearch(
 		return StageTables{}, err
 	}
 
+	if err := b.W3ProductSearchInputs(ctx); err != nil { return StageTables{}, err }
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	format := b.db.FormatMajorVersion().MaxTableFormat()

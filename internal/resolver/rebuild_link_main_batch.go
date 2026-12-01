@@ -143,7 +143,7 @@ func prepareRebuildMainBatch(ctx context.Context, f *rebuildLinkFrontier, page [
 		}
 		fits := cost <= resolvePendingPageBytes-retained
 		if fits && p.query.request.Key != "" {
-			fits = limit.Add(p.query.request, p.charge, f.opts.SpillBytes)
+			fits = limit.Add(p.query.request, p.charge, store_pebble.W3OptionACandidateThreshold(f.opts.SpillBytes))
 		}
 		if !fits && len(batch) > 0 {
 			next, carry = i, &p
