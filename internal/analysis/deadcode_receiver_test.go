@@ -34,8 +34,8 @@ func (s *Server) Handle() {}
 // incoming edges come from its own local and closure, and a method of the
 // same type that the function calls, when dead code is found through the
 // candidate capability and through the fallback re-check, then the method and
-// the function are reported and the type is not (its methods are member_of
-// it).
+// the function are reported, and neither the type (its methods are member_of
+// it) nor a method that satisfies an interface is reported.
 func TestDeadCodeIgnoresOwnBindings(t *testing.T) {
 	result, err := languages.NewGoExtractor().Extract("pkg/foo.go", []byte(`package foo
 
@@ -44,6 +44,10 @@ type server struct{}
 func (s *server) handle() {}
 
 func (s *server) used() {}
+
+type stepper interface{ advanceCursor() }
+
+func (s *server) advanceCursor() {}
 
 func run(s *server) {
 	x := 1
@@ -58,6 +62,8 @@ func run(s *server) {
 		require.NotNil(t, g.GetNode(id), id)
 	}
 	g.AddEdge(&graph.Edge{From: "pkg/foo.go::run", To: "pkg/foo.go::server.used", Kind: graph.EdgeCalls, FilePath: "pkg/foo.go", Line: 10})
+	// Interface satisfaction comes from the resolver, not the extractor.
+	g.AddEdge(&graph.Edge{From: "pkg/foo.go::server", To: "pkg/foo.go::stepper", Kind: graph.EdgeImplements, FilePath: "pkg/foo.go", Line: 3})
 	for name, reader := range map[string]graph.Reader{"candidator": g, "fallback": legacyDeadCodeReader{g}} {
 		reported := map[string]bool{}
 		for _, entry := range FindDeadCode(reader, nil, nil) {
@@ -67,5 +73,6 @@ func run(s *server) {
 		require.True(t, reported["pkg/foo.go::run"], "%s: a function used only by its local and closure is dead", name)
 		require.False(t, reported["pkg/foo.go::server.used"], "%s: a called method is used", name)
 		require.False(t, reported["pkg/foo.go::server"], "%s: a type with methods is used", name)
+		require.False(t, reported["pkg/foo.go::server.advanceCursor"], "%s: a method that satisfies an interface is used", name)
 	}
 }

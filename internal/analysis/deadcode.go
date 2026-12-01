@@ -123,6 +123,12 @@ type FindDeadCodeOptions struct {
 // the resolver records their use as EdgeReads, which wasn't in the
 // allowlist. The result was 5,390 fields flagged across the gortex
 // workspace, drowning out the ~300 real function-level signals.
+// countsAsUse reports whether the incoming edge e is a use of n: its kind is
+// in allowed, and it is not the member_of edge of one of n's own bindings.
+func countsAsUse(e *graph.Edge, n *graph.Node, allowed []graph.EdgeKind) bool {
+	return e != nil && slices.Contains(allowed, e.Kind) && !graph.IsOwnBindingMemberOf(e, n)
+}
+
 func incomingUsageKinds(k graph.NodeKind) []graph.EdgeKind {
 	switch k {
 	case graph.KindFunction:
@@ -368,7 +374,7 @@ func FindDeadCode(g graph.Reader, processes *ProcessResult, excludePatterns []st
 			allowed := incomingUsageKinds(n.Kind)
 			inEdges := incomingByID[n.ID]
 			for _, e := range inEdges {
-				if slices.Contains(allowed, e.Kind) && !graph.IsOwnBindingMemberOf(e, n) {
+				if countsAsUse(e, n, allowed) {
 					incomingCount++
 				}
 			}
