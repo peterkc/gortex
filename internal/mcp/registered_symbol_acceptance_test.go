@@ -99,6 +99,10 @@ func TestRegisteredFullSymbolCommitsOnlyAcceptedAttempt(t *testing.T) {
 				defer cancel()
 				deadline := time.Now().Add(projectedReadBudget)
 				ctx := context.WithValue(caller, projectedSourceDeadlineKey{}, deadline)
+				// Spend fake time before dispatch: a restart that took a fresh budget
+				// instead of the original deadline would then carry a later deadline
+				// and fail the deadline Equal check.
+				time.Sleep(time.Millisecond)
 				calls, accepted := 0, 0
 				var original context.Context
 				var heldScopes []*graphview.RepositoryReadLease
@@ -160,10 +164,6 @@ func TestRegisteredFullSymbolCommitsOnlyAcceptedAttempt(t *testing.T) {
 						}
 						require.ErrorIs(t, validateRequestProjections(original), projectionSuperseded, "old borrowed facts must stay invalid")
 						require.NoError(t, attempt.Err())
-						// Spend fake time inside the window: a second attempt that took
-						// a fresh budget would then carry a later deadline than the
-						// original and fail each attempt's deadline Equal check.
-						time.Sleep(time.Millisecond)
 						require.True(t, time.Now().Before(deadline), "the real transition must fit the original150ms")
 						if transition != "changed_physical" {
 							after, diskErr := os.ReadFile(path)
