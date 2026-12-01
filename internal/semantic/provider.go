@@ -36,6 +36,21 @@ type Provider interface {
 	Close() error
 }
 
+// OutputVersioner is a Provider whose output carries a version. A change of
+// version makes the indexer re-parse the files of the provider's languages
+// once, so the provider's old output is dropped before it runs again.
+type OutputVersioner interface {
+	OutputVersion() int
+}
+
+// ProviderOutputVersion is one registered provider's output version and the
+// languages its output covers.
+type ProviderOutputVersion struct {
+	Provider  string
+	Languages []string
+	Version   int
+}
+
 // FileBatchEnricher is an optional provider capability for a known, repo-scoped
 // file frontier. Implementations must process the complete deduplicated batch
 // without issuing one heavyweight workspace load per file.

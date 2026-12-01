@@ -576,6 +576,9 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 			autoRegistered = lspRouter.RegisterAvailable(disabled)
 		}
 
+		// Before any index runs: a provider whose output version moved
+		// restages its languages' files once (indexer extractor versions).
+		indexer.SetProviderOutputVersions(semMgr.ProviderOutputVersions())
 		idx.SetSemanticManager(semMgr)
 
 		if !IsFalsyEnv("GORTEX_LSP_RESOLVER") {

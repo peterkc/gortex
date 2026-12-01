@@ -1846,6 +1846,18 @@ func (m *Manager) AllProviders() []Provider {
 	return out
 }
 
+// ProviderOutputVersions returns the output version of every registered
+// provider that has one (OutputVersioner), in registration order.
+func (m *Manager) ProviderOutputVersions() []ProviderOutputVersion {
+	var out []ProviderOutputVersion
+	for _, p := range m.providers {
+		if v, ok := p.(OutputVersioner); ok {
+			out = append(out, ProviderOutputVersion{Provider: p.Name(), Languages: p.Languages(), Version: v.OutputVersion()})
+		}
+	}
+	return out
+}
+
 // ProviderForLanguage returns the highest-priority registered provider
 // for the given language code, or nil. The returned provider is the
 // same one selectProviders would dispatch Enrich to.

@@ -7345,6 +7345,13 @@ func (idx *Indexer) incrementalReindexPathsMode(
 	if !merkleMode && fullRoot {
 		extractorStaleLangs = idx.extractorVersionStaleLangSet()
 	}
+	// A provider output version raise restages its languages the same way
+	// (both modes: the Merkle salt carries it too), and those files are
+	// forced below so their old provider output is dropped.
+	var providerStaleLangs map[string]struct{}
+	if fullRoot {
+		providerStaleLangs = idx.providerOutputStaleLangSet()
+	}
 
 	for _, p := range paths {
 		absPath := p
@@ -7590,9 +7597,23 @@ func (idx *Indexer) incrementalReindexPathsMode(
 	if len(markerBatches) > 0 && markerBatches[0] != nil {
 		markerBatch = markerBatches[0]
 	}
+	priorForced := idx.forcedReparse
+	if len(providerStaleLangs) > 0 {
+		forced := make(map[string]struct{}, len(priorForced)+len(sourceStaleFiles))
+		for path := range priorForced {
+			forced[path] = struct{}{}
+		}
+		for _, path := range sourceStaleFiles {
+			if extractorLangStale(providerStaleLangs, idx.relKey(path)) {
+				forced[filepath.Clean(path)] = struct{}{}
+			}
+		}
+		idx.forcedReparse = forced
+	}
 	invalidation, reparsedFiles, failedFiles, versionChangedFiles := idx.reindexIncrementalFilesBatched(
 		sourceStaleFiles, deletedFiles, markerBatch, mode.surfaceFirstVersionChange,
 	)
+	idx.forcedReparse = priorForced
 	if idx.contractRestatementErr != nil {
 		return nil, idx.contractRestatementErr
 	}
@@ -7707,7 +7728,7 @@ func (idx *Indexer) incrementalReindexPathsMode(
 	// restage successful files of the same language forever. Discovery failures
 	// can hide an entire subtree, and torn passes cannot attest a completed
 	// restage. Keep the language-wide fence for either, or for an unsafe ledger.
-	if len(extractorStaleLangs) > 0 && len(discoveryFailed) == 0 && result.mutationErr == nil &&
+	if (len(extractorStaleLangs) > 0 || len(providerStaleLangs) > 0) && len(discoveryFailed) == 0 && result.mutationErr == nil &&
 		idx.failedFilesSafelyRetryable(failedFiles) {
 		idx.reconcileRepoIndexState(context.Background(), absRoot)
 	}

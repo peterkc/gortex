@@ -170,6 +170,20 @@ func NewProvider(mode LoadMode, includeTest bool, logger *zap.Logger) *Provider 
 func (p *Provider) Name() string        { return "go-types" }
 func (p *Provider) Languages() []string { return []string{"go"} }
 
+// OutputVersion is the version of what the go-types pass writes. Raise it in
+// the same change that alters what the pass writes for an unchanged corpus: an
+// edge or node added, removed, retargeted or re-keyed, or given another kind,
+// line, origin, confidence or Meta. #102, #103, #105, #109 and #112 each
+// qualified. Raising it re-parses every Go file once on the first start of the
+// new binary, which drops the pass's old output before it runs again
+// (indexer.SetProviderOutputVersions).
+const OutputVersion = 2
+
+// OutputVersion implements semantic.OutputVersioner.
+func (p *Provider) OutputVersion() int { return OutputVersion }
+
+var _ semantic.OutputVersioner = (*Provider)(nil)
+
 // Close drops the compact in-memory binding index. Full compiler programs are
 // local to an enrichment call and therefore require no provider-level cleanup.
 func (p *Provider) Close() error {
