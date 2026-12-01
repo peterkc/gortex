@@ -14,6 +14,12 @@ concurrency:
   group: fork-lint-${{ github.ref }}
   cancel-in-progress: true
 
+# Same compiler flags as ci.yml and fork-test, so the restored build cache
+# entries match.
+env:
+  CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+  CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+
 jobs:
   lint:
     runs-on: ubuntu-24.04
@@ -40,11 +46,10 @@ jobs:
             echo "Branch \`${GITHUB_REF_NAME}\`. Merge-base with fork main: \`$base\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # setup-go's own cache saves only after a green job, and a lint/** ref
-      # cannot read another branch's entry. A cold run then hits golangci's
-      # 10m timeout and saves nothing, so the next run is cold again. Keep
-      # one build and module cache per lint ref and go.sum, and save it even
-      # when a step fails, as ci.yml's test job does.
+      # A cold Go cache can push golangci past its 10m timeout. A lint/** ref
+      # can read main's caches, so restore the build and module cache that
+      # fork-test's warm job saves on main (ubuntu, race off). Save nothing:
+      # each lint ref would otherwise add about 1 GB of cache.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -57,15 +62,16 @@ jobs:
             echo "modules=$(go env GOMODCACHE)"
             echo "version=$(go env GOVERSION)"
           } >> "$GITHUB_OUTPUT"
-      - name: Restore the lint Go caches
-        id: go-cache
+      - name: Restore main's Go caches
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ steps.go-paths.outputs.build }}
             ${{ steps.go-paths.outputs.modules }}
-          key: fork-lint-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
-          restore-keys: fork-lint-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-
+          key: fork-test-go-ubuntu-24.04-race-false-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+          restore-keys: |
+            fork-test-go-ubuntu-24.04-race-false-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            fork-test-go-ubuntu-24.04-race-false-${{ steps.go-paths.outputs.version }}-
 
       # Same pin and version as ci.yml's lint job, with no caps on repeated
       # issues so every issue shows in one run.
@@ -114,13 +120,3 @@ jobs:
             fi
           done < <(git diff --name-only --diff-filter=ACMR "$BASE" "$HEAD_UNDER_TEST" -- '*.go')
           exit "$fail"
-
-      # Saved even after a lint failure or timeout, so the next run is warm.
-      - name: Save the lint Go caches
-        if: ${{ !cancelled() && steps.go-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ steps.go-paths.outputs.build }}
-            ${{ steps.go-paths.outputs.modules }}
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
