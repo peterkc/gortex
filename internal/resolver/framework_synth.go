@@ -683,6 +683,11 @@ func summarizeFrameworkCandidatesCensus(
 			continue
 		}
 		family := frameworkLanguageFamily(n.Language)
+		if W3NativeFrameworkEvent != nil && (n.Kind == graph.KindBuiltin || graph.IsBuiltinStub(n.ID)) {
+			markers := map[string]int{}
+			recordFrameworkNodeCandidates(markers, n, family)
+			W3NativeFrameworkEvent("builtin-census-node", n.ID, map[string]any{"node": n, "family": family, "markers": markers})
+		}
 		if fullCensus {
 			summary.noteColdCSharpTypeName(n)
 		}
@@ -1465,6 +1470,10 @@ func frameworkScopeForFiles(
 	return recovered
 }
 
+// W3 evidence hooks are installed by the disposable indexer projection test.
+var W3NativeFrameworkCut func(string, graph.Store)
+var W3NativeFrameworkTurn func(string, string, graph.Store)
+var W3NativeFrameworkEvent func(string, string, any)
 func runFrameworkSynthesizersScoped(
 	g graph.Store,
 	scope map[string]bool,
@@ -1487,6 +1496,9 @@ func runFrameworkSynthesizersScoped(
 	effectiveScope := frameworkScopeForFiles(g, scope, filePaths)
 	censusStart := time.Now()
 	candidates := summarizeFrameworkCandidatesCensus(g, effectiveScope, filePaths, censusEligible)
+	if W3NativeFrameworkEvent != nil {
+		W3NativeFrameworkEvent("framework-census", "summary", map[string]any{"families": candidates.all, "markers": candidates.allMarkers, "full": candidates.fullCensus})
+	}
 	rep.CensusMillis = time.Since(censusStart).Milliseconds()
 
 	// A full-census attestation means the supplied repository scope covers the
@@ -1513,8 +1525,14 @@ func runFrameworkSynthesizersScoped(
 		// mutation so this optimization cannot return stale declaration state.
 		fullReadCache = newFrameworkFullReadCache()
 	}
+	if W3NativeFrameworkCut != nil {
+		W3NativeFrameworkCut("pre-framework-1", g)
+	}
 	for _, s := range defaultFrameworkSynthesizers() {
 		if !selection.allows(s.Name()) {
+			if W3NativeFrameworkEvent != nil {
+				W3NativeFrameworkEvent("framework-selection-omission", s.Name(), false)
+			}
 			candidates.streams.releasePass(s.Name(), nil)
 			continue
 		}
@@ -1535,12 +1553,18 @@ func runFrameworkSynthesizersScoped(
 			}
 			rep.CandidateCheckMillis += time.Since(checkStart).Milliseconds()
 		}
+		if W3NativeFrameworkTurn != nil {
+			W3NativeFrameworkTurn("before", s.Name(), g)
+		}
 		start, startFaults := time.Now(), processMajorFaults()
 		var n int
 		var passErr error
 		var bundle *frameworkPassCandidates
 		var passScope *frameworkScopedStore
 		if shouldRunFrameworkSynthesizer(s, executionScope, candidates) {
+			if W3NativeFrameworkEvent != nil {
+				W3NativeFrameworkEvent("framework-gate-admitted", s.Name(), true)
+			}
 			if sf, ok := s.(synthFunc); ok {
 				bundle = candidates.streams.passStreams(g, sf.name)
 				switch {
@@ -1598,8 +1622,14 @@ func runFrameworkSynthesizersScoped(
 			count.ScopeBytes = stats.RetainedBytes
 		}
 		rep.Per = append(rep.Per, count)
+		if W3NativeFrameworkEvent != nil {
+			W3NativeFrameworkEvent("framework-result", s.Name(), count)
+		}
 		rep.Total += n
 		candidates.streams.releasePass(s.Name(), bundle)
+		if W3NativeFrameworkTurn != nil {
+			W3NativeFrameworkTurn("after", s.Name(), g)
+		}
 	}
 	if genericSeed != nil {
 		rep.ScopeMillis = genericSeed.elapsed.Milliseconds()
