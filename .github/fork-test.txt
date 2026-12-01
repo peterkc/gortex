@@ -1,0 +1,5 @@
+# fork-test gtx-hprk compile-only ./... for fix/go-receiver-nodes 56850d0a
+os ubuntu-24.04
+race false
+compile-only true
+pkg ./...
