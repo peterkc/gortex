@@ -1,6 +1,7 @@
 package languages
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -801,6 +802,8 @@ func emitRailsCallbackEdges(args *sitter.Node, src []byte, filePath string, line
 	if len(applyTo) == 0 {
 		return
 	}
+	// Only order the map-derived actions; keep callback arguments in source order.
+	slices.Sort(applyTo)
 	for _, cb := range callbackSyms {
 		target := methodIDs[cb]
 		if target == "" {

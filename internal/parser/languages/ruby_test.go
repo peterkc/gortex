@@ -181,6 +181,55 @@ end
 	assert.NotContains(t, actionsForLoad, "users_controller.rb::UsersController.index")
 }
 
+func TestRubyExtractor_RailsCallbackOrder(t *testing.T) {
+	const file = "users_controller.rb"
+	src := []byte(`class UsersController
+  after_action :log_request, :audit
+  before_action :load_user, except: [:index, :show]
+
+  def show; end
+  def update; end
+  def index; end
+  def destroy; end
+  def create; end
+  def log_request; end
+  def audit; end
+  def load_user; end
+end
+`)
+	const prefix = file + "::UsersController."
+	var want []*graph.Edge
+	for _, rule := range []struct {
+		macro, callback string
+		line            int
+		actions         []string
+	}{
+		{"after_action", "log_request", 2, []string{"create", "destroy", "index", "show", "update"}},
+		{"after_action", "audit", 2, []string{"create", "destroy", "index", "show", "update"}},
+		{"before_action", "load_user", 3, []string{"create", "destroy", "update"}},
+	} {
+		for _, action := range rule.actions {
+			want = append(want, &graph.Edge{
+				From: prefix + action, To: prefix + rule.callback, Kind: graph.EdgeCalls,
+				FilePath: file, Line: rule.line,
+				Meta: map[string]any{"dispatch_macro": rule.macro, "rails_callback": rule.callback},
+			})
+		}
+	}
+	extractor := NewRubyExtractor()
+	for i := range 16 {
+		result, err := extractor.Extract(file, src)
+		require.NoError(t, err)
+		var got []*graph.Edge
+		for _, edge := range result.Edges {
+			if _, ok := edge.Meta["rails_callback"]; ok {
+				got = append(got, edge)
+			}
+		}
+		require.Equal(t, want, got, "extraction %d", i)
+	}
+}
+
 func TestRubyExtractor_SingletonMethod(t *testing.T) {
 	// `def self.x` (singleton_method) must be extracted alongside
 	// regular instance methods — previously the extractor missed them.
