@@ -47,13 +47,12 @@ func TestRebuildImportDirectoriesNative(t *testing.T) {
 				file("same-key", "z/pkg/same.go", "z", "before", "cpp"),
 				{ID: "nonfile", Kind: graph.KindFunction, FilePath: "not-files/pkg/entry.go", RepoPrefix: "z"},
 			}
-			if spillAt == 1<<20 {
-				// Vary payloads without changing directory/path ordering. This
-				// exceeds a 1 MiB sort window with fewer than 128 files.
-				for i := range 112 {
-					id := fmt.Sprintf("spill-%03d", i)
-					nodes = append(nodes, file(id, "large/spill/"+id, "large", id+strings.Repeat("w", 9<<10), "go"))
-				}
+			// Use identical rows in both arms. These two buckets cross 1 MiB
+			// and force repeated run compaction at a 1-byte threshold.
+			const spillFiles = 128
+			for i := range spillFiles {
+				id := fmt.Sprintf("spill-%03d", i)
+				nodes = append(nodes, file(id, "large/spill/"+id, "large", id+strings.Repeat("w", 9<<10), "go"))
 			}
 			b.AddBatch(nodes, nil)
 			if err := native.AddBatchChecked(nodes, nil); err != nil {
@@ -71,10 +70,7 @@ func TestRebuildImportDirectoriesNative(t *testing.T) {
 			if len(wantDirs["pkg"]) != 1 || len(wantLast["pkg"]) != 6 || len(wantDirs["."]) != 2 || len(wantDirs["/"]) != 1 {
 				t.Fatalf("native fixture did not produce directory tie, last-component and root witnesses")
 			}
-			wantRows := 18
-			if spillAt == 1<<20 {
-				wantRows += 224
-			}
+			wantRows := 18 + 2*spillFiles
 			lease := t.TempDir()
 			stats, err := b.RebuildView().WithImportDirectories(t.Context(), lease, spillAt, func(index *RebuildImportDirectories) error {
 				// Exact z/pkg precedes the independent last-component bucket even
@@ -240,6 +236,39 @@ func TestRebuildImportDirectoriesDiskBound(t *testing.T) {
 	if err != nil || info.Size() > 1 {
 		t.Fatalf("over-budget SST on disk = %v, %v", info, err)
 	}
+}
+
+func TestRebuildImportDirectorySortBounds(t *testing.T) {
+	t.Run("charged-input", func(t *testing.T) {
+		stats := RebuildImportDirectoryStats{}
+		sort := importDirectorySort{limit: 1, totalBytes: importDirInputBytes - 48, stats: &stats}
+		err := sort.add(t.Context(), []byte("k"), nil)
+		if !errors.Is(err, errInvalidRecord) || !strings.Contains(err.Error(), "total sort bound") || stats.Rows != 0 {
+			t.Fatalf("over-budget sort row = %+v, %v", stats, err)
+		}
+	})
+	t.Run("physical-merge", func(t *testing.T) {
+		stats := RebuildImportDirectoryStats{}
+		sort := importDirectorySort{dir: t.TempDir(), limit: 1, remaining: importDirDiskBytes, stats: &stats}
+		for i := range importDirRuns + 1 {
+			if err := sort.add(t.Context(), fmt.Appendf(nil, "%04d", i), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sort.remaining = 1
+		err := sort.add(t.Context(), []byte("overflow"), nil)
+		if !errors.Is(err, errInvalidRecord) || !strings.Contains(err.Error(), "physical SST byte bound") || stats.Rows != importDirRuns+1 {
+			t.Fatalf("over-budget merge = %+v, %v", stats, err)
+		}
+		if len(sort.runs) != importDirRuns {
+			t.Fatalf("failed merge changed input run count: %d", len(sort.runs))
+		}
+		for _, run := range sort.runs {
+			if _, err := os.Stat(run.path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
 
 func assertImportDirectoryCleanup(t *testing.T, lease string) {
