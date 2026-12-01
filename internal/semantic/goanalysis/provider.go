@@ -179,12 +179,13 @@ func (p *Provider) Languages() []string { return []string{"go"} }
 // only verified implements edges, follow the default build in partial loads,
 // load nested modules of the main build, give external struct fields their own
 // node, and keep in-repo replace targets out of external nodes. Version 3
-// writes one edge per use line of a caller, target and kind. After a raise,
+// writes one edge per use line of a caller, target and kind. Version 4 links
+// reads of a method's named receiver to its receiver node. After a raise,
 // the first warm reconcile of the whole repository re-parses every Go file
 // once, which drops the pass's old output before it runs again; a scoped
 // reconcile leaves that to the next whole-repository one
 // (indexer.SetProviderOutputVersions).
-const OutputVersion = 3
+const OutputVersion = 4
 
 // OutputVersion implements semantic.OutputVersioner.
 func (p *Provider) OutputVersion() int { return OutputVersion }

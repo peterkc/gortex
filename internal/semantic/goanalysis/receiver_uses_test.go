@@ -1,0 +1,63 @@
+package goanalysis
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/zzet/gortex/internal/graph"
+)
+
+// Given a method that reads its named receiver on two lines, and a function
+// whose parameter has the receiver's name, when the provider applies, then
+// each receiver read is a references edge from the method to its receiver
+// node, one per use line, and the function's parameter reads still go to the
+// function's own parameter node.
+func TestGoReceiverUsesLinkToTheReceiverNode(t *testing.T) {
+	const (
+		method   = "pkg/a/a.go::S.M"
+		receiver = method + "#param:s"
+		function = "pkg/a/a.go::F"
+		param    = function + "#param:s"
+	)
+	root := resolvedTempDir(t)
+	writeGoMod(t, root, "example.com/recv")
+	writeFile(t, root, "pkg/a/a.go", `package a
+
+type S struct{ n int }
+
+func (s *S) M() int {
+	if s == nil {
+		return 0
+	}
+	return s.n
+}
+
+func F(s *S) int { return s.n }
+`)
+	g := graph.New()
+	g.AddBatch([]*graph.Node{
+		{ID: "pkg/a/a.go::S", Kind: graph.KindType, Name: "S", FilePath: "pkg/a/a.go", StartLine: 3, EndLine: 3, Language: "go"},
+		{ID: "pkg/a/a.go::S.n", Kind: graph.KindField, Name: "n", FilePath: "pkg/a/a.go", StartLine: 3, EndLine: 3, Language: "go"},
+		{ID: method, Kind: graph.KindMethod, Name: "M", FilePath: "pkg/a/a.go", StartLine: 5, EndLine: 10, Language: "go"},
+		{ID: receiver, Kind: graph.KindParam, Name: "s", FilePath: "pkg/a/a.go", StartLine: 5, EndLine: 5, Language: "go", Meta: map[string]any{"receiver": true}},
+		{ID: function, Kind: graph.KindFunction, Name: "F", FilePath: "pkg/a/a.go", StartLine: 12, EndLine: 12, Language: "go"},
+		{ID: param, Kind: graph.KindParam, Name: "s", FilePath: "pkg/a/a.go", StartLine: 12, EndLine: 12, Language: "go", Meta: map[string]any{"position": 0}},
+	}, nil)
+	_, err := newTestProvider(t).Enrich(g, root)
+	require.NoError(t, err)
+	lines := func(from, to string) []int {
+		var out []int
+		for _, e := range g.GetOutEdges(from) {
+			if e.To == to && e.Kind == graph.EdgeReferences {
+				out = append(out, e.Line)
+			}
+		}
+		return out
+	}
+	assert.ElementsMatch(t, []int{6, 9}, lines(method, receiver))
+	assert.Empty(t, lines(method, param))
+	assert.Equal(t, []int{12}, lines(function, param))
+	assert.Empty(t, lines(function, receiver))
+}
