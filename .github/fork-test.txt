@@ -1,0 +1,7 @@
+# fork-test R51 O forced-order (log transport) for b2r-w3packet, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 b1e3ec3848cef4d822f0f3bef40b0fd9c411cbde589a60ff3002ef487e8f17b2
+os ubuntu-24.04-arm
+race false
+timeout 40
+pkg ./internal/contracts ^(TestR51OrderRouterRewrite)$
+pkg ./internal/resolver ^(TestR51OrderFnPointerCopyCap|TestR51OrderDjangoDescriptor|TestR51OrderCallbackSameFile|TestR51OrderSetStateMembership|TestR51OrderTemporalCollapseCap|TestR51OrderEventChannelTie|TestR51OrderReactNativePair|TestR51OrderStoreFactoryConvergence|TestR51OrderTemporalMoveReceipt)$
+pkg ./internal/indexer ^(TestR51OrderContractCallReturnTier|TestR51OrderStoredMoves)$
