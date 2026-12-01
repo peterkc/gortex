@@ -11,18 +11,20 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 )
 
-// callSitesSource is a file whose A calls the in-repo B on two lines. edit
-// "" is the indexed form; "after" adds a statement after both calls, "move"
-// puts a statement between them, so the second call moves down a line.
+// callSitesSource is a file whose A uses the in-repo B on two lines: B taken
+// as a value, then a call. go/types records both uses as calls of B, while
+// the AST extractor makes an edge only for the call. edit "" is the indexed
+// form; "after" adds a statement after both uses, "move" puts a statement
+// between them, so the call moves down a line.
 func callSitesSource(edit string) string {
-	body := "\tx := B()\n\ty := B()\n"
+	body := "\tf := B\n\tx := B()\n"
 	switch edit {
 	case "after":
 		body += "\tx++\n"
 	case "move":
-		body = "\tx := B()\n\tx++\n\ty := B()\n"
+		body = "\tf := B\n\t_ = f\n\tx := B()\n"
 	}
-	return "package ab\n\n// B is called twice.\nfunc B() int { return 1 }\n\n// A calls B on two lines.\nfunc A() int {\n" + body + "\treturn x + y\n}\n"
+	return "package ab\n\n// B is used twice.\nfunc B() int { return 1 }\n\n// A uses B on two lines.\nfunc A() int {\n" + body + "\treturn x + f()\n}\n"
 }
 
 // callSiteEdges renders A's calls edges to B, one row per edge: line,
@@ -40,12 +42,12 @@ func callSiteEdges(r graph.Reader) []string {
 	return out
 }
 
-// Given a Go repo whose A calls the in-repo B on two lines, indexed with
-// the go/types pass, when A's body changes in a chained child layer (a
-// statement after both calls, or one between them, which moves the second
-// call down a line), then A's calls edges to B, per line (confidence,
-// origin, confidence label, confirmation meta), equal those of a clean index
-// plus go/types pass of the edited source.
+// Given a Go repo whose A uses the in-repo B on two lines, indexed with the
+// go/types pass, when A's body changes in a chained child layer (a statement
+// after both uses, or one between them, which moves the second use down a
+// line), then A's calls edges to B, per line (confidence, origin, confidence
+// label, confirmation meta), equal those of a clean index plus go/types pass
+// of the edited source: one site's confirmation does not move to the other.
 func TestDirtyChainChildKeepsPerSiteCallConfirmation(t *testing.T) {
 	for _, edit := range []string{"after", "move"} {
 		t.Run(edit, func(t *testing.T) {
@@ -75,16 +77,21 @@ func TestDirtyChainChildKeepsPerSiteCallConfirmation(t *testing.T) {
 			clean := builderOpenStore(t, "call-sites-clean")
 			semanticIndexOver(mgr, builderGoRegistry)(t, clean, f.worktree)
 			served, want := callSiteEdges(view.Reader), callSiteEdges(clean)
-			// The clean index confirms one site and leaves the other
-			// heuristic, so the edit's reuse key is a mixed one.
-			confirmed := 0
+			// The clean index adds its own edge for the value use and
+			// confirms the call's extractor edge. Both sites are EXTRACTED
+			// and only the call carries confirmed_from_origin, so the edit's
+			// reuse key is one whose binds differ in confirmation meta alone.
+			extracted, fromExtractor := 0, 0
 			for _, row := range want {
 				if strings.Contains(row, " label EXTRACTED ") {
-					confirmed++
+					extracted++
+				}
+				if strings.HasSuffix(row, " confirmed_from_origin ast_resolved") {
+					fromExtractor++
 				}
 			}
-			if len(want) != 2 || confirmed != 1 {
-				t.Fatalf("clean index %v: want one EXTRACTED site and one without the label", want)
+			if len(want) != 2 || extracted != 2 || fromExtractor != 1 {
+				t.Fatalf("clean index %v: want two EXTRACTED sites, one confirmed from the extractor and one added by go/types", want)
 			}
 			if !slices.Equal(served, want) {
 				t.Errorf("A's calls to B differ from a clean index:\n  served %v\n  clean  %v", served, want)
