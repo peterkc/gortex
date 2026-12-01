@@ -296,6 +296,26 @@ func TestRunnerDarwinStoreOnlyChangeSkipsWatcherRace(t *testing.T) {
 		t.Fatalf("store-only change ran the wrong tests\n%s", &out)
 	}
 }
+func TestRunnerCLIPackageRunsOnlyInTheCLIJob(t *testing.T) {
+	// Given the CLI package and other small packages, the rest job tests the
+	// others without the CLI, and the cli job tests the CLI alone.
+	f := newFixture(t)
+	f.pkg("cmd/gortex", "func Value() int {return 42}", "TestCLI")
+	run := func(partition string) string {
+		var out bytes.Buffer
+		if _, err := RunPartition(t.Context(), RunOptions{Root: f.root, Partition: partition, Workers: 2, Windows: runtime.GOOS == "windows", Env: fixtureEnv(), Output: &out}); err != nil {
+			t.Fatalf("%s: %v\n%s", partition, err, &out)
+		}
+		return out.String()
+	}
+	cli, leaf := "example.org/fixture/cmd/gortex", "example.org/fixture/leaf"
+	if out := run("rest"); strings.Contains(out, cli) || !strings.Contains(out, leaf) {
+		t.Fatalf("rest job ran the CLI or lost the other packages\n%s", out)
+	}
+	if out := run("cli"); !strings.Contains(out, cli) || strings.Contains(out, leaf) {
+		t.Fatalf("cli job did not test the CLI alone\n%s", out)
+	}
+}
 func TestRunnerCancellationReapsOwnedGoTestChildAndRetainsLogs(t *testing.T) {
 	f := newFixture(t)
 	f.pkg("hang", "func Value()int{return 42}", "TestValue")
