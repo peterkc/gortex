@@ -1,0 +1,38 @@
+{
+  "corpus": "gortex",
+  "held": {
+    ".gitignore": {
+      "effective_language": "gitignore",
+      "sha256": "88a48a8c9e580206c175ed8997dc026236ec0832a6429e3b3af6fbd12e55bf1a"
+    },
+    ".gortex.yaml": {
+      "effective_language": "yaml",
+      "sha256": "29cda5fd2b6fb92edde9f5755efa0d757e1ca0fabe1d71c6f874214b74f23484"
+    },
+    "bench/fixtures/di/angular/package.json": {
+      "effective_language": "json",
+      "sha256": "eb3ce8c2510917adfd540000ce69397fcf917f30705b71edd3ccf729a2130fb9"
+    },
+    "bench/fixtures/di/angular/tsconfig.json": {
+      "effective_language": "json",
+      "sha256": "8fd58ae4759d2b3d6c9e9590a8a0430a9b900c498bdc1bc2df73c4b76a0d1f2f"
+    },
+    "bench/fixtures/di/nestjs/package.json": {
+      "effective_language": "json",
+      "sha256": "89406f377336e0fae5c5ef206e1866dcbbe209ab21f0251c39d8b765f3892603"
+    },
+    "bench/fixtures/di/nestjs/tsconfig.json": {
+      "effective_language": "json",
+      "sha256": "d1f1c41e4576f6c24975c9b939653921d58b254a27dca3dce5e8a17a395572f2"
+    }
+  },
+  "nonparse_support": {
+    "go.mod": "dc2a226444c5d39d2ec48bfb7b3fa5c8bd5fc24449166d5bac7908f2200fdf3d",
+    "go.sum": "5eb1a178531c0aed32759b31a21a57e5c02495600cab4faae87f191dde6b542f",
+    "internal/thirdparty/go-pointer/go.mod": "017e026d6b116104db6374574e86fe1b9fe24141cc895bf5d89c23848c0861f3",
+    "internal/thirdparty/renameio/go.mod": "8d9e5eb4300ed527b59dd440d358501dcbe495c419396ef0b0a61f01c7c9848d"
+  },
+  "scope": "supported",
+  "source_commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "source_manifest_sha256": "68a6a518de43eb6c315fd06dccbc5ca5e0be2d5bf22f3cd4737ac7140f565022"
+}
