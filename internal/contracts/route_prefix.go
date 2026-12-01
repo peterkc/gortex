@@ -7,6 +7,11 @@ import (
 	"strings"
 )
 
+var W3NativeRouterOrder func(class, event string, key, value any)
+
+// Installed only by the focused fixture. Selects representations of the same Registry.All order domain.
+var w3R51RouterOrder func([]Contract) []Contract
+
 // Cross-file route-prefix joining for HTTP contract IDs.
 //
 // A sub-router is frequently declared in one file and *mounted* under a
@@ -496,7 +501,11 @@ func JoinRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts) {
 	var rewrites []rewrite
 	processed := map[string]bool{} // contract ID -> already collected
 
-	for _, c := range reg.All() {
+	representatives := reg.All()
+	if w3R51RouterOrder != nil {
+		representatives = w3R51RouterOrder(representatives)
+	}
+	for _, c := range representatives {
 		if c.Type != ContractHTTP || c.Meta == nil {
 			continue
 		}
@@ -586,6 +595,9 @@ func JoinRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts) {
 	// Instead clear the old bucket (purging every secondary index) and
 	// re-Add each contract under its own — possibly rewritten — ID.
 	for _, rw := range rewrites {
+		if W3NativeRouterOrder != nil {
+			W3NativeRouterOrder("EI2", "apply", rw.oldID, map[string]any{"clear": reg.ByID(rw.oldID), "append": rw.list})
+		}
 		reg.ReplaceByID(rw.oldID, nil)
 		for _, c := range rw.list {
 			reg.Add(c)
