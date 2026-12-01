@@ -1,0 +1,3 @@
+os windows-latest
+pkg ./internal/indexer ^TestRebuildGitInventoryRejectsMovedRoot$
+race false
