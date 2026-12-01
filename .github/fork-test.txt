@@ -1,0 +1,5 @@
+os ubuntu-24.04
+os macos-latest
+os windows-latest
+pkg ./internal/indexer ^TestIncrementalReindexPaths_
+race false
