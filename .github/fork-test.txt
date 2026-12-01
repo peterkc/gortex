@@ -1,0 +1,4 @@
+# fork-test R51 corrected native CL for b2r-w3packet, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 04ebd6d5db8de1719063d4cc06edbb17a2c52a2d7edde74a3a591f8e34a2ff24
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_sqlite ^TestW3R51CloneSQLitePhysicalCustody$
