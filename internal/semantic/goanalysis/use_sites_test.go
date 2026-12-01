@@ -178,3 +178,90 @@ func TestGoUseApplyKeepsEveryExternalUseLine(t *testing.T) {
 	sort.Ints(lines)
 	require.Equal(t, []int{0, 7}, lines, "the claimed line-less stub and the second use's own edge")
 }
+
+// Given the per-site apply, then the go-types output version is 3. A raise is
+// a deliberate edit of this test, made with the change it versions.
+func TestGoTypesOutputVersionIsPinned(t *testing.T) {
+	assert.Equal(t, 3, OutputVersion)
+}
+
+// Given a value use of strings.TrimSpace on line 6 and a call of it on line 7,
+// with the resolver stub only at the call's line, when the provider applies
+// twice over its own output, then each pass leaves one edge at each use line,
+// on both graph backends: the value use never takes the call's stub.
+func TestGoUseApplyExternalStubStaysWithItsUse(t *testing.T) {
+	for name, open := range useSitesStores() {
+		t.Run(name, func(t *testing.T) {
+			root := resolvedTempDir(t)
+			writeGoMod(t, root, "example.com/stdlib")
+			writeFile(t, root, "main.go", "package main\n\nimport \"strings\"\n\nfunc Trim(x string) string {\n\tf := strings.TrimSpace\n\treturn f(strings.TrimSpace(x))\n}\n")
+			g := open(t)
+			g.AddBatch([]*graph.Node{
+				{ID: "main.go::Trim", Kind: graph.KindFunction, Name: "Trim", FilePath: "main.go", StartLine: 5, EndLine: 8, Language: "go"},
+			}, []*graph.Edge{{
+				From: "main.go::Trim", To: "stdlib::strings::TrimSpace", Kind: graph.EdgeCalls, FilePath: "main.go", Line: 7,
+				ConfidenceLabel: "INFERRED", Origin: graph.OriginTextMatched,
+			}})
+			for pass := 1; pass <= 2; pass++ {
+				_, err := newTestProvider(t).Enrich(g, root)
+				require.NoError(t, err)
+				var lines []int
+				for _, edge := range g.GetOutEdges("main.go::Trim") {
+					if edge.To == "ext::go:strings::TrimSpace" && edge.Kind == graph.EdgeCalls {
+						lines = append(lines, edge.Line)
+					}
+				}
+				sort.Ints(lines)
+				require.Equal(t, []int{6, 7}, lines, "pass %d", pass)
+			}
+		})
+	}
+}
+
+// Given two uses of a.Twice on one line, a(a(1)), and one free line-less
+// heuristic edge of the pair, when the provider applies, then both uses take
+// that edge: the pair keeps exactly one edge for the line.
+func TestGoUseApplySameLineUsesShareOneEdge(t *testing.T) {
+	const twice = "pkg/a/a.go::Twice"
+	root := resolvedTempDir(t)
+	writeGoMod(t, root, "example.com/sites")
+	writeFile(t, root, "pkg/a/a.go", "package a\n\nfunc Twice(x int) int { return x }\n")
+	writeFile(t, root, "pkg/b/b.go", "package b\n\nimport \"example.com/sites/pkg/a\"\n\nfunc Caller() int {\n\treturn a.Twice(a.Twice(1))\n}\n")
+	g := graph.New()
+	g.AddBatch([]*graph.Node{
+		{ID: twice, Kind: graph.KindFunction, Name: "Twice", FilePath: "pkg/a/a.go", StartLine: 3, EndLine: 3, Language: "go"},
+		{ID: useSitesCaller, Kind: graph.KindFunction, Name: "Caller", FilePath: "pkg/b/b.go", StartLine: 5, EndLine: 7, Language: "go"},
+	}, []*graph.Edge{{
+		From: useSitesCaller, To: twice, Kind: graph.EdgeCalls,
+		Confidence: 0.7, ConfidenceLabel: "INFERRED", Origin: graph.OriginASTInferred,
+	}})
+	_, err := newTestProvider(t).Enrich(g, root)
+	require.NoError(t, err)
+	var lines []int
+	for _, edge := range g.GetOutEdges(useSitesCaller) {
+		if edge.To == twice && edge.Kind == graph.EdgeCalls {
+			lines = append(lines, edge.Line)
+		}
+	}
+	require.Equal(t, []int{0}, lines)
+}
+
+// Given one use with no edge at its line and two free heuristic edges of the
+// pair, stored line 9 first and then line-less, when the provider applies,
+// then on both graph backends the use confirms the line-less edge (first by
+// file and line) and line 9 keeps its heuristic tier.
+func TestGoUseApplyFallbackFollowsFileAndLine(t *testing.T) {
+	for name, open := range useSitesStores() {
+		t.Run(name, func(t *testing.T) {
+			root := resolvedTempDir(t)
+			g := open(t)
+			g.AddBatch(useSitesFixture(t, root, 1), []*graph.Edge{heuristicCall(9), heuristicCall(0)})
+			_, err := newTestProvider(t).Enrich(g, root)
+			require.NoError(t, err)
+			calls := helloCalls(t, g)
+			require.Equal(t, []int{0, 9}, sortedLines(calls))
+			requireConfirmed(t, calls[0], 0)
+			assert.Less(t, calls[9].Confidence, 1.0)
+		})
+	}
+}

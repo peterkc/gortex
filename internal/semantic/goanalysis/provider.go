@@ -1,6 +1,7 @@
 package goanalysis
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1421,9 +1423,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 				zap.Duration("elapsed", time.Since(applyStart)))
 		}
 
-		// One taken set per package: a pair's uses can span chunks, and each
-		// chunk reads its candidates again (new pointers on SQLite).
-		taken := takenUseSites(resolvedUses)
+		// One site record per package: a pair's uses can span chunks, and
+		// each chunk reads its candidates again (new pointers on SQLite).
+		useSites := newGoUseSites(resolvedUses)
 		const goUseApplyChunkSize = 512
 		for chunkStart := 0; chunkStart < len(resolvedUses); chunkStart += goUseApplyChunkSize {
 			if err := ctx.Err(); err != nil {
@@ -1489,12 +1491,12 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 					// External: claim a resolver-stub edge if one exists, else add
 					// a fresh edge. Internal: confirm or add as before.
 					if use.external != nil {
-						if upgraded := externals.claimAndUpgradeProjectedStub(use.callerID, use.external, use.targetNodeID, use.line); upgraded != nil {
-							taken[siteOfEdge(upgraded)] = struct{}{}
+						if upgraded := externals.claimAndUpgradeProjectedStub(use.external, useSiteOf(use), useSites); upgraded != nil {
+							useSites.taken[siteOfEdge(upgraded)] = struct{}{}
 							result.EdgesConfirmed++
 							continue
 						}
-						existing := useEdge(candidates, use, taken)
+						existing := useEdge(candidates, use, useSites)
 						if existing != nil {
 							if existing.Confidence < 1.0 {
 								semantic.ConfirmEdge(existing, p.Name())
@@ -1532,7 +1534,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 							}
 						}
 					}
-					existing := useEdge(candidates, use, taken)
+					existing := useEdge(candidates, use, useSites)
 					if existing != nil {
 						if existing.Confidence < 1.0 {
 							semantic.ConfirmEdge(existing, p.Name())
@@ -2903,37 +2905,70 @@ func siteOfEdge(edge *graph.Edge) goUseSite {
 	return goUseSite{from: edge.From, to: edge.To, kind: edge.Kind, file: edge.FilePath, line: edge.Line}
 }
 
-// takenUseSites holds the site of every use of a package, so that useEdge
-// never hands one use the edge at another use's line; the sites of the edges
-// uses take are added as the apply goes.
-func takenUseSites(uses []resolvedGoUse) map[goUseSite]struct{} {
-	taken := make(map[goUseSite]struct{}, len(uses))
-	for _, use := range uses {
-		taken[goUseSite{from: use.callerID, to: use.targetNodeID, kind: use.kind, file: use.graphPath, line: use.line}] = struct{}{}
-	}
-	return taken
+// useSiteOf is a use's own site.
+func useSiteOf(use resolvedGoUse) goUseSite {
+	return goUseSite{from: use.callerID, to: use.targetNodeID, kind: use.kind, file: use.graphPath, line: use.line}
 }
 
-// useEdge returns the existing edge a use confirms: the edge of its caller,
-// target and kind at its own file and line, else one of that pair that is at
-// no use's line and that no earlier use took, which it takes. nil means the
-// use adds its own edge, at its line. One edge per use line follows the AST
-// extractors, whose edges are keyed by file and line too.
-func useEdge(candidates graph.EdgeCandidateSet, use resolvedGoUse, taken map[goUseSite]struct{}) *graph.Edge {
-	edges := candidates.EndpointKindEdges(use.callerID, use.targetNodeID, use.kind)
+// goUseSites is one package's apply record of edge sites. taken holds the
+// site of every use and of every edge a use took, so that no use takes the
+// edge at another use's line. took maps a use site to the site of the edge it
+// took away from its own line, so a later use at the same site (B(B(1)))
+// gets that edge again instead of adding a second one.
+type goUseSites struct {
+	taken map[goUseSite]struct{}
+	took  map[goUseSite]goUseSite
+}
+
+func newGoUseSites(uses []resolvedGoUse) *goUseSites {
+	sites := &goUseSites{taken: make(map[goUseSite]struct{}, len(uses)), took: make(map[goUseSite]goUseSite)}
+	for _, use := range uses {
+		sites.taken[useSiteOf(use)] = struct{}{}
+	}
+	return sites
+}
+
+// pick returns the edge of edges a use at site takes: the one at the site's
+// file and line, else the one an earlier use at this site took, else the
+// first by file and line whose site is not taken, which it takes. An edge's
+// site counts with the use's target, so a resolver stub a use upgrades is
+// judged where it will stand. nil: the use takes none.
+func (s *goUseSites) pick(site goUseSite, edges []*graph.Edge) *graph.Edge {
+	siteOf := func(edge *graph.Edge) goUseSite {
+		return goUseSite{from: edge.From, to: site.to, kind: edge.Kind, file: edge.FilePath, line: edge.Line}
+	}
 	for _, edge := range edges {
-		if edge.FilePath == use.graphPath && edge.Line == use.line {
+		if edge.FilePath == site.file && edge.Line == site.line {
 			return edge
 		}
 	}
+	if took, ok := s.took[site]; ok {
+		for _, edge := range edges {
+			if siteOf(edge) == took {
+				return edge
+			}
+		}
+	}
+	// Store bucket order differs between backends; file and line do not.
+	slices.SortStableFunc(edges, func(a, b *graph.Edge) int {
+		return cmp.Or(cmp.Compare(a.FilePath, b.FilePath), cmp.Compare(a.Line, b.Line))
+	})
 	for _, edge := range edges {
-		site := siteOfEdge(edge)
-		if _, ok := taken[site]; !ok {
-			taken[site] = struct{}{}
+		if _, ok := s.taken[siteOf(edge)]; !ok {
+			s.taken[siteOf(edge)] = struct{}{}
+			s.took[site] = siteOf(edge)
 			return edge
 		}
 	}
 	return nil
+}
+
+// useEdge returns the existing edge a use confirms (goUseSites.pick over the
+// edges of its caller, target and kind). nil means the use adds its own edge,
+// at its line. One edge per use line follows the AST extractors, whose edges
+// are keyed by file and line too.
+func useEdge(candidates graph.EdgeCandidateSet, use resolvedGoUse, sites *goUseSites) *graph.Edge {
+	return sites.pick(useSiteOf(use), candidates.EndpointKindEdges(use.callerID, use.targetNodeID, use.kind))
 }
 
 // packageMayContainGraphVisibleGoCaller retains packages with a graph-visible
