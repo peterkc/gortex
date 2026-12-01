@@ -1,0 +1,5 @@
+# fork-test R51 CL-standalone native for b2r-w3packet, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 cf3c7e4fdb21ded0240b410588d66cefc284f29cda6c354703b6de913ad25c41
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_sqlite ^TestW3R51CloneSQLitePhysicalCustody$
+pkg ./internal/indexer ^TestRebuildNativeLanguageProjection$
