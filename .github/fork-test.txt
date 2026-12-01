@@ -1,0 +1,5 @@
+# fork-test R51 Product option A low-spill (off_1) on range 51, head e6a607f0, patch sha256 5c8f4a773dcbaa567dc1506d7baebf4bf22eb012aa649c313add2f67bbb6b9a5
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3R51CalibrationProductSupportedOff1B$
+timeout 90
