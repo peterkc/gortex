@@ -238,6 +238,7 @@ func (b *BuildStore) holdRebuildEdge(ctx context.Context, r row) error {
 			if err := b.markRebuildIsolationAffected(ctx, RebuildIsolationAffectedScope{FilePath: file, SupportedLanguage: language, DeferredLanguage: id, Cause: "held-endpoint"}, string(r.key)); err != nil {
 				return err
 			}
+			if err := w3AC54HeldEndpoint(file, language, id, string(receipt), e); err != nil { return err }
 		}
 		return nil
 	}

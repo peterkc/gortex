@@ -302,6 +302,9 @@ func (idx *Indexer) buildRebuildFileStages(
 			private.AddNode(n)
 		}
 	}
+	if err := w3ProductCensus(&census); err != nil { return counts, err }
+	if err := private.W3ProductPrivate(ctx, "raw-admission", true); err != nil { return counts, err }
+	if err := private.W3ProductHeld(ctx, "raw-admission"); err != nil { return counts, err }
 	graphDir := filepath.Join(job.workDir, store_pebble.StageFileGraph.String())
 	if err := os.Mkdir(graphDir, 0o700); err != nil {
 		return counts, err
@@ -335,6 +338,8 @@ func (idx *Indexer) buildRebuildFileStages(
 		if err := private.IsolateRebuildLinks(ctx); err != nil {
 			return counts, err
 		}
+		if err := private.W3ProductPrivate(ctx, "post-isolation", true); err != nil { return counts, err }
+		if err := private.W3ProductHeld(ctx, "post-isolation"); err != nil { return counts, err }
 		census.receipts = idx.rebuildSelectedDataflowReceipts(ctx, job, store, &census, private)
 	}
 	counts.census = &census

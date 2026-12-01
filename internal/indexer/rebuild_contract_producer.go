@@ -22,7 +22,9 @@ func (r rebuildContractReceiptReader) withRebuildContractSources(ctx context.Con
 	use func(read func(func(contracts.Contract) error) error) error,
 ) (store_pebble.RebuildContractSourceStats, error) {
 	return store_pebble.WithRebuildContractSources(ctx, lease, spillAt, func(add func(contracts.Contract) error) error {
-		return r.visitLateContractSourcesAtParseCut(ctx, b.RebuildView(), root, add)
+		return w3ProductRun("captureLateContractSources", func() error {
+			return r.visitLateContractSourcesAtParseCut(ctx, b.RebuildView(), root, add)
+		})
 	}, use)
 }
 
@@ -75,6 +77,9 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				if err := s.FreezeCompleteIDs(); err != nil {
 					return err
 				}
+				if err := w3ProductContractIDs("late-complete-ids", s.CompleteIDs()); err != nil {
+					return err
+				}
 				if err := compareRebuildContractIDs(ctx, orderedEarlyContractIDs(early), s.CompleteIDs()); err != nil {
 					return fmt.Errorf("compare complete private contract IDs: %w", err)
 				}
@@ -110,6 +115,9 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				}
 				return err
 			}, func(batches iter.Seq2[store_pebble.RebuildContractBatch, error], coverage store_pebble.ContractCoverage) error {
+				if err := w3ProductContractIDs("late-selected-ids", s.SelectedIDs()); err != nil {
+					return err
+				}
 				active, attempted := true, false
 				var sealErr error
 				preflight := func(yield func(store_pebble.RebuildContractBatch, error) bool) {
@@ -189,6 +197,9 @@ func (r rebuildContractReceiptReader) captureRebuildContractRows(ctx context.Con
 					return err
 				}
 				batch.Nodes = []*graph.Node{contractGraphNode(c, owner != "")}
+			}
+			if err := w3ProductContractFacts("record-election", map[string]any{"record":c, "meta_types":store_pebble.W3ProductMetaTypes(c.Meta), "owner":owner, "winner":winner, "keep":keep}); err != nil {
+				return err
 			}
 			selected, err := selection.Selected(c.ID)
 			if err != nil {
