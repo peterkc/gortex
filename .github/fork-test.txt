@@ -1,0 +1,5 @@
+# fork-test R51 K3 serving edge-codec control (index a86529cb), Product head c6cf37e1
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_pebble ^TestW3K3ServingEdgeCodec$
+timeout 40
