@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/clones"
 	"github.com/zzet/gortex/internal/exporter"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
@@ -146,10 +147,14 @@ func TestStagedCloneCorpusMatchesSQLite(t *testing.T) {
 				files = append(files, ManifestFile{
 					Path: n.FilePath, Language: n.Language, Size: 64, Kind: 'f', Content: HeadDigest{3}, Extractor: HeadDigest{4},
 				})
-				return ParseFacts{
-					EffectiveLanguage: n.Language, Nodes: []*graph.Node{n}, Shingles: map[string][]uint64{n.ID: shingles},
+				facts := ParseFacts{
+					EffectiveLanguage: n.Language, Nodes: []*graph.Node{n},
 					File: graph.FileMetaRow{FilePath: n.FilePath, Size: 64, NodeCount: 1},
 				}
+				if shingles != nil {
+					facts.Shingles = map[string][]uint64{n.ID: shingles}
+				}
+				return facts
 			}
 			var rawNodes, stamps []*graph.Node
 			var updates []graph.CloneCorpusSignatureUpdate
@@ -170,6 +175,19 @@ func TestStagedCloneCorpusMatchesSQLite(t *testing.T) {
 				stamps = append(stamps, &stamp)
 				updates = append(updates, graph.CloneCorpusSignatureUpdate{NodeID: row.NodeID, Signature: row.Signature})
 			}
+			const signedID = "c.go::Signed"
+			signedSig := clones.EncodeSignature(clones.Signature{1})
+			signed := &graph.Node{
+				ID: signedID, Name: "Signed", FilePath: "c.go", Language: "go", Kind: graph.KindMethod,
+				StartLine: 1, EndLine: 2,
+				Meta: map[string]any{"clone_tokens": 47, "clone_sig": signedSig, "fixture": "Signed"},
+			}
+			rawNodes = append(rawNodes, signed)
+			require.NoError(t, worker.AddParsedFileSelected("", receipt(signed, nil), keep, true))
+			signedStamp := *signed
+			signedStamp.Meta = map[string]any{"clone_sig": signedSig, "fixture": "Signed"}
+			stamps = append(stamps, &signedStamp)
+
 			heldShingles := []uint64{7, 29}
 			held := &graph.Node{
 				ID: heldID, Name: "Held", FilePath: "z.py", Language: "python", Kind: graph.KindFunction,
@@ -221,7 +239,10 @@ func TestStagedCloneCorpusMatchesSQLite(t *testing.T) {
 				// clone-bearing metadata, not backend-specific node timestamps.
 				nodes := s.AllNodes()
 				require.NoError(t, s.ReadError())
-				require.Len(t, nodes, len(oracle)+1)
+				require.Len(t, nodes, len(oracle)+2) // One signed-only node and one held node have no sidecar.
+				signedNode := s.GetNode(signedID)
+				require.NotNil(t, signedNode)
+				require.Equal(t, signedSig, signedNode.Meta["clone_sig"])
 				for _, n := range nodes {
 					if n.ID == heldID {
 						continue
@@ -262,6 +283,9 @@ func TestStagedCloneCorpusMatchesSQLite(t *testing.T) {
 				require.NoError(t, err)
 				fileGraph := stageRead(t, h)
 				checkShingles(t, fileGraph)
+				rawSigned := fileGraph.GetNode(signedID)
+				require.NotNil(t, rawSigned)
+				require.Equal(t, signed.Meta, rawSigned.Meta)
 				heldRaw, err = point(fileGraph, pendingNodeKey(heldID), copyValue)
 				require.NoError(t, err)
 				require.NotEmpty(t, heldRaw)

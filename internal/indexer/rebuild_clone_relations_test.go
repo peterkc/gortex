@@ -36,10 +36,23 @@ func TestRebuildCloneRelationsNativeParity(t *testing.T) {
 	require.Equal(t, 2, native.DiffusedEdges)
 	wantEdges := oracle.AllEdges()
 	require.Len(t, wantEdges, 6)
-	wantStamp := oracle.GetNode(before[0].ID)
-	require.NotContains(t, wantStamp.Meta, cloneShinglesMetaKey)
-	require.Contains(t, wantStamp.Meta, cloneSigMetaKey)
-	delete(wantStamp.Meta, cloneTokensMetaKey) // Match the native SQLite terminal row.
+	var wantStamps, wantNodes []*graph.Node
+	for _, n := range before {
+		want := *oracle.GetNode(n.ID)
+		want.Meta = maps.Clone(want.Meta)
+		_, hasTokens := n.Meta[cloneTokensMetaKey]
+		_, hasShingles := n.Meta[cloneShinglesMetaKey]
+		if hasTokens || hasShingles {
+			require.NotContains(t, want.Meta, cloneShinglesMetaKey)
+			require.Contains(t, want.Meta, cloneSigMetaKey)
+			// SQLite strips parser metadata from both raw and signed-only rows.
+			delete(want.Meta, cloneTokensMetaKey)
+			delete(want.Meta, cloneShinglesMetaKey)
+			wantStamps = append(wantStamps, &want)
+		}
+		wantNodes = append(wantNodes, &want)
+	}
+	require.Len(t, wantStamps, 4)
 	wantStats := rebuildCloneRelationStats{
 		Signatures: rebuildCloneSignatureCounts{
 			Corpus: 1, Kept: 1, Signed: 3,
@@ -119,8 +132,11 @@ func TestRebuildCloneRelationsNativeParity(t *testing.T) {
 				stats, err := visit(tc.name)
 				require.ErrorIs(t, err, failure)
 				require.Zero(t, stats)
-				if tc.name != "receipt_error" {
-					require.Len(t, stamps, 1)
+				switch tc.name {
+				case "node_error":
+					require.Equal(t, wantStamps[:1], stamps, "the first node sink error stops the producer")
+				case "direct_error", "semantic_error":
+					require.Equal(t, wantStamps, stamps, "edge sinks run after all node stamps")
 				}
 				require.Len(t, edges, tc.edgesOnError)
 				assertUnchanged()
@@ -130,7 +146,7 @@ func TestRebuildCloneRelationsNativeParity(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, wantStats, stats)
 			require.Equal(t, 2, passes)
-			require.Equal(t, []*graph.Node{wantStamp}, stamps)
+			require.Equal(t, wantStamps, stamps)
 			require.ElementsMatch(t, wantEdges, edges, "complete directed native edge rows")
 			assertUnchanged()
 		})
@@ -148,7 +164,7 @@ func TestRebuildCloneRelationsNativeParity(t *testing.T) {
 			nodes = append(nodes, n)
 			return nil
 		}))
-		require.ElementsMatch(t, oracle.AllNodes(), nodes)
+		require.ElementsMatch(t, wantNodes, nodes)
 		var edges []*graph.Edge
 		require.NoError(t, view.VisitEdges(t.Context(), func(e *graph.Edge) error {
 			edges = append(edges, e)
