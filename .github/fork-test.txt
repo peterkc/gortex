@@ -1,0 +1,10 @@
+# fork-test gtx-khco tests (race on ubuntu) for fix/go-types-output-version 8f128c9e
+# internal/indexer whole, split in two jobs by test name (each pattern once)
+os ubuntu-24.04
+race true
+pkg ./internal/indexer ^Test[A-D]
+pkg ./internal/indexer/ ^(Test[E-Z_a-z0-9]|Example|Fuzz)
+pkg ./internal/semantic
+pkg ./internal/semantic/goanalysis
+pkg ./internal/serverstack
+pkg ./internal/mcp Freshness|Rider
