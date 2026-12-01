@@ -337,6 +337,14 @@ jobs:
             fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
             fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-
 
+      # The go test step needs bash 4 or newer; macOS ships 3.2.
+      - name: Install bash on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install bash
+
       - name: go test
         shell: bash
         env:
@@ -347,7 +355,17 @@ jobs:
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
           TEST_TIMEOUT: ${{ needs.plan.outputs.timeout }}
           TEST_COUNT: ${{ needs.plan.outputs.count }}
+          # Keep test temp files on the checkout's drive, as internal/citest
+          # does: on Windows the default temp is on C: and the checkout on D:.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
         run: |
+          # macOS /bin/bash is 3.2, which has no mapfile or associative
+          # arrays; run this script again under the bash installed above.
+          if (( BASH_VERSINFO[0] < 4 )); then
+            exec "$(brew --prefix)/bin/bash" --noprofile --norc -e -o pipefail "$0"
+          fi
           set -euo pipefail
           build=()
           # The same SQLite exclusions as ci.yml and internal/citest raceFlags.
