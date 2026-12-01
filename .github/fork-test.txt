@@ -1,0 +1,5 @@
+# fork-test R51 D98 Ruby emitter (not for landing), native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 4449bfcddb3b7ccf7cfe205d7c43fe7269e1611a42310e8795fb79cb29530e46
+os ubuntu-24.04-arm
+race false
+pkg ./internal/parser/languages ^TestRubyExtractor_Rails
+pkg ./internal/indexer ^TestStaleLangsDetection$
