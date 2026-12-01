@@ -57,6 +57,9 @@ func (b *BuildStore) RebuildGRPC(ctx context.Context, contractIDs map[string]str
 	defer func() {
 		err = errors.Join(err, b.pending.DeleteRange(rebuildGRPCPrefix, prefixEnd(rebuildGRPCPrefix), pebble.NoSync))
 	}()
+	if err := w3HoldoutPositionOne(contractIDs); err != nil {
+		return stats, err
+	}
 	p := rebuildGRPC{b: b, contractIDs: contractIDs}
 	if err := p.capture(ctx); err != nil {
 		return stats, err

@@ -18,7 +18,13 @@ var errRebuildRouterFactsMissing = errors.New("rebuild router facts are missing"
 func joinRebuildRouterPrefixes(ctx context.Context, view store_pebble.RebuildView, reg *contracts.Registry,
 	repo, workspace string, available map[string]contracts.RouterFacts,
 ) ([]string, error) {
+	if w3K3ProductEnabled() {
+		buckets:=make(map[string][]contracts.Contract)
+		for _, c := range reg.All() { buckets[c.ID]=reg.ByID(c.ID) }
+		if err:=w3K3ProductEvidence("mount-before", "all", map[string]any{"enabled":routerPrefixScanEnabled(reg),"records":reg.All(),"buckets":buckets}); err!=nil { return nil,err }
+	}
 	if !routerPrefixScanEnabled(reg) {
+		if err:=w3K3ProductEvidence("mount-cohort", "all", map[string]any{"scan":false,"selected":map[string]contracts.RouterFacts{},"missing":[]string{}}); err!=nil { return nil,err }
 		return nil, nil
 	}
 	selected := make(map[string]contracts.RouterFacts)
@@ -30,6 +36,7 @@ func joinRebuildRouterPrefixes(ctx context.Context, view store_pebble.RebuildVie
 		}
 	}
 	var missingCensus []string
+	var scanFiles []string
 	var scan bool
 	if err := view.VisitFileIdentities(ctx, func(path, language, nodeRepo, nodeWorkspace string) error {
 		if nodeRepo != repo || workspace != "" && nodeWorkspace != workspace ||
@@ -37,6 +44,7 @@ func joinRebuildRouterPrefixes(ctx context.Context, view store_pebble.RebuildVie
 			return nil
 		}
 		scan = true
+		if w3K3ProductEnabled() { scanFiles=append(scanFiles,path) }
 		if f, ok := available[path]; ok {
 			selected[path] = f
 		} else {
@@ -46,6 +54,7 @@ func joinRebuildRouterPrefixes(ctx context.Context, view store_pebble.RebuildVie
 	}); err != nil {
 		return nil, err
 	}
+	if err:=w3K3ProductEvidence("mount-cohort", "all", map[string]any{"scan":scan,"scan_files":scanFiles,"selected":selected,"missing":missingCensus}); err!=nil { return nil,err }
 	if !scan {
 		return nil, nil
 	}
