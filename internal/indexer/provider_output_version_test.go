@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -476,4 +477,53 @@ func TestProviderOutputVersionCensusRowRecordsNoProviderVersion(t *testing.T) {
 	require.True(t, store.found)
 	_, ok := storedProviderVersion(t, store.st.ExtractorVersions)
 	require.False(t, ok)
+}
+
+// Given a base generation whose row records go-types output version 1 while
+// the process runs version 2, or a base with no row, when an edit delta builds
+// a working-tree generation over it, then the new generation's row keeps the
+// base's provider value (1), or records no provider key: the delta ran no
+// provider restage.
+func TestProviderOutputVersionEditDeltaKeepsBaseVersion(t *testing.T) {
+	for _, noRow := range []bool{false, true} {
+		t.Run(map[bool]string{false: "behind", true: "no_row"}[noRow], func(t *testing.T) {
+			withProviderOutputVersions(t, goTypesOutputV2)
+			builderIsolateGit(t)
+			repo := builderTempDir(t, "repo")
+			builderWriteTree(t, repo, sharedRowsTree())
+			builderGit(t, repo, "init", "-q")
+			builderGit(t, repo, "add", "-A")
+			builderGit(t, repo, "commit", "-q", "-m", "base")
+			store := builderOpenStore(t, "provider-output-edit-delta")
+			builderIndex(t, store, repo)
+			if noRow {
+				_, err := parityOpenRaw(t, store).Exec(`DELETE FROM repo_index_state`)
+				require.NoError(t, err)
+			} else {
+				state, found, err := store.GetRepoIndexState(builderRepoPrefix)
+				require.NoError(t, err)
+				require.True(t, found)
+				state.ExtractorVersions = snapshotJSON(t, map[string]int{"_provider:go-types": 1})
+				require.NoError(t, store.SetRepoIndexState(state))
+			}
+			full := filepath.Join(repo, "c", "c.go")
+			original, err := os.ReadFile(full)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(full, []byte(strings.Replace(string(original), "return 3", "return 4", 1)), 0o644))
+
+			chains := newDirtyChainBuilder(t, editDeltaBuilder(t, builderNewBuilder(store)), store, repo, false)
+			recordLastEditDelta(nil)
+			id, _, _ := chains.build()
+			require.NotNil(t, LastEditDeltaReport(), "the working tree was built by a per-file delta")
+			state, found, err := store.AtGeneration(id).GetRepoIndexState(builderRepoPrefix)
+			require.NoError(t, err)
+			require.True(t, found)
+			v, ok := storedProviderVersion(t, state.ExtractorVersions)
+			if noRow {
+				require.False(t, ok, "no base row: no provider key")
+			} else {
+				require.Equal(t, 1, v)
+			}
+		})
+	}
 }

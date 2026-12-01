@@ -326,7 +326,10 @@ func (idx *Indexer) providerOutputStaleLangSet() map[string]struct{} {
 // failed during a forced restage keeps its old rows and stored fingerprints,
 // and the version is re-stamped once the failure is ledgered, so its retry
 // would otherwise be inert and keep the provider's old output. The ledger
-// already persists that retry, so forcing it needs no new state.
+// already persists that retry, so forcing it needs no new state. Limit: a
+// ledger row whose retry extracts without error stays in the ledger and is
+// forced on every pass; today only a silent-zero row does that, and no Go
+// file can produce one.
 func (idx *Indexer) providerForcedFiles(staged []string, staleLangs map[string]struct{}, failureRetries []string) []string {
 	var forced []string
 	for _, path := range staged {
