@@ -1,0 +1,4 @@
+os windows-latest
+race false
+pkg ./internal/indexer/source ^TestFrozenDirectoryWindows$
+pkg ./internal/indexer ^TestRebuildCppCapture(Heuristic|Links|Order|Limits|LiteralRoot)$
