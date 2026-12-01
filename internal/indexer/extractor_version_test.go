@@ -33,6 +33,16 @@ func snapshotJSON(t *testing.T, overrides map[string]int, drop ...string) string
 // only their language, while a missing or behind global epoch restages every
 // real current language. An empty baseline remains fail-inert.
 func TestStaleLangsDetection(t *testing.T) {
+	t.Run("rails_callback_order_upgrade", func(t *testing.T) {
+		old := snapshotJSON(t, map[string]int{"ruby": 1})
+		if got, want := ExtractorVersionStaleLangs(old), []string{"ruby"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("previous Rails callback order must restage only Ruby: got %v, want %v", got, want)
+		}
+		if got, want := merkleSaltFor("users_controller.rb"), "_post_extraction_policy@2|ruby@2"; got != want {
+			t.Errorf("Ruby extractor salt = %q, want %q", got, want)
+		}
+	})
+
 	t.Run("zero_initialized_go_declaration_upgrade", func(t *testing.T) {
 		if got := ExtractorVersionStaleLangs(snapshotJSON(t, map[string]int{"go": 3})); !reflect.DeepEqual(got, []string{"go"}) {
 			t.Fatalf("previous Go extraction must restage only Go: %v", got)
@@ -254,8 +264,12 @@ func TestStaleLangsDetection(t *testing.T) {
 
 		policySalt := "_post_extraction_policy@2"
 		for _, path := range []string{"Model.java", "model.rb", "schema.ex"} {
-			if got := merkleSaltFor(path); got != policySalt {
-				t.Errorf("global policy salt for %s = %q, want %q", path, got, policySalt)
+			want := policySalt
+			if path == "model.rb" {
+				want += "|ruby@2"
+			}
+			if got := merkleSaltFor(path); got != want {
+				t.Errorf("global policy salt for %s = %q, want %q", path, got, want)
 			}
 		}
 		// Renamed per-binding JavaScript and TypeScript imports now persist
