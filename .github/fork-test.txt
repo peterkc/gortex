@@ -1,0 +1,6 @@
+# fork-test R51 native-lineage overlay for b2r-u1, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 64d3aaf4d3d860e0393dd59fc0ae510045bbd16448ee7fb29b3091d864d6bf4e
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph ^TestR51NativeLineage(Writer|RefusesPartial)$
+pkg ./internal/indexer ^Test(MaterializeDataflowParams_(ArgOfLifted|ReturnsToLifted)|SynthesizeCapabilityEdges)$
+pkg ./internal/resolver ^TestResolveFnValueCallbacksBatchesOnlyTheCertainGlobalNameLookups$
