@@ -1,0 +1,6 @@
+# fork-test gtx-az4z synctest part 2: internal/mcp whole, 3 OS (race on ubuntu only) for 9e72a595
+os ubuntu-24.04
+os macos-latest
+os windows-latest
+race true
+pkg ./internal/mcp
