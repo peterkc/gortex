@@ -1,0 +1,5 @@
+# fork-test R51 FR-47 controls v2 for b2r-u1, base 1fe15e63af0b80b14cf0896bcad8d1b3c9b226a0, patch sha256 025121a94fbb14cae1d011c15af4eca4d2143b2ec9902660342fd751662e87c7
+os ubuntu-24.04-arm
+race false
+pkg ./internal/resolver ^TestR51FR47TemporalWrapperSpill$
+pkg ./internal/indexer ^TestRebuildContractProducerNativeSeal$
