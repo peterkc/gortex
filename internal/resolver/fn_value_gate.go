@@ -1,6 +1,10 @@
 package resolver
 
-import "github.com/zzet/gortex/internal/graph"
+import (
+	"iter"
+
+	"github.com/zzet/gortex/internal/graph"
+)
 
 // Function-as-value callback gate.
 //
@@ -72,11 +76,25 @@ func resolveFnValueCallbacksWithPrior(g graph.Store, scope map[string]bool, prio
 		return 0
 	}
 
+	window := graph.R51Window()
+	var revision uint64
+	versioned, versionedOK := g.(interface { MutationRevision() uint64 })
+	if window != 0 && versionedOK { revision = versioned.MutationRevision() }
+	graph.R51Observe("fn-value", "scan-begin", func() map[string]any {
+		return map[string]any{"repo_scope": scope, "window": window, "revision": revision, "versioned": versionedOK}
+	})
+
 	// Finish the candidate cursor before opening the callable projection or
 	// writing synthesized edges. Besides avoiding store re-entry, this lets the
 	// same candidate order feed both the compact and compatibility paths.
 	var candidates []*graph.Edge
+	scanOrdinal := 0
 	collect := func(edge *graph.Edge) {
+		ordinal := scanOrdinal
+		scanOrdinal++
+		graph.R51Observe("fn-value", "scan-input", func() map[string]any {
+			return map[string]any{"window": window, "scan_ordinal": ordinal, "input": graph.R51Edge(edge)}
+		})
 		if edge == nil || edge.Meta == nil {
 			return
 		}
@@ -85,8 +103,16 @@ func resolveFnValueCallbacksWithPrior(g graph.Store, scope map[string]bool, prio
 		}
 		name, _ := edge.Meta[metaFnValueName].(string)
 		if name == "" || isFnValueNonTarget(name) {
+			graph.R51Observe("fn-value", "scan-no-offer", func() map[string]any {
+				return map[string]any{
+					"input": graph.R51Edge(edge), "outcome": "excluded-name", "next_candidate_ordinal": len(candidates),
+				}
+			})
 			return
 		}
+		graph.R51Observe("fn-value", "scan-kept", func() map[string]any {
+			return map[string]any{"window": window, "scan_ordinal": ordinal, "candidate_ordinal": len(candidates)}
+		})
 		candidates = append(candidates, edge)
 	}
 	if scope == nil {
@@ -96,6 +122,9 @@ func resolveFnValueCallbacksWithPrior(g graph.Store, scope map[string]bool, prio
 		edges := g.EdgesByKind(graph.EdgeReferences)
 		if fp, ok := g.(graph.FnValuePlaceholderScanner); ok {
 			edges = fp.FnValuePlaceholderEdges()
+			if observed, ok := g.(interface { R51FnValuePlaceholderEdges(uint64) iter.Seq[*graph.Edge] }); window != 0 && ok {
+				edges = observed.R51FnValuePlaceholderEdges(window)
+			}
 		}
 		for edge := range edges {
 			collect(edge)
@@ -113,13 +142,26 @@ func resolveFnValueCallbacksWithPrior(g graph.Store, scope map[string]bool, prio
 			}
 		}
 	}
-	return resolveFnValueCandidates(g, candidates, prior)
+	graph.R51Observe("fn-value", "scan-closed", func() map[string]any {
+		return map[string]any{"window": window, "scan_count": scanOrdinal, "candidates": len(candidates), "cold_unscoped": scope == nil && prior == nil, "quiet": versionedOK && versioned.MutationRevision() == revision, "revision": revision}
+	})
+	return resolveFnValueCandidatesWindow(g, candidates, prior, window, revision)
 }
 
 // resolveFnValueCandidates gates the collected candidates and lands their
 // registrations, republishing from prior what the save cannot have moved.
 func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *FnValuePrior) int {
+	return resolveFnValueCandidatesWindow(g, candidates, prior, graph.R51Window(), 0)
+}
+
+func resolveFnValueCandidatesWindow(g graph.Store, candidates []*graph.Edge, prior *FnValuePrior, window, scanRevision uint64) int {
+	graph.R51Observe("fn-value", "gate-begin", func() map[string]any {
+		return map[string]any{"window": window, "candidates": len(candidates), "incremental_prior": prior != nil}
+	})
 	if len(candidates) == 0 {
+		graph.R51Observe("fn-value", "gate-end", func() map[string]any {
+			return map[string]any{"window": window, "offers": 0}
+		})
 		return 0
 	}
 
@@ -148,14 +190,14 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 	}
 	fnValueResolved.Add(int64(len(candidates)))
 
-	sameFileTarget := newFnValueSameFileTargetLookup(g, candidates)
+	sameFileTarget := newFnValueSameFileTargetLookupWindow(g, candidates, window)
 	// Resolve global names lazily. Most candidates bind within their file, so a
 	// pass-wide FindNodesByNames prefetch decodes and retains a much larger node
 	// set than the gate uses. The memo still collapses repeated positive and
 	// negative lookups to one bounded store query per distinct global name.
 	nameMemo := make(map[string][]*graph.Node)
 	prefetchCertainFnValueNames(g, candidates, nameMemo)
-	for _, edge := range candidates {
+	for ordinal, edge := range candidates {
 		name, _ := edge.Meta[metaFnValueName].(string)
 		// Resolution scope depends on the captured form. A special form's
 		// receiver hint (`<self>` / a concrete type) binds the member against
@@ -163,7 +205,15 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 		recvHint, _ := edge.Meta["fn_ref_recv_hint"].(string)
 		ungated, _ := edge.Meta["fn_value_ungated"].(bool)
 		skipGate, _ := edge.Meta["skip_gate"].(bool)
+		graph.R51Observe("fn-value", "candidate", func() map[string]any {
+			return map[string]any{
+				"window": window, "candidate_ordinal": ordinal, "input": graph.R51Edge(edge), "name": name,
+				"receiver_hint": recvHint, "ungated": ungated, "skip_gate": skipGate,
+			}
+		})
 		var targets []string
+		r51Branch := "unsupported"
+		w3SameFileTarget := ""
 		conf := 0.6
 		origin := graph.OriginASTInferred
 		switch {
@@ -180,7 +230,8 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 			if targets = resolveFnValueSelfMembersMemo(g, edge.From, name, nameMemo); len(targets) > 0 {
 				conf, origin = 0.85, graph.OriginASTResolved
 			} else {
-				targets = appendTarget(nil, sameFileTarget(edge.FilePath, name))
+				w3SameFileTarget = sameFileTarget(edge.FilePath, name)
+				targets = appendTarget(nil, w3SameFileTarget)
 			}
 		case recvHint != "":
 			if targets = resolveMembersByTypeMemo(g, recvHint, name, nameMemo); len(targets) > 0 {
@@ -190,8 +241,11 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 				conf = 0.45
 			}
 		default:
-			targets = appendTarget(nil, sameFileTarget(edge.FilePath, name))
+			r51Branch = "same-file"
+			w3SameFileTarget = sameFileTarget(edge.FilePath, name)
+			targets = appendTarget(nil, w3SameFileTarget)
 			if len(targets) == 0 && ungated {
+				r51Branch = "unsupported-global-fallback"
 				targets = appendTarget(nil, resolveFnValueCrossModuleMemo(g, name, nameMemo))
 				conf = 0.45
 			}
@@ -203,8 +257,20 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 		if len(targets) > 1 {
 			conf, origin = 0.6, graph.OriginASTInferred
 		}
-		for _, target := range targets {
+		graph.R51Observe("fn-value", "candidate-election", func() map[string]any {
+			return map[string]any{
+				"window": window, "candidate_ordinal": ordinal, "elected_targets": targets, "branch": r51Branch, "same_file_target": w3SameFileTarget,
+				"no_target": len(targets) == 0,
+			}
+		})
+		for targetOrdinal, target := range targets {
 			if target == "" || target == edge.From {
+				graph.R51Observe("fn-value", "candidate-no-offer", func() map[string]any {
+					return map[string]any{
+						"window": window, "candidate_ordinal": ordinal, "target_ordinal": targetOrdinal, "target": target,
+						"outcome": "empty-or-self-target",
+					}
+				})
 				continue
 			}
 			meta := map[string]any{
@@ -219,6 +285,12 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 			if len(targets) > 1 {
 				meta["overload_set"] = len(targets)
 			}
+			graph.R51Observe("fn-value", "candidate-offer", func() map[string]any {
+				return map[string]any{
+					"window": window, "candidate_ordinal": ordinal, "target_ordinal": targetOrdinal, "target": target,
+					"offer_ordinal": len(landed),
+				}
+			})
 			landed = append(landed, &graph.Edge{
 				From:            edge.From,
 				To:              target,
@@ -230,19 +302,39 @@ func resolveFnValueCandidates(g graph.Store, candidates []*graph.Edge, prior *Fn
 				Origin:          origin,
 				Meta:            meta,
 			})
+			if graph.W3NativeOrder != nil && w3SameFileTarget == target {
+				graph.W3NativeOrder("#47", "registration", [2]string{edge.FilePath, name}, map[string]any{
+					"placeholder": graph.W3NativeOrderEdge(edge), "registration": graph.W3NativeOrderEdge(landed[len(landed)-1]), "receiver_hint": recvHint,
+				})
+			}
 		}
 	}
 
 	// One bounded AddBatch per chunk instead of an AddEdge per edge: on a
 	// disk-backed store the per-edge form is one ACID round-trip each.
+	graph.R51Observe("fn-value", "pre-write", func() map[string]any {
+		versioned, ok := g.(interface { MutationRevision() uint64 })
+		return map[string]any{"window": window, "scan_revision": scanRevision, "quiet": ok && versioned.MutationRevision() == scanRevision}
+	})
 	const fnValueAddBatchChunk = 4096
 	for start := 0; start < len(landed); start += fnValueAddBatchChunk {
 		end := start + fnValueAddBatchChunk
 		if end > len(landed) {
 			end = len(landed)
 		}
-		g.AddBatch(nil, landed[start:end])
+		batch := graph.R51Window()
+		graph.R51Observe("fn-value", "add-batch", func() map[string]any {
+			offers := make([]any, 0, end-start)
+			for _, edge := range landed[start:end] {
+				offers = append(offers, graph.R51Edge(edge))
+			}
+			return map[string]any{"window": window, "batch": batch, "first_offer_ordinal": start, "offers": offers}
+		})
+		graph.R51AddBatch(g, batch, nil, landed[start:end])
 	}
+	graph.R51Observe("fn-value", "gate-end", func() map[string]any {
+		return map[string]any{"window": window, "offers": len(landed)}
+	})
 	return len(landed)
 }
 
@@ -256,14 +348,55 @@ type fnValueFileName struct {
 // with more than one callable falls back to the legacy GetFileNodes order, so
 // overloads and malformed duplicate declarations remain byte-identical.
 func newFnValueSameFileTargetLookup(g graph.Store, candidates []*graph.Edge) func(string, string) string {
+	return newFnValueSameFileTargetLookupWindow(g, candidates, graph.R51Window())
+}
+
+func newFnValueSameFileTargetLookupWindow(g graph.Store, candidates []*graph.Edge, window uint64) func(string, string) string {
+	var revision func() uint64
+	var initial uint64
+	if window != 0 {
+		if versioned, ok := g.(interface { MutationRevision() uint64 }); ok {
+			revision = versioned.MutationRevision
+			initial = revision()
+		}
+	}
+	quiet := func() bool { return revision != nil && revision() == initial }
 	fileNodes := map[string][]*graph.Node{}
+	var w3Recorded map[fnValueFileName]bool
+	if graph.W3NativeOrder != nil { w3Recorded = make(map[fnValueFileName]bool) }
 	legacy := func(filePath, name string) string {
+		graph.R51Observe("fn-value", "lookup", func() map[string]any {
+			return map[string]any{"window": window, "scope": "same-file-legacy", "file": filePath, "name": name}
+		})
 		nodes, ok := fileNodes[filePath]
 		if !ok {
 			nodes = g.GetFileNodes(filePath)
 			fileNodes[filePath] = nodes
 		}
-		return resolveFnValueName(nodes, name)
+		selected, examined := resolveFnValueNameOccurrence(nodes, name)
+		graph.R51Observe("fn-value", "legacy-closed", func() map[string]any {
+			rows := make([]map[string]any, 0)
+			for i, n := range nodes {
+				rows = append(rows, map[string]any{"ordinal": i, "node": graph.R51Node(n)})
+			}
+			return map[string]any{"window": window, "file": filePath, "name": name, "candidates": rows,
+				"selected": selected, "examined_count": examined, "cached": ok, "revision": initial, "quiet": quiet()}
+		})
+		key := fnValueFileName{file: filePath, name: name}
+		if w3Recorded != nil && !w3Recorded[key] && selected != "" {
+			w3Recorded[key] = true
+			var w3Candidates []*graph.Node
+			for _, n := range nodes {
+				if n != nil && n.Name == name && (n.Kind == graph.KindFunction || n.Kind == graph.KindMethod) {
+					w3Candidates = append(w3Candidates, n)
+				}
+			}
+			if len(w3Candidates) > 1 {
+				graph.W3NativeOrder("#47", "same-file-lookup", [2]string{filePath, name},
+					map[string]any{"candidates": w3Candidates, "selected": selected, "plan": graph.W3NativeOrderLookup(g, "file", []string{filePath})})
+			}
+		}
+		return selected
 	}
 
 	sequencer, ok := g.(graph.CallableBindingNodeSequencer)
@@ -286,15 +419,45 @@ func newFnValueSameFileTargetLookup(g graph.Store, candidates []*graph.Edge) fun
 
 	targets := make(map[fnValueFileName]string, len(wanted))
 	ambiguous := make(map[fnValueFileName]struct{})
-	for node := range sequencer.CallableBindingNodesSeq(graph.KindFunction, graph.KindMethod) {
+	seq := sequencer.CallableBindingNodesSeq(graph.KindFunction, graph.KindMethod)
+	witnessed := false
+	if probe, ok := g.(graph.R51CallableProbe); window != 0 && ok {
+		keys := make(map[[2]string]struct{}, len(wanted))
+		for key := range wanted { keys[[2]string{key.file, key.name}] = struct{}{} }
+		seq = probe.R51CallableBindingNodesSeq(window, keys, graph.KindFunction, graph.KindMethod)
+		witnessed = true
+	}
+	ordinal := 0
+	var counts map[fnValueFileName]int
+	if window != 0 { counts = make(map[fnValueFileName]int, len(wanted)) }
+	for node := range seq {
+		nativeOrdinal := ordinal
+		ordinal++
 		key := fnValueFileName{file: node.FilePath, name: node.Name}
 		if _, requested := wanted[key]; !requested {
 			continue
 		}
-		if prior, found := targets[key]; found && prior != node.ID {
+		if window != 0 { counts[key]++ }
+		prior, found := targets[key]
+		_, wasAmbiguous := ambiguous[key]
+		graph.R51Observe("fn-value", "projection-candidate", func() map[string]any {
+			return map[string]any{"window": window, "ordinal": nativeOrdinal, "node_projection": node,
+				"pair_ordinal": counts[key]-1, "became_ambiguous": found && prior != node.ID && !wasAmbiguous}
+		})
+		if found && prior != node.ID {
 			ambiguous[key] = struct{}{}
 		} else if !found {
 			targets[key] = node.ID
+		}
+	}
+	if window != 0 {
+		for key := range wanted {
+			_, ambig := ambiguous[key]
+			graph.R51Observe("fn-value", "projection-pair-closed", func() map[string]any {
+				return map[string]any{"window": window, "file": key.file, "name": key.name, "count": counts[key],
+					"ambiguous": ambig, "first_id": targets[key], "native_count": ordinal, "witnessed": witnessed,
+					"revision": initial, "quiet": quiet()}
+			})
 		}
 	}
 	return func(filePath, name string) string {
@@ -302,7 +465,11 @@ func newFnValueSameFileTargetLookup(g graph.Store, candidates []*graph.Edge) fun
 		if _, needsLegacyOrder := ambiguous[key]; needsLegacyOrder {
 			return legacy(filePath, name)
 		}
-		return targets[key]
+		selected := targets[key]
+		graph.R51Observe("fn-value", "projection-result", func() map[string]any {
+			return map[string]any{"window": window, "file": filePath, "name": name, "selected": selected, "revision": initial, "quiet": quiet()}
+		})
+		return selected
 	}
 }
 
@@ -312,10 +479,15 @@ func newFnValueSameFileTargetLookup(g graph.Store, candidates []*graph.Edge) fun
 // capture extends the gate with imported-symbol and C-family file-scope
 // rules on top of this skeleton.
 func resolveFnValueName(fileNodes []*graph.Node, name string) string {
+	selected, _ := resolveFnValueNameOccurrence(fileNodes, name)
+	return selected
+}
+
+func resolveFnValueNameOccurrence(fileNodes []*graph.Node, name string) (string, int) {
 	if name == "" {
-		return ""
+		return "", 0
 	}
-	for _, n := range fileNodes {
+	for i, n := range fileNodes {
 		if n == nil {
 			continue
 		}
@@ -323,10 +495,20 @@ func resolveFnValueName(fileNodes []*graph.Node, name string) string {
 			continue
 		}
 		if n.Kind == graph.KindFunction || n.Kind == graph.KindMethod {
-			return n.ID
+			r51FnValueCallable("selected-first", n)
+			return n.ID, i+1
 		}
 	}
-	return ""
+	graph.R51Observe("fn-value", "lookup-empty", func() map[string]any {
+		return map[string]any{"name": name}
+	})
+	return "", len(fileNodes)
+}
+
+func r51FnValueCallable(outcome string, n *graph.Node) {
+	graph.R51Observe("fn-value", "callable", func() map[string]any {
+		return map[string]any{"outcome": outcome, "node": graph.R51Node(n)}
+	})
 }
 
 // resolveUniqueFnValue returns the ID of the sole function/method named name in
@@ -389,6 +571,13 @@ func findNodesByNameMemo(g graph.Store, name string, memo map[string][]*graph.No
 // definition's translation unit isn't indexed), and then under the same
 // unique-or-drop rule.
 func uniqueFnValueMatchMemo(g graph.Store, name string, exclude func(*graph.Node) bool, memo map[string][]*graph.Node) string {
+	graph.R51Observe("fn-value", "lookup", func() map[string]any {
+		scope := "global-unique"
+		if exclude != nil {
+			scope = "cross-module-unique"
+		}
+		return map[string]any{"scope": scope, "name": name}
+	})
 	def, proto := "", ""
 	for _, n := range findNodesByNameMemo(g, name, memo) {
 		if n == nil {
@@ -398,9 +587,11 @@ func uniqueFnValueMatchMemo(g graph.Store, name string, exclude func(*graph.Node
 			continue
 		}
 		if exclude != nil && exclude(n) {
+			r51FnValueCallable("excluded-linkage", n)
 			continue
 		}
 		if isPrototypeDecl(n) {
+			r51FnValueCallable("prototype", n)
 			if proto != "" && proto != n.ID {
 				proto = ambiguousFnValue
 			} else {
@@ -409,10 +600,15 @@ func uniqueFnValueMatchMemo(g graph.Store, name string, exclude func(*graph.Node
 			continue
 		}
 		if def != "" && def != n.ID {
+			r51FnValueCallable("ambiguous-definition", n)
 			return "" // two real definitions — genuinely ambiguous
 		}
+		r51FnValueCallable("definition", n)
 		def = n.ID
 	}
+	graph.R51Observe("fn-value", "unique-result", func() map[string]any {
+		return map[string]any{"definition": def, "prototype": proto}
+	})
 	if def != "" {
 		return def
 	}
@@ -458,6 +654,9 @@ func resolveMemberByType(g graph.Store, typeName, member string) string {
 // resolveMemberByTypeMemo is resolveMemberByType with a shared per-pass
 // FindNodesByName memo (nil disables memoization).
 func resolveMemberByTypeMemo(g graph.Store, typeName, member string, memo map[string][]*graph.Node) string {
+	graph.R51Observe("fn-value", "lookup", func() map[string]any {
+		return map[string]any{"scope": "receiver-unique", "receiver": typeName, "name": member}
+	})
 	if typeName == "" || member == "" {
 		return ""
 	}
@@ -467,13 +666,19 @@ func resolveMemberByTypeMemo(g graph.Store, typeName, member string, memo map[st
 			continue
 		}
 		if recv, _ := n.Meta["receiver"].(string); recv != typeName {
+			r51FnValueCallable("wrong-receiver", n)
 			continue
 		}
 		if match != "" && match != n.ID {
+			r51FnValueCallable("ambiguous-receiver-member", n)
 			return "" // ambiguous within the type — drop
 		}
+		r51FnValueCallable("member", n)
 		match = n.ID
 	}
+	graph.R51Observe("fn-value", "receiver-result", func() map[string]any {
+		return map[string]any{"selected": match}
+	})
 	return match
 }
 
@@ -490,6 +695,9 @@ func resolveMemberByTypeMemo(g graph.Store, typeName, member string, memo map[st
 // method reference was reported dead. Binding the set keeps each overload
 // reachable; the caller reduces confidence to mark the ambiguity.
 func resolveMembersByTypeMemo(g graph.Store, typeName, member string, memo map[string][]*graph.Node) []string {
+	graph.R51Observe("fn-value", "lookup", func() map[string]any {
+		return map[string]any{"scope": "receiver-all", "receiver": typeName, "name": member}
+	})
 	if typeName == "" || member == "" {
 		return nil
 	}
@@ -500,14 +708,20 @@ func resolveMembersByTypeMemo(g graph.Store, typeName, member string, memo map[s
 			continue
 		}
 		if recv, _ := n.Meta["receiver"].(string); recv != typeName {
+			r51FnValueCallable("wrong-receiver", n)
 			continue
 		}
 		if seen[n.ID] {
+			r51FnValueCallable("duplicate-member", n)
 			continue
 		}
+		r51FnValueCallable("selected-member", n)
 		seen[n.ID] = true
 		out = append(out, n.ID)
 	}
+	graph.R51Observe("fn-value", "receiver-result", func() map[string]any {
+		return map[string]any{"selected": out}
+	})
 	return out
 }
 
@@ -518,6 +732,9 @@ func resolveMembersByTypeMemo(g graph.Store, typeName, member string, memo map[s
 // lookups (nil disables memoization).
 func resolveFnValueSelfMembersMemo(g graph.Store, fromID, member string, memo map[string][]*graph.Node) []string {
 	from := g.GetNode(fromID)
+	graph.R51Observe("fn-value", "self-receiver", func() map[string]any {
+		return map[string]any{"registrar": fromID, "name": member, "node": graph.R51Node(from)}
+	})
 	if from == nil || from.Meta == nil {
 		return nil
 	}
