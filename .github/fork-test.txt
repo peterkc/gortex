@@ -1,0 +1,5 @@
+os ubuntu-24.04-arm
+race false
+pkg ./internal/resolver
+run ^(TestR51CallbackElectionNameReads|TestR51CallbackElectionPriorReuse|TestR51CallbackElectionRefusal|TestR51ResolverTokenElection|TestR51CompactCallbackOccurrence|TestR51FrameworkBatchWriter|TestR51ResolveAllSpoolRefusal)$
+timeout 40

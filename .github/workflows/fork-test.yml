@@ -1,0 +1,452 @@
+name: fork-test
+
+# Fork-only (peterkc/gortex), not for upstream. Push ci/<branch> = a head H
+# plus ONE commit that adds this workflow and .github/fork-test.txt, to run
+# go test on a chosen package list for H without a full CI run. H is this
+# commit's parent. The result counts only for H, and only when the top commit
+# changes nothing but these two files (the plan job checks that).
+#
+# .github/fork-test.txt, one directive per line ('#' starts a comment):
+#   pkg <pattern> [<regex>]
+#                   package pattern, for example ./internal/graph/...; one or more,
+#                   each pattern once. The optional regex is this pattern's own
+#                   go test -run filter (no spaces) and replaces the run line for
+#                   it; ^$ runs no test functions for it. Overlapping patterns
+#                   (./x/... and ./x/y, or ./x and ./x/) are not detected: such a
+#                   package runs once in each group that matches it.
+#   run <regex>     optional go test -run filter for packages without their own
+#                   regex, no spaces (at most one)
+#   compile-only <bool>
+#                   true or false; default false. When true, every package runs
+#                   with go test -run '^$': it compiles and links, init and
+#                   TestMain still run, no test function runs, and an empty
+#                   selection passes. No run line or package regex is allowed
+#                   with it.
+#   os <runner>     ubuntu-24.04 (default), ubuntu-24.04-arm (linux/arm64),
+#                   macos-latest or windows-latest; repeatable
+#   race <bool>     true or false; default true; applies on ubuntu-24.04 only,
+#                   with the SQLite race exclusions of ci.yml
+#   timeout <min>   go test -timeout in minutes, 40 (default) to 90 (at most
+#                   one); the job limit is this plus 5. Meant for long single
+#                   tests such as a full-corpus pilot, not for unit-test lists.
+#   count <n>       go test -count, 1 (default) to 50 (at most one); repeats
+#                   each selected test n times in one go test call, to measure
+#                   timing margins or flakiness. Not allowed with compile-only.
+#                   The timeout line covers all n repeats, so raise it when n
+#                   repeats may need more than 40 minutes.
+# Packages that share a filter form a group. Each group runs in its own job
+# per runner, all in parallel, so a fast group reports without waiting for a
+# slow one: one go test -list call and one go test call per job. Without
+# compile-only, a group whose filter is not ^$ fails when it selects no test,
+# and a list whose groups are all ^$ is refused. Each job has a 45 minute
+# limit and each go test call keeps -timeout=40m, unless a timeout line
+# raises both.
+# Caches: ci/** refs only restore. A push to fork main runs the warm job,
+# which compiles every test binary with race off on ubuntu-24.04 and
+# ubuntu-24.04-arm and saves one cache per runner on main, where every ref can
+# read it. ci/** refs save nothing, so the repository stays under GitHub's
+# 10 GB cache limit; a race-off list on a new ref starts from main's build
+# instead of cold. Race-on lists start cold: their cache cost about 1 GB.
+# The warm job deletes main's older fork-test caches after each save.
+on:
+  push:
+    branches: ['ci/**', main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-test-${{ github.ref }}
+  cancel-in-progress: true
+
+# Same compiler flags as ci.yml.
+env:
+  CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+  CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/main'
+    name: warm (${{ matrix.os }}, race ${{ matrix.race }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, race: false}
+          - {os: ubuntu-24.04-arm, race: false}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Locate the Go caches
+        id: go-paths
+        shell: bash
+        run: |
+          {
+            echo "build=$(go env GOCACHE)"
+            echo "modules=$(go env GOMODCACHE)"
+            echo "version=$(go env GOVERSION)"
+          } >> "$GITHUB_OUTPUT"
+
+      # Compiles and links every test binary; no test function runs.
+      - name: Build the test binaries
+        shell: bash
+        env:
+          RACE: ${{ matrix.race }}
+        run: |
+          set -euo pipefail
+          build=()
+          if [[ "$RACE" == "true" ]]; then
+            build+=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
+          fi
+          go test "${build[@]}" -count=1 -run '^$' ./...
+
+      - name: Save the Go caches
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: fork-test-go-${{ matrix.os }}-race-${{ matrix.race }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+
+      # Keep only the newest main cache per runner and race mode.
+      - name: Delete older main caches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: fork-test-go-${{ matrix.os }}-race-${{ matrix.race }}-
+          KEEP: fork-test-go-${{ matrix.os }}-race-${{ matrix.race }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$PREFIX" -L 100 --json id,key |
+            jq -r --arg keep "$KEEP" '.[] | select(.key != $keep) | .id' |
+            while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY"; done
+
+  plan:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.parse.outputs.head }}
+      os: ${{ steps.parse.outputs.os }}
+      groups: ${{ steps.parse.outputs.groups }}
+      compile_only: ${{ steps.parse.outputs.compile_only }}
+      race: ${{ steps.parse.outputs.race }}
+      timeout: ${{ steps.parse.outputs.timeout }}
+      count: ${{ steps.parse.outputs.count }}
+      job_timeout: ${{ steps.parse.outputs.job_timeout }}
+      matrix: ${{ steps.parse.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check the top commit and read the package list
+        id: parse
+        run: |
+          set -euo pipefail
+          parents="$(git rev-list --parents -n 1 HEAD | wc -w)"
+          if [[ "$parents" -ne 2 ]]; then
+            echo "::error::the top commit must have exactly one parent (H)"; exit 1
+          fi
+          head="$(git rev-parse HEAD^)"
+          changed="$(git diff --no-renames --name-only HEAD^ HEAD)"
+          extra="$(grep -vxF -e .github/workflows/fork-test.yml -e .github/fork-test.txt <<<"$changed" || true)"
+          if [[ -n "$extra" ]]; then
+            echo "::error::the top commit changes files other than the workflow and the list: $extra"
+            exit 1
+          fi
+          if [[ ! -f .github/fork-test.txt || -L .github/fork-test.txt ]]; then
+            echo "::error::.github/fork-test.txt is missing or not a regular file"; exit 1
+          fi
+          declare -A seen=()
+          pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false timeout=40 ntimeout=0 count=1 ncount=0
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%%#*}"
+            read -r key value extra rest <<<"$line" || true
+            [[ -z "${key:-}" ]] && continue
+            if [[ -z "${value:-}" || -n "${rest:-}" || ( -n "${extra:-}" && "$key" != pkg ) ]]; then
+              echo "::error::bad line: $line"; exit 1
+            fi
+            case "$key" in
+              pkg)
+                [[ "$value" =~ ^\./[A-Za-z0-9_./-]*$ && "$value" != *.go ]] || { echo "::error::bad package pattern: $value"; exit 1; }
+                [[ -z "${seen[$value]:-}" ]] || { echo "::error::package pattern listed twice: $value"; exit 1; }
+                seen[$value]=1
+                pkgs+=("$value")
+                regex+=("${extra:-}")
+                [[ -z "${extra:-}" ]] || hasregex=true ;;
+              run)
+                nrun=$((nrun + 1)); run="$value" ;;
+              compile-only)
+                case "$value" in true|false) compile="$value" ;; *) echo "::error::compile-only must be true or false"; exit 1 ;; esac ;;
+              os)
+                case "$value" in
+                  ubuntu-24.04|ubuntu-24.04-arm|macos-latest|windows-latest) oses+=("$value") ;;
+                  *) echo "::error::unsupported runner: $value"; exit 1 ;;
+                esac ;;
+              race)
+                case "$value" in true|false) race="$value" ;; *) echo "::error::race must be true or false"; exit 1 ;; esac ;;
+              timeout)
+                if [[ ! "$value" =~ ^[1-9][0-9]$ ]] || (( value < 40 || value > 90 )); then
+                  echo "::error::timeout must be a whole number of minutes from 40 to 90"; exit 1
+                fi
+                ntimeout=$((ntimeout + 1)); timeout="$value" ;;
+              count)
+                if [[ ! "$value" =~ ^[1-9][0-9]?$ ]] || (( value > 50 )); then
+                  echo "::error::count must be a whole number from 1 to 50"; exit 1
+                fi
+                ncount=$((ncount + 1)); count="$value" ;;
+              *) echo "::error::unknown directive: $key"; exit 1 ;;
+            esac
+          done < .github/fork-test.txt
+          (( ${#pkgs[@]} > 0 )) || { echo "::error::no pkg lines"; exit 1; }
+          (( nrun <= 1 )) || { echo "::error::more than one run line"; exit 1; }
+          (( ntimeout <= 1 )) || { echo "::error::more than one timeout line"; exit 1; }
+          (( ncount <= 1 )) || { echo "::error::more than one count line"; exit 1; }
+          if [[ "$compile" == true && "$count" != 1 ]]; then
+            echo "::error::compile-only true cannot be combined with a count line"; exit 1
+          fi
+          if [[ "$compile" == true ]]; then
+            if (( nrun > 0 )) || [[ "$hasregex" == true ]]; then
+              echo "::error::compile-only true cannot be combined with a run line or package regex"; exit 1
+            fi
+          fi
+          (( ${#oses[@]} > 0 )) || oses=(ubuntu-24.04)
+          os_json="$(printf '%s\n' "${oses[@]}" | jq -cRn '[inputs] | unique')"
+          # One group per distinct filter, in first-appearance order.
+          groups="$(
+            for i in "${!pkgs[@]}"; do
+              if [[ "$compile" == true ]]; then r='^$'; else r="${regex[$i]:-$run}"; fi
+              printf '%s\t%s\n' "$r" "${pkgs[$i]}"
+            done | jq -cRn '[inputs | split("\t") | {run: .[0], pkg: .[1]}]
+              | reduce .[] as $e ([];
+                  if any(.[]; .run == $e.run)
+                  then map(if .run == $e.run then .pkgs += [$e.pkg] else . end)
+                  else . + [{run: $e.run, pkgs: [$e.pkg]}] end)'
+          )"
+          if [[ "$compile" != true ]] && jq -e 'all(.[]; .run == "^$")' <<<"$groups" >/dev/null; then
+            echo "::error::every group's filter is ^\$, so no test runs; use compile-only true for a compile check"; exit 1
+          fi
+          matrix="$(jq -cn --argjson os "$os_json" --argjson g "$groups" \
+            '{include: [$os[] as $o | range($g | length) as $i | {os: $o, group: $i}]}')"
+          {
+            echo "head=$head"
+            echo "os=$os_json"
+            echo "groups=$groups"
+            echo "compile_only=$compile"
+            echo "race=$race"
+            echo "timeout=$timeout"
+            echo "count=$count"
+            echo "job_timeout=$((timeout + 5))"
+            echo "matrix=$matrix"
+          } >> "$GITHUB_OUTPUT"
+          echo "Head under test (H): $head"
+          {
+            echo "### fork-test for H = \`$head\`"
+            echo
+            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on ubuntu-24.04: \`$race\`. Compile-only: \`$compile\`. Test timeout: \`${timeout}m\`. Count: \`$count\`."
+            echo
+            jq -r '.[] | "- Run filter `\(if .run == "" then "(all tests)" else .run end)`: `\(.pkgs | join(" "))`"' <<<"$groups"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Report only, never a failure (adopted from land): tests that H
+      # deletes or skips compared with its merge-base with fork main, so a
+      # reviewer sees a weakened test. Moves between files of one package
+      # are not counted.
+      - name: Report deleted and skipped tests
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD^)"
+          base="$(git merge-base "$head" origin/main)"
+          mapfile -t dirs < <(git diff --name-only "$base" "$head" -- '*_test.go' | xargs -r -n1 dirname | sort -u)
+          funcs() { git grep -h -oE '^func (Test|Fuzz|Example)[A-Za-z0-9_]*' "$1" -- ":(glob)$2/*_test.go" 2>/dev/null | sed 's/^func //' | sort -u || true; }
+          deleted=() skips=()
+          for d in "${dirs[@]}"; do
+            while IFS= read -r t; do [[ -n "$t" ]] && deleted+=("$d: $t"); done < <(comm -23 <(funcs "$base" "$d") <(funcs "$head" "$d"))
+          done
+          mapfile -t gone < <(git diff --diff-filter=D --name-only "$base" "$head" -- '*_test.go')
+          mapfile -t skips < <(git diff -U0 "$base" "$head" -- '*_test.go' |
+            awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/ && /\.Skip(f|Now)?\(/{sub(/^\+[[:space:]]*/,""); print f ": " $0}')
+          {
+            echo
+            echo "#### Test changes against fork main (merge-base \`${base:0:12}\`)"
+            echo
+            echo "Deleted test functions: ${#deleted[@]}. Deleted test files: ${#gone[@]}. Added skips: ${#skips[@]}."
+            for x in "${deleted[@]:0:50}"; do echo "- deleted \`$x\`"; done
+            for x in "${gone[@]:0:50}"; do echo "- deleted file \`$x\`"; done
+            for x in "${skips[@]:0:50}"; do echo "- skip \`$x\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( ${#deleted[@]} + ${#gone[@]} + ${#skips[@]} > 0 )); then
+            echo "::warning::H deletes ${#deleted[@]} test functions and ${#gone[@]} test files and adds ${#skips[@]} skips against fork main (see the summary)"
+          fi
+
+  test:
+    needs: plan
+    name: test (${{ matrix.os }}, group ${{ matrix.group }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout) }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Head under test
+        shell: bash
+        env:
+          HEAD_UNDER_TEST: ${{ needs.plan.outputs.head }}
+        run: 'echo "Head under test (H): $HEAD_UNDER_TEST"'
+
+      # setup-go's own cache saves only after a green job, and the first job
+      # to finish would win it. One job saves instead (see the header).
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Locate the Go caches
+        id: go-paths
+        shell: bash
+        run: |
+          {
+            echo "build=$(go env GOCACHE)"
+            echo "modules=$(go env GOMODCACHE)"
+            echo "version=$(go env GOVERSION)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-
+
+      # The go test step needs bash 4 or newer; macOS ships 3.2.
+      - name: Install bash on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install bash
+
+      - name: go test
+        shell: bash
+        env:
+          GROUPS_JSON: ${{ needs.plan.outputs.groups }}
+          GROUP: ${{ matrix.group }}
+          RUNNER_OS_LABEL: ${{ matrix.os }}
+          COMPILE_ONLY: ${{ needs.plan.outputs.compile_only }}
+          RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
+          TEST_TIMEOUT: ${{ needs.plan.outputs.timeout }}
+          TEST_COUNT: ${{ needs.plan.outputs.count }}
+          # Keep test temp files on the checkout's drive, as internal/citest
+          # does: on Windows the default temp is on C: and the checkout on D:.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          # macOS /bin/bash is 3.2, which has no mapfile or associative
+          # arrays; run this script again under the bash installed above.
+          if (( BASH_VERSINFO[0] < 4 )); then
+            exec "$(brew --prefix)/bin/bash" --noprofile --norc -e -o pipefail "$0"
+          fi
+          set -euo pipefail
+          build=()
+          # The same SQLite exclusions as ci.yml and internal/citest raceFlags.
+          if [[ "$RACE" == "true" ]]; then
+            build+=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
+          fi
+          # jq.exe on Windows writes CRLF; strip CR from every jq output.
+          jqr() { jq -r "$@" <<<"$GROUPS_JSON" | tr -d '\r'; }
+          run="$(jqr ".[$GROUP].run")"
+          mapfile -t pkgs < <(jqr ".[$GROUP].pkgs[]")
+          # go test passes when -run matches nothing, so count the selected
+          # tests first and refuse an empty selection unless compile-only.
+          if ! listed="$(go test "${build[@]}" -list "${run:-.}" "${pkgs[@]}")"; then
+            echo "::error::group $GROUP: go test -list failed (no test runs for this group): ${pkgs[*]}"; exit 1
+          fi
+          n="$(grep -cE '^(Test|Example|Fuzz)' <<<"$listed" || true)"
+          echo "Group $GROUP: run filter '${run:-(all tests)}', ${n} selected, packages ${pkgs[*]}"
+          if [[ "$COMPILE_ONLY" != "true" && "$n" -eq 0 && "$run" != '^$' ]]; then
+            echo "::error::group $GROUP: the run filter selects no tests"; exit 1
+          fi
+          args=("${build[@]}" "-count=${TEST_COUNT}" "-timeout=${TEST_TIMEOUT}m")
+          if [[ -n "$run" ]]; then args+=("-run=$run"); fi
+          echo "go test ${args[*]} ${pkgs[*]}"
+          # -json for the failure summary; the text output is printed as it comes.
+          json="$RUNNER_TEMP/go-test.json"
+          set +e
+          go test -json "${args[@]}" "${pkgs[@]}" | tee "$json" |
+            jq --unbuffered -rj 'select(.Action == "output" or .Action == "build-output") | .Output'
+          status="${PIPESTATUS[0]}"
+          set -e
+          [[ "$status" -eq 0 ]] && exit 0
+          # Failure summary: each failing test, its first output lines, a
+          # repro command, and one rerun of the failing top-level tests to
+          # tell a flaky failure from a repeatable one. The rerun never
+          # changes the result: the job fails either way.
+          module="$(go list -m)"
+          jqf() { jq "$@" | tr -d '\r'; }
+          # Workflow command properties and messages need %, CR, LF (and : and , in a property) escaped.
+          esc() { local v="${1//'%'/%25}"; v="${v//$'\r'/%0D}"; v="${v//$'\n'/%0A}"; printf '%s' "$v"; }
+          escp() { local v; v="$(esc "$1")"; v="${v//:/%3A}"; v="${v//,/%2C}"; printf '%s' "$v"; }
+          mapfile -t failed < <(jqf -r 'select(.Action == "fail" and .Test != null) | "\(.Package)\t\(.Test)"' "$json" | sort -u)
+          mapfile -t buildfail < <(jqf -r 'select(.Action == "fail" and .Test == null and (.FailedBuild // "") != "") | .Package' "$json" | sort -u)
+          {
+            echo "### Failures in group $GROUP ($RUNNER_OS_LABEL)"
+            echo
+            for p in "${buildfail[@]}"; do echo "- build failed: \`$p\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          declare -A tops=()
+          for row in "${failed[@]}"; do
+            pkg="${row%%$'\t'*}" test="${row#*$'\t'}"
+            dir=".${pkg#"$module"}"
+            top="${test%%/*}"
+            tops["$dir"]+="${tops[$dir]:+|}$top"
+            # A parent fails with its subtest; show only the deepest failure.
+            if printf '%s\n' "${failed[@]}" | awk -v r="$row/" 'index($0, r) == 1 { f = 1 } END { exit !f }'; then continue; fi
+            # shellcheck disable=SC2016 # $p and $t are jq variables
+            first="$(jqf -r --arg p "$pkg" --arg t "$test" 'select(.Action == "output" and .Package == $p and .Test == $t) | .Output' "$json" |
+              grep -vE '^(=== |--- (FAIL|PASS|SKIP))' | sed 's/^[[:space:]]*//' | grep -v '^$' | head -15 || true)"
+            runre="^${test//\//\$/^}\$"
+            echo "::error title=$(escp "$test")::$(esc "$dir: $(head -1 <<<"$first")")"
+            {
+              echo "- \`$test\` in \`$dir\`"
+              echo '  ```'
+              while IFS= read -r l; do echo "  $l"; done <<<"$first"
+              echo "  repro: go test ${build[*]} -count=${TEST_COUNT} -run '$runre' $dir"
+              echo '  ```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          # At most 3 packages, 5 minutes each, so the reruns stay well inside the job limit.
+          for dir in $(printf '%s\n' "${!tops[@]}" | sort | head -3); do
+            names="$(tr '|' '\n' <<<"${tops[$dir]}" | sort -u | head -20 | paste -sd'|' -)"
+            rjson="$RUNNER_TEMP/rerun.json"
+            go test -json "${build[@]}" -count=1 -timeout=5m -run "^($names)\$" "$dir" > "$rjson" 2> "$RUNNER_TEMP/rerun.err" || true
+            for t in $(tr '|' ' ' <<<"$names"); do
+              if tr -d '\r' < "$rjson" | jq -e --arg t "$t" 'select(.Action == "pass" and .Test == $t)' >/dev/null 2>&1; then
+                verdict="passed on one rerun: flaky"
+              else
+                verdict="failed again on one rerun: repeatable"
+              fi
+              echo "Rerun $dir $t: $verdict"
+              echo "- rerun \`$t\` (\`$dir\`): $verdict" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          exit "$status"
