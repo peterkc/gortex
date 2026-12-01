@@ -1,0 +1,5 @@
+# fork-test R51 Product D26 calibration on, base 019f9b9cb3d94b32d2b26f96cd4143c39c6b5e8c, patch sha256 4534981086d18552aee0ed0c59a1d4d4b21272733cccb39b4dd417c009c3a649
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3R51CalibrationProductOn$
+timeout 90
