@@ -102,6 +102,7 @@ func (s *Store) reindexEdgesSetOriented(batch []graph.EdgeReindex) (sqliteReinde
 		txStats, err := s.reindexEdgesSetChunk(batch[txStart:txEnd])
 		stats.add(txStats)
 		if err != nil {
+			graph.R51Abort(fmt.Errorf("R51 SQLite reindex chunk [%d,%d): %w", txStart, txEnd, err))
 			if txStart > 0 && errors.Is(err, errReindexWriterGateContended) {
 				// Earlier chunks committed on their own; say how far the batch got
 				// so the dropped remainder is not mistaken for the whole batch.
@@ -192,6 +193,18 @@ func (s *Store) reindexEdgesSetTransactionLocked(ctx context.Context, batch []gr
 		}
 	}()
 	receipt = s.prepareSQLiteReindexReceiptTx(tx, batch)
+	r51Window := graph.R51Window()
+	var r51Keys []sqliteReindexKey
+	var r51Before, r51After map[sqliteReindexKey]sqliteReindexRow
+	if r51Window != 0 {
+		r51Keys = sqliteReindexKeys(mutations)
+		// Use the current transaction, not an extra connection or a later
+		// cut. The observer must not change the native variable-limit cache.
+		limit := variableLimit
+		var readErr error
+		r51Before, _, readErr = sqliteReindexRowsTxLimited(tx, s.viewGen, r51Keys, &limit)
+		if readErr != nil { graph.R51Abort(fmt.Errorf("R51 SQLite preimage: %w", readErr)) }
+	}
 
 	conversionPlan, resolvedConversionFastPath := sqliteResolvedConversionUpdatePlan(mutations)
 	// A reverse conversion creates a new unresolved edge. While a mutation
@@ -272,11 +285,47 @@ func (s *Store) reindexEdgesSetTransactionLocked(ctx context.Context, batch []gr
 	for _, row := range inserts {
 		receipt.recordInserted(row.receiptEdge, true)
 	}
+	if r51Window != 0 {
+		limit := variableLimit
+		var readErr error
+		r51After, _, readErr = sqliteReindexRowsTxLimited(tx, s.viewGen, r51Keys, &limit)
+		if readErr != nil { graph.R51Abort(fmt.Errorf("R51 SQLite postimage: %w", readErr)) }
+	}
 	if err := s.commitPayloadTx(tx); err != nil {
 		return stats, false, false, nil, err
 	}
 	committed = true
+	if r51Window != 0 {
+		for ordinal, m := range mutations {
+			graph.R51Observe("sqlite.reindex", "offer", func() map[string]any {
+				return map[string]any{"window": r51Window, "ordinal": ordinal, "old_key": r51SQLiteKey(m.oldKey), "offer": r51SQLiteValue(m.newRow, true), "logical_offer": graph.R51Edge(m.newRow.receiptEdge)}
+			})
+		}
+		for _, k := range r51Keys {
+			before, foundBefore := r51Before[k]
+			after, foundAfter := r51After[k]
+			graph.R51Observe("sqlite.reindex", "row", func() map[string]any {
+				return map[string]any{"window": r51Window, "key": r51SQLiteKey(k), "before": r51SQLiteValue(before, foundBefore), "after": r51SQLiteValue(after, foundAfter)}
+			})
+		}
+		graph.R51Observe("sqlite.reindex", "committed", func() map[string]any {
+			return map[string]any{"window": r51Window, "offered": len(mutations), "keys": len(r51Keys), "inserted": stats.insertedRows, "deleted": stats.deletedRows, "updated": stats.updatedRows}
+		})
+	}
 	return stats, changed, invalidatedAnalysis, receipt, nil
+}
+
+func r51SQLiteKey(k sqliteReindexKey) [5]any {
+	return [5]any{k.fromID, k.kind, k.toID, k.filePath, k.line}
+}
+
+func r51SQLiteValue(row sqliteReindexRow, found bool) any {
+	if !found { return nil }
+	return map[string]any{
+		"key": r51SQLiteKey(row.key), "confidence": graph.R51Meta(row.confidence), "confidence_label": row.confidenceLabel,
+		"origin": row.origin, "tier": row.tier, "cross_repo": row.crossRepo, "meta_blob": row.meta,
+		"resolve_terminal": row.resolveTerminal, "resolve_terminal_reason": row.resolveTerminalReason, "semantic_source": row.semanticSource,
+	}
 }
 
 func sqliteReindexMutations(batch []graph.EdgeReindex) ([]sqliteReindexMutation, error) {
