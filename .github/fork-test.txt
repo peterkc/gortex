@@ -1,0 +1,5 @@
+# fork-test R51 native D26 calibration native-shadow on, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 6bcf3a8384dd241547e591fb0072aa042ef614c70b21beba77bd4b1a09c8cd0a
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestR51CalibrationNativeShadowOn$
+timeout 90
