@@ -569,7 +569,16 @@ func collapseCapabilityIdentities(edges []*graph.Edge) []*graph.Edge {
 	for _, e := range edges {
 		key := identity{from: e.From, to: e.To, file: e.FilePath, kind: e.Kind, line: e.Line}
 		if i, dup := at[key]; dup {
-			if via(e) < via(out[i]) {
+			replace := via(e) < via(out[i])
+			graph.R51Observe("capability", "identity-collision", func() map[string]any {
+				return map[string]any{
+					"candidate": graph.R51Edge(e),
+					"incumbent": graph.R51Edge(out[i]),
+					"pending_position": i,
+					"selected": replace,
+				}
+			})
+			if replace {
 				out[i] = e
 			}
 			continue
