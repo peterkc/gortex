@@ -1,0 +1,7 @@
+# fork-test gtx-khco go-types output version, tests (race on ubuntu) for fix/go-types-output-version 90e5f650
+os ubuntu-24.04
+race true
+pkg ./internal/semantic
+pkg ./internal/semantic/goanalysis
+pkg ./internal/serverstack
+pkg ./internal/indexer ProviderOutput|ExtractorVersion|IndexState|Reconcile|DeferredEnrich|DeferredFileLanguageCompletion|ContractGenerationPolicy|BuilderDedicatedContractCopy|DedicatedBaseStartup|DependencyCohortScope|Merkle
