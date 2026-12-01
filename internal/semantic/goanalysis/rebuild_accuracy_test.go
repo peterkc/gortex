@@ -497,6 +497,10 @@ func rebuildCompilerDeclarations(program compilerProgram, root string) ([]rebuil
 					best = rank
 				}
 			}
+			if context.role == goDefinitionReceiver {
+				// Same group on every head, with or without receiver nodes.
+				kind = graph.KindParam
+			}
 			if _, ok := obj.(*types.PkgName); ok {
 				continue
 			}
