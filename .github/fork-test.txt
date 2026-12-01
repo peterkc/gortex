@@ -1,0 +1,8 @@
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph
+pkg ./internal/graph/store_sqlite
+pkg ./internal/indexer
+pkg ./internal/resolver
+run ^(TestR51(NativeLineage(Writer|RefusesPartial)|NativeDerivedAddRemove|NativeWriteOccurrence|NativeSingleShadowAddEdge|NativeTargetOnlyWriteOccurrence|NativeShadowDrainWriteOccurrence|ResolverTokenElection|CompactCallbackOccurrence|FrameworkBatchWriter|CallbackElection(NameReads|PriorReuse|Refusal)|ResolveAllSpoolRefusal)|TestW3R51CloneSQLitePhysicalCustody|TestW3K3SelectedNative)$
+timeout 40
