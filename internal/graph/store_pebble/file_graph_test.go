@@ -1,11 +1,14 @@
 package store_pebble
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/exporter"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
 )
@@ -108,4 +111,192 @@ func TestParsedFileGraphKeepsFirstEdgePayload(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, wantJSON, gotJSON)
 	requireRebuildLinkCustody(t, worker, first, rebuildEdgeCustody{proof: rebuildProofGoDataflowSource})
+}
+
+func TestStagedCloneCorpusMatchesSQLite(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		dropShingles []uint64
+		dropTokens   int
+	}{
+		{name: "original", dropShingles: []uint64{2, 19}, dropTokens: 37},
+		{name: "removed"},
+		{name: "readded", dropShingles: []uint64{5, 23}, dropTokens: 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			const survivorID, droppedID, heldID = "a.go::Survivor", "b.go::Dropped", "z.py::Held"
+			wantRows := []graph.CloneCorpusRow{{
+				NodeID: survivorID, Shingles: []uint64{3, 1<<63 + 7},
+				TokenCount: 31, Signature: "survivor-signature", Finalized: true,
+			}}
+			if tc.dropShingles != nil {
+				wantRows = append(wantRows, graph.CloneCorpusRow{
+					NodeID: droppedID, Shingles: tc.dropShingles, TokenCount: tc.dropTokens, Finalized: true,
+				})
+			}
+
+			worker := newBuild(t, FullProfile)
+			native, err := store_sqlite.Open(filepath.Join(t.TempDir(), "oracle.sqlite"))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, native.Close()) })
+			keep := func(string) (bool, error) { return true, nil }
+			var files []ManifestFile
+			receipt := func(n *graph.Node, shingles []uint64) ParseFacts {
+				files = append(files, ManifestFile{
+					Path: n.FilePath, Language: n.Language, Size: 64, Kind: 'f', Content: HeadDigest{3}, Extractor: HeadDigest{4},
+				})
+				return ParseFacts{
+					EffectiveLanguage: n.Language, Nodes: []*graph.Node{n}, Shingles: map[string][]uint64{n.ID: shingles},
+					File: graph.FileMetaRow{FilePath: n.FilePath, Size: 64, NodeCount: 1},
+				}
+			}
+			var rawNodes, stamps []*graph.Node
+			var updates []graph.CloneCorpusSignatureUpdate
+			for _, row := range wantRows {
+				path, name, _ := strings.Cut(row.NodeID, "::")
+				n := &graph.Node{
+					ID: row.NodeID, Name: name, FilePath: path, Language: "go", Kind: graph.KindFunction,
+					StartLine: 1, EndLine: 2,
+					Meta: map[string]any{"fixture": name, "clone_tokens": row.TokenCount, "clone_shingles": row.Shingles},
+				}
+				rawNodes = append(rawNodes, n)
+				require.NoError(t, worker.AddParsedFileSelected("", receipt(n, row.Shingles), keep, true))
+				stamp := *n
+				stamp.Meta = map[string]any{"fixture": name}
+				if row.Signature != "" {
+					stamp.Meta["clone_sig"] = row.Signature
+				}
+				stamps = append(stamps, &stamp)
+				updates = append(updates, graph.CloneCorpusSignatureUpdate{NodeID: row.NodeID, Signature: row.Signature})
+			}
+			heldShingles := []uint64{7, 29}
+			held := &graph.Node{
+				ID: heldID, Name: "Held", FilePath: "z.py", Language: "python", Kind: graph.KindFunction,
+				Meta: map[string]any{"clone_tokens": 43, "clone_shingles": heldShingles},
+			}
+			require.NoError(t, worker.AddRebuildDeferredFile("", receipt(held, heldShingles), keep))
+
+			// Feed the same finalizer outcomes to both stores. This tests storage,
+			// not the clone detector's survivor/drop decision.
+			native.AddBatch(rawNodes, nil)
+			require.NoError(t, native.BulkSetCloneSignatures("", updates))
+			oracle, err := native.CloneCorpusPage("", "", len(wantRows)+1)
+			require.NoError(t, err)
+			require.Equal(t, wantRows, oracle)
+			wantShingles, err := native.LoadCloneShingles("")
+			require.NoError(t, err)
+			require.Len(t, wantShingles, len(wantRows))
+			for _, row := range wantRows {
+				require.Equal(t, row.Shingles, wantShingles[row.NodeID])
+			}
+
+			var heldRaw []byte
+			checkShingles := func(t *testing.T, s *Snapshot) {
+				t.Helper()
+				got, err := s.LoadCloneShingles("")
+				require.NoError(t, err)
+				require.Equal(t, wantShingles, got)
+			}
+			checkRelations := func(t *testing.T, s *Snapshot) {
+				t.Helper()
+				require.NoError(t, s.RequireStage(StageRelations))
+				checkShingles(t, s)
+				var pager graph.CloneCorpusPager = s
+				after := ""
+				for _, want := range oracle {
+					page, err := pager.CloneCorpusPage("", after, 1)
+					require.NoError(t, err)
+					require.Equal(t, []graph.CloneCorpusRow{want}, page)
+					after = page[0].NodeID
+				}
+				page, err := pager.CloneCorpusPage("", after, 1)
+				require.NoError(t, err)
+				require.Empty(t, page)
+				page, err = pager.CloneCorpusPage("other-repo", "", 1)
+				require.NoError(t, err)
+				require.Empty(t, page)
+
+				// AllNodes reads the primary rows used by full export. Compare the
+				// clone-bearing metadata, not backend-specific node timestamps.
+				nodes := s.AllNodes()
+				require.NoError(t, s.ReadError())
+				require.Len(t, nodes, len(oracle)+1)
+				for _, n := range nodes {
+					if n.ID == heldID {
+						continue
+					}
+					exported := native.GetNode(n.ID)
+					require.NotNil(t, exported)
+					require.Equal(t, exported.Meta, n.Meta, n.ID)
+					require.NotContains(t, n.Meta, "clone_tokens")
+					require.NotContains(t, n.Meta, "clone_shingles")
+				}
+				var nativeExport, rebuildExport bytes.Buffer
+				opts := exporter.Options{Languages: []string{"go"}}
+				_, err = exporter.WriteCypher(&nativeExport, native, opts)
+				require.NoError(t, err)
+				_, err = exporter.WriteCypher(&rebuildExport, s, opts)
+				require.NoError(t, err)
+				require.Equal(t, nativeExport.String(), rebuildExport.String())
+				raw, err := point(s, pendingNodeKey(heldID), copyValue)
+				require.NoError(t, err)
+				require.Equal(t, heldRaw, raw, "held declaration must retain its original bytes")
+			}
+
+			headPath := filepath.Join(t.TempDir(), "head")
+			if !t.Run("publish", func(t *testing.T) {
+				h, err := OpenHead(headPath, testHeadIncarnation, FullProfile)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, h.Close()) })
+				w := Witness{Input: HeadDigest{1}, Recipe: HeadDigest{2}, Profile: FullProfile, Stage: StageManifest}
+				manifest, err := PrepareManifest(ctx, t.TempDir(), files, w, testHeadIncarnation)
+				require.NoError(t, err)
+				_, err = h.PublishStage(ctx, manifest)
+				require.NoError(t, err)
+				fg, err := worker.PrepareFileGraph(ctx, t.TempDir(), manifest.Witness, testHeadIncarnation)
+				require.NoError(t, err)
+				base, err := worker.RetainFileGraph(ctx, fg)
+				require.NoError(t, err)
+				_, err = h.PublishStage(ctx, fg)
+				require.NoError(t, err)
+				fileGraph := stageRead(t, h)
+				checkShingles(t, fileGraph)
+				heldRaw, err = point(fileGraph, pendingNodeKey(heldID), copyValue)
+				require.NoError(t, err)
+				require.NotEmpty(t, heldRaw)
+				page, err := fileGraph.CloneCorpusPage("", "", 1)
+				var pending *ErrStagePending
+				require.ErrorAs(t, err, &pending)
+				require.Equal(t, StageFileGraph, pending.Published)
+				require.Empty(t, page)
+
+				require.NoError(t, worker.IsolateRebuildLinks(ctx))
+				require.NoError(t, worker.ApplyRebuildCloneRelations(ctx, func(emit func(*graph.Node) error, _ func(*graph.Edge) error) error {
+					for _, n := range stamps {
+						if err := emit(n); err != nil {
+							return err
+						}
+					}
+					return nil
+				}))
+				require.NoError(t, worker.RestoreRebuildDeclarations(ctx))
+				require.NoError(t, worker.CheckRebuildIsolationCoverage([]string{"python"}))
+				relations, err := worker.PrepareRelations(ctx, t.TempDir(), base, nil)
+				require.NoError(t, err)
+				_, err = h.PublishStage(ctx, relations)
+				require.NoError(t, err)
+				checkRelations(t, stageRead(t, h))
+				checkShingles(t, fileGraph)
+				_, err = fileGraph.CloneCorpusPage("", "", 1)
+				require.ErrorAs(t, err, &pending, "publishing Relations cannot promote a pinned FileGraph snapshot")
+			}) {
+				return
+			}
+			h, err := OpenHead(headPath, testHeadIncarnation, FullProfile)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, h.Close()) })
+			checkRelations(t, stageRead(t, h))
+		})
+	}
 }

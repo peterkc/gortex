@@ -44,6 +44,7 @@ func yieldRebuildCloneNodeStamp(ctx context.Context, view store_pebble.RebuildVi
 		return fmt.Errorf("%w: clone body metadata differs from receipt for %q", store_pebble.ErrRebuildView, row.ID)
 	}
 	delete(n.Meta, cloneShinglesMetaKey)
+	delete(n.Meta, cloneTokensMetaKey)
 	if kept {
 		n.Meta[cloneSigMetaKey] = clones.EncodeSignature(sig)
 	} else {

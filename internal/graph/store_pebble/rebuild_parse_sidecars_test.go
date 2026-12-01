@@ -15,7 +15,8 @@ func parsedSidecarFixture(t *testing.T) ParseFacts {
 	const empty = path + "::Empty"
 	facts := ParseFacts{
 		Nodes: []*graph.Node{
-			{ID: id, Name: "F", Kind: graph.KindFunction, FilePath: path, Language: "go"},
+			{ID: id, Name: "F", Kind: graph.KindFunction, FilePath: path, Language: "go",
+				Meta: map[string]any{"clone_tokens": 32, "clone_shingles": []uint64{1<<63 + 1, 7, 1<<63 + 1}}},
 			{ID: empty, Name: "Empty", Kind: graph.KindConstant, FilePath: path, Language: "go"},
 		},
 		File: graph.FileMetaRow{FilePath: path, NodeCount: 2, Size: 64, ContentHash: "digest"},
@@ -137,4 +138,43 @@ func TestRebuildParseSidecarsCorruptRead(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrRebuildView)
 	require.ErrorIs(t, err, errInvalidRecord)
+}
+
+func TestRebuildCloneSidecarRefusesInvalidCount(t *testing.T) {
+	for _, name := range []string{"missing-count", "missing-sidecar", "changed-count", "unversioned"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			b := newBuild(t, FullProfile)
+			f := parsedSidecarFixture(t)
+			n := f.Nodes[0]
+			if name == "missing-count" {
+				delete(n.Meta, "clone_tokens")
+				require.ErrorContains(t, b.AddParsedFile("", f), "parse shingle without a clone token count")
+				return
+			}
+			require.NoError(t, b.AddParsedFile("", f))
+			view := b.RebuildView()
+			require.NoError(t, view.CheckRebuildCloneInput(ctx, n, f.Shingles[n.ID]))
+			key := shingleKey("", n.ID)
+			var problem string
+			switch name {
+			case "missing-sidecar":
+				require.NoError(t, b.DeleteCloneShingles([]string{n.ID}))
+				problem = "shingles differ from receipt"
+			case "changed-count":
+				raw, err := pendingGet(b.pending, key, copyValue)
+				require.NoError(t, err)
+				require.NotEmpty(t, raw)
+				raw[1]++
+				require.NoError(t, b.pending.Set(key, raw, pebble.NoSync))
+				problem = "token count differs from receipt"
+			case "unversioned":
+				require.NoError(t, b.BulkSetCloneShingles("", f.Shingles))
+				problem = "unversioned clone shingle row"
+			}
+			err := view.CheckRebuildCloneInput(ctx, n, f.Shingles[n.ID])
+			require.ErrorIs(t, err, ErrRebuildView)
+			require.ErrorContains(t, err, problem)
+		})
+	}
 }

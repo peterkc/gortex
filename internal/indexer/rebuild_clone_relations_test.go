@@ -39,6 +39,7 @@ func TestRebuildCloneRelationsNativeParity(t *testing.T) {
 	wantStamp := oracle.GetNode(before[0].ID)
 	require.NotContains(t, wantStamp.Meta, cloneShinglesMetaKey)
 	require.Contains(t, wantStamp.Meta, cloneSigMetaKey)
+	delete(wantStamp.Meta, cloneTokensMetaKey) // Match the native SQLite terminal row.
 	wantStats := rebuildCloneRelationStats{
 		Signatures: rebuildCloneSignatureCounts{
 			Corpus: 1, Kept: 1, Signed: 3,

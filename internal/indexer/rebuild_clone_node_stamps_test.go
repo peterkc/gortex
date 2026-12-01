@@ -46,6 +46,9 @@ func TestRebuildCloneNodeStampsMatchNative(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, rebuildCloneSignatureCounts{Corpus: 3, Kept: 1, Claims: store_pebble.RebuildShadowedIDStats{ScratchBytes: 57, PeakRowBytes: 19}}, counts)
 	want := []*graph.Node{oracle.GetNode("a.go::F"), oracle.GetNode("b.go::F"), oracle.GetNode("c.rs::F")}
+	for _, n := range want {
+		delete(n.Meta, cloneTokensMetaKey) // SQLite keeps the count only in its corpus.
+	}
 	require.ElementsMatch(t, want, got, "full native rows, including dropped bodies")
 	for _, n := range got {
 		require.NotContains(t, n.Meta, cloneShinglesMetaKey)

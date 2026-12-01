@@ -212,6 +212,19 @@ func (b *BuildStore) PrepareFileGraph(ctx context.Context, dir string, manifest 
 	if files != manifest.Families[0].Count {
 		return StageTables{}, invalid("not every admitted file has parsed metadata")
 	}
+	// Relations inherits the file-meta family without rewriting it. Seal
+	// the checked, non-held clone bodies here without changing raw N.
+	if err := pendingVisit(ctx, b.pending, []byte{familyFileMeta, shingleRows}, func(r row) error {
+		if len(r.key)+len(r.value) > 16<<20 {
+			return ErrRebuildLinkInputSize
+		}
+		if _, _, err := readCloneShinglePayload(r.value, true); err != nil {
+			return err
+		}
+		return gold.add(bytes.Clone(r.key), bytes.Clone(r.value))
+	}); err != nil {
+		return StageTables{}, err
+	}
 	w := manifest
 	w.Stage = StageFileGraph
 	w.Families = slices.Clone(w.Families)

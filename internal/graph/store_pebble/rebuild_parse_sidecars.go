@@ -47,9 +47,18 @@ func (b *BuildStore) writeParsedSidecars(repo string, f ParseFacts, link bool) e
 		if !link {
 			continue
 		}
-		raw := make([]byte, 0, len(values)*8)
+		tokens, ok := n.Meta["clone_tokens"].(int)
+		if !ok || tokens <= 0 {
+			return invalid("parse shingle without a clone token count")
+		}
+		raw := make([]byte, 1, cloneShingleHeader+len(values)*8)
+		raw[0] = cloneShingleVersion
+		raw = binary.LittleEndian.AppendUint64(raw, uint64(tokens))
 		for _, value := range values {
 			raw = binary.LittleEndian.AppendUint64(raw, value)
+		}
+		if _, _, err := readCloneShinglePayload(raw, true); err != nil {
+			return err
 		}
 		if err := b.updateShingles(id, shingleKey(repo, id), raw); err != nil {
 			return err
@@ -120,11 +129,19 @@ func (v RebuildView) CheckRebuildCloneInput(ctx context.Context, expected *graph
 			if len(key)+len(raw) > 16<<20 {
 				return false, ErrRebuildLinkInputSize
 			}
-			if len(raw)%8 != 0 || len(raw)/8 != len(shingles) {
+			body, count, err := readCloneShinglePayload(raw, true)
+			if err != nil {
+				return false, err
+			}
+			tokens, ok := expected.Meta["clone_tokens"].(int)
+			if !ok || tokens != count {
+				return false, invalid("clone input token count differs from receipt")
+			}
+			if len(body)/8 != len(shingles) {
 				return false, nil
 			}
 			for i, sh := range shingles {
-				if binary.LittleEndian.Uint64(raw[i*8:]) != sh {
+				if binary.LittleEndian.Uint64(body[i*8:]) != sh {
 					return false, nil
 				}
 			}
@@ -145,17 +162,17 @@ func (v RebuildView) CheckRebuildCloneInput(ctx context.Context, expected *graph
 func (v RebuildView) VisitCloneShingles(ctx context.Context, repo string, yield func(string, []uint64) error) error {
 	prefix := keyStrings([]byte{familyFileMeta, shingleRows}, repo)
 	return v.visit(ctx, prefix, func(_ *pebble.Snapshot, r row) error {
-		id, tail, err := readKeyString(r.key[len(prefix):])
-		if err != nil || id == "" || len(tail) != 0 || len(r.value)%8 != 0 {
-			return invalid("invalid clone shingle row")
+		id, err := readShingleID(r.key[len(prefix):])
+		if err != nil {
+			return err
 		}
 		if len(r.key)+len(r.value) > 16<<20 {
 			return ErrRebuildLinkInputSize
 		}
-		values := make([]uint64, len(r.value)/8)
-		for i := range values {
-			values[i] = binary.LittleEndian.Uint64(r.value[i*8:])
+		shingles, _, err := readCloneShinglePayload(r.value, true)
+		if err != nil {
+			return err
 		}
-		return yield(id, values)
+		return yield(id, decodeCloneShingles(shingles))
 	})
 }

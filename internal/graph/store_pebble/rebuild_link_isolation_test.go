@@ -18,7 +18,8 @@ func TestRebuildLinkIsolationPreservesRawWinner(t *testing.T) {
 	parent := &graph.Node{ID: py, Name: py, FilePath: py, Language: "python", Kind: graph.KindFile}
 	win := &graph.Node{ID: "shared", Name: "PythonWinner", FilePath: py, Language: "python", Kind: graph.KindString}
 	loser := &graph.Node{ID: win.ID, Name: "GoRunnerUp", FilePath: goFile, Language: "go", Kind: graph.KindString}
-	g := &graph.Node{ID: "b.go::Run", Name: "Run", FilePath: goFile, Language: "go", Kind: graph.KindFunction}
+	g := &graph.Node{ID: "b.go::Run", Name: "Run", FilePath: goFile, Language: "go", Kind: graph.KindFunction,
+		StartLine: 1, EndLine: 2, Meta: map[string]any{"clone_tokens": 32, "clone_shingles": []uint64{22}}}
 	r := &graph.Node{ID: "c.rb::Run", Name: "RubyRun", FilePath: rb, Language: "ruby", Kind: graph.KindFunction}
 	skip := &graph.Node{ID: "skip.py", Name: "skip.py", FilePath: "skip.py", Language: "python", Kind: graph.KindFile}
 	defines := &graph.Edge{From: parent.ID, To: win.ID, Kind: graph.EdgeDefines, FilePath: py, Origin: graph.OriginASTResolved}
