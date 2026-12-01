@@ -220,12 +220,36 @@ func (s *frameworkEdgeBatchStore) flush() {
 	if frameworkEdgesContainKind(edges, graph.EdgeMemberOf) {
 		s.readCache.invalidateMemberMethods()
 	}
+	var w3Edges []*graph.Edge
+	if W3NativeFrameworkEvent != nil {
+		for _, edge := range edges {
+			synth, _ := edge.Meta[MetaSynthesizedBy].(string)
+			if synth == SynthReactNative || synth == SynthExpoModules || synth == SynthFabric {
+				w3Edges = append(w3Edges, edge)
+			}
+		}
+		w3BridgeBatch("bridge-write-before", s.Store, w3Edges)
+	}
 	s.Store.AddBatch(nil, edges)
+	if W3NativeFrameworkEvent != nil {
+		w3BridgeBatch("bridge-write-after", s.Store, w3Edges)
+	}
 	s.staged = make(map[graph.EdgeIdentity]*graph.Edge)
 	s.order = nil
 	s.orderSeen = make(map[graph.EdgeIdentity]struct{})
 }
 
+// w3BridgeBatch reads the full incumbent at the proposal's exact identity.
+func w3BridgeBatch(cut string, g graph.Store, proposals []*graph.Edge) {
+	keys := make([]graph.EdgeIdentity, 0, len(proposals))
+	for _, proposal := range proposals {
+		keys = append(keys, graph.EdgeIdentityFor(proposal))
+	}
+	rows := findFrameworkEdgesByIdentities(g, keys)
+	for i, key := range keys {
+		W3NativeFrameworkEvent(cut, key.From, map[string]any{"proposal": proposals[i], "incumbent": rows[key]})
+	}
+}
 func runLegacyFrameworkSynth(store graph.Store, fn func(graph.Store) int) int {
 	return runLegacyFrameworkSynthWithCache(store, nil, fn)
 }

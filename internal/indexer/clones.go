@@ -758,6 +758,9 @@ func detectClonesAndEmitEdgesWithBaselineCtx(ctx context.Context, g graph.Store,
 		stats.Items = len(baseline.items)
 	}
 	if stats.Items < 2 {
+		if observe := w3R51NativeClonePairs; observe != nil {
+			observe(g, repoPrefix, threshold, baseline, stats, nil)
+		}
 		return stats, baseline
 	}
 
@@ -772,6 +775,9 @@ func detectClonesAndEmitEdgesWithBaselineCtx(ctx context.Context, g graph.Store,
 	stats.SkippedBuckets = sb
 	stats.SkippedBucketItems = sbi
 	stats.Pairs = len(detected)
+	if observe := w3R51NativeClonePairs; observe != nil {
+		observe(g, repoPrefix, threshold, baseline, stats, detected)
+	}
 	reporter.Report("clones: emit similarity edges", len(detected), 0)
 	directPairs := make(map[[2]string]struct{}, len(detected))
 	_, stats.Edges = materializeClonePairs(g, detected, graph.EdgeSimilarTo, directPairs)
