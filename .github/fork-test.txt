@@ -1,0 +1,7 @@
+# fork-test gtx-7z57 git watcher tests on Windows, Linux and macOS for fix/git-watcher-atomic-ref-test 3ae218a8
+os windows-latest
+os ubuntu-24.04
+os macos-latest
+race false
+count 5
+pkg ./internal/indexer ^TestGitWatcher
