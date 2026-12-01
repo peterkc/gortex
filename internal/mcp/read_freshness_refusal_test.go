@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
@@ -40,76 +41,83 @@ func requireReadFreshnessContract(t *testing.T, result *mcplib.CallToolResult, c
 func TestRegisteredReadFreshnessRefusalCarriesTypedReason(t *testing.T) {
 	for _, tc := range []struct{ legacy, operation string }{{"get_file_summary", "summary"}, {"get_editing_context", "editing_context"}} {
 		t.Run(tc.operation, func(t *testing.T) {
-			s, backend, base, path, _ := snapshotFacadeFixture(t)
-			idx, _ := s.indexerForRel("main.go")
-			require.NotNil(t, idx.Search)
-			s.engine.SetSearchProvider(idx.Search)
-			fts, err := backend.SymbolFTSCount()
-			require.NoError(t, err)
-			require.Positive(t, fts)
-			leaf, ok := s.facades.legacy(tc.legacy)
-			require.True(t, ok)
-			type selected struct {
-				ctx    context.Context
-				result *mcplib.CallToolResult
-				err    error
-			}
-			held := make(chan selected, 1)
-			release := make(chan struct{})
-			unblock := sync.OnceFunc(func() { close(release) })
-			s.facades.capture(leaf.tool, func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-				r, e := leaf.handler(ctx, req)
-				held <- selected{ctx, r, e}
-				<-release
-				return r, e
+			// The process-wide idle-heap release outlives a request; inside the
+			// bubble it would be a goroutine left running when the bubble ends.
+			t.Setenv("GORTEX_DAEMON_MEMRELEASE", "0")
+			// The bubble's clock moves only when every goroutine in it waits, so a
+			// runner stall during real work cannot spend the 150ms window.
+			synctest.Test(t, func(t *testing.T) {
+				s, backend, base, path, _ := snapshotFacadeFixture(t)
+				idx, _ := s.indexerForRel("main.go")
+				require.NotNil(t, idx.Search)
+				s.engine.SetSearchProvider(idx.Search)
+				fts, err := backend.SymbolFTSCount()
+				require.NoError(t, err)
+				require.Positive(t, fts)
+				leaf, ok := s.facades.legacy(tc.legacy)
+				require.True(t, ok)
+				type selected struct {
+					ctx    context.Context
+					result *mcplib.CallToolResult
+					err    error
+				}
+				held := make(chan selected, 1)
+				release := make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				s.facades.capture(leaf.tool, func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+					r, e := leaf.handler(ctx, req)
+					held <- selected{ctx, r, e}
+					<-release
+					return r, e
+				})
+				type answer struct {
+					result *mcplib.CallToolResult
+					err    error
+				}
+				answered := make(chan answer, 1)
+				var worker sync.WaitGroup
+				worker.Add(1)
+				t.Cleanup(func() { unblock(); worker.Wait() })
+				logical, cancelLogical := context.WithTimeout(base, time.Second)
+				defer cancelLogical()
+				deadline := time.Now().Add(projectedReadBudget)
+				caller := context.WithValue(logical, projectedSourceDeadlineKey{}, deadline)
+				go func() {
+					defer worker.Done()
+					r, e := externalVersionRegisteredCall(s, caller, 20, "read", map[string]any{"operation": tc.operation, "target": map[string]any{"file": path}, "output": map[string]any{"format": "json", "max_bytes": 0}})
+					answered <- answer{r, e}
+				}()
+				var old selected
+				select {
+				case old = <-held:
+				case <-time.After(3 * time.Second):
+					t.Fatal("registered read did not reach actual leaf")
+				}
+				require.NoError(t, old.err)
+				require.NotNil(t, old.result)
+				require.False(t, old.result.IsError, resultText(old.result))
+				require.NoError(t, validateRequestProjections(old.ctx))
+				ack := snapshotRegisteredCall(t, s, base, 30, "edit", snapshotEditArgs(path, "NeighborBefore", "NeighborAfter"))
+				require.False(t, ack.IsError, resultText(ack))
+				fields := extractTextResult(t, ack)
+				require.Equal(t, true, fields["readback_exact"])
+				raw, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Contains(t, string(raw), "NeighborAfter")
+				require.Equal(t, fields["content_sha256"], fmtReadSHA(raw))
+				require.ErrorIs(t, validateRequestProjections(old.ctx), projectionSuperseded)
+				require.True(t, time.Now().Before(deadline), "original150ms must be live at the actual physical peer transition")
+				unblock()
+				got := <-answered
+				worker.Wait()
+				require.NoError(t, got.err)
+				t.Logf("CAUSAL_PEER_ACK_POSTLEAF_VERIFIED nativeFTS=%d operation=%s original_remaining=%s oldfacts_invalid=true actual_refusal=%t", fts, tc.operation, time.Until(deadline), got.result != nil && got.result.IsError)
+				requireReadFreshnessContract(t, got.result, "projection_superseded")
+				fresh := snapshotRegisteredCall(t, s, logical, 40, "read", map[string]any{"operation": tc.operation, "target": map[string]any{"file": path}, "output": map[string]any{"format": "json", "max_bytes": 0}})
+				require.False(t, fresh.IsError, resultText(fresh))
+				require.Contains(t, resultText(fresh), "NeighborAfter")
+				require.ErrorIs(t, validateRequestProjections(context.WithoutCancel(old.ctx)), projectionSuperseded, "old ownership stays invalid independently of completed RPC cancellation")
 			})
-			type answer struct {
-				result *mcplib.CallToolResult
-				err    error
-			}
-			answered := make(chan answer, 1)
-			var worker sync.WaitGroup
-			worker.Add(1)
-			t.Cleanup(func() { unblock(); worker.Wait() })
-			logical, cancelLogical := context.WithTimeout(base, time.Second)
-			defer cancelLogical()
-			deadline := time.Now().Add(projectedReadBudget)
-			caller := context.WithValue(logical, projectedSourceDeadlineKey{}, deadline)
-			go func() {
-				defer worker.Done()
-				r, e := externalVersionRegisteredCall(s, caller, 20, "read", map[string]any{"operation": tc.operation, "target": map[string]any{"file": path}, "output": map[string]any{"format": "json", "max_bytes": 0}})
-				answered <- answer{r, e}
-			}()
-			var old selected
-			select {
-			case old = <-held:
-			case <-time.After(3 * time.Second):
-				t.Fatal("registered read did not reach actual leaf")
-			}
-			require.NoError(t, old.err)
-			require.NotNil(t, old.result)
-			require.False(t, old.result.IsError, resultText(old.result))
-			require.NoError(t, validateRequestProjections(old.ctx))
-			ack := snapshotRegisteredCall(t, s, base, 30, "edit", snapshotEditArgs(path, "NeighborBefore", "NeighborAfter"))
-			require.False(t, ack.IsError, resultText(ack))
-			fields := extractTextResult(t, ack)
-			require.Equal(t, true, fields["readback_exact"])
-			raw, err := os.ReadFile(path)
-			require.NoError(t, err)
-			require.Contains(t, string(raw), "NeighborAfter")
-			require.Equal(t, fields["content_sha256"], fmtReadSHA(raw))
-			require.ErrorIs(t, validateRequestProjections(old.ctx), projectionSuperseded)
-			require.True(t, time.Now().Before(deadline), "original150ms must be live at the actual physical peer transition")
-			unblock()
-			got := <-answered
-			worker.Wait()
-			require.NoError(t, got.err)
-			t.Logf("CAUSAL_PEER_ACK_POSTLEAF_VERIFIED nativeFTS=%d operation=%s original_remaining=%s oldfacts_invalid=true actual_refusal=%t", fts, tc.operation, time.Until(deadline), got.result != nil && got.result.IsError)
-			requireReadFreshnessContract(t, got.result, "projection_superseded")
-			fresh := snapshotRegisteredCall(t, s, logical, 40, "read", map[string]any{"operation": tc.operation, "target": map[string]any{"file": path}, "output": map[string]any{"format": "json", "max_bytes": 0}})
-			require.False(t, fresh.IsError, resultText(fresh))
-			require.Contains(t, resultText(fresh), "NeighborAfter")
-			require.ErrorIs(t, validateRequestProjections(context.WithoutCancel(old.ctx)), projectionSuperseded, "old ownership stays invalid independently of completed RPC cancellation")
 		})
 	}
 }
