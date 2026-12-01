@@ -237,16 +237,28 @@ func fnValueCandidateInputs(edge *graph.Edge) string {
 // changedNames is every name whose function/method identities in the prior's
 // files differ between the prior and g now: the names whose resolution the
 // save can have moved.
-func (p *FnValuePrior) changedNames(g graph.Store) map[string]struct{} {
+func (p *FnValuePrior) changedNames(g graph.Store, election *r51FnValueElection) map[string]struct{} {
 	now := make(map[string]map[string]struct{})
 	files := make([]string, 0, len(p.Files))
 	for f := range p.Files {
 		files = append(files, f)
 	}
 	sort.Strings(files)
-	for _, f := range files {
-		for _, node := range g.GetFileNodes(f) {
-			if node == nil || (node.Kind != graph.KindFunction && node.Kind != graph.KindMethod) {
+	for fileOrdinal, f := range files {
+		nodes := g.GetFileNodes(f)
+		if election != nil {
+			graph.R51Observe("fn-value", "prior-file-read", func() map[string]any {
+				return map[string]any{"window": election.window, "revision": election.revision, "file": f, "file_ordinal": fileOrdinal, "returned_count": len(nodes)}
+			})
+		}
+		for i, node := range nodes {
+			callable := node != nil && (node.Kind == graph.KindFunction || node.Kind == graph.KindMethod)
+			if election != nil {
+				graph.R51Observe("fn-value", "prior-file-row", func() map[string]any {
+					return map[string]any{"window": election.window, "file_ordinal": fileOrdinal, "ordinal": i, "node": graph.R51Node(node), "callable": callable}
+				})
+			}
+			if !callable {
 				continue
 			}
 			ids := now[node.Name]
@@ -262,11 +274,21 @@ func (p *FnValuePrior) changedNames(g graph.Store) map[string]struct{} {
 		if !sameIDSet(before, now[name]) {
 			changed[name] = struct{}{}
 		}
+		if election != nil {
+			graph.R51Observe("fn-value", "prior-callable-set", func() map[string]any {
+				return map[string]any{"window": election.window, "name": name, "before": before}
+			})
+		}
 	}
 	for name, after := range now {
 		if !sameIDSet(p.callables[name], after) {
 			changed[name] = struct{}{}
 		}
+	}
+	if election != nil {
+		graph.R51Observe("fn-value", "prior-names-closed", func() map[string]any {
+			return map[string]any{"window": election.window, "file_count": len(files), "prior_name_count": len(p.callables), "changed": changed}
+		})
 	}
 	return changed
 }
@@ -287,37 +309,71 @@ func sameIDSet(a, b map[string]struct{}) bool {
 // whether they still stand: the candidate is in a file the prior covers, it
 // existed there with the same resolution inputs, and no changed file moved
 // the identities of the name it captures.
-func (p *FnValuePrior) reusable(edge *graph.Edge, name string, changed map[string]struct{}) ([]*graph.Edge, bool) {
+func (p *FnValuePrior) reusable(edge *graph.Edge, name string, changed map[string]struct{}, election *r51FnValueElection) ([]*graph.Edge, bool) {
+	record := func(decision, key string, regs []*graph.Edge) {
+		election.observe("prior-decision", func() map[string]any {
+			return map[string]any{"decision": decision, "key": key, "returned_count": len(regs), "nil_slice": regs == nil}
+		})
+	}
 	if p == nil {
 		return nil, false
 	}
 	if _, covered := p.Files[edge.FilePath]; !covered {
+		record("file-not-covered", "", nil)
 		return nil, false
 	}
 	if _, moved := changed[name]; moved {
+		record("name-changed", "", nil)
 		return nil, false
 	}
 	key := fnValuePriorKey(edge.From, name, edge)
 	inputs, existed := p.candidates[key]
 	if existed {
-		if inputs != fnValueCandidateInputs(edge) {
+		current := fnValueCandidateInputs(edge)
+		election.observe("prior-inputs", func() map[string]any {
+			return map[string]any{"key": key, "before": inputs, "current": current}
+		})
+		if inputs != current {
+			record("candidate-inputs-changed", key, nil)
 			return nil, false
 		}
-		return p.registrations[key], true
+		regs := p.registrations[key]
+		record("reuse-candidate", key, regs)
+		return regs, true
 	}
 	// The registering function is new (a rename of it, say): the value
 	// resolves as the file's other captures of the same name and form did,
 	// unless the capture is a self-member one (resolved against the
 	// registrar's own type) or a registrar carries the captured name (the
 	// gate's self-exclusion then depends on who registers it).
-	g := p.groups[fnValueGroupKey(edge.FilePath, name, edge)]
-	if g == nil || g.selfRisk || g.inputs != fnValueCandidateInputs(edge) || fnValueRegistrarNamed(edge.From, name) {
+	groupKey := fnValueGroupKey(edge.FilePath, name, edge)
+	g := p.groups[groupKey]
+	if g == nil {
+		record("group-absent", groupKey, nil)
+		return nil, false
+	}
+	if g.selfRisk {
+		record("group-self-risk", groupKey, nil)
+		return nil, false
+	}
+	current := fnValueCandidateInputs(edge)
+	election.observe("prior-inputs", func() map[string]any {
+		return map[string]any{"key": groupKey, "before": g.inputs, "current": current}
+	})
+	if g.inputs != current {
+		record("group-inputs-changed", groupKey, nil)
+		return nil, false
+	}
+	if fnValueRegistrarNamed(edge.From, name) {
+		record("group-registrar-self-risk", groupKey, nil)
 		return nil, false
 	}
 	if recvHint, _ := edge.Meta["fn_ref_recv_hint"].(string); recvHint == "<self>" {
+		record("group-self-member", groupKey, nil)
 		return nil, false
 	}
 	fnValueGroupReused.Add(1)
+	record("reuse-group", groupKey, g.regs)
 	return g.regs, true
 }
 
@@ -364,6 +420,7 @@ func ResolveFnValueCallbacksForFiles(g graph.Store, files []string, prior *FnVal
 	if g == nil || len(files) == 0 {
 		return 0
 	}
+	election := newR51FnValueElection(g, graph.R51Window())
 	inFiles := make(map[string]struct{}, len(files))
 	var ids []string
 	for _, f := range files {
@@ -395,5 +452,5 @@ func ResolveFnValueCallbacksForFiles(g graph.Store, files []string, prior *FnVal
 			candidates = append(candidates, edge)
 		}
 	}
-	return resolveFnValueCandidates(g, candidates, prior)
+	return resolveFnValueCandidatesWindow(g, candidates, prior, election)
 }

@@ -817,6 +817,9 @@ func (r *Resolver) ResolveAll() *ResolveStats {
 	stats, err := r.ResolveAllContext(context.Background())
 	if err != nil {
 		r.logger.Error("resolver: ResolveAll", zap.Error(err))
+		if graph.R51Capturing() {
+			graph.R51Abort(fmt.Errorf("R51 ResolveAll: %w", err))
+		}
 	}
 	return stats
 }
@@ -1144,6 +1147,9 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 			}
 			perWorkerStats := make([]ResolveStats, workers)
 			perWorkerJobs := make([][]reindexJob, workers)
+			r51Chunk := graph.R51Window()
+			var r51JobOrdinals [][]int
+			if r51Chunk != 0 { r51JobOrdinals = make([][]int, workers) }
 			perWorkerDeferred := make([][]deferredLSPEdge, workers)
 			var wg sync.WaitGroup
 			chunk := (len(scPending) + workers - 1) / workers
@@ -1162,7 +1168,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 					ws := &perWorkerStats[idx]
 					jobs := make([]reindexJob, 0, len(slice))
 					var deferred []deferredLSPEdge
-					for _, e := range slice {
+					for ordinal, e := range slice {
 						if ctx.Err() != nil {
 							break
 						}
@@ -1179,7 +1185,8 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 						lspTarget, lspElig := r.lspDeferTarget(e)
 						oldKind := e.Kind
 						clone := cloneEdgeForResolve(e)
-						oldTo, changed := r.resolveEdge(clone, ws)
+						occurrence := r51TokenOccurrence{Window: r51Chunk, Ordinal: idx*chunk + ordinal, DeferredLSP: lspElig}
+						oldTo, changed := r.resolveEdgeOccurrence(clone, ws, occurrence)
 						processed.Add(1)
 						if changed {
 							// A now-resolved edge sheds any durable terminal-skip
@@ -1210,6 +1217,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 								job.preResolution = snapshotPersistedEdge(e)
 							}
 							jobs = append(jobs, job)
+							if r51Chunk != 0 { r51JobOrdinals[idx] = append(r51JobOrdinals[idx], occurrence.Ordinal) }
 						}
 						if lspElig {
 							// Bulk mode skipped the inline LSP round-trip; collect the
@@ -1256,9 +1264,17 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 			reindexBatch := make([]graph.EdgeReindex, 0, resolveJobCount(perWorkerJobs))
 			for i := range perWorkerJobs {
 				kept := perWorkerJobs[i][:0]
-				for _, j := range perWorkerJobs[i] {
+				for jobOrdinal, j := range perWorkerJobs[i] {
 					if validateLiveJobs && !liveJobs.contains(j) {
+						graph.R51Observe("resolver.main", "dropped-liveness", func() map[string]any {
+							return map[string]any{"old": graph.R51Edge(j.edge), "decided_to": j.newTo, "decided_kind": j.kind, "chunk_window": r51Chunk, "pending_ordinal": r51JobOrdinals[i][jobOrdinal]}
+						})
 						continue
+					}
+					var r51Before *graph.Edge
+					if graph.R51Capturing() {
+						old := *j.edge
+						r51Before = &old
 					}
 					j.edge.To = j.newTo
 					j.edge.Kind = j.kind
@@ -1269,6 +1285,9 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 					if j.hasModuleLabel {
 						j.edge.ConfidenceLabel = j.moduleLabel
 					}
+					graph.R51Observe("resolver.main", "kept", func() map[string]any {
+						return map[string]any{"old": graph.R51Edge(r51Before), "new": graph.R51Edge(j.edge), "ordinal": len(reindexBatch), "scan_worker": i, "chunk_window": r51Chunk, "pending_ordinal": r51JobOrdinals[i][jobOrdinal]}
+					})
 					reindexBatch = append(reindexBatch, graph.EdgeReindex{Edge: j.edge, OldTo: j.oldTo, OldKind: j.oldKind})
 					if graph.IsUnresolvedTarget(j.oldTo) && !graph.IsUnresolvedTarget(j.newTo) {
 						reindexConversions++
@@ -1292,7 +1311,13 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 				r.noteImportEdgeReindexes(reindexBatch)
 				applyNoteElapsed += time.Since(noteStart)
 				storeStart := time.Now()
+				graph.R51Observe("resolver.main", "reindex-begin", func() map[string]any {
+					return map[string]any{"chunk_window": r51Chunk, "offers": len(reindexBatch)}
+				})
 				r.graph.ReindexEdges(reindexBatch)
+				graph.R51Observe("resolver.main", "reindex-end", func() map[string]any {
+					return map[string]any{"chunk_window": r51Chunk}
+				})
 				applyStoreElapsed += time.Since(storeStart)
 				placeholderStart := time.Now()
 				// Moves wait for the last page (placeholderSourceIndex.deferRepoints):
@@ -1324,6 +1349,9 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 				applyGuardSpoolElapsed += time.Since(spoolStart)
 				if guardSpoolErr != nil {
 					r.logger.Error("resolver: append guard spool", zap.Error(guardSpoolErr))
+					if graph.R51Capturing() {
+						graph.R51Abort(fmt.Errorf("R51 append guard spool: %w", guardSpoolErr))
+					}
 				}
 			}
 			for i := range perWorkerJobs {
@@ -1796,6 +1824,9 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 			records, exhausted, err := guardSpool.nextPage(resolvePendingPageRows)
 			if err != nil {
 				r.logger.Error("resolver: read guard spool", zap.Error(err))
+				if graph.R51Capturing() {
+					graph.R51Abort(fmt.Errorf("R51 read guard spool: %w", err))
+				}
 				break
 			}
 			jobs := guardJobsFromRecords(r.graph, records)
@@ -3966,7 +3997,17 @@ func resolutionExempt(e *graph.Edge) bool {
 	return e != nil && e.Kind == graph.EdgeTests
 }
 
+type r51TokenOccurrence struct {
+	Window uint64 `json:"window"`
+	Ordinal int `json:"ordinal"`
+	DeferredLSP bool `json:"deferred_lsp"`
+}
+
 func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string, changed bool) {
+	return r.resolveEdgeOccurrence(e, stats, r51TokenOccurrence{})
+}
+
+func (r *Resolver) resolveEdgeOccurrence(e *graph.Edge, stats *ResolveStats, occurrence r51TokenOccurrence) (oldTo string, changed bool) {
 	oldTo = e.To
 	if resolutionExempt(e) {
 		return oldTo, false
@@ -4084,7 +4125,7 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 		// token), usually an `export const`, that the resolver's
 		// function/method passes would miss because they only accept
 		// method/function candidates.
-		r.resolveTokenRef(e, target, stats)
+		r.resolveTokenRef(e, target, stats, occurrence)
 	case e.Kind == graph.EdgeReferences && strings.HasSuffix(e.FilePath, ".vue") && e.Meta["template"] == true:
 		if !r.resolveVueTemplateImport(e, target, stats) {
 			r.resolveTypeOrFunc(e, target, stats)
@@ -5532,19 +5573,59 @@ func (r *Resolver) applyBuiltinIfKnown(e *graph.Edge, methodName string, stats *
 // method/function passes skip them. We name-lookup and accept any kind,
 // preferring same-directory matches so token names that happen to
 // collide across unrelated files don't pull spurious edges.
-func (r *Resolver) resolveTokenRef(e *graph.Edge, name string, stats *ResolveStats) {
+func (r *Resolver) resolveTokenRef(e *graph.Edge, name string, stats *ResolveStats, occurrence r51TokenOccurrence) {
 	// Same-repo gate: DI token names collide readily across unrelated
 	// repos ("TOKEN", "CONFIG", …); a cross-repo first-candidate pick
 	// is a name-only guess. CrossRepoResolver handles genuine cross-repo
 	// token references.
-	candidates := r.cachedFindNodesByNameInRepoForEdge(name, r.callerRepoPrefix(e), e)
+	repo := r.callerRepoPrefix(e)
+	candidates := r.cachedFindNodesByNameInRepoForEdge(name, repo, e)
+	// Only the authoritative warmed page can close this proof. Derive its
+	// exact scope from the same frozen source cache, never query it again.
+	var scope resolverNameLookupScope
+	var languages []string
+	var raw []*graph.Node
+	warmed := false
+	if graph.R51Capturing() && r.nodeByID[e.From] != nil && name != "" {
+		scope, languages = r.resolverNameScopeForEdge(e, repo)
+		raw, warmed = r.nodesByRepoLanguageName[scope][name]
+	}
+	callerDir := ""
+	var examined []string
+	selected := -1
+	stop := "empty"
+	if graph.R51Capturing() {
+		old := *e
+		r51Input := graph.R51Edge(&old)
+		defer func() {
+			graph.R51Observe("resolver.token", "election", func() map[string]any {
+				rawRows := make([]any, 0, len(raw))
+				for _, n := range raw { rawRows = append(rawRows, graph.R51Node(n)) }
+				rows := make([]map[string]any, 0, len(candidates))
+				for i, c := range candidates {
+					memoDir, memoHit := r.dirByFilePath[c.FilePath]
+					row := map[string]any{"ordinal": i, "node": graph.R51Node(c), "examined": i < len(examined), "memo_dir": memoDir, "memo_hit": memoHit}
+					if i < len(examined) { row["dir"] = examined[i]; row["same_dir"] = examined[i] == callerDir }
+					rows = append(rows, row)
+				}
+				return map[string]any{"occurrence": occurrence, "input": r51Input, "name": name, "repo": scope.repo,
+					"language_key": scope.languageKey, "languages": languages, "warmed": warmed, "lookup_input": rawRows, "source": graph.R51Node(r.nodeByID[e.From]),
+					"closed": warmed && scope.repo != "" && occurrence.Window != 0 && !occurrence.DeferredLSP,
+					"caller_dir": callerDir, "candidates": rows, "examined_count": len(examined),
+					"stop": stop, "selected_ordinal": selected, "selected_to": e.To}
+			})
+		}()
+	}
 	if len(candidates) == 0 {
 		stats.Unresolved++
 		return
 	}
-	callerDir := r.dirFor(e.FilePath)
-	for _, c := range candidates {
-		if r.dirFor(c.FilePath) == callerDir {
+	callerDir = r.dirFor(e.FilePath)
+	for i, c := range candidates {
+		dir := r.dirFor(c.FilePath)
+		if graph.R51Capturing() { examined = append(examined, dir) }
+		if dir == callerDir {
+			selected, stop = i, "first-same-dir"
 			e.To = c.ID
 			e.Confidence = 0.9
 			stats.Resolved++
@@ -5554,6 +5635,7 @@ func (r *Resolver) resolveTokenRef(e *graph.Edge, name string, stats *ResolveSta
 	// No same-dir hit: take the first same-repo candidate so find_usages
 	// can still surface the relationship. Confidence drops to reflect
 	// uncertainty.
+	selected, stop = 0, "first-fallback-after-exhaustion"
 	e.To = candidates[0].ID
 	e.Confidence = 0.7
 	stats.Resolved++

@@ -3,6 +3,7 @@ package store_sqlite
 import (
 	"container/heap"
 	"database/sql"
+	"fmt"
 	"iter"
 	"strings"
 
@@ -30,7 +31,11 @@ func (s *Store) ScopeBindingNodesSeq(kinds ...graph.NodeKind) iter.Seq[graph.Sco
 // CallableBindingNodesSeq projects only callable binding fields. Pages are
 // fully consumed and closed before yielding, so consumers may safely re-enter.
 func (s *Store) CallableBindingNodesSeq(kinds ...graph.NodeKind) iter.Seq[graph.CallableBindingNode] {
-	return resolverNodeProjectionSeq(
+	return s.callableBindingNodesSeq(kinds, nil, nil)
+}
+
+func (s *Store) callableBindingNodesSeq(kinds []graph.NodeKind, page func(graph.NodeKind, []graph.CallableBindingNode), complete *bool) iter.Seq[graph.CallableBindingNode] {
+	return resolverNodeProjectionSeqObserved(
 		s,
 		kinds,
 		nil,
@@ -40,7 +45,62 @@ func (s *Store) CallableBindingNodesSeq(kinds ...graph.NodeKind) iter.Seq[graph.
 			err := rows.Scan(&row.ID, &row.Kind, &row.Name, &row.FilePath)
 			return row, row.ID, err
 		},
+		page, complete,
 	)
+}
+
+// R51CallableBindingNodesSeq keeps the native projection SQL and its pages.
+// The same Store's mutation gate excludes writes through the closed-page
+// readback. The proof also requires the outer pass to use this private store.
+func (s *Store) R51CallableBindingNodesSeq(window uint64, wanted map[[2]string]struct{}, kinds ...graph.NodeKind) iter.Seq[graph.CallableBindingNode] {
+	return func(yield func(graph.CallableBindingNode) bool) {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		generation, revision := s.viewGen, s.MutationRevision()
+		ordinal, pageNumber := 0, 0
+		complete := false
+		observePage := func(kind graph.NodeKind, page []graph.CallableBindingNode) {
+			pageNumber++
+			ids := make([]any, 0, len(page)+1)
+			ids = append(ids, generation)
+			for _, row := range page {
+				if _, ok := wanted[[2]string{row.FilePath, row.Name}]; ok { ids = append(ids, row.ID) }
+			}
+			if len(ids) > 1 {
+				rows, err := s.db.Query(`SELECT `+lookupNodeCols+` FROM nodes WHERE view_gen = ? AND id IN (`+inPlaceholders(len(ids)-1)+`)`, ids...)
+				if err != nil { graph.R51Abort(fmt.Errorf("R51 compact full read: %w", err)); ordinal += len(page); return }
+				full := make(map[string]*graph.Node, len(ids)-1)
+				for rows.Next() {
+					n, err := scanNode(rows)
+					if err != nil { graph.R51Abort(err); break }
+					if full[n.ID] != nil { graph.R51Abort(fmt.Errorf("R51 compact duplicate node %s", n.ID)) }
+					full[n.ID] = n
+				}
+				if err := rows.Err(); err != nil { graph.R51Abort(err) }
+				if err := rows.Close(); err != nil { graph.R51Abort(err) }
+				for i, row := range page {
+					if _, ok := wanted[[2]string{row.FilePath, row.Name}]; !ok { continue }
+					n := full[row.ID]
+					if n == nil || n.Kind != row.Kind || n.FilePath != row.FilePath || n.Name != row.Name {
+						graph.R51Abort(fmt.Errorf("R51 compact unbound node %s", row.ID)); continue
+					}
+					graph.R51Observe("fn-value.direct", "projection-full", func() map[string]any {
+						return map[string]any{"window": window, "ordinal": ordinal+i, "page": pageNumber, "page_ordinal": i,
+							"generation": generation, "kind": kind, "revision": revision, "projection": row, "node": graph.R51Node(n)}
+					})
+				}
+			}
+			ordinal += len(page)
+		}
+		for row := range s.callableBindingNodesSeq(kinds, observePage, &complete) {
+			if !yield(row) { return }
+		}
+		if !complete { graph.R51Abort(fmt.Errorf("R51 compact projection incomplete")); return }
+		graph.R51Observe("fn-value.direct", "projection-closed", func() map[string]any {
+			return map[string]any{"window": window, "count": ordinal, "generation": generation, "revision": revision,
+				"quiet": s.viewGen == generation && s.MutationRevision() == revision, "write_gate": true}
+		})
+	}
 }
 
 func resolverNodeProjectionSeq[T any](
@@ -49,6 +109,18 @@ func resolverNodeProjectionSeq[T any](
 	repoPrefixes []string,
 	columns string,
 	scan func(*sql.Rows) (T, string, error),
+) iter.Seq[T] {
+	return resolverNodeProjectionSeqObserved(s, kinds, repoPrefixes, columns, scan, nil, nil)
+}
+
+func resolverNodeProjectionSeqObserved[T any](
+	s *Store,
+	kinds []graph.NodeKind,
+	repoPrefixes []string,
+	columns string,
+	scan func(*sql.Rows) (T, string, error),
+	observePage func(graph.NodeKind, []T),
+	complete *bool,
 ) iter.Seq[T] {
 	uniq, _ := aggDedupeNodeKinds(kinds)
 	if repoPrefixes != nil {
@@ -122,6 +194,7 @@ LIMIT ?`
 					break
 				}
 				after = lastID
+				if observePage != nil { observePage(kind, page) }
 				for _, row := range page {
 					if !yield(row) {
 						return
@@ -133,6 +206,7 @@ LIMIT ?`
 				firstPage = false
 			}
 		}
+		if complete != nil { *complete = true }
 	}
 }
 

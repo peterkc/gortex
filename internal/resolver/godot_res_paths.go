@@ -95,11 +95,13 @@ func (r *Resolver) resolveGodotResPaths() {
 			if target == "" {
 				continue
 			}
+            if W3NativeFrameworkEvent != nil { W3NativeFrameworkEvent("profile-godot-input",e.To,e) }
 			oldTo := e.To
 			e.To = target
 			// The path is written out in full and matched exactly — this is
 			// a structural bind, not a name guess.
 			e.Origin = graph.OriginASTResolved
+            if W3NativeFrameworkEvent != nil { W3NativeFrameworkEvent("profile-godot-bound",oldTo,map[string]any{"edge":e,"old_to":oldTo}) }
 			reindexBatch = append(reindexBatch, graph.EdgeReindex{Edge: e, OldTo: oldTo})
 		}
 	}
