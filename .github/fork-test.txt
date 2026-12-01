@@ -1,0 +1,5 @@
+# fork-test R51 U1 gaps calibration native-direct off, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 643dc84da432b2c61fc84b0bfa317ab60c3fa33334764bf69b7b1b5d77540277
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestR51GapCalibrationNativeDirectOff$
+timeout 90
