@@ -1,0 +1,6 @@
+# fork-test R51 S-composed native driver for b2r-w3packet, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 d9a8c5616408f3c0bda013f93a45ba885d506d887680f701ddd630dd2d0adb6a
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph ^TestR51NativeLineage(Writer|RefusesPartial)$
+pkg ./internal/indexer ^Test(MaterializeDataflowParams_(ArgOfLifted|ReturnsToLifted)|SynthesizeCapabilityEdges)$
+pkg ./internal/resolver ^TestResolveFnValueCallbacksBatchesOnlyTheCertainGlobalNameLookups$
