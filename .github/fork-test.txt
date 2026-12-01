@@ -1,0 +1,6 @@
+# fork-test R51 K3 supported native controls (index 10c7c805), both packet configs in one list
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^(TestW3K3SupportedNativeQueries|TestW3K3SelectedNative)$
+pkg ./internal/contracts ^(TestResolveEndpointArg_ConstSameFile|TestResolveEndpointArg_ConstCrossFile|TestResolveEndpointArg_CompositeQueueConstField|TestJoinRouterPrefixes_Express|TestJoinRouterPrefixes_NestJS)$
+timeout 40
