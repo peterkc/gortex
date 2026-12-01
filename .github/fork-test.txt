@@ -1,0 +1,5 @@
+# fork-test R51 K3 serving + Spring fixture v6 on range 51, head e6a607f0, patch sha256 50500c8c6e3488d33c8dde2f28cf42001c09df6aafa85671c62d4b95fbe5a0ab
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_pebble ^TestW3K3(Serving(EdgeCodec|Projection(Rejects|HeldWitness)?)|SpringCodec(Rejects|Descriptors|HeldWitness)?)$
+timeout 40
