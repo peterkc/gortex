@@ -64,6 +64,11 @@ func (s *frameworkEdgeBatchStore) AddNode(node *graph.Node) {
 // If it supersedes an earlier staged AddEdge at the same identity, the later
 // AddBatch wins exactly as it did before this boundary existed.
 func (s *frameworkEdgeBatchStore) AddBatch(nodes []*graph.Node, edges []*graph.Edge) {
+	s.R51AddBatch(0, nodes, edges)
+}
+
+// R51AddBatch keeps the native immediate write and its staged-edge invalidation.
+func (s *frameworkEdgeBatchStore) R51AddBatch(batch uint64, nodes []*graph.Node, edges []*graph.Edge) {
 	if len(nodes) > 0 {
 		s.readCache.invalidateNodes()
 	}
@@ -75,7 +80,7 @@ func (s *frameworkEdgeBatchStore) AddBatch(nodes []*graph.Node, edges []*graph.E
 			delete(s.staged, graph.EdgeIdentityFor(edge))
 		}
 	}
-	s.Store.AddBatch(nodes, edges)
+	graph.R51AddBatch(s.Store, batch, nodes, edges)
 }
 
 func (s *frameworkEdgeBatchStore) ReindexEdge(edge *graph.Edge, oldTo string) {
@@ -220,7 +225,15 @@ func (s *frameworkEdgeBatchStore) flush() {
 	if frameworkEdgesContainKind(edges, graph.EdgeMemberOf) {
 		s.readCache.invalidateMemberMethods()
 	}
-	s.Store.AddBatch(nil, edges)
+	batch := graph.R51Window()
+	if batch != 0 {
+		for ordinal, edge := range edges {
+			graph.R51Observe("framework.batch", "flush-offer", func() map[string]any {
+				return map[string]any{"batch": batch, "ordinal": ordinal, "edge": graph.R51Edge(edge)}
+			})
+		}
+	}
+	graph.R51AddBatch(s.Store, batch, nil, edges)
 	s.staged = make(map[graph.EdgeIdentity]*graph.Edge)
 	s.order = nil
 	s.orderSeen = make(map[graph.EdgeIdentity]struct{})

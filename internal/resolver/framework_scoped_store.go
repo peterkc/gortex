@@ -227,7 +227,12 @@ func (v *frameworkScopedStore) AddNode(node *graph.Node) {
 }
 
 func (v *frameworkScopedStore) AddBatch(nodes []*graph.Node, edges []*graph.Edge) {
-	v.Store.AddBatch(nodes, edges)
+	v.R51AddBatch(0, nodes, edges)
+}
+
+// R51AddBatch forwards the token without bypassing scoped output accounting.
+func (v *frameworkScopedStore) R51AddBatch(batch uint64, nodes []*graph.Node, edges []*graph.Edge) {
+	graph.R51AddBatch(v.Store, batch, nodes, edges)
 	for _, node := range nodes {
 		v.recordOutputNode(node)
 	}
