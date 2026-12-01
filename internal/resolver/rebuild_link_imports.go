@@ -68,6 +68,7 @@ func prepareRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			if err := f.imports.markImportIsolation(caller, event, targetFile, item.language, item.cause); err != nil {
 				return err
 			}
+			if err := w3AC54ImportSite(edge, caller, event, targetFile, item.language, item.cause); err != nil { return err }
 		}
 		return nil
 	}
