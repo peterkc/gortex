@@ -1,0 +1,5 @@
+# fork-test margin run for gortex-dev (gtx-az4z) on fork main c5d8d5a0: 150 ms wall-clock bound
+pkg ./internal/mcp ^TestRegisteredFullSymbolCommitsOnlyAcceptedAttempt$
+os ubuntu-24.04
+race true
+count 20
