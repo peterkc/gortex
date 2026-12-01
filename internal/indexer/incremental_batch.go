@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -1014,7 +1015,12 @@ func captureIncrementalStateFromView(
 			}
 			key := reuseKey{from: edge.From, kind: edge.Kind, recv: edgeReceiverType(edge), name: target.Name}
 			if current, seen := reuse[key]; seen {
-				if current != nil && reuseBindDiffers(current, edge) {
+				// This capture also carries each bind's confirmation meta. Two
+				// sites of one key can bind alike and differ in it alone: an
+				// extractor edge the provider confirmed (confirmed_from_origin)
+				// beside an edge the provider added at another line. One value
+				// for both would move that meta between them.
+				if current != nil && (reuseBindDiffers(current, edge) || !reflect.DeepEqual(current.semanticMeta, reuseSemanticMeta(edge))) {
 					reuse[key] = nil
 				}
 				continue

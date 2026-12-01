@@ -88,7 +88,9 @@ func TestFullPassKeepsInRepoReplaceTargetObjectsInternal(t *testing.T) {
 		require.Empty(t, externalIDs(g))
 		require.Equal(t, []string{"third/dep/dep.go::Make"}, outEdges(g, "use/use.go::Use", graph.EdgeCalls))
 		require.Equal(t, []string{"third/dep/dep.go::Box.N", "third/dep/dep.go::Cfg", "third/dep/dep.go::Closer"}, outEdges(g, "use/use.go::Use", graph.EdgeReferences))
-		require.Equal(t, []string{"third/dep/dep.go::Box", "third/dep/dep.go::Box.N"}, outEdges(g, "third/dep/dep.go::Make", graph.EdgeReferences))
+		// Make uses Box on two lines, its result type and the literal: one
+		// edge per use line.
+		require.Equal(t, []string{"third/dep/dep.go::Box", "third/dep/dep.go::Box", "third/dep/dep.go::Box.N"}, outEdges(g, "third/dep/dep.go::Make", graph.EdgeReferences))
 	}
 	run(t, root)
 	t.Run("symlink", func(t *testing.T) {
