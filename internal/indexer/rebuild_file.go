@@ -58,10 +58,14 @@ func (idx *Indexer) loadRebuildFileWith(ctx context.Context, src source.ContentS
 	if ext == nil {
 		return base, nil, false, fmt.Errorf("no extractor for %s (%s)", input.Path, input.Language)
 	}
-	key := input.parseKey(idx.rebuildExtractorRecipe(recipe, input))
+	extractorRecipe := idx.rebuildExtractorRecipe(recipe, input)
+	key := input.parseKey(extractorRecipe)
 	payload, err := store.read(key)
 	if err == nil {
 		base, facts, err := idx.decodeRebuildFileReceipt(input, payload)
+		if err == nil {
+			err = w3ProductReceipt(input, extractorRecipe, key, payload, base, facts, true)
+		}
 		return base, facts, err == nil, err
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -115,6 +119,9 @@ func (idx *Indexer) loadRebuildFileWith(ctx context.Context, src source.ContentS
 	}
 	if err := store.write(key, payload); err != nil {
 		return store_pebble.ParseFacts{}, nil, false, err
+	}
+	if err := w3ProductReceipt(input, extractorRecipe, key, payload, base, facts, false); err != nil {
+		return base, nil, false, err
 	}
 	return base, facts, false, nil
 }
