@@ -1,0 +1,7 @@
+# fork-test R51 D98-rebound U1 gaps focused (graph + store_sqlite + resolver TokenElection), index cbc552c6, base 1a742a09
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph ^TestR51NativeDerivedAddRemove$
+pkg ./internal/graph/store_sqlite ^TestR51NativeWriteOccurrence$
+pkg ./internal/resolver ^TestR51ResolverTokenElection$
+timeout 40
