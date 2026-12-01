@@ -1,0 +1,4 @@
+# fork-test R51 H K1 negative control for b2r-w3packet, base 1fe15e63af0b80b14cf0896bcad8d1b3c9b226a0, patch sha256 9d4736946b10cf17d2ac5ffc71a53d6f8cc0ba5c6df7450490a5c1b905b89c29
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^TestW3CIProductK1SparseHints$
