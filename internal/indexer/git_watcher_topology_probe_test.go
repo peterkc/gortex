@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -407,8 +408,23 @@ func TestGitWatcherAtomicRefReplacementDoesNotScheduleTopologyRetry(t *testing.T
 	watcher.topologyRetryMax = time.Hour
 	activeRefSuffix := filepath.Join("refs", "heads", "main")
 	var activeAdds atomic.Int64
+	// THROWAWAY event log for gtx-7z57; not for merge.
+	probeStart := time.Now()
+	var probeMu sync.Mutex
+	var probeLines []string
+	probeLog := func(line string) {
+		probeMu.Lock()
+		probeLines = append(probeLines, time.Since(probeStart).Round(time.Microsecond).String()+" "+line)
+		probeMu.Unlock()
+	}
+	t.Cleanup(func() {
+		probeMu.Lock()
+		defer probeMu.Unlock()
+		t.Logf("EVENTS os=%s registrations=%d:\n%s", runtime.GOOS, activeAdds.Load(), strings.Join(probeLines, "\n"))
+	})
 	watcher.refAdd = func(path string) error {
 		err := watcher.fsw.Add(path)
+		probeLog(fmt.Sprintf("refAdd %s err=%v", path, err))
 		if err == nil && strings.HasSuffix(filepath.Clean(path), activeRefSuffix) {
 			activeAdds.Add(1)
 		}
@@ -431,10 +447,30 @@ func TestGitWatcherAtomicRefReplacementDoesNotScheduleTopologyRetry(t *testing.T
 	activeRef := filepath.Join(watcher.commonDir, activeRefSuffix)
 	watcher.mu.Unlock()
 
+	logWatch, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatalf("log watcher: %v", err)
+	}
+	if err := logWatch.Add(activeRef); err != nil {
+		t.Fatalf("log watch: %v", err)
+	}
+	logDone := make(chan struct{})
+	go func() {
+		defer close(logDone)
+		for ev := range logWatch.Events {
+			probeLog("file-watch " + ev.String())
+		}
+	}()
+	t.Cleanup(func() {
+		_ = logWatch.Close()
+		<-logDone
+	})
+
 	replacement := filepath.Join(filepath.Dir(activeRef), ".main-replacement")
 	if err := os.WriteFile(replacement, []byte(strings.Repeat("1", 40)+"\n"), 0o644); err != nil {
 		t.Fatalf("write replacement ref: %v", err)
 	}
+	probeLog("rename over main")
 	if err := os.Rename(replacement, activeRef); err != nil {
 		t.Fatalf("atomically replace active ref: %v", err)
 	}
