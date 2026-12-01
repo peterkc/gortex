@@ -547,7 +547,7 @@ func rebuildProject(t *testing.T, program compilerProgram, root string) ([]rebui
 	}
 	pairs := missingImplementationPairs(objects, nodes)
 	empty := graph.New()
-	externals := newExternalsAttribution(empty, program.pkgs, "p0-compiler-projection", "", nil)
+	externals := newExternalsAttribution(empty, program.pkgs, "p0-compiler-projection", "", root, nil)
 	projection, stats, e := projectGoUsesAndReleaseCompilerStateWithStats(context.Background(), program.pkgs, program.fset, root, "", buildFileFuncIndexes(byFile), objects, externals)
 	require.NoError(t, e)
 	defer projection.release()
