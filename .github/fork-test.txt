@@ -1,0 +1,5 @@
+# fork-test R51 U1 gaps framework-writer focused, native base 511e5b3c87bcdad2aebbc1df98d5ca69ceb01ec5, patch sha256 6fb04a0b4ea4799027b7f884fa2fe2b47bb54203f6f089730c98db95fdf65a6b
+os ubuntu-24.04-arm
+race false
+pkg ./internal/resolver ^TestR51FrameworkBatchWriter$
+timeout 40
