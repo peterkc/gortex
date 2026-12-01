@@ -368,7 +368,7 @@ func FindDeadCode(g graph.Reader, processes *ProcessResult, excludePatterns []st
 			allowed := incomingUsageKinds(n.Kind)
 			inEdges := incomingByID[n.ID]
 			for _, e := range inEdges {
-				if slices.Contains(allowed, e.Kind) {
+				if slices.Contains(allowed, e.Kind) && !graph.IsOwnBindingMemberOf(e, n) {
 					incomingCount++
 				}
 			}

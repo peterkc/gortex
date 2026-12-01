@@ -28,3 +28,44 @@ func (s *Server) Handle() {}
 		require.NotEqual(t, receiver, entry.ID)
 	}
 }
+
+// Given unexported Go code extracted as the indexer stores it: a method whose
+// only incoming edge is its own receiver's member_of, a function whose only
+// incoming edges come from its own local and closure, and a method of the
+// same type that the function calls, when dead code is found through the
+// candidate capability and through the fallback re-check, then the method and
+// the function are reported and the type is not (its methods are member_of
+// it).
+func TestDeadCodeIgnoresOwnBindings(t *testing.T) {
+	result, err := languages.NewGoExtractor().Extract("pkg/foo.go", []byte(`package foo
+
+type server struct{}
+
+func (s *server) handle() {}
+
+func (s *server) used() {}
+
+func run(s *server) {
+	x := 1
+	f := func() int { return x }
+	_ = f
+}
+`))
+	require.NoError(t, err)
+	g := graph.New()
+	g.AddBatch(result.Nodes, result.Edges)
+	for _, id := range []string{"pkg/foo.go::server.handle#param:s", "pkg/foo.go::run#local:x@+2", "pkg/foo.go::run#closure@+3"} {
+		require.NotNil(t, g.GetNode(id), id)
+	}
+	g.AddEdge(&graph.Edge{From: "pkg/foo.go::run", To: "pkg/foo.go::server.used", Kind: graph.EdgeCalls, FilePath: "pkg/foo.go", Line: 10})
+	for name, reader := range map[string]graph.Reader{"candidator": g, "fallback": legacyDeadCodeReader{g}} {
+		reported := map[string]bool{}
+		for _, entry := range FindDeadCode(reader, nil, nil) {
+			reported[entry.ID] = true
+		}
+		require.True(t, reported["pkg/foo.go::server.handle"], "%s: a method used only by its receiver is dead", name)
+		require.True(t, reported["pkg/foo.go::run"], "%s: a function used only by its local and closure is dead", name)
+		require.False(t, reported["pkg/foo.go::server.used"], "%s: a called method is used", name)
+		require.False(t, reported["pkg/foo.go::server"], "%s: a type with methods is used", name)
+	}
+}

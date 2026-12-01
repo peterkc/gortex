@@ -38,8 +38,8 @@ func receiverEdge(t *testing.T, fix *extractedFixture, id string, kind graph.Edg
 // Given a method with a named pointer receiver and one parameter, when the Go
 // extractor runs, then the receiver is a KindParam node marked receiver=true
 // with its type and no position, linked to the method by member_of (not
-// param_of) and typed_as its type, and the parameter keeps position 0 and its
-// param_of edge.
+// param_of) and with no typed_as edge (its type stays in Meta), and the
+// parameter keeps position 0 and its param_of edge.
 func TestGoReceiverIsAParamNodeOfItsMethod(t *testing.T) {
 	fix := runGoExtract(t, receiverNodeSource)
 	const method = "pkg/foo.go::Server.Handle"
@@ -51,9 +51,9 @@ func TestGoReceiverIsAParamNodeOfItsMethod(t *testing.T) {
 	assert.Equal(t, map[string]any{"receiver": true, "type": "Server"}, recv.Meta)
 	member := receiverEdge(t, fix, recv.ID, graph.EdgeMemberOf)
 	assert.Equal(t, method, member.To)
-	assert.Equal(t, "unresolved::Server", receiverEdge(t, fix, recv.ID, graph.EdgeTypedAs).To)
 	for _, e := range fix.edgesByOwner[recv.ID] {
 		assert.NotEqual(t, graph.EdgeParamOf, e.Kind, "a receiver is no declared parameter")
+		assert.NotEqual(t, graph.EdgeTypedAs, e.Kind, "the method's member_of already ties the receiver to its type")
 	}
 	x := fix.nodesByID[method+"#param:x"]
 	require.NotNil(t, x)
@@ -87,7 +87,7 @@ func F(s *Server) {}
 
 // Given a method of a generic type, and a method without a body, when the Go
 // extractor runs, then each named receiver gets its node under the method's
-// own ID, typed as the bare type name.
+// own ID, with the bare type name in Meta.
 func TestGoReceiverNodeForGenericAndBodylessMethods(t *testing.T) {
 	fix := runGoExtract(t, `package foo
 
@@ -106,8 +106,26 @@ func (a Asm) Fast() int
 		recv := fix.nodesByID[id]
 		require.NotNil(t, recv, id)
 		assert.Equal(t, true, recv.Meta["receiver"], id)
-		assert.Equal(t, "unresolved::"+typ, receiverEdge(t, fix, id, graph.EdgeTypedAs).To, id)
+		assert.Equal(t, typ, recv.Meta["type"], id)
 	}
+}
+
+// Given a method whose receiver type has no plain type name (a map, which
+// parses although it does not compile), when the Go extractor runs, then the
+// receiver still gets its node, with no type in Meta.
+func TestGoReceiverNodeWithoutATypeName(t *testing.T) {
+	fix := runGoExtract(t, `package foo
+
+func (m map[string]int) Len() int { return len(m) }
+`)
+	var recv *graph.Node
+	for _, n := range fix.nodesByKind[graph.KindParam] {
+		if n.Name == "m" {
+			recv = n
+		}
+	}
+	require.NotNil(t, recv)
+	assert.Equal(t, map[string]any{"receiver": true}, recv.Meta)
 }
 
 // Given a method body that reads its receiver and passes it on, when the Go
