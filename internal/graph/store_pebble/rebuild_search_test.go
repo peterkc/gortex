@@ -2,6 +2,7 @@ package store_pebble
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -65,6 +66,10 @@ func TestRebuildSearchStageMatchesLegacySeal(t *testing.T) {
 			_, err = head.PublishStage(ctx, stage)
 			require.NoError(t, err)
 			current := stageRead(t, head)
+            if os.Getenv("W3_PROFILE_QUERIES")!="" {
+                require.Equal(t,string(profile),os.Getenv("W3_PROFILE"))
+                require.NoError(t,current.W3ProfileRank(ctx)); require.NoError(t,current.W3ProfileFamilies(ctx)); require.NoError(t,current.ReadError())
+            }
 			w, err := current.Publication()
 			require.NoError(t, err)
 			require.Equal(t, StageSearch, w.Stage)
