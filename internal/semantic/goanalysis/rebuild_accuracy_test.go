@@ -1206,6 +1206,51 @@ func rebuildNodeKind(k string) string {
 		return k
 	}
 }
+
+// rebuildSavedReceiverKinds gives a receiver declaration from a saved oracle
+// the kind the fresh path gives it (rebuildCompilerDeclarations: param). An
+// oracle saved before that rule stored receivers as variable, which a
+// package-level variable also is, and with no owner, so the saved data cannot
+// tell the two apart. It parses each declaring file under root and turns a
+// variable declaration into a param where its name and position are a name in
+// a FuncDecl receiver list. It reads only the corpus source, never the graph,
+// so every head gets the same declarations. It returns how many it changed.
+func rebuildSavedReceiverKinds(root string, decls []rebuildDeclaration) (int, error) {
+	byFile := map[string][]int{}
+	for i, d := range decls {
+		if d.Kind == string(graph.KindVariable) {
+			byFile[d.File] = append(byFile[d.File], i)
+		}
+	}
+	changed := 0
+	for _, file := range slices.Sorted(maps.Keys(byFile)) {
+		fset := token.NewFileSet()
+		parsed, err := goparser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(file)), nil, goparser.SkipObjectResolution)
+		if err != nil {
+			return changed, fmt.Errorf("parse %s for receiver declarations: %w", file, err)
+		}
+		receivers := map[string]bool{}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil {
+				continue
+			}
+			for _, field := range fn.Recv.List {
+				for _, name := range field.Names {
+					pos := fset.Position(name.Pos())
+					receivers[fmt.Sprintf("%s:%d:%d", name.Name, pos.Line, pos.Column)] = true
+				}
+			}
+		}
+		for _, i := range byFile[file] {
+			if receivers[fmt.Sprintf("%s:%d:%d", decls[i].Name, decls[i].Line, decls[i].Column)] {
+				decls[i].Kind = string(graph.KindParam)
+				changed++
+			}
+		}
+	}
+	return changed, nil
+}
 func rebuildMapNodes(nodes []*graph.Node, decls []rebuildDeclaration) (map[string]string, map[string]int, map[string]int) {
 	byName := map[string][]rebuildDeclaration{}
 	for _, d := range decls {
@@ -2381,6 +2426,45 @@ func rebuildCodeGraph(t *testing.T, path string) ([]*graph.Node, []*graph.Edge) 
 	require.NoError(t, rows.Close())
 	return nodes, edges
 }
+
+// Given a saved oracle that stored a method receiver and a package-level
+// variable both as variable with no owner, when its declarations are loaded,
+// then the receiver becomes a param and maps to the method's receiver node,
+// and the package-level variable stays a variable and maps to its node.
+func TestRebuildSavedReceiverKinds(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte(`package a
+
+type T struct{}
+
+var v int
+
+func (r *T) M() {}
+`), 0o644))
+	decls := []rebuildDeclaration{
+		{ID: "go:a.go:5:5:v", File: "a.go", Name: "v", Kind: "variable", Line: 5, Column: 5, StartLine: 5, EndLine: 5},
+		{ID: "go:a.go:7:7:r", File: "a.go", Name: "r", Kind: "variable", Line: 7, Column: 7, StartLine: 7, EndLine: 7},
+	}
+	changed, err := rebuildSavedReceiverKinds(root, decls)
+	require.NoError(t, err)
+	require.Equal(t, 1, changed)
+	require.Equal(t, "variable", decls[0].Kind)
+	require.Equal(t, "param", decls[1].Kind)
+	nodes := []*graph.Node{
+		{ID: "a.go::v", Name: "v", Kind: graph.KindVariable, FilePath: "a.go", Language: "go", StartLine: 5, EndLine: 5},
+		{ID: "a.go::T.M#param:r", Name: "r", Kind: graph.KindParam, FilePath: "a.go", Language: "go", StartLine: 7, EndLine: 7, Meta: map[string]any{"receiver": true}},
+	}
+	mapping, _, _ := rebuildMapNodes(nodes, decls)
+	require.Equal(t, "go:a.go:5:5:v", mapping["a.go::v"])
+	require.Equal(t, "go:a.go:7:7:r", mapping["a.go::T.M#param:r"])
+	declared := map[string]rebuildDeclaration{}
+	for _, d := range decls {
+		declared[d.ID] = d
+	}
+	require.Equal(t, "local_param", rebuildTargetGroup("go:a.go:7:7:r", declared))
+	require.Equal(t, "package_level", rebuildTargetGroup("go:a.go:5:5:v", declared))
+}
+
 func TestRebuildGoLinkAccuracy(t *testing.T) {
 	if *rebuildAccuracyConfig == "" {
 		t.Skip("isolated P0 accuracy requires -rebuild-accuracy-config")
@@ -2557,6 +2641,9 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	data, e := os.ReadFile(filepath.Join(opts.SavedOracle, "compiler-declarations.json"))
 	require.NoError(t, e)
 	require.NoError(t, json.Unmarshal(data, &decls))
+	receivers, e := rebuildSavedReceiverKinds(opts.Root, decls)
+	require.NoError(t, e)
+	fmt.Printf("P0_SAVED_RECEIVERS as_param=%d\n", receivers)
 	var coverage struct {
 		Covered  map[string]bool          `json:"covered_files"`
 		Packages []rebuildCoveragePackage `json:"packages"`
