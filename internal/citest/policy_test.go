@@ -92,6 +92,53 @@ func TestPolicyMCPAndStoreIndependentBudgets(t *testing.T) {
 	}
 }
 
+// The CLI package runs in its own job on every target, never in "rest", so a
+// slow "rest" job cannot use up the CLI's time budget.
+func TestPolicyCLIHasItsOwnJob(t *testing.T) {
+	p, err := LoadPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := "example.org/gortex"
+	cli, other := module+cliSuffix, module+"/internal/other"
+	for _, tc := range []struct {
+		selected, want []string
+	}{
+		{[]string{cli}, []string{"cli"}},
+		{[]string{other}, []string{"rest"}},
+		{[]string{other, cli}, []string{"rest", "cli"}},
+	} {
+		byTarget := map[string][]string{}
+		for _, target := range p.Targets {
+			byTarget[target.Runner] = tc.selected
+		}
+		rows := p.SelectedMatrix(module, byTarget).Include
+		for _, target := range p.Targets {
+			got := []string{}
+			for _, row := range rows {
+				if row.OS == target.Runner {
+					got = append(got, row.Partition)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("selected %v on %s: jobs %v, want %v", tc.selected, target.Runner, got, tc.want)
+			}
+		}
+	}
+	full := p.FullMatrix().Include
+	for _, target := range p.Targets {
+		if !slices.Contains(full, MatrixRow{target.Runner, "cli"}) {
+			t.Errorf("%s has no cli job", target.Runner)
+		}
+	}
+	missing := slices.DeleteFunc(slices.Clone(full), func(row MatrixRow) bool {
+		return row.OS == p.Targets[0].Runner && row.Partition == "cli"
+	})
+	if err := CheckLayout(missing, p); err == nil {
+		t.Fatal("layout without the cli job accepted")
+	}
+}
+
 func TestPolicySplitRetainsExecutionLimits(t *testing.T) {
 	if testBudget != 35*time.Minute {
 		t.Fatalf("internal job budget changed: %s", testBudget)
@@ -125,13 +172,13 @@ func TestPolicyFullLayoutAndInvalidShards(t *testing.T) {
 		t.Fatal(err)
 	}
 	full := p.FullMatrix().Include
-	if len(full) != 15 {
+	if len(full) != 18 {
 		t.Fatal(full)
 	}
 	if err := CheckLayout(full, p); err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range []string{"indexer:0/2", "indexer:3/2", "rest:1/2", "nope", "indexer-1", "", "mcp+store+mcp", "indexer:01/2"} {
+	for _, spec := range []string{"indexer:0/2", "indexer:3/2", "rest:1/2", "cli:1/2", "nope", "indexer-1", "", "mcp+store+mcp", "indexer:01/2"} {
 		if _, err := ParsePartition(spec, p); err == nil {
 			t.Errorf("invalid partition accepted: %q", spec)
 		}

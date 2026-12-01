@@ -14,6 +14,10 @@ import (
 //go:embed policy.json
 var policyJSON []byte
 
+// cliSuffix names the CLI package. Its tests run in their own "cli" job, so
+// the other small packages in "rest" cannot use up the CLI's time budget.
+const cliSuffix = "/cmd/gortex"
+
 type Target struct {
 	Runner string `json:"runner"`
 	GOOS   string `json:"goos"`
@@ -37,7 +41,7 @@ func LoadPolicy() (Policy, error) {
 	if err := json.Unmarshal(policyJSON, &p); err != nil {
 		return p, err
 	}
-	if len(p.Targets) != 3 || !slices.Equal(p.Partitions, []string{"indexer:1/2", "indexer:2/2", "mcp", "store", "rest"}) || len(p.Groups) != 3 {
+	if len(p.Targets) != 3 || !slices.Equal(p.Partitions, []string{"indexer:1/2", "indexer:2/2", "mcp", "store", "rest", "cli"}) || len(p.Groups) != 3 {
 		return p, fmt.Errorf("invalid CI policy")
 	}
 	seen := set{}
@@ -79,7 +83,9 @@ func (p Policy) SelectedMatrix(module string, byTarget map[string][]string) Matr
 			}
 		}
 		for _, name := range byTarget[t.Runner] {
-			if !large.has(name) {
+			if name == module+cliSuffix {
+				groups.add("cli")
+			} else if !large.has(name) {
 				groups.add("rest")
 			}
 		}
@@ -110,14 +116,15 @@ func ParsePartition(spec string, p Policy) ([]Partition, error) {
 	for _, text := range strings.Split(spec, "+") {
 		group, tail, sharded := strings.Cut(text, ":")
 		item := Partition{Group: group, Count: 1}
-		if group != "rest" && p.Groups[group] == "" || seen.has(group) {
+		whole := group == "rest" || group == "cli"
+		if !whole && p.Groups[group] == "" || seen.has(group) {
 			return nil, fmt.Errorf("bad partition group %q", group)
 		}
 		if sharded {
 			a, b, ok := strings.Cut(tail, "/")
 			i, e1 := strconv.Atoi(a)
 			n, e2 := strconv.Atoi(b)
-			if !ok || e1 != nil || e2 != nil || i < 1 || n < 1 || i > n || (group == "rest" && n != 1) || a != strconv.Itoa(i) || b != strconv.Itoa(n) {
+			if !ok || e1 != nil || e2 != nil || i < 1 || n < 1 || i > n || (whole && n != 1) || a != strconv.Itoa(i) || b != strconv.Itoa(n) {
 				return nil, fmt.Errorf("bad partition shard %q", text)
 			}
 			item.Shard = i - 1
@@ -143,7 +150,7 @@ func CheckLayout(rows []MatrixRow, p Policy) error {
 		}
 	}
 	for os, groups := range byOS {
-		if len(groups) != len(p.Groups)+1 {
+		if len(groups) != len(p.Groups)+2 {
 			return fmt.Errorf("%s has incomplete CI groups", os)
 		}
 		for group, items := range groups {

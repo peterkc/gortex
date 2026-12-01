@@ -194,6 +194,8 @@ func writeManifest(t *testing.T, f *fixture, m Manifest) string {
 func TestRunnerRealFullVersusAffectedExecutionAndCoverage(t *testing.T) {
 	target := nativeTarget(t)
 	f := newFixture(t)
+	f.pkg("cmd/gortex", "func Value() int {return 42}", "TestCLI")
+	f.base = f.commit()
 	head := f.change("leaf/value.go")
 	affected := f.plan(head)
 	requireAffected(t, affected)
@@ -237,7 +239,7 @@ func TestRunnerRealFullVersusAffectedExecutionAndCoverage(t *testing.T) {
 			t.Fatalf("planned test not executed: %s %v", name, executed)
 		}
 	}
-	for _, name := range []string{"TestIndexer", "TestOtherIndexer", "TestStore"} {
+	for _, name := range []string{"TestIndexer", "TestOtherIndexer", "TestStore", "TestCLI"} {
 		if executed["affected"].has(name) || !executed["full"].has(name) {
 			t.Fatalf("wrong package filtering for %s", name)
 		}
@@ -294,6 +296,26 @@ func TestRunnerDarwinStoreOnlyChangeSkipsWatcherRace(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "TestStore") || strings.Contains(out.String(), "indexer-race") {
 		t.Fatalf("store-only change ran the wrong tests\n%s", &out)
+	}
+}
+func TestRunnerCLIPackageRunsOnlyInTheCLIJob(t *testing.T) {
+	// Given the CLI package and other small packages, the rest job tests the
+	// others without the CLI, and the cli job tests the CLI alone.
+	f := newFixture(t)
+	f.pkg("cmd/gortex", "func Value() int {return 42}", "TestCLI")
+	run := func(partition string) string {
+		var out bytes.Buffer
+		if _, err := RunPartition(t.Context(), RunOptions{Root: f.root, Partition: partition, Workers: 2, Windows: runtime.GOOS == "windows", Env: fixtureEnv(), Output: &out}); err != nil {
+			t.Fatalf("%s: %v\n%s", partition, err, &out)
+		}
+		return out.String()
+	}
+	cli, leaf := "example.org/fixture/cmd/gortex", "example.org/fixture/leaf"
+	if out := run("rest"); strings.Contains(out, cli) || !strings.Contains(out, leaf) {
+		t.Fatalf("rest job ran the CLI or lost the other packages\n%s", out)
+	}
+	if out := run("cli"); !strings.Contains(out, cli) || strings.Contains(out, leaf) {
+		t.Fatalf("cli job did not test the CLI alone\n%s", out)
 	}
 }
 func TestRunnerCancellationReapsOwnedGoTestChildAndRetainsLogs(t *testing.T) {
@@ -386,7 +408,7 @@ func TestRunnerWorkflowRowsSupportDynamicAndLegacyLayouts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}", "    os: [ubuntu-24.04, macos-latest, windows-latest]\n    partition: [\"indexer:1/2\", \"indexer:2/2\", \"mcp+store\", \"rest\"]\n"} {
+	for _, text := range []string{"matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}", "    os: [ubuntu-24.04, macos-latest, windows-latest]\n    partition: [\"indexer:1/2\", \"indexer:2/2\", \"mcp+store\", \"rest+cli\"]\n"} {
 		rows, err := WorkflowRows(text, p)
 		if err != nil {
 			t.Fatal(err)
@@ -397,6 +419,11 @@ func TestRunnerWorkflowRowsSupportDynamicAndLegacyLayouts(t *testing.T) {
 	}
 	if _, err := WorkflowRows("  exclude:\n", p); err == nil {
 		t.Fatal("excluded layout accepted")
+	}
+	// A layout without the CLI job would leave cmd/gortex untested.
+	rows, err := WorkflowRows("    os: [ubuntu-24.04, macos-latest, windows-latest]\n    partition: [\"indexer:1/2\", \"indexer:2/2\", \"mcp+store\", \"rest\"]\n", p)
+	if err != nil || CheckLayout(rows, p) == nil {
+		t.Fatalf("layout without the cli job accepted: %v", err)
 	}
 }
 
