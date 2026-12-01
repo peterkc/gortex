@@ -91,6 +91,8 @@ func TestRegisteredFullSymbolCommitsOnlyAcceptedAttempt(t *testing.T) {
 			caller, cancel := context.WithCancel(base)
 			defer cancel()
 			deadline := time.Now().Add(projectedReadBudget)
+			start := deadline.Add(-projectedReadBudget)
+			var tLeaf, tHandled, tTransition, tValidated time.Duration
 			ctx := context.WithValue(caller, projectedSourceDeadlineKey{}, deadline)
 			calls, accepted := 0, 0
 			var original context.Context
@@ -102,6 +104,9 @@ func TestRegisteredFullSymbolCommitsOnlyAcceptedAttempt(t *testing.T) {
 				var callErr error
 				if !onOwner(func() {
 					calls++
+					if calls == 1 {
+						tLeaf = time.Since(start)
+					}
 					scope := requestRepositoryScopeFromContext(attempt)
 					require.NotNil(t, scope, "real registered request must hold repository authority")
 					require.Positive(t, scope.Holders())
@@ -117,6 +122,9 @@ func TestRegisteredFullSymbolCommitsOnlyAcceptedAttempt(t *testing.T) {
 					require.Equal(t, float64(3), payload["start_line"])
 					require.Equal(t, float64(6), payload["end_line"])
 					afterFreshSymbolAcceptance(attempt, func() { accepted++ })
+					if calls == 1 {
+						tHandled = time.Since(start)
+					}
 					if calls != 1 {
 						return
 					}
@@ -151,7 +159,10 @@ func TestRegisteredFullSymbolCommitsOnlyAcceptedAttempt(t *testing.T) {
 					case "changed_physical":
 						require.NoError(t, os.WriteFile(path, []byte("package probe\n\nfunc Target() int { return 99 }\n"), 0600))
 					}
+					tTransition = time.Since(start)
 					require.ErrorIs(t, validateRequestProjections(original), projectionSuperseded, "old borrowed facts must stay invalid")
+					tValidated = time.Since(start)
+					t.Logf("AZ4Z_TIMING transition=%s to_leaf=%s handled=%s transitioned=%s validated=%s", transition, tLeaf, tHandled, tTransition, tValidated)
 					require.NoError(t, attempt.Err())
 					require.True(t, time.Now().Before(deadline), "the real transition must fit the original150ms")
 					if transition != "changed_physical" {
