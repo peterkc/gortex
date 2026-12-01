@@ -1,0 +1,42 @@
+name: probe-7z57
+
+# Fork-only, not for merge. One-off diagnostic for gtx-7z57: run the git
+# watcher atomic-ref tests with -v on Windows and Linux and print every raw
+# fsnotify event on Windows. Push probe/<name> = H plus this one commit.
+on:
+  push:
+    branches: ['probe/**']
+
+permissions:
+  contents: read
+
+env:
+  CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+  CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: go test -v (probe)
+        shell: bash
+        env:
+          FSNOTIFY_DEBUG: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -o pipefail
+          echo "Head under test (H): $(git rev-parse HEAD^)"
+          go version
+          go test -v -count=5 -timeout 600s -run '^(TestProbeGitRefAtomicReplacementEvents|TestGitWatcherAtomicRefReplacementDoesNotScheduleTopologyRetry)$' ./internal/indexer 2>&1
