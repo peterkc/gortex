@@ -1,0 +1,5 @@
+# fork-test R51 K3 serving projection fixture on range 51, head e6a607f0, patch sha256 4b0c8b1f0317371183b0fe4dd3436f6db30eae9a354d02fa77828ec1549bbac6
+os ubuntu-24.04-arm
+race false
+pkg ./internal/graph/store_pebble ^TestW3K3Serving(EdgeCodec|Projection|ProjectionRejects)$
+timeout 40
