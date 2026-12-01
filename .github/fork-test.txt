@@ -1,0 +1,5 @@
+# fork-test focused arm64 run for rebuild b2 head c6cf37e113fcbce1e96c6afe3a5cc7175bbbe773
+pkg ./internal/parser/languages ^TestRubyExtractor_Rails
+pkg ./internal/indexer ^TestStaleLangsDetection$
+race false
+os ubuntu-24.04-arm
