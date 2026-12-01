@@ -1,0 +1,6 @@
+# fork-test R51 K3 supported Product controls (index dfc8c03a), both packet configs in one list
+os ubuntu-24.04-arm
+race false
+pkg ./internal/indexer ^(TestRebuildEarlyContractIDsNativeCuts|TestRebuildEarlyContractIDsBuiltEmpty|TestRebuildEarlyContractReceiptRefusals|TestRebuildEndpointConstantReduction|TestRebuildEndpointConstantCandidateLimit|TestRebuildContractProducerNativeSeal|TestRebuildContractProducerRefusesUnbuiltAndUnsealed|TestW3C5FactsControls|TestRebuildBuildContractOverlayFrameworkRead|TestRebuildContractOverlayWireRefusal)$
+pkg ./internal/graph/store_pebble ^(TestW3K3SupportedProductQueries|TestW3K3PublicationRead|TestContractsStagePublishesExactDiff|TestSnapshotContractsLegacyDerivedIsPending|TestStageHeadOrderAndPinnedView)$
+timeout 40
