@@ -1,6 +1,8 @@
 package indexer
 
 import (
+	"math"
+
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
 )
@@ -51,6 +53,20 @@ func (idx *Indexer) extractDIContracts(reg *contracts.Registry) {
 			continue
 		}
 		discovered = append(discovered, c)
+		if w3K3SupportedEvent != nil {
+			w3K3SupportedEvent("k3-di-input", [5]any{e.From, e.Kind, e.To, e.FilePath, e.Line}, map[string]any{"edge": struct {
+				*graph.Edge
+				ConfidenceBits uint64         `json:"confidence_bits"`
+				Meta           map[string]any `json:"meta"`
+			}{e, math.Float64bits(e.Confidence), e.Meta}, "record": c})
+		} else if w3NativeEvent != nil {
+			w3NativeEvent("k3-di-input", [5]any{e.From,e.Kind,e.To,e.FilePath,e.Line}, map[string]any{
+				"from":e.From,"to":e.To,"kind":e.Kind,"file_path":e.FilePath,"line":e.Line,"meta":e.Meta,"confidence":e.Confidence,"record":c,
+			})
+		}
+	}
+	if w3K3SupportedEvent != nil {
+		w3K3SupportedEvent("k3-di-complete", "all", map[string]int{"eligible": len(discovered)})
 	}
 	if len(discovered) == 0 {
 		return

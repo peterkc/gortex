@@ -264,7 +264,20 @@ func synthesizeCapabilityEdgesScoped(g graph.Store, changedPrefixes map[string]b
 
 			key := edgeKey{from: candidate.from, to: candidate.to, kind: candidate.kind}
 			current, exists := baseByKey[key]
-			if !exists || lessSource(candidate.source, current.source) {
+			replace := !exists || lessSource(candidate.source, current.source)
+			graph.R51Observe("capability", "base-election", func() map[string]any {
+				return map[string]any{
+					"input": input,
+					"repo": row.RepoPrefix,
+					"output_target": candidate.to,
+					"output_kind": candidate.kind,
+					"incumbent": current.source.identity,
+					"incumbent_repo": current.source.repo,
+					"has_incumbent": exists,
+					"selected": replace,
+				}
+			})
+			if replace {
 				baseByKey[key] = candidate
 			}
 		}
@@ -294,6 +307,13 @@ func synthesizeCapabilityEdgesScoped(g graph.Store, changedPrefixes map[string]b
 		if !add(candidate.from, candidate.to, candidate.kind, candidate.origin, candidate.file, candidate.line, meta) {
 			continue
 		}
+		graph.R51Observe("capability", "base-accepted", func() map[string]any {
+			return map[string]any{
+				"input": candidate.source.identity,
+				"repo": candidate.source.repo,
+				"pending_ordinal": len(pending) - 1,
+			}
+		})
 		switch candidate.kind {
 		case graph.EdgeReadsEnv:
 			readsEnv++
@@ -322,6 +342,25 @@ func synthesizeCapabilityEdgesScoped(g graph.Store, changedPrefixes map[string]b
 			FilePath: s.file, Line: s.line, Origin: s.origin, Meta: s.meta,
 		})
 	}
-	g.AddBatch(nodes, collapseCapabilityIdentities(edges))
+	final := collapseCapabilityIdentities(edges)
+	batch := graph.R51Window()
+	for ordinal, edge := range final {
+		graph.R51Observe("capability", "offer", func() map[string]any {
+			return map[string]any{
+				"batch": batch,
+				"edge": graph.R51Edge(edge),
+				"ordinal": ordinal,
+			}
+		})
+	}
+	for ordinal, node := range nodes {
+		graph.R51Observe("capability", "offer-node", func() map[string]any {
+			return map[string]any{
+				"node": graph.R51Node(node),
+				"ordinal": ordinal,
+			}
+		})
+	}
+	graph.R51AddBatch(g, batch, nodes, final)
 	return readsEnv, execProc, fieldAccess, nil
 }

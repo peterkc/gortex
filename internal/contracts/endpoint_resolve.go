@@ -175,7 +175,16 @@ func resolveCompositeEndpointField(comp *sitter.Node, src []byte, filePath, repo
 // using the graph-wide constant store. A same-file definition wins outright;
 // otherwise the value must be unique across the repo's candidates — distinct
 // candidate values are ambiguous and dropped (never guessed).
-func resolveConstIdentifier(name, filePath, repoPrefix string, store EndpointConstStore) (string, bool) {
+var W3K3SupportedConstant func(string, any, any)
+
+func resolveConstIdentifier(name, filePath, repoPrefix string, store EndpointConstStore) (answer string, found bool) {
+	var observedCandidates []EndpointConstantCandidate
+	var observedValues map[string]string
+	var observedErr error
+	if W3K3SupportedConstant != nil {
+		defer func() { W3K3SupportedConstant("k3-supported-native-constant", [3]string{filePath,repoPrefix,name}, map[string]any{
+			"candidates":observedCandidates,"values":observedValues,"answer":answer,"found":found,"read_error":observedErr!=nil}) }()
+	}
 	if store == nil {
 		return "", false
 	}
@@ -184,6 +193,7 @@ func resolveConstIdentifier(name, filePath, repoPrefix string, store EndpointCon
 		return "", false
 	}
 	cands := endpointConstantCandidates(name, repoPrefix, store)
+	observedCandidates = cands
 	if len(cands) == 0 {
 		return "", false
 	}
@@ -199,6 +209,7 @@ func resolveConstIdentifier(name, filePath, repoPrefix string, store EndpointCon
 		return "", false
 	}
 	vals, err := store.ConstantValuesByNodeIDs(ids)
+	observedValues, observedErr = vals, err
 	if err != nil || len(vals) == 0 {
 		return "", false
 	}

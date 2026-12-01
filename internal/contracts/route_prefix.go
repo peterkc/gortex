@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+var W3NativeRouterOrder func(class, event string, key, value any)
+
 // Cross-file route-prefix joining for HTTP contract IDs.
 //
 // A sub-router is frequently declared in one file and *mounted* under a
@@ -222,6 +224,8 @@ var laravelPrefixRE = regexp.MustCompile(`Route::prefix\(\s*["']([^"']+)["']\s*\
 // contract / in scanFiles — i.e. repo-prefixed when the indexer uses a
 // repo prefix); returning nil for a path skips files that can't be read.
 // The pass mutates the registry in place via ReplaceByID.
+var W3K3SupportedRouterFacts func(string, []byte, RouterFacts)
+
 func JoinRouterPrefixes(reg *Registry, scanFiles []string, srcFor func(filePath string) []byte) {
 	if reg == nil || srcFor == nil {
 		return
@@ -239,7 +243,9 @@ func JoinRouterPrefixes(reg *Registry, scanFiles []string, srcFor func(filePath 
 	}
 	facts := make(map[string]RouterFacts, len(paths))
 	for path := range paths {
-		facts[path] = RouterFileFacts(path, srcFor(path))
+		source := srcFor(path)
+		facts[path] = RouterFileFacts(path, source)
+		if W3K3SupportedRouterFacts != nil { W3K3SupportedRouterFacts(path, source, facts[path]) }
 	}
 	JoinRouterPrefixFacts(reg, facts)
 }
@@ -586,6 +592,9 @@ func JoinRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts) {
 	// Instead clear the old bucket (purging every secondary index) and
 	// re-Add each contract under its own — possibly rewritten — ID.
 	for _, rw := range rewrites {
+		if W3NativeRouterOrder != nil {
+			W3NativeRouterOrder("EI2", "apply", rw.oldID, map[string]any{"clear": reg.ByID(rw.oldID), "append": rw.list})
+		}
 		reg.ReplaceByID(rw.oldID, nil)
 		for _, c := range rw.list {
 			reg.Add(c)
