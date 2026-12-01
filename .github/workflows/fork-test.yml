@@ -32,6 +32,8 @@ name: fork-test
 #   count <n>       go test -count, 1 (default) to 50 (at most one); repeats
 #                   each selected test n times in one go test call, to measure
 #                   timing margins or flakiness. Not allowed with compile-only.
+#                   The timeout line covers all n repeats, so raise it when n
+#                   repeats may need more than 40 minutes.
 # Packages that share a filter form a group. Each group runs in its own job
 # per runner, all in parallel, so a fast group reports without waiting for a
 # slow one: one go test -list call and one go test call per job. Without
@@ -410,7 +412,7 @@ jobs:
               echo "- \`$test\` in \`$dir\`"
               echo '  ```'
               while IFS= read -r l; do echo "  $l"; done <<<"$first"
-              echo "  repro: go test ${build[*]} -count=1 -run '$runre' $dir"
+              echo "  repro: go test ${build[*]} -count=${TEST_COUNT} -run '$runre' $dir"
               echo '  ```'
             } >> "$GITHUB_STEP_SUMMARY"
           done
