@@ -32,6 +32,8 @@ const (
 type RebuildTemporalStats struct {
 	WrapperRounds                         int
 	WrapperCapped                         bool
+	R51Offers, R51OfferBytes uint64
+	R51Runs int
 	Wrappers, Resolved, Moves, SpillBytes uint64
 }
 
@@ -47,6 +49,7 @@ type RebuildTemporalPass struct {
 	addRows   []row
 	addBytes  int
 	addRuns   int
+	r51OfferBytes uint64
 	addDir    string
 	spill     uint64
 }
@@ -93,6 +96,7 @@ func (b *BuildStore) RebuildTemporal(ctx context.Context, receipts iter.Seq2[Par
 	}
 	err = b.withWrites(func() error { return p.apply(ctx) })
 	stats.SpillBytes = p.spill
+	stats.R51Offers, stats.R51OfferBytes, stats.R51Runs = p.adds, p.r51OfferBytes, p.addRuns
 	return stats, err
 }
 
@@ -467,6 +471,10 @@ func (p *RebuildTemporalPass) QueueAdd(ctx context.Context, e *graph.Edge) error
 			return err
 		}
 	}
+	if uint64(size) > ^uint64(0)-p.r51OfferBytes {
+		return invalid("R51 Temporal offer charge overflow")
+	}
+	p.r51OfferBytes += uint64(size)
 	p.addRows = append(p.addRows, row{key, raw})
 	p.addBytes += size
 	if p.addBytes >= p.threshold {

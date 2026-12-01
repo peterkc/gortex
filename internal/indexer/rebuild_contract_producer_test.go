@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"iter"
 	"os"
@@ -18,6 +19,9 @@ import (
 
 func TestRebuildContractProducerNativeSeal(t *testing.T) {
 	const route, partial, env, bean = "http::POST::/items", "http::POST::/partial", "env::PY_KEEP", "di::Service"
+	var firstCharge uint64
+	var firstRecords int
+	var firstInput string
 	for _, spillAt := range []int{1, 1 << 20} {
 		t.Run(fmt.Sprint(spillAt), func(t *testing.T) {
 			ctx, root, lease := t.Context(), t.TempDir(), t.TempDir()
@@ -85,7 +89,9 @@ func Register(m *http.ServeMux) {
 			census := &rebuildExtractorCensus{byPath: map[string]string{}, originByGraphPath: map[string]string{}}
 			var manifestFiles []store_pebble.ManifestFile
 			native := contracts.NewRegistry()
+			inputHash := sha256.New()
 			for _, src := range sources {
+				fmt.Fprintf(inputHash, "%q %q %x\n", src.file, src.language, sha256.Sum256([]byte(src.text)))
 				raw := []byte(src.text)
 				require.NoError(t, os.WriteFile(filepath.Join(root, src.file), raw, 0o600))
 				ext, ok := idx.registry.GetByLanguage(src.language)
@@ -195,6 +201,19 @@ func Register(m *http.ServeMux) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, parsedBefore, parser.ParseCount())
+			fixture := fmt.Sprintf("%x", inputHash.Sum(nil))
+			const minimum = 80 * (8192 + 4) * 2 // exact Go EnvVar ID and metadata name contributions
+			require.GreaterOrEqual(t, stats.Records, 80)
+			require.GreaterOrEqual(t, stats.R51OfferBytes, uint64(minimum))
+			require.Greater(t, stats.R51OfferBytes, uint64(1<<20))
+			if spillAt == 1 {
+				require.Equal(t, stats.Records-1, stats.SpillRuns, "only the last drain is not spill")
+				firstInput, firstCharge, firstRecords = fixture, stats.R51OfferBytes, stats.Records
+			} else {
+				require.Equal(t, firstInput, fixture)
+				require.Equal(t, firstCharge, stats.R51OfferBytes)
+				require.Equal(t, firstRecords, stats.Records)
+			}
 			require.Positive(t, stats.SpillRuns)
 			require.Positive(t, stats.SpillBytes)
 			t.Logf("source spill: threshold=%d records=%d runs=%d bytes=%d peakBatch=%d", spillAt, stats.Records, stats.SpillRuns, stats.SpillBytes, stats.PeakBatchBytes)
@@ -232,6 +251,7 @@ func Register(m *http.ServeMux) {
 			partialScope, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{ContractIDs: []string{partial}}, true)
 			require.True(t, partialScope)
 			require.ErrorIs(t, err, contracts.ErrContractCoverageIncomplete)
+			t.Logf("R51_FR47 stage=late-contract fixture=%s threshold=%d offers=%d charged=%d runs=%d physical=%d peak=%d parity=selected", fixture, spillAt, stats.Records, stats.R51OfferBytes, stats.SpillRuns, stats.SpillBytes, stats.PeakBatchBytes)
 		})
 	}
 }

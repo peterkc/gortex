@@ -18,6 +18,7 @@ import (
 type RebuildContractSourceStats struct {
 	Records, PeakBatchBytes, SpillRuns int
 	SpillBytes                         int64
+	R51OfferBytes uint64
 }
 
 // WithRebuildContractSources freezes the post-parse record stream across main.
@@ -129,6 +130,10 @@ func appendContractSource(ctx context.Context, runs *sortedRuns, stats *RebuildC
 		stats.SpillRuns++
 		stats.SpillBytes += info.Size()
 	}
+	if uint64(size) > ^uint64(0)-stats.R51OfferBytes {
+		return invalid("R51 contract source offer charge overflow")
+	}
+	stats.R51OfferBytes += uint64(size)
 	runs.rows = append(runs.rows, row{key, e.buf})
 	runs.bytes += size
 	stats.Records++
