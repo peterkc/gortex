@@ -1,0 +1,5 @@
+# fork-test R51 D98-rebound U1 gaps focused (resolver FrameworkBatchWriter), index cbc552c6, base 1a742a09
+os ubuntu-24.04-arm
+race false
+pkg ./internal/resolver ^TestR51FrameworkBatchWriter$
+timeout 40
