@@ -1,0 +1,11 @@
+# gtx-uw8k bcdb9d68: every touched package whole, race on.
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/parser/languages
+pkg ./internal/semantic/goanalysis
+pkg ./internal/resolver
+pkg ./internal/mcp
+pkg ./internal/indexer ^Test[A-C]
+pkg ./internal/indexer/ ^(Test[D-Z_a-z0-9]|Example|Fuzz)
