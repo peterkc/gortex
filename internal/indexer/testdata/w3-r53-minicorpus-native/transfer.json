@@ -1,21 +1,21 @@
 {
   "schema": "w3-bplus-ci-fixture-transfer/1",
   "phase": "native",
-  "archive_sha256": "acceaa7f5f3e8c2b1f226c11fa3dec730768ca24f561f5d534c1d1d03d20d511",
-  "archive_bytes": 5525,
+  "archive_sha256": "37c78e3c9f5fc32d4e7c76e05a89bbdb4f824592c6be38b6c190cfc779dff6aa",
+  "archive_bytes": 5647,
   "files": {
-    "nestjs/ORACLE-AUTO.accepted-inputs.ndjson": "ba566fc8580ee7699eb434bd0dc0cd40c730cb8e49cd91412e9e9ad2964e655a",
-    "nestjs/ORACLE-AUTO.binary.sha256": "9d2401f626df616a7ebaaeacbdbcf86782079b65eb734427fcc5729201294113",
-    "nestjs/ORACLE-AUTO.json": "c154f47579be0924fcdb996ec63e3832f8efcdfa91f336fb76eca6070784be78",
-    "nestjs/ORACLE-AUTO.native-receipt.json": "08a8a4394722231c0fdfdab4caa00ab57809eeb9009f8e2905ea032d318e23e7",
-    "nestjs/ORACLE-DIRECT.accepted-inputs.ndjson": "6201d01d9038ef7dd89c2de6c962ff5280c3d21e8972e3de3541de0f9913b8eb",
-    "nestjs/ORACLE-DIRECT.binary.sha256": "9d2401f626df616a7ebaaeacbdbcf86782079b65eb734427fcc5729201294113",
-    "nestjs/ORACLE-DIRECT.json": "c154f47579be0924fcdb996ec63e3832f8efcdfa91f336fb76eca6070784be78",
-    "nestjs/ORACLE-DIRECT.native-receipt.json": "313f2d8f56ce7ca541c55e082f11c56d153ff44d8f62addd794ea8669a23553a",
-    "nestjs/ORACLE-SHADOW.accepted-inputs.ndjson": "65141d15843cd4197d17dd63641179eb556a62b638d656ad8c3147ac667077ad",
-    "nestjs/ORACLE-SHADOW.binary.sha256": "9d2401f626df616a7ebaaeacbdbcf86782079b65eb734427fcc5729201294113",
-    "nestjs/ORACLE-SHADOW.json": "c154f47579be0924fcdb996ec63e3832f8efcdfa91f336fb76eca6070784be78",
-    "nestjs/ORACLE-SHADOW.native-receipt.json": "df688ace85e5cb0639b4106fff6ede8e581c5287714f181fcadeab42e004d18a",
-    "nestjs/manifest.json": "b6e30a4ee5c40d5431962419fde42a8d156080c0c0467817910acb19577df9a5"
+    "nestjs/ORACLE-AUTO.accepted-inputs.ndjson": "712ec19ed362e71929642b86a14f9397dd00b0a878e70d076ef09d378f3dd056",
+    "nestjs/ORACLE-AUTO.binary.sha256": "25ea3e2335380922cacc2fefa7a65969f2092db9e9f4b7c80b563a1221b885fd",
+    "nestjs/ORACLE-AUTO.json": "e90b1de3f116bae6bcd6ebf7cdd261818f4048b9b545ba62cd66ce446264e649",
+    "nestjs/ORACLE-AUTO.native-receipt.json": "831d4c25069660c063bc1bb1362a28a49dd9403f58dceb1fbf0e72bd6c86eedb",
+    "nestjs/ORACLE-DIRECT.accepted-inputs.ndjson": "0c084098bc1283ccef0e7c3021b74459016841cbe6fa9673f04254d4ce6d8c4c",
+    "nestjs/ORACLE-DIRECT.binary.sha256": "25ea3e2335380922cacc2fefa7a65969f2092db9e9f4b7c80b563a1221b885fd",
+    "nestjs/ORACLE-DIRECT.json": "e90b1de3f116bae6bcd6ebf7cdd261818f4048b9b545ba62cd66ce446264e649",
+    "nestjs/ORACLE-DIRECT.native-receipt.json": "c0030436f23471b5ea8b80d68ff7f399a93a3d1fc2c696432b80a6aefdf43dd1",
+    "nestjs/ORACLE-SHADOW.accepted-inputs.ndjson": "14fb9cad397a8d09338789720eaca424d0789aeb9e1cafe0a6211ba559a84aec",
+    "nestjs/ORACLE-SHADOW.binary.sha256": "25ea3e2335380922cacc2fefa7a65969f2092db9e9f4b7c80b563a1221b885fd",
+    "nestjs/ORACLE-SHADOW.json": "e90b1de3f116bae6bcd6ebf7cdd261818f4048b9b545ba62cd66ce446264e649",
+    "nestjs/ORACLE-SHADOW.native-receipt.json": "deb2b1e2d756cd1d1ca7a25be9d5837897ad8987eb3251ba34484052ac42f0c1",
+    "nestjs/manifest.json": "260542fda801cb8a66752a14cc3f5d2629ce6ab87600c4126ff279b1eea396f7"
   }
 }
