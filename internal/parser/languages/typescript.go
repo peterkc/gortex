@@ -511,6 +511,7 @@ func (e *TypeScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 					Origin: graph.OriginASTResolved, Confidence: 0.92,
 				}
 				stampReturnUsage(edge, c.returnUsage)
+				observeK1Call(edge, c.expr, src, len(result.Edges))
 				result.Edges = append(result.Edges, edge)
 				continue
 			}
@@ -523,6 +524,7 @@ func (e *TypeScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 				Kind: graph.EdgeCalls, FilePath: filePath, Line: c.line,
 			}
 			stampReturnUsage(edge, c.returnUsage)
+			observeK1Call(edge, c.expr, src, len(result.Edges))
 			result.Edges = append(result.Edges, edge)
 			continue
 		}
@@ -535,6 +537,7 @@ func (e *TypeScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 					Origin: graph.OriginASTResolved, Confidence: 0.9,
 				}
 				stampReturnUsage(edge, c.returnUsage)
+				observeK1Call(edge, c.expr, src, len(result.Edges))
 				result.Edges = append(result.Edges, edge)
 				continue
 			}
@@ -544,6 +547,7 @@ func (e *TypeScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 				Meta: map[string]any{"via": "store-factory", "store_binding": binding, "store_action": c.method},
 			}
 			stampReturnUsage(edge, c.returnUsage)
+			observeK1Call(edge, c.expr, src, len(result.Edges))
 			result.Edges = append(result.Edges, edge)
 			continue
 		}
@@ -557,6 +561,7 @@ func (e *TypeScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 			stampFactoryChainReceiver(edge, c.receiver, resolveChainType(c.receiver, tenv, result))
 		}
 		stampReturnUsage(edge, c.returnUsage)
+		observeK1Call(edge, c.expr, src, len(result.Edges))
 		result.Edges = append(result.Edges, edge)
 	}
 

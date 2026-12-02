@@ -3650,6 +3650,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 				}
 				sampleDrainWAL()
 				edgeRows := len(edges)
+				if observe := w3K1NativeObserver; observe != nil {
+					observe.drain(edgeRows)
+				}
 				drainPressure.afterEdgeBatch(edgeRows)
 			}
 			// Re-assert the builtin sentinels the edge drain just overwrote.
@@ -4287,6 +4290,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 						}
 					}
 
+					if observe := w3K1NativeObserver; observe != nil && !skipped && err == nil {
+						observe.input(relPath, lang, src)
+					}
+
 					// Append coverage artifacts (todos / licenses /
 					// ownership) before applyRepoPrefix so they get the
 					// same multi-repo namespacing treatment as
@@ -4379,6 +4386,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 						if !graphBatch.add(result.Nodes, result.Edges, func() {
 							recordStreamedMtime(durablePath, durableMtime)
 						}) {
+							if observe := w3K1NativeObserver; observe != nil {
+								observe.offer("immediate-add-batch", result.Edges)
+							}
 							idx.graph.AddBatch(result.Nodes, result.Edges)
 							recordStreamedMtime(durablePath, durableMtime)
 						}
@@ -4639,6 +4649,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 	idx.emitSizeSkipNodes(skippedBySize)
 	idx.emitContentSkipNodes(skippedByContent)
 	idx.emitParseFailedSkipNodes(parseFailedFiles)
+	if observe := w3K1NativeObserver; observe != nil {
+		observe.raw(shadowTaken, idx.graph)
+	}
 
 	// Keep the existing parser outcome ledger and walk-time versions.
 	// Publish only after the replacement graph and search indexes commit;

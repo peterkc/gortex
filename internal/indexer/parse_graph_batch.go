@@ -127,6 +127,9 @@ func (b *parseGraphBatch) flushLocked() {
 		nodes = append(nodes, entry.nodes...)
 		edges = append(edges, entry.edges...)
 	}
+	if observe := w3K1NativeObserver; observe != nil {
+		observe.offer("direct-parse-add-batch", edges)
+	}
 	b.store.AddBatch(nodes, edges)
 	for _, entry := range b.pending {
 		if entry.onDurable != nil {

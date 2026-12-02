@@ -1,0 +1,11 @@
+{
+  "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "corpus": "gortex-r53-minicorpus",
+  "files": {
+    "bench/fixtures/di/angular/src/app/users/user.model.ts": "c4d25e9c1b04c251f75729a4747e9a4fa8414aa2afa5f0ba318edab9e3f9fb97",
+    "bench/fixtures/di/angular/src/app/users/users.service.ts": "a65f1b68f26fda1af740f441b6fd58bd4aabb1fc2cc10a30765291a21d50d2ff",
+    "go.mod": "dc2a226444c5d39d2ec48bfb7b3fa5c8bd5fc24449166d5bac7908f2200fdf3d",
+    "internal/analysis/proxy_filter.go": "4cc08cda6e8c4e05501da6ca7da6de80d7d936ae15b4b6d5c54c32a45bba685f"
+  },
+  "scope": "supported"
+}

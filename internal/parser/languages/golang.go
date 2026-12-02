@@ -919,6 +919,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 					},
 				}
 				stampReturnUsage(edge, c.returnUsage)
+				observeK1Call(edge, c.callNode, src, len(result.Edges))
 				result.Edges = append(result.Edges, edge)
 				emitGoSpawnEdge(c, callerID, target, filePath, result)
 				continue
@@ -1016,6 +1017,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 					Meta: meta,
 				}
 				stampReturnUsage(edge, c.returnUsage)
+				observeK1Call(edge, c.callNode, src, len(result.Edges))
 				result.Edges = append(result.Edges, edge)
 				emitGoSpawnEdge(c, callerID, target, filePath, result)
 				continue
@@ -1036,6 +1038,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			applyGoTemporalStartMeta(edge, c)
 			stampReturnUsage(edge, c.returnUsage)
 			attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
+			observeK1Call(edge, c.callNode, src, len(result.Edges))
 			result.Edges = append(result.Edges, edge)
 			emitGoSpawnEdge(c, callerID, target, filePath, result)
 			continue
@@ -1054,6 +1057,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			applyGoTemporalStartMeta(edge, c)
 			stampReturnUsage(edge, c.returnUsage)
 			attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
+			observeK1Call(edge, c.callNode, src, len(result.Edges))
 			result.Edges = append(result.Edges, edge)
 			emitGoSpawnEdge(c, callerID, target, filePath, result)
 			continue
@@ -1103,6 +1107,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		applyGoTemporalStartMeta(edge, c)
 		stampReturnUsage(edge, c.returnUsage)
 		attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
+		observeK1Call(edge, c.callNode, src, len(result.Edges))
 		result.Edges = append(result.Edges, edge)
 		emitGoSpawnEdge(c, callerID, target, filePath, result)
 	}
