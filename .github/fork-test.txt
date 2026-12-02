@@ -1,0 +1,7 @@
+# R53 NestJS paired weak-winner replay: actual Auto and forced Shadow/Direct.
+os ubuntu-24.04-arm
+race false
+timeout 40
+count 1
+pkg ./internal/resolver ^(TestR53NativeGuardTraceKeepsMultiplicityAndFrozenCandidates|TestR53NativeCandidateTrace)$
+pkg ./internal/indexer ^(TestW3BPlusSmallIdentity|TestW3R53NestContextNative)$
