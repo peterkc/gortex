@@ -322,12 +322,54 @@ jobs:
 
   lint:
     runs-on: ubuntu-24.04
+    # actions: write lets the main run delete its older lint caches.
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # setup-go's own cache is off: its key is per OS and go.sum, so the
+      # first job on main to finish saves it (often a small one) and every
+      # later job hits that key and never saves. Lint got a 34 MB cache.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Locate the Go caches
+        id: go-paths
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+
+      # Read the Go caches the main-only warm job saves for ubuntu-24.04.
+      # Lint never saves them.
+      - name: Restore the Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: ci-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ci-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            ci-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-
+
+      # golangci-lint-action's own cache key stays fixed for 7 days, and a
+      # hit on it never saves, so its first small save was reused unchanged.
+      # Main saves the lint cache under a new key on every run instead; every
+      # ref restores the newest one. Stale entries are safe: golangci-lint
+      # keys its results by file content.
+      - name: Restore the lint cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: ci-lint-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ci-lint-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            ci-lint-${{ steps.go-paths.outputs.version }}-
 
       - name: Cgo aliasing flags
         run: sh scripts/check-cgo-flags.sh
@@ -340,6 +382,7 @@ jobs:
         with:
           version: v2.14.0
           args: --timeout=10m
+          skip-cache: true
 
       # goreleaser used to run `go mod tidy` as a release before-hook, which
       # meant an untidy go.mod was silently rewritten inside the release
@@ -355,6 +398,24 @@ jobs:
             echo "FATAL: go.mod/go.sum are not tidy — run \`go mod tidy\` and commit the result" >&2
             exit 1
           fi
+
+      - name: Save the lint cache
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: ci-lint-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+
+      - name: Delete older main lint caches
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ci-lint-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key ci-lint- -L 100 --json id,key |
+            jq -r --arg keep "$KEEP" '.[] | select(.key != $keep) | .id' |
+            while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY"; done
 
   build-onnx:
     runs-on: ubuntu-24.04
