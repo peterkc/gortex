@@ -31,7 +31,7 @@ func TestW3R53MinicorpusProduct(t *testing.T) {
 	require.Equal(t, strings.TrimSpace(string(stamp)), fmt.Sprintf("%x", sha256.Sum256(raw)))
 	require.Equal(t, "w3-bplus-ci-fixture-transfer/1", transfer.Schema)
 	require.Equal(t, "native", transfer.Phase)
-	require.Len(t, transfer.Files, len(groups)*9)
+	require.Len(t, transfer.Files, len(groups)*17)
 
 	for _, fixture := range groups {
 		t.Run(fixture, func(t *testing.T) {
@@ -48,18 +48,26 @@ func TestW3R53MinicorpusProduct(t *testing.T) {
 				return b
 			}
 			require.Equal(t, fixtureBytes, read("manifest.json"))
-			observed := make(map[string][]w3R53MiniObservation, 2)
+			sites, err := os.ReadFile(filepath.Join(w3R53MiniDir, fixture, "sites.json"))
+			require.NoError(t, err)
+			require.Equal(t, sites, read("sites.json"))
+			observed := make(map[string][]w3R53MiniObservation, 3)
 			var binary []byte
-			for _, route := range []string{"shadow", "direct"} {
-				arm := "ORACLE-" + strings.ToUpper(route)
+			var autoRoute string
+			for _, route := range []string{"auto", "shadow", "direct"} {
+				arm := "ORACLE"
+				if route != "auto" {
+					arm += "-" + strings.ToUpper(route)
+				}
+				require.NotEmpty(t, read(arm+".refs.ndjson"))
 				var receipt struct {
 					Corpus      string `json:"corpus"`
 					Scope       string `json:"scope"`
 					Commit      string `json:"commit"`
 					ManifestSHA string `json:"manifest_sha256"`
 					Requested   string `json:"requested_path"`
-					Shadow      bool   `json:"shadow"`
-					Drained     int    `json:"drained_edges"`
+					Shadow      *bool  `json:"shadow"`
+					Drained     *int   `json:"drained_edges"`
 				}
 				require.NoError(t, json.Unmarshal(read(arm+".native-receipt.json"), &receipt))
 				require.Equal(t, w3R53MiniCorpus, receipt.Corpus)
@@ -67,13 +75,21 @@ func TestW3R53MinicorpusProduct(t *testing.T) {
 				require.Equal(t, w3R53MiniCommit, receipt.Commit)
 				require.Equal(t, manifestSHA, receipt.ManifestSHA)
 				require.Equal(t, route, receipt.Requested)
-				require.Equal(t, route == "shadow", receipt.Shadow)
-				if route == "shadow" {
-					require.Positive(t, receipt.Drained)
+				require.NotNil(t, receipt.Shadow)
+				require.NotNil(t, receipt.Drained)
+				actual := "direct"
+				if *receipt.Shadow {
+					actual = "shadow"
+					require.Positive(t, *receipt.Drained)
+				} else {
+					require.Zero(t, *receipt.Drained)
+				}
+				if route == "auto" {
+					autoRoute = actual
 					binary = read(arm + ".binary.sha256")
 					require.Regexp(t, `^[a-f0-9]{64}  [^\n]+\n$`, string(binary))
 				} else {
-					require.Zero(t, receipt.Drained)
+					require.Equal(t, route, actual)
 					require.Equal(t, binary, read(arm+".binary.sha256"))
 				}
 				w3R53MiniCheckAccepted(t, fixtureBytes, read(arm+".accepted-inputs.ndjson"))
@@ -101,12 +117,17 @@ func TestW3R53MinicorpusProduct(t *testing.T) {
 				"after-main":    filepath.Join(out, "after-main.ndjson"),
 				"publication":   filepath.Join(out, "publication.ndjson"),
 			})
-			shadow, direct := observed["shadow"], observed["direct"]
+			w3R53ProductRawCustody(t, fixture, manifestSHA, out, product)
+			auto, shadow, direct := observed["auto"], observed["shadow"], observed["direct"]
+			require.Len(t, auto, len(product))
 			require.Len(t, shadow, len(product))
 			require.Len(t, direct, len(product))
 			for i, row := range product {
 				caseName := row.Site.Name + "/" + row.Cut
 				t.Run(caseName, func(t *testing.T) {
+					require.Equal(t, row.Site, auto[i].Site)
+					require.Equal(t, row.Cut, auto[i].Cut)
+					require.NotNil(t, auto[i].Rows)
 					require.Equal(t, row.Site, shadow[i].Site)
 					require.Equal(t, row.Site, direct[i].Site)
 					require.Equal(t, row.Cut, shadow[i].Cut)
@@ -126,6 +147,7 @@ func TestW3R53MinicorpusProduct(t *testing.T) {
 						"fixture": fixture, "manifest_sha256": manifestSHA,
 						"status": status, "observation": row,
 						"native_shadow": shadow[i].Rows, "native_direct": direct[i].Rows,
+						"native_auto": auto[i].Rows, "native_auto_route": autoRoute,
 					})
 					require.NoError(t, err)
 					fmt.Printf("R53_MINICORPUS %s\n", evidence)

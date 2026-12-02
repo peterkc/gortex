@@ -8,13 +8,14 @@
   "corpus": "gortex-r53-minicorpus",
   "drained_edges": 0,
   "edges": 69,
-  "index_ctx_with_observers_ns": 61523941,
+  "index_ctx_with_observers_ns": 75886124,
   "manifest_sha256": "b2871e9e48ec409de79ce826b8dfa55aad169b4828f2f9a2c5943ffb46686670",
   "nodes": 34,
   "parsed_files": 3,
   "parsed_languages": {
     "typescript": 3
   },
+  "r51_lineage_sha256": "7f8e1fa60a02c3a47c6da570c65d15b0745cfc0514fd5dbc057209c85e2db0b3",
   "requested_path": "direct",
   "revision": "1a742a090f940dfcd9469f7bebda56352fc5edf3",
   "scope": "supported",
@@ -43,7 +44,7 @@
     },
     "native-events": {
       "rows": 365,
-      "sha256": "3011f92aa46cfbabac1be18c627abd5a5fc777365ea4985a7ea72ec3f7a012b8"
+      "sha256": "7f3e133d0a95bcb1a6799a47b44b14a26c40c8501d5b6332c5148567529bbd1a"
     },
     "native-k3-trace": {
       "rows": 2,
