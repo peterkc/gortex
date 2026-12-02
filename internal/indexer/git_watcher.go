@@ -72,6 +72,10 @@ type GitWatcher struct {
 	stopCalled                    bool
 	stopComplete                  chan struct{}
 
+	// refEventObserved sees each ref event the loop receives, before it is
+	// handled. A test hook, set before Start; nil in production.
+	refEventObserved func(fsnotify.Event)
+
 	// Worktree topology belongs to the shared git common directory, not to
 	// this checkout's private gitdir. Every watcher runs one bounded control
 	// probe for its exact ref state; exactly one elected watcher also samples
@@ -421,6 +425,9 @@ func (gw *GitWatcher) loop() {
 				return
 			}
 			if gw.isRefEvent(event.Name) {
+				if gw.refEventObserved != nil {
+					gw.refEventObserved(event)
+				}
 				if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
 					// Atomic ref replacement invalidates the old exact file watch, but
 					// that is an expected transition, not a degraded family. The
