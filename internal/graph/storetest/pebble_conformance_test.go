@@ -28,6 +28,7 @@ func TestPebbleStoreConformance(t *testing.T) {
 	}, storetest.Semantics{
 		Reads: storetest.ReadsDetached, EvictsEmptyRepoPrefix: true, AdjacencyLineOrdered: true,
 		CanonicalIncomingTies: true, ConcurrentSnapshotReads: conformanceSnapshotReads,
+		DeferredReleaseEnrichment: true, DeferredBlameEnrichment: true,
 	})
 }
 
