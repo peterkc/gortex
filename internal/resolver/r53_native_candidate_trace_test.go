@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -121,16 +122,38 @@ func TestR53NativeCandidateTrace(t *testing.T) {
 		data, err := missing.Finish()
 		require.ErrorContains(t, err, "missing completed method")
 		require.Nil(t, data)
-		overflow, err := graph.R53StartNativeCandidateTrace()
-		require.NoError(t, err)
-		defer overflow.Close()
-		probe := graph.R53BeginNativeCandidate(&graph.Edge{From: caller.ID, FilePath: path, Line: 17, Kind: graph.EdgeCalls})
-		require.NotNil(t, probe)
-		for i := 0; i < 1025; i++ {
-			probe.Record("test", nil)
+
+		for _, tc := range []struct {
+			name    string
+			count   int
+			payload string
+			wantErr string
+		}{
+			// Two completed methods plus 1023 small rows exceed only the row limit.
+			{"row_limit", 1023, "", "row limit exceeded"},
+			// Sixteen 8 KiB payloads exceed the total byte limit, not the per-row limit.
+			{"byte_limit", 16, strings.Repeat("x", 8<<10), "byte limit exceeded"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				overflow, err := graph.R53StartNativeCandidateTrace()
+				require.NoError(t, err)
+				defer overflow.Close()
+				// Complete both methods so a missed limit cannot fail for missing observations.
+				for _, edge := range []*graph.Edge{
+					{From: control.ID, FilePath: path, Line: 9, Kind: graph.EdgeCalls},
+					{From: caller.ID, FilePath: path, Line: 17, Kind: graph.EdgeCalls},
+				} {
+					probe := graph.R53BeginNativeCandidate(edge)
+					require.NotNil(t, probe)
+					probe.Record("method_end", nil)
+				}
+				for i := 0; i < tc.count; i++ {
+					graph.R53NativeCandidateFile(path, "test", tc.payload)
+				}
+				data, err := overflow.Finish()
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, data)
+			})
 		}
-		data, err = overflow.Finish()
-		require.ErrorContains(t, err, "row limit exceeded")
-		require.Nil(t, data)
 	})
 }
