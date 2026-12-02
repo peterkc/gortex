@@ -199,6 +199,10 @@ const (
 	rebuildPassMacroBody        = "macro-body\x00"
 )
 
+// A held declaration alone cannot activate a candidate cohort. Keep its
+// exact primary name on a separate input key until a real site looks it up.
+func rebuildPassHeldConventionKey(key string) string { return "held-convention\x00" + key }
+
 func rebuildPassMacroSite(e *graph.Edge, source, target *graph.Node) string {
 	if e.Kind != graph.EdgeCalls || e.From == "" || e.To == "" {
 		return ""
@@ -249,7 +253,10 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 	macro := selection.allows(SynthMacroExpansion)
 	express := selection.allows(SynthExpressResolve)
 	rtk := selection.allows(SynthRTKQuery)
-	const pass = store_pebble.RebuildRelationPass
+	const (
+		name = store_pebble.RebuildRelationName
+		pass = store_pebble.RebuildRelationPass
+	)
 	nodeBridge, edgeBridge, edge := rules.NodeBridge, rules.Bridge, rules.Edge
 	macroPresent := false
 	node := rules.Node
@@ -260,16 +267,26 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		if macro && n.Kind == graph.KindMacro && functionLikeMacro(n) {
 			macroPresent = true
 		}
-		// The site already adds the suffix-stripped name when native
-		// queries it. Live candidates project only their primary name.
-		if react && !held && n.Name != "" && isConventionResolvable(n) {
-			if err := emit(store_pebble.RebuildRelationName, rebuildPassReactCandidate+"\x00"+n.Name); err != nil {
-				return err
-			}
-		}
-		if express && !held && n.Name != "" && isConventionResolvable(n) {
-			if err := emit(store_pebble.RebuildRelationName, rebuildPassExpressCandidate+"\x00"+n.Name); err != nil {
-				return err
+		// Only the site's query strips suffixes. A declaration uses the
+		// name actually indexed by the native convention lookup.
+		if n.Name != "" && isConventionResolvable(n) {
+			for _, candidate := range []struct {
+				enabled bool
+				prefix  string
+			}{
+				{react, rebuildPassReactCandidate},
+				{express, rebuildPassExpressCandidate},
+			} {
+				if !candidate.enabled {
+					continue
+				}
+				key := candidate.prefix + "\x00" + n.Name
+				if held {
+					key = rebuildPassHeldConventionKey(key)
+				}
+				if err := emit(name, key); err != nil {
+					return err
+				}
 			}
 		}
 		if rtk && !held && n.Kind == graph.KindFunction && n.Name != "" {
@@ -360,21 +377,31 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 	mutationSite := func(e *graph.Edge, source, target *graph.Node) bool {
 		return e.Kind == graph.EdgeCalls && graph.IsUnresolvedTarget(e.To) && rebuildObserverMutationEdge(e, source, target)
 	}
-	forEachOutput := func(e *graph.Edge, source, target *graph.Node, emit func(string, store_pebble.RebuildRelationClosure, string) error) error {
-		const name = store_pebble.RebuildRelationName
+	conventionSites := func(e *graph.Edge, source *graph.Node, visit func(string, string, []string) error) error {
 		if react {
-			for _, key := range rebuildPassReactSite(e, source) {
-				if err := emit(SynthReactResolve, name, rebuildPassReactCandidate+"\x00"+key); err != nil {
+			if keys := rebuildPassReactSite(e, source); len(keys) != 0 {
+				if err := visit(SynthReactResolve, rebuildPassReactCandidate+"\x00", keys); err != nil {
 					return err
 				}
 			}
 		}
 		if express {
-			for _, key := range rebuildPassExpressSite(e) {
-				if err := emit(SynthExpressResolve, name, rebuildPassExpressCandidate+"\x00"+key); err != nil {
+			if keys := rebuildPassExpressSite(e); len(keys) != 0 {
+				return visit(SynthExpressResolve, rebuildPassExpressCandidate+"\x00", keys)
+			}
+		}
+		return nil
+	}
+	forEachOutput := func(e *graph.Edge, source, target *graph.Node, emit func(string, store_pebble.RebuildRelationClosure, string) error) error {
+		if err := conventionSites(e, source, func(id, prefix string, keys []string) error {
+			for _, key := range keys {
+				if err := emit(id, name, prefix+key); err != nil {
 					return err
 				}
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		if rtk && e.Kind == graph.EdgeCalls {
 			if key, tagged := rtkQueryCall(e); !tagged && key != "" {
@@ -470,19 +497,35 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 				}
 			}
 		}
+		// A real site can itself be held. Otherwise register the selected
+		// caller/endpoint on the same cohorts as the declarations it reads.
+		if err := conventionSites(e, source, func(_ string, prefix string, keys []string) error {
+			for _, key := range keys {
+				if err := emit(name, prefix+key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if express && source != nil && e.Kind == graph.EdgeMemberOf && (source.Kind == graph.KindMethod || source.Kind == graph.KindFunction) {
+			if class, ok := expressMemberOwner(e); ok {
+				key := rebuildPassExpressCandidate + "\x00" + class + "\x00" + source.Name
+				if held {
+					key = rebuildPassHeldConventionKey(key)
+				}
+				if err := emit(name, key); err != nil {
+					return err
+				}
+			}
+		}
 		if held {
 			return nil
 		}
 		if e.Kind == graph.EdgeCalls && rebuildObserverMutationEdge(e, source, target) {
 			if err := emit(pass, rebuildPassMutation); err != nil {
 				return err
-			}
-		}
-		if express && source != nil && e.Kind == graph.EdgeMemberOf && (source.Kind == graph.KindMethod || source.Kind == graph.KindFunction) {
-			if class, ok := expressMemberOwner(e); ok {
-				if err := emit(store_pebble.RebuildRelationName, rebuildPassExpressCandidate+"\x00"+class+"\x00"+source.Name); err != nil {
-					return err
-				}
 			}
 		}
 		file := rebuildPassCallerFile(e, source)
@@ -519,6 +562,25 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 	}
 	rules.Bridge = func(e *graph.Edge, source, target *graph.Node, bridge store_pebble.RebuildRelationClosureBridge) error {
 		if err := edgeBridge(e, source, target, bridge); err != nil {
+			return err
+		}
+		if err := rebuildRelationFrameworkDispatchSites(e, source, selection, func(key string) error {
+			return bridge(name, rebuildRelationDispatchInput(key), name, key)
+		}); err != nil {
+			return err
+		}
+		// One site can read two spellings (or a class and its method).
+		// A held hit on either can change the result for the other.
+		if err := conventionSites(e, source, func(_ string, prefix string, keys []string) error {
+			for _, input := range keys {
+				for _, output := range keys {
+					if err := bridge(name, rebuildPassHeldConventionKey(prefix+input), name, prefix+output); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 		if observer && temporal && e.Kind == graph.EdgeCalls && e.From != "" && e.Meta["via"] == "temporal.register" {
