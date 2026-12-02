@@ -523,6 +523,14 @@ func markTestSymbolsProjectedLocked(g graph.Store, scanner graph.TestProjectionS
 			if node == nil {
 				continue
 			}
+			graph.R51Observe("test-edges", "role", func() map[string]any {
+				return map[string]any{
+					"node": graph.R51Node(node),
+					"role": plan.role,
+					"runner": plan.runner,
+					"test_file": testFiles[node.FilePath],
+				}
+			})
 			changed := setTestMetadata(node, "is_test", true)
 			changed = setTestMetadata(node, "test_role", plan.role) || changed
 			if plan.runner != "" {
@@ -682,6 +690,14 @@ func markTestSymbolsLocked(g graph.Store) (testNodes map[string]bool, markedTest
 		default:
 			return
 		}
+		graph.R51Observe("test-edges", "role", func() map[string]any {
+			return map[string]any{
+				"node": graph.R51Node(n),
+				"role": role,
+				"runner": runner,
+				"test_file": inTestFile,
+			}
+		})
 		changed := setMeta(n, "is_test", true)
 		changed = setMeta(n, "test_role", role) || changed
 		if runner != "" {
@@ -738,7 +754,7 @@ func emitTestEdgesAndPersistLocked(g graph.Store, testNodes map[string]bool, cha
 		line           int
 	}
 	var out []pending
-	processFields := func(from, to, file string, line int) {
+	processFields := func(from, to, file string, line int, fullCall *graph.Edge) {
 		if !testNodes[from] {
 			return
 		}
@@ -753,7 +769,19 @@ func emitTestEdgesAndPersistLocked(g graph.Store, testNodes map[string]bool, cha
 			return
 		}
 		key := graph.EdgeEndpoint{From: from, To: to}
-		if _, duplicate := seen[key]; duplicate {
+		_, duplicate := seen[key]
+		graph.R51Observe("test-edges", "call-election", func() map[string]any {
+			return map[string]any{
+				"from": from,
+				"to": to,
+				"file": file,
+				"line": line,
+				"call": graph.R51Edge(fullCall),
+				"duplicate": duplicate,
+				"next_offer_ordinal": len(out),
+			}
+		})
+		if duplicate {
 			return
 		}
 		seen[key] = struct{}{}
@@ -761,7 +789,7 @@ func emitTestEdgesAndPersistLocked(g graph.Store, testNodes map[string]bool, cha
 	}
 	process := func(e *graph.Edge) {
 		if e != nil && e.Kind == graph.EdgeCalls {
-			processFields(e.From, e.To, e.FilePath, e.Line)
+			processFields(e.From, e.To, e.FilePath, e.Line, e)
 		}
 	}
 	if changedPrefixes == nil {
@@ -772,7 +800,7 @@ func emitTestEdgesAndPersistLocked(g graph.Store, testNodes map[string]bool, cha
 			}
 			scanner.ScanTestCallProjections(sourceIDs, testCallSourceBatchSize, testProjectionPageSize, func(rows []graph.TestEdgeProjection) bool {
 				for _, row := range rows {
-					processFields(row.From, row.To, row.FilePath, row.Line)
+					processFields(row.From, row.To, row.FilePath, row.Line, nil)
 				}
 				return true
 			})
@@ -780,7 +808,7 @@ func emitTestEdgesAndPersistLocked(g graph.Store, testNodes map[string]bool, cha
 			scanner.ScanTestEdgeProjections([]graph.EdgeKind{graph.EdgeCalls}, testProjectionPageSize, func(rows []graph.TestEdgeProjection) bool {
 				for _, row := range rows {
 					if row.Kind == graph.EdgeCalls {
-						processFields(row.From, row.To, row.FilePath, row.Line)
+						processFields(row.From, row.To, row.FilePath, row.Line, nil)
 					}
 				}
 				return true
@@ -803,17 +831,26 @@ func emitTestEdgesAndPersistLocked(g graph.Store, testNodes map[string]bool, cha
 		}
 	}
 	edges := make([]*graph.Edge, 0, len(out))
-	for _, p := range out {
-		edges = append(edges, &graph.Edge{
+	batch := graph.R51Window()
+	for ordinal, p := range out {
+		edge := &graph.Edge{
 			From:     p.from,
 			To:       p.to,
 			Kind:     graph.EdgeTests,
 			FilePath: p.file,
 			Line:     p.line,
 			Origin:   graph.OriginASTInferred,
+		}
+		graph.R51Observe("test-edges", "offer", func() map[string]any {
+			return map[string]any{
+				"batch": batch,
+				"edge": graph.R51Edge(edge),
+				"ordinal": ordinal,
+			}
 		})
+		edges = append(edges, edge)
 	}
-	g.AddBatch(changedNodes, edges)
+	graph.R51AddBatch(g, batch, changedNodes, edges)
 	return len(edges)
 }
 
