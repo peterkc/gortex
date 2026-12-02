@@ -971,13 +971,22 @@ func LinkImportsIn(g graph.Store, importNodes []*graph.Node, specs []Spec, ownMo
 	// matching the previous sorted-slice implementation.
 	specByPath := make(map[string]Spec, len(specs))
 	for _, s := range specs {
-		if _, ok := specByPath[s.Path]; ok {
+		current, duplicate := specByPath[s.Path]
+		graph.R51Observe("module-import-link", "spec-candidate", func() map[string]any {
+			return map[string]any{
+				"spec": s,
+				"incumbent": current,
+				"duplicate": duplicate,
+			}
+		})
+		if duplicate {
 			continue
 		}
 		specByPath[s.Path] = s
 	}
 
 	edges := make([]*graph.Edge, 0, len(importNodes))
+	batch := graph.R51Window()
 	for _, n := range importNodes {
 		if n.Kind != graph.KindImport {
 			continue
@@ -990,21 +999,33 @@ func LinkImportsIn(g graph.Store, importNodes []*graph.Node, specs []Spec, ownMo
 			strings.HasPrefix(importPath, ownModulePath+"/")) {
 			continue
 		}
-		spec, ok, _ := matchLongestPrefix(importPath, specByPath)
+		spec, ok, probes := matchLongestPrefix(importPath, specByPath)
 		if !ok {
 			continue
 		}
 		moduleID := ModuleNodeID(spec.Ecosystem, spec.Path, spec.Version)
-		edges = append(edges, &graph.Edge{
+		edge := &graph.Edge{
 			From:     n.ID,
 			To:       moduleID,
 			Kind:     graph.EdgeDependsOnModule,
 			FilePath: n.FilePath,
 			Line:     n.StartLine,
 			Origin:   graph.OriginASTResolved,
+		}
+		graph.R51Observe("module-import-link", "offer", func() map[string]any {
+			return map[string]any{
+				"batch": batch,
+				"input_node": graph.R51Node(n),
+				"import_path": importPath,
+				"matched_spec": spec,
+				"probes": probes,
+				"edge": graph.R51Edge(edge),
+				"ordinal": len(edges),
+			}
 		})
+		edges = append(edges, edge)
 	}
-	g.AddBatch(nil, edges)
+	graph.R51AddBatch(g, batch, nil, edges)
 	return len(edges)
 }
 

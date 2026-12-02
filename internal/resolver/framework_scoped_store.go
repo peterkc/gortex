@@ -227,7 +227,12 @@ func (v *frameworkScopedStore) AddNode(node *graph.Node) {
 }
 
 func (v *frameworkScopedStore) AddBatch(nodes []*graph.Node, edges []*graph.Edge) {
-	v.Store.AddBatch(nodes, edges)
+	v.R51AddBatch(0, nodes, edges)
+}
+
+// R51AddBatch forwards the token without bypassing scoped output accounting.
+func (v *frameworkScopedStore) R51AddBatch(batch uint64, nodes []*graph.Node, edges []*graph.Edge) {
+	graph.R51AddBatch(v.Store, batch, nodes, edges)
 	for _, node := range nodes {
 		v.recordOutputNode(node)
 	}
@@ -507,13 +512,19 @@ func (v *frameworkScopedStore) rememberedNode(id string) *graph.Node {
 }
 
 func (v *frameworkScopedStore) GetNode(id string) *graph.Node {
+	node, _ := v.getNode(id)
+	return node
+}
+
+// getNode also reports whether the native read used a remembered row.
+func (v *frameworkScopedStore) getNode(id string) (*graph.Node, bool) {
 	if node := v.rememberedNode(id); node != nil {
-		return node
+		return node, true
 	}
 	node := v.Store.GetNode(id)
 	v.lastNode = node
 	v.rememberNode(node)
-	return node
+	return node, false
 }
 
 func (v *frameworkScopedStore) GetNodesByIDs(ids []string) map[string]*graph.Node {
