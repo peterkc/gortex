@@ -49,11 +49,16 @@ func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, 
 			}
 		}
 	}
-	if err := rebuildRelationFrameworkCompetitors(emit, n, selection); err != nil {
+	if err := rebuildRelationFrameworkCompetitors(emit, n, held, selection); err != nil {
 		return err
 	}
 	if selection.allows(SynthTemporalStub) {
 		if err := rebuildRelationTemporalCandidate(emit, n, held); err != nil {
+			return err
+		}
+	}
+	if selection.allows(SynthFnValue) && rebuildRelationFrameworkCallable(n) {
+		if err := rebuildRelationFnValueName(emit, held, true, n.Name); err != nil {
 			return err
 		}
 	}
@@ -63,10 +68,10 @@ func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, 
 			return err
 		}
 	}
-	if err := rebuildRelationTags(rebuildRelationFrameworkNames(emit, held, true), n.Meta); err != nil {
+	if err := rebuildRelationTags(rebuildRelationFrameworkNames(emit, held, true), n.Meta, false); err != nil {
 		return err
 	}
-	if err := rebuildRelationTags(rebuildRelationFrameworkNames(emit, held, false), n.Meta); err != nil {
+	if err := rebuildRelationTags(rebuildRelationFrameworkNames(emit, held, false), n.Meta, false); err != nil {
 		return err
 	}
 	if held && languageFamily(n.Language) != "" {
@@ -86,37 +91,23 @@ func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, 
 	return rebuildRelationFrameworkRoles(emit, n.Meta, selection)
 }
 
-// Native any-language indexes can choose a different live candidate when a
-// held competitor is missing. The exact-name join does not require a site.
-func rebuildRelationFrameworkCompetitors(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, selection FrameworkSynthesizerSelection) error {
-	if selection.allows(SynthNgRxEffect) {
+// A held declaration seeds its input key. Only a dispatch site promotes
+// that seed to the candidate cohort. A held dispatch site seeds it directly.
+func rebuildRelationFrameworkCompetitors(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
+	candidate := func(key string) error {
+		if held {
+			key = rebuildRelationDispatchInput(key)
+		}
+		return emit(store_pebble.RebuildRelationName, key)
+	}
+	if selection.allows(SynthNgRxEffect) && n.Name != "" {
 		switch n.Kind {
 		case graph.KindVariable, graph.KindConstant, graph.KindFunction, graph.KindType:
-			if err := rebuildRelationScope(emit, "ngrx-action:"+n.WorkspaceID)(store_pebble.RebuildRelationName, n.Name); err != nil {
+			if err := candidate("ngrx-action:" + n.WorkspaceID + "\x00" + n.Name); err != nil {
 				return err
 			}
-		}
-	}
-	if isConventionResolvable(n) {
-		if selection.allows(SynthExpressResolve) {
-			keys := rebuildRelationScope(emit, "express-convention-candidate")
-			for _, name := range dirConventionNames(n.Name, "Middleware") {
-				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
-					return err
-				}
-			}
-		}
-		if selection.allows(SynthReactResolve) {
-			keys := rebuildRelationScope(emit, "react-convention-candidate")
-			for _, name := range dirConventionNames(n.Name, "Context") {
-				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
-					return err
-				}
-			}
-			for _, name := range dirConventionNames(n.Name, "Provider")[1:] {
-				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
-					return err
-				}
+			if err := candidate("ngrx-action-any\x00" + n.Name); err != nil {
+				return err
 			}
 		}
 	}
@@ -130,19 +121,75 @@ func rebuildRelationFrameworkCompetitors(emit store_pebble.RebuildRelationClosur
 			binding = n.Name
 		}
 	}
-	return rebuildRelationScope(emit, "store-getter")(store_pebble.RebuildRelationName, binding)
+	if binding != "" {
+		return candidate("store-getter\x00" + binding)
+	}
+	return nil
+}
+
+func rebuildRelationDispatchInput(key string) string { return "held-dispatch\x00" + key }
+
+func rebuildRelationFrameworkDispatchSites(e *graph.Edge, source *graph.Node, selection FrameworkSynthesizerSelection, visit func(string) error) error {
+	if e.Kind == graph.EdgeCalls && selection.allows(SynthNgRxEffect) {
+		if action := ngRxEffectAction(e); action != "" {
+			// Native keeps all candidates if the caller node is missing.
+			scope := "ngrx-action-any"
+			if source != nil {
+				scope = "ngrx-action:" + source.WorkspaceID
+			}
+			if err := visit(scope + "\x00" + action); err != nil {
+				return err
+			}
+		}
+	}
+	if !selection.allows(SynthStoreFactory) {
+		return nil
+	}
+	binding, _ := e.Meta["store_binding"].(string)
+	if binding == "" {
+		return nil
+	}
+	// Stock extractors stamp store_binding only on Store Factory calls.
+	// Other reducers can also call pickStoreAction on configured facts.
+	// Keep their explicit binding, not just the Store Factory via tag.
+	switch e.Kind {
+	case graph.EdgeCalls:
+		if e.Meta["via"] == storeFactoryVia {
+			if _, action := storeFactoryCall(e); action == "" {
+				return nil
+			}
+		}
+	case graph.EdgeReferences:
+		if _, copyFrom, fn := fnPtrRegistration(e); copyFrom != "" || fn == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return visit("store-getter\x00" + binding)
 }
 
 func rebuildRelationFrameworkEdge(emit store_pebble.RebuildRelationClosureEmit, e *graph.Edge, source, target *graph.Node, held bool, selection FrameworkSynthesizerSelection) error {
 	if selection.none() {
 		return nil
 	}
+	if err := rebuildRelationFrameworkDispatchSites(e, source, selection, func(key string) error {
+		return emit(store_pebble.RebuildRelationName, key)
+	}); err != nil {
+		return err
+	}
 	if selection.allows(SynthTemporalStub) {
 		if err := rebuildRelationTemporalSite(emit, e, source, target, held); err != nil {
 			return err
 		}
 	}
-	if err := rebuildRelationTags(rebuildRelationFrameworkNames(emit, held, false), e.Meta); err != nil {
+	fnValue := graph.IsFnValuePlaceholder(e.To)
+	if fnValue && selection.allows(SynthFnValue) {
+		if err := rebuildRelationFnValueName(emit, held, false, rebuildFnValueSite(e).Name); err != nil {
+			return err
+		}
+	}
+	if err := rebuildRelationTags(rebuildRelationFrameworkNames(emit, held, false), e.Meta, fnValue); err != nil {
 		return err
 	}
 	switch e.Kind {
@@ -214,7 +261,7 @@ func rebuildRelationFrameworkSiteNames(emit store_pebble.RebuildRelationClosureE
 			}
 		}
 	}
-	if rebuildRelationFrameworkTags(e.Meta) || isSetStateTarget(e.To) || rebuildRelationConventionSite(e, source) {
+	if rebuildRelationFrameworkTags(e.Meta, graph.IsFnValuePlaceholder(e.To)) || isSetStateTarget(e.To) || rebuildRelationConventionSite(e, source) {
 		return rebuildRelationNames(keys, values...)
 	}
 	return nil
@@ -229,6 +276,11 @@ func rebuildRelationFrameworkSQL(emit store_pebble.RebuildRelationClosureEmit, s
 
 func rebuildRelationFrameworkNames(emit store_pebble.RebuildRelationClosureEmit, held, declaration bool) store_pebble.RebuildRelationClosureEmit {
 	return rebuildRelationScope(emit, "framework:"+rebuildRelationDirection(held, declaration))
+}
+
+// The callback gate looks up the exact name and only accepts callable nodes.
+func rebuildRelationFnValueName(emit store_pebble.RebuildRelationClosureEmit, held, declaration bool, name string) error {
+	return rebuildRelationScope(emit, "fn-value:"+rebuildRelationDirection(held, declaration))(store_pebble.RebuildRelationName, name)
 }
 
 func rebuildRelationStrictEndpoint(source, target *graph.Node) bool {
@@ -259,9 +311,9 @@ func rebuildRelationConventionSite(e *graph.Edge, source *graph.Node) bool {
 	return isUIKitCandidateEdge(e) && isAppleSourceFile(source.FilePath)
 }
 
-func rebuildRelationFrameworkTags(meta map[string]any) bool {
+func rebuildRelationFrameworkTags(meta map[string]any, fnValue bool) bool {
 	for field := range meta {
-		if rebuildRelationFrameworkField(field) {
+		if rebuildRelationFrameworkNameField(field, fnValue) {
 			return true
 		}
 	}
@@ -279,7 +331,13 @@ func rebuildRelationFrameworkRoles(emit store_pebble.RebuildRelationClosureEmit,
 	return nil
 }
 
-func rebuildRelationFrameworkField(field string) bool {
+func rebuildRelationFrameworkNameField(field string, fnValue bool) bool {
+	if fnValue {
+		switch field {
+		case metaFnValueName, "fn_ref_recv_hint", "fn_value_ungated":
+			return false // Callback metadata is not a generic name lookup.
+		}
+	}
 	return rebuildRelationFrameworkRole(field) != ""
 }
 
@@ -300,12 +358,12 @@ func rebuildRelationFrameworkRole(field string) string {
 	return ""
 }
 
-func rebuildRelationTags(emit store_pebble.RebuildRelationClosureEmit, meta map[string]any) error {
+func rebuildRelationTags(emit store_pebble.RebuildRelationClosureEmit, meta map[string]any, fnValue bool) error {
 	// Structured framework facts may name the same key under different
 	// fields on its declaring and recording sides. A string tag is only
 	// a nomination; it cannot give a held node a vote in any reducer.
 	for field, value := range meta {
-		if !rebuildRelationFrameworkField(field) {
+		if !rebuildRelationFrameworkNameField(field, fnValue) {
 			continue
 		}
 		for _, key := range ginHandlerNames(value) {

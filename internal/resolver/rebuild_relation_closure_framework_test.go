@@ -136,15 +136,30 @@ func TestRebuildFrameworkClosureCompetitorPassGate(t *testing.T) {
 	for _, tc := range []struct {
 		pass, name string
 		kind       graph.NodeKind
+		site       *graph.Edge
 	}{
-		{SynthExpressResolve, "AuthMiddleware", graph.KindFunction},
-		{SynthReactResolve, "AuthContext", graph.KindType},
-		{SynthStoreFactory, "useAccount", graph.KindVariable},
+		{SynthExpressResolve, "AuthMiddleware", graph.KindFunction, &graph.Edge{
+			Kind: graph.EdgeCalls, To: "unresolved::AuthMiddleware",
+			Meta: map[string]any{"express_handler_ref": true, "express_ref_name": "AuthMiddleware"},
+		}},
+		{SynthReactResolve, "AuthContext", graph.KindType, &graph.Edge{
+			Kind: graph.EdgeReferences, To: "unresolved::AuthContext", Meta: map[string]any{"via": "react_context"},
+		}},
+		{SynthStoreFactory, "useAccount", graph.KindVariable, &graph.Edge{
+			Kind: graph.EdgeCalls, To: "unresolved::*.refresh",
+			Meta: map[string]any{"via": storeFactoryVia, "store_binding": "useAccount", "store_action": "refresh"},
+		}},
 	} {
 		t.Run(tc.pass, func(t *testing.T) {
 			held := closureFrameworkNode("legacy/View.vue", tc.name, "vue", tc.kind)
 			live := closureFrameworkNode("client/use.ts", tc.name, "typescript", tc.kind)
 			facts := []store_pebble.ParseFacts{closureFrameworkFacts(held), closureFrameworkFacts(live)}
+			if tc.site != nil {
+				caller := closureFrameworkNode("site/consumer.tsx", "Render", "typescript", graph.KindFunction)
+				site := *tc.site
+				site.From, site.FilePath = caller.ID, caller.FilePath
+				facts = append(facts, closureFrameworkFacts(caller, &site))
+			}
 			selected := sealFrameworkClosure(t, frameworkClosureRulesFor(t, tc.pass), facts...)
 			requireFrameworkClosure(t, selected, live, "vue")
 			disabled := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthGRPCStub), facts...)
@@ -348,10 +363,12 @@ func TestRebuildFrameworkClosureGinDispatcher(t *testing.T) {
 func TestRebuildFrameworkClosureNgRxConstantWorkspace(t *testing.T) {
 	for _, tc := range []struct {
 		name, workspace, pass, want string
+		detached                    bool
 	}{
-		{"same workspace", "app", SynthNgRxEffect, "java"},
-		{"other workspace", "external", SynthNgRxEffect, ""},
-		{"disabled", "app", SynthGRPCStub, ""},
+		{"same workspace", "app", SynthNgRxEffect, "java", false},
+		{"other workspace", "external", SynthNgRxEffect, "", false},
+		{"detached caller", "external", SynthNgRxEffect, "java", true},
+		{"disabled", "app", SynthGRPCStub, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			held := closureFrameworkNode("legacy/Events.java", "LoadUsers", "java", graph.KindConstant)
@@ -360,7 +377,15 @@ func TestRebuildFrameworkClosureNgRxConstantWorkspace(t *testing.T) {
 			live.WorkspaceID = "app"
 			selection, err := NewFrameworkSynthesizerSelection([]string{tc.pass})
 			require.NoError(t, err)
-			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), closureFrameworkFacts(live), closureFrameworkFacts(held))
+			caller := closureFrameworkNode("site/effect.ts", "Load", "typescript", graph.KindFunction)
+			caller.WorkspaceID = live.WorkspaceID
+			call := &graph.Edge{From: caller.ID, To: "unresolved::*.LoadUsers", Kind: graph.EdgeCalls, FilePath: caller.FilePath,
+				Meta: map[string]any{"via": ngrxEffectVia, "ngrx_action": "LoadUsers"}}
+			if tc.detached {
+				call.From = "unresolved::Load"
+			}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil),
+				closureFrameworkFacts(live), closureFrameworkFacts(held), closureFrameworkFacts(caller, call))
 			requireFrameworkClosure(t, snap, live, tc.want)
 		})
 	}
