@@ -1,0 +1,9 @@
+{
+  "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "corpus": "gortex-r53-priority-p2",
+  "scope": "supported",
+  "files": {
+    "go.mod": "dc2a226444c5d39d2ec48bfb7b3fa5c8bd5fc24449166d5bac7908f2200fdf3d",
+    "internal/eval/http_handler.go": "47ba480974795f73e40cef921dc7691475ce4f33b41385a5d0cb6ef496115b14"
+  }
+}
