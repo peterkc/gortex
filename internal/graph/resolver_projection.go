@@ -348,14 +348,35 @@ func (g *Graph) ScopeBindingNodesSeq(kinds ...NodeKind) iter.Seq[ScopeBindingNod
 	}
 }
 
+// R51CallableProbe is the same native iterator with an explicit, route-local
+// request. Only matching rows are observed; other callers keep the native path.
+type R51CallableProbe interface {
+	R51CallableBindingNodesSeq(window uint64, wanted map[[2]string]struct{}, kinds ...NodeKind) iter.Seq[CallableBindingNode]
+}
+
 func (g *Graph) CallableBindingNodesSeq(kinds ...NodeKind) iter.Seq[CallableBindingNode] {
+	return g.R51CallableBindingNodesSeq(0, nil, kinds...)
+}
+
+func (g *Graph) R51CallableBindingNodesSeq(window uint64, wanted map[[2]string]struct{}, kinds ...NodeKind) iter.Seq[CallableBindingNode] {
 	return func(yield func(CallableBindingNode) bool) {
+		revision := g.MutationRevision()
+		ordinal := 0
 		for node := range g.NodesByKindsSeq(kinds...) {
-			if node != nil && !yield(CallableBindingNode{
-				ID: node.ID, Kind: node.Kind, Name: node.Name, FilePath: node.FilePath,
-			}) {
-				return
+			if node == nil { continue }
+			row := CallableBindingNode{ID: node.ID, Kind: node.Kind, Name: node.Name, FilePath: node.FilePath}
+			if _, ok := wanted[[2]string{row.FilePath, row.Name}]; window != 0 && ok {
+				R51Observe("fn-value.shadow", "projection-full", func() map[string]any {
+					return map[string]any{"window": window, "ordinal": ordinal, "projection": row, "node": R51Node(node), "revision": revision}
+				})
 			}
+			ordinal++
+			if !yield(row) { return }
+		}
+		if window != 0 {
+			R51Observe("fn-value.shadow", "projection-closed", func() map[string]any {
+				return map[string]any{"window": window, "count": ordinal, "revision": revision, "quiet": g.MutationRevision() == revision}
+			})
 		}
 	}
 }

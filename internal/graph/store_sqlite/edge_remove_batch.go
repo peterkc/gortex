@@ -1,6 +1,7 @@
 package store_sqlite
 
 import (
+	"context"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -80,6 +81,8 @@ func (s *Store) RemoveEdgesExact(edges []*graph.Edge) int {
 		}
 	}()
 
+	w := newR51SQLiteWriter("sqlite.remove-exact", 0, s.viewGen)
+	ctx := context.Background()
 	removed := 0
 	for start := 0; start < len(keys); start += exactEdgeRemoveChunkSize {
 		end := minInt(start+exactEdgeRemoveChunkSize, len(keys))
@@ -94,23 +97,35 @@ func (s *Store) RemoveEdgesExact(edges []*graph.Edge) int {
 			args = append(args, k.from, k.to, k.kind, k.file, k.line)
 		}
 		args = append(args, s.viewGen)
+		var offers []r51WriteOffer
+		if w.active() {
+			for i, k := range chunk {
+				offers = append(offers, r51WriteOffer{ordinal: start+i, key: sqliteReindexKey{k.from, k.to, k.kind, k.file, k.line}})
+			}
+		}
+		before := w.exact(ctx, tx, offers)
 		result, execErr := countEdgeWrite(tx.Exec(edgeExactDeleteByIdentitySQL(values.String()), args...))
 		if execErr != nil {
+			w.fail(execErr)
 			panicOnFatal(execErr)
 			return 0
 		}
 		rows, rowsErr := result.RowsAffected()
 		if rowsErr != nil {
+			w.fail(rowsErr)
 			panicOnFatal(rowsErr)
 			return 0
 		}
+		w.statement("delete", "values", offers, before, w.exact(ctx, tx, offers), rows)
 		removed += int(rows)
 	}
 	if err := s.commitPayloadTx(tx); err != nil {
+		w.fail(err)
 		panicOnFatal(err)
 		return 0
 	}
 	committed = true
+	w.commit()
 	changed := removed > 0
 	s.finishAnalysisMutationLocked(changed)
 	if changed {
