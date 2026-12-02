@@ -73,23 +73,23 @@ jobs:
   # binary with the flags ci-test uses on that OS: race and coverage on
   # Linux, the indexer race build on macOS, plain builds on Windows. No test
   # function runs. Older main copies for the OS are deleted after the save.
+  # Each run first restores the newest cache for its OS, so only the first
+  # run after a cache loss builds cold.
   warm:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     name: warm (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # macOS gets 60 min: its serial cold build measured 52 min in probe run
+    # 46796725119. Builds run one package at a time there (see below), so a
+    # timeout means real slowness, not a runner short of memory.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 45 }}
     permissions:
       contents: read
       actions: write
     strategy:
       fail-fast: false
       matrix:
-        # Temporary workaround: macos-latest is left out because its warm
-        # build timed out at 45 min in main CI run 46790006529. The probe
-        # workflow probe-macos-warm (5aa1fcb0) finds the cause, and the
-        # ci.yml fix that follows it adds macos-latest back. The macOS branch
-        # of the build step below stays for that fix.
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -103,6 +103,19 @@ jobs:
           echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
           echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
           echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      - name: Restore the Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-
+      # On the macOS runner (3 CPU, 7 GB) parallel compiles of the largest
+      # test packages need more memory than it has, and the build pages for
+      # 40+ min (probe run 46796725119). macOS builds one package at a time.
       - name: Build the test binaries
         shell: bash
         env:
@@ -110,12 +123,16 @@ jobs:
         run: |
           set -euo pipefail
           race=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
-          go build ./...
+          case "$OS" in
+            macos-latest) p=(-p 1) ;;
+            *) p=() ;;
+          esac
+          go build "${p[@]}" ./...
           case "$OS" in
             ubuntu-24.04) go test "${race[@]}" -cover -covermode=atomic -count=1 -run '^$' ./... ;;
             macos-latest)
-              go test -count=1 -run '^$' ./...
-              go test "${race[@]}" -count=1 -run '^$' ./internal/indexer ;;
+              go test "${p[@]}" -count=1 -run '^$' ./...
+              go test "${p[@]}" "${race[@]}" -count=1 -run '^$' ./internal/indexer ;;
             *) go test -count=1 -run '^$' ./... ;;
           esac
       - name: Save the Go caches
