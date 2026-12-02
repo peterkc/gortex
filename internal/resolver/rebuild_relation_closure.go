@@ -300,7 +300,7 @@ func rebuildRelationSiteNames(emit store_pebble.RebuildRelationClosureEmit, e *g
 			!strings.Contains(strings.ToLower(e.To), graph.UnresolvedMarker):
 			// A detached flow to a concrete local is not a main resolver site.
 		case source == nil && e.Kind == graph.EdgeValueFlow && e.Origin == graph.OriginASTResolved &&
-			graph.IsUnresolvedTarget(e.From) && !strings.Contains(strings.ToLower(e.To), graph.UnresolvedMarker) &&
+			!strings.Contains(strings.ToLower(e.To), graph.UnresolvedMarker) &&
 			target != nil && target.Language == "go" && (target.Kind == graph.KindFunction || target.Kind == graph.KindMethod) &&
 			e.FilePath != "" && e.FilePath == target.FilePath && len(e.Meta) == 1 && e.Meta["return_position"] != nil:
 			// A Go return flow's concrete owner is not a lookup. The input

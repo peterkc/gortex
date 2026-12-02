@@ -19,6 +19,14 @@ func TestRebuildRelationClosureMainAnyGoReturnOwnerGuards(t *testing.T) {
 	}{
 		{"go_function_control", func(*graph.Edge, *graph.Node) {}, ""},
 		{"non_ast_resolved", func(e *graph.Edge, _ *graph.Node) { e.Origin = graph.OriginASTInferred }, "json"},
+		{"concrete_detached_from", func(e *graph.Edge, _ *graph.Node) { e.From = "app/input.go::label" }, "json"},
+		{"target_marker", func(e *graph.Edge, n *graph.Node) {
+			// A declared owner ID can contain the marker in its file path.
+			e.FilePath = "app/UNRESOLVED::flow.go"
+			n.FilePath = e.FilePath
+			n.ID = n.FilePath + "::" + n.Name
+			e.To = n.ID
+		}, "json"},
 		{"target_language", func(_ *graph.Edge, n *graph.Node) { n.Language = "typescript" }, "json"},
 		{"target_kind", func(_ *graph.Edge, n *graph.Node) { n.Kind = graph.KindVariable }, "json"},
 		{"different_file", func(e *graph.Edge, n *graph.Node) {
@@ -38,9 +46,9 @@ func TestRebuildRelationClosureMainAnyGoReturnOwnerGuards(t *testing.T) {
 				Origin: graph.OriginASTResolved, Meta: map[string]any{"return_position": 0},
 			}
 			tc.change(flow, owner)
-			if flow.Origin != graph.OriginASTResolved {
+			if flow.Origin != graph.OriginASTResolved || !graph.IsUnresolvedTarget(flow.From) {
 				// Relations rejects a detached ValueFlow source with this
-				// origin. Test the raw projection, not an invalid seal.
+				// origin or concrete ID. Test projection, not an invalid seal.
 				var names []string
 				emit := func(kind store_pebble.RebuildRelationClosure, key string) error {
 					if kind == store_pebble.RebuildRelationName {
@@ -56,13 +64,14 @@ func TestRebuildRelationClosureMainAnyGoReturnOwnerGuards(t *testing.T) {
 			// Exercise conservative coverage for receipt shapes outside the
 			// exact return pattern. The recording extractor remains Go even
 			// when the target declaration's language differs.
-			recorder := &graph.Node{ID: file, Name: file, FilePath: file, Language: "go", Kind: graph.KindFile}
+			recordingFile := flow.FilePath
+			recorder := &graph.Node{ID: recordingFile, Name: recordingFile, FilePath: recordingFile, Language: "go", Kind: graph.KindFile}
 			nodes := []*graph.Node{recorder}
-			if owner.FilePath == file {
+			if owner.FilePath == recordingFile {
 				nodes = append(nodes, owner)
 			}
-			facts := []store_pebble.ParseFacts{rebuildEventFacts(file, "go", nodes, flow), closureFrameworkFacts(held)}
-			if owner.FilePath != file {
+			facts := []store_pebble.ParseFacts{rebuildEventFacts(recordingFile, "go", nodes, flow), closureFrameworkFacts(held)}
+			if owner.FilePath != recordingFile {
 				facts = append(facts, closureFrameworkFacts(owner))
 			}
 			snap := sealFrameworkClosure(t, rules, facts...)
