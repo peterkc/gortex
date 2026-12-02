@@ -1,0 +1,9 @@
+# B2 landing series step 9 compile-only check (tree 71ca35a5), from compile-check/index.json 87da0c4a.
+os ubuntu-24.04-arm
+os windows-latest
+race false
+compile-only true
+pkg ./internal/graph/storetest
+pkg ./internal/indexer
+pkg ./internal/indexer/source
+pkg ./internal/mcp
