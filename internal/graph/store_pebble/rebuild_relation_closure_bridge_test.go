@@ -324,7 +324,7 @@ func TestRebuildRelationClosureGuardRefusesMalformedEligibility(t *testing.T) {
 				if err := b.pending.Set(tc.key, tc.value, pebble.NoSync); err != nil {
 					return err
 				}
-				count, err := b.applyRebuildRelationClosure(t.Context(), RebuildRelationGuardReexport)
+				count, err := b.applyRebuildRelationClosure(t.Context(), RebuildRelationGuardReexport, nil)
 				require.Zero(t, count)
 				return err
 			})

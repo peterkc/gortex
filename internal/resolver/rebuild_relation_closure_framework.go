@@ -86,37 +86,14 @@ func rebuildRelationFrameworkNode(emit store_pebble.RebuildRelationClosureEmit, 
 	return rebuildRelationFrameworkRoles(emit, n.Meta, selection)
 }
 
-// Native any-language indexes can choose a different live candidate when a
-// held competitor is missing. The exact-name join does not require a site.
+// These any-language indexes can choose a different live candidate when a
+// held competitor is missing. Express and React use their own site bridges.
 func rebuildRelationFrameworkCompetitors(emit store_pebble.RebuildRelationClosureEmit, n *graph.Node, selection FrameworkSynthesizerSelection) error {
 	if selection.allows(SynthNgRxEffect) {
 		switch n.Kind {
 		case graph.KindVariable, graph.KindConstant, graph.KindFunction, graph.KindType:
 			if err := rebuildRelationScope(emit, "ngrx-action:"+n.WorkspaceID)(store_pebble.RebuildRelationName, n.Name); err != nil {
 				return err
-			}
-		}
-	}
-	if isConventionResolvable(n) {
-		if selection.allows(SynthExpressResolve) {
-			keys := rebuildRelationScope(emit, "express-convention-candidate")
-			for _, name := range dirConventionNames(n.Name, "Middleware") {
-				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
-					return err
-				}
-			}
-		}
-		if selection.allows(SynthReactResolve) {
-			keys := rebuildRelationScope(emit, "react-convention-candidate")
-			for _, name := range dirConventionNames(n.Name, "Context") {
-				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
-					return err
-				}
-			}
-			for _, name := range dirConventionNames(n.Name, "Provider")[1:] {
-				if err := keys(store_pebble.RebuildRelationName, name); err != nil {
-					return err
-				}
 			}
 		}
 	}

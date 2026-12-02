@@ -155,7 +155,7 @@ func TestRebuildRelationClosuresRefuseMalformedCohort(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBuild(t, FullProfile)
 			require.NoError(t, b.pending.Set(tc.key, nil, pebble.NoSync))
-			_, err := b.applyRebuildRelationClosure(t.Context(), RebuildRelationName)
+			_, err := b.applyRebuildRelationClosure(t.Context(), RebuildRelationName, nil)
 			require.ErrorIs(t, err, errInvalidRecord)
 			require.ErrorContains(t, err, tc.want)
 		})
