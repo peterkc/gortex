@@ -47,7 +47,11 @@ func TestRebuildGitInventoryRejectsMovedRoot(t *testing.T) {
 	parent := t.TempDir()
 	dir, moved := filepath.Join(parent, "checkout"), filepath.Join(parent, "moved")
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	root, err := os.OpenRoot(dir)
+	parentRoot, err := os.OpenRoot(parent)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, parentRoot.Close()) })
+	// Root.OpenRoot allows the held checkout to be renamed on Windows.
+	root, err := parentRoot.OpenRoot("checkout")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
 	require.NoError(t, checkRebuildGitWorktreeRoot(root))

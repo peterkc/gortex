@@ -386,3 +386,5 @@ replace github.com/mattn/go-pointer => ./internal/thirdparty/go-pointer
 // because upstream v1.0.1 lacks a Windows implementation.
 // See internal/thirdparty/renameio.
 replace github.com/google/renameio => ./internal/thirdparty/renameio
+
+replace github.com/cockroachdb/pebble/v2 => github.com/peterkc/pebble/v2 v2.0.0-20261202012436-18304d0b393f
