@@ -97,6 +97,7 @@ func TestRebuildFrozenWorkspaceMembership(t *testing.T) {
 					}))
 					require.Equal(t, tc.rows, declarationRows)
 					// Replay can no longer see the workspace at its original path.
+					require.NoError(t, src.Close())
 					require.NoError(t, os.Rename(root, filepath.Join(t.TempDir(), "relocated[ab]")))
 					require.Empty(t, newWorkspaceMembershipIndex(map[string]string{"": root}).Lookup(caller))
 					if !tc.denied {

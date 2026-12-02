@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -134,7 +135,12 @@ func TestReadRebuildClassifiedBodyRefusesDrift(t *testing.T) {
 	require.Nil(t, data)
 }
 
+const rebuildWindowsRootManifestLinkSkip = "D124 refuses staged checkout builds on Windows; see TestRebuildBuildChildStages"
+
 func TestFreezeRebuildCheckoutRootManifestLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(rebuildWindowsRootManifestLinkSkip)
+	}
 	ctx := t.Context()
 	dir, src := rebuildInputFixture(t)
 	const target = "fixture.go"
@@ -207,9 +213,12 @@ func TestRebuildCheckoutSizeSkippedRootLocks(t *testing.T) {
 	for key, body := range map[string]string{lock: jsonBody, pnpm: yamlBody, nested: jsonBody, configPath: jsonBody} {
 		writeRebuildTSAliasFixtureFile(t, root, key, body)
 	}
-	// A root link would normally be allowed to read a separately checked
-	// nonparse target. A parser-size-skipped lock grants only module authority.
-	require.NoError(t, os.Symlink(lock, filepath.Join(root, "package.json")))
+	// Keep the regular lock checks on Windows. Only the staged root-link
+	// case requires Unix literal-link size semantics.
+	withRootLink := runtime.GOOS != "windows"
+	if withRootLink {
+		require.NoError(t, os.Symlink(lock, filepath.Join(root, "package.json")))
+	}
 	cfg := config.Default().Index
 	cfg.MaxFileSize = 128
 	on := true
@@ -231,7 +240,11 @@ func TestRebuildCheckoutSizeSkippedRootLocks(t *testing.T) {
 		})
 	require.NoError(t, err)
 	require.Empty(t, epoch.files, "size skips are not parse inputs")
-	require.Len(t, epoch.admitted, 1, "only the root package.json link has a content identity")
+	if withRootLink {
+		require.Len(t, epoch.admitted, 1, "only the root package.json link has a content identity")
+	} else {
+		require.Empty(t, epoch.admitted)
+	}
 	require.Len(t, epoch.rootLockObservations, 2)
 	require.Empty(t, epoch.configObservations)
 	require.Empty(t, epoch.manifestTargets)
@@ -256,15 +269,21 @@ func TestRebuildCheckoutSizeSkippedRootLocks(t *testing.T) {
 		require.ErrorIs(t, err, errRebuildCppCaptureLimit)
 		require.Nil(t, m)
 	}
-	m, err := readCheckedRebuildRootManifest(ctx, src, epoch, "package.json", int64(len(jsonBody)))
-	require.ErrorIs(t, err, errRebuildResolverInputDenied)
-	require.Nil(t, m)
+	t.Run("root manifest link cannot read size-skipped lock", func(t *testing.T) {
+		if !withRootLink {
+			t.Skip(rebuildWindowsRootManifestLinkSkip)
+		}
+		// The lock observation grants module authority, not manifest authority.
+		m, err := readCheckedRebuildRootManifest(ctx, src, epoch, "package.json", int64(len(jsonBody)))
+		require.ErrorIs(t, err, errRebuildResolverInputDenied)
+		require.Nil(t, m)
+	})
 	// Pin prefix checking independently of the descriptor's metadata check.
 	obs := epoch.rootLockObservations[lock]
 	bad := obs
 	bad.prefixDigest[0] ^= 1
 	epoch.rootLockObservations[lock] = bad
-	m, err = readCheckedRebuildRootManifest(ctx, src, epoch, lock, int64(len(jsonBody)))
+	m, err := readCheckedRebuildRootManifest(ctx, src, epoch, lock, int64(len(jsonBody)))
 	require.ErrorIs(t, err, ErrBuildInputChanged)
 	require.ErrorContains(t, err, "prefix changed")
 	require.Nil(t, m)
