@@ -332,10 +332,6 @@ func rebuildRelationFrameworkRoles(emit store_pebble.RebuildRelationClosureEmit,
 }
 
 func rebuildRelationFrameworkNameField(field string, fnValue bool) bool {
-	if field == "gin_handlers" {
-		// Gin looks up exact callable names through its typed node bridge.
-		return false
-	}
 	if field == "goframe_request_pkg" {
 		// GoFrame compares package strings on tagged routes and handlers;
 		// it does not look up a declaration named after the package.
