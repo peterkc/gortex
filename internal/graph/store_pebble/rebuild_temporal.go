@@ -114,7 +114,7 @@ func (b *BuildStore) RebuildTemporal(ctx context.Context, receipts iter.Seq2[Par
 	}
 	err = b.withWrites(func() error { return p.apply(ctx) })
 	stats.SpillBytes = p.spill
-	stats.PeakAddChargeBytes = p.peakAddCharge
+	stats.PeakAddChargeBytes = 0
 	stats.SpillRuns = uint64(p.addRuns)
 	return stats, err
 }
