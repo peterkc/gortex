@@ -1,0 +1,7 @@
+# R53 NestJS context: same verified native receipts, checked fixture scope.
+os ubuntu-24.04-arm
+race false
+timeout 40
+count 1
+pkg ./internal/graph/store_pebble ^TestW3ProductPrivatePFixtureScope$
+pkg ./internal/indexer ^(TestW3NestContextHeldCensus|TestW3R53NestContextProduct)$
