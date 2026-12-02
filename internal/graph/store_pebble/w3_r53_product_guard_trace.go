@@ -75,7 +75,7 @@ func (t *W3R53ProductGuardTrace) Finish() ([]byte, error) {
 }
 
 func w3R53ProductGuardSelected(e *graph.Edge) bool {
-	return e != nil && e.FilePath == w3R53ProductGuardPath && (e.Line == 17 || e.Line == 9) &&
+	return e != nil && e.FilePath == w3R53ProductGuardPath && (e.Line == 17 || e.Line == 9 || e.Line == 18) &&
 		(e.Kind == graph.EdgeCalls || e.Kind == graph.EdgeReferences)
 }
 
