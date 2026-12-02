@@ -1,0 +1,97 @@
+name: probe-macos-warm
+
+# Fork-only probe for the macOS warm-job timeout in main CI run 46790006529
+# (PR #122). It repeats that job's build on macos-latest and records when each
+# package builds and how much memory the build uses, to name the cause before
+# ci.yml changes. Runs only on probe/macos-warm-* pushes and saves no cache.
+on:
+  push:
+    branches: ['probe/macos-warm-*']
+
+permissions:
+  contents: read
+
+env:
+  CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+  CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+
+jobs:
+  build:
+    name: build (${{ matrix.mode }})
+    runs-on: macos-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [p3, p1, indexer]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Runner facts
+        run: |
+          sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
+          go version
+          go env GOMAXPROCS GOFLAGS
+
+      - name: Start the memory sampler
+        run: |
+          (
+            while true; do
+              echo "== $(date -u +%T)"
+              memory_pressure | grep -E 'free percentage|Swapins|Swapouts' || true
+              vm_stat | grep -E 'Pages free|occupied by compressor|Pageouts|Swapouts' || true
+              sysctl -n vm.swapusage
+              ps -axo rss=,comm= | awk '$2 ~ /(compile|link|asm|cgo|clang|ld|go)$/ {n++; s+=$1; if ($1 > m) {m=$1; c=$2}} END {printf "toolchain procs %d, rss total %d MB, max %d MB (%s)\n", n, s/1024, m/1024, c}'
+              sleep 15
+            done
+          ) > "$RUNNER_TEMP/mem.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/sampler.pid"
+
+      # The same work as ci.yml's macOS warm job; -p sets build parallelism.
+      # Each test event line gets a UTC time, so the log shows when each
+      # package's test binary started and finished.
+      - name: Build (${{ matrix.mode }})
+        if: matrix.mode != 'indexer'
+        timeout-minutes: 55
+        env:
+          P: ${{ matrix.mode == 'p1' && '1' || '3' }}
+        run: |
+          set -euo pipefail
+          stamp() { while IFS= read -r line; do printf '%s %s\n' "$(date -u +%T)" "$line"; done; }
+          race=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
+          echo "$(date -u +%T) go build -p $P ./..."
+          go build -p "$P" ./...
+          echo "$(date -u +%T) go test -p $P -run '^\$' ./..."
+          go test -json -p "$P" -count=1 -run '^$' ./... |
+            jq -r --unbuffered 'select(.Test == null and (.Action == "start" or .Action == "pass" or .Action == "fail" or .Action == "skip" or .Action == "build-fail")) | "\(.Action) \(.Package // .ImportPath)"' | stamp
+          echo "$(date -u +%T) indexer race build"
+          go test -json -p "$P" "${race[@]}" -count=1 -run '^$' ./internal/indexer |
+            jq -r --unbuffered 'select(.Test == null and (.Action == "start" or .Action == "pass" or .Action == "fail")) | "\(.Action) \(.Package)"' | stamp
+          echo "$(date -u +%T) done"
+
+      # Compile and link the indexer test binary alone, plain and with race,
+      # with peak memory from /usr/bin/time -l.
+      - name: Build the indexer test binary alone
+        if: matrix.mode == 'indexer'
+        timeout-minutes: 55
+        run: |
+          set -euo pipefail
+          race=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
+          echo "$(date -u +%T) deps"
+          /usr/bin/time -l go build ./internal/indexer
+          echo "$(date -u +%T) indexer test binary"
+          /usr/bin/time -l go test -c -o "$RUNNER_TEMP/indexer.test" ./internal/indexer
+          echo "$(date -u +%T) indexer race test binary"
+          /usr/bin/time -l go test -c -o "$RUNNER_TEMP/indexer-race.test" "${race[@]}" ./internal/indexer
+          echo "$(date -u +%T) done"
+
+      - name: Memory samples
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/sampler.pid")" 2>/dev/null || true
+          cat "$RUNNER_TEMP/mem.log"
