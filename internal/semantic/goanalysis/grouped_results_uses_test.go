@@ -217,3 +217,25 @@ func (b *Box[T]) Get() (v T) {
 		assert.NotEqual(t, graph.EdgeReferences, e.Kind, "generic result read linked: %+v", e)
 	}
 }
+
+// Given a function whose local `var g = func() {...}` holds a nested literal
+// that names a param and a result like the function's own, when the extractor
+// and the provider run, then the nested literal's reads link to nothing and
+// only the function's own reads link to its param and result: a literal in a
+// var declaration is a literal like any other.
+func TestGoNestedLiteralInALocalVarDeclStaysUnmapped(t *testing.T) {
+	const fn = "pkg/a/a.go::F"
+	g := literalUseGraph(t, `package a
+
+func F(x int) (err error) {
+	var g = func() { h := func(x int) (err error) { _ = x; return err }; _ = h }
+	_ = g
+	_ = x
+	return err
+}
+`)
+	require.NotNil(t, g.GetNode(fn+"#param:x"))
+	require.NotNil(t, g.GetNode(fn+"#param:err"))
+	assert.Equal(t, []int{6}, sortedReferenceLines(g, fn, fn+"#param:x"))
+	assert.Equal(t, []int{7}, sortedReferenceLines(g, fn, fn+"#param:err"))
+}

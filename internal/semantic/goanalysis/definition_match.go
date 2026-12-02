@@ -36,8 +36,8 @@ const (
 // goDefinitionContext records syntax facts that go/types.Object does not
 // expose, notably whether a *types.Var is a receiver, parameter, result, or
 // local. owner is the graph-facing owner identity (for example Widget.Run).
-// literal marks a declaration inside a function literal, whose parameters and
-// locals map only to a node on their own line.
+// literal marks a declaration inside a function literal, whose parameters,
+// named results and locals map only to a node on their own line.
 type goDefinitionContext struct {
 	role    goDefinitionRole
 	owner   string
@@ -193,7 +193,9 @@ func markGoLocalDefinitions(body *ast.BlockStmt, owner string, inLiteral bool, c
 			if decl, ok := node.Decl.(*ast.GenDecl); ok {
 				markGoGenDeclDefinitions(decl, false, owner, contexts)
 			}
-			return false
+			// Walk on: a function literal in `var g = func() {...}` is a
+			// literal like any other.
+			return true
 		}
 		return true
 	})

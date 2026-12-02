@@ -330,12 +330,13 @@ func emitGoReceiverNode(ownerID string, defNode *sitter.Node, src []byte, filePa
 // node, `<owner>#param:<name>`, and returns the names with their canonical
 // types. list is the result field of a declaration or literal: a
 // parameter_list when the results are parenthesized, else a bare type with no
-// name and no parameter_declaration child. Like a receiver, a named result is no declared parameter: it is linked
-// by EdgeMemberOf, not EdgeParamOf, and carries Meta result=true and its type
-// but no position and no typed_as edge, so parameter counts, signature shapes
-// and argument positions stay those of the declared parameters. Go forbids a
-// result named like a parameter or the receiver, so the ID is unique. Blank
-// and unnamed results get no node.
+// name and no parameter_declaration child. Like a receiver, a named result is
+// no declared parameter: it is linked by EdgeMemberOf, not EdgeParamOf, and
+// carries Meta result=true and its type but no position and no typed_as edge,
+// so parameter counts, signature shapes and argument positions stay those of
+// the declared parameters. Go forbids a result named like a parameter or the
+// receiver, so the ID is unique. Blank and unnamed results get no node. In a
+// function literal, go-types maps a result only to its node on its own line.
 func emitGoResultNodes(ownerID string, list *sitter.Node, src []byte, filePath string, result *parser.ExtractionResult) map[string]string {
 	if list == nil {
 		return nil
