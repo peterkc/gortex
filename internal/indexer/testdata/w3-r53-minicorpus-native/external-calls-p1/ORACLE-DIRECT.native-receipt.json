@@ -1,0 +1,127 @@
+{
+  "accepted_files": 2,
+  "admitted_files": 2,
+  "admitted_languages": {
+    "go": 2
+  },
+  "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "corpus": "gortex-r53-minicorpus",
+  "drained_edges": 0,
+  "edges": 15962,
+  "index_ctx_with_observers_ns": 4733825956,
+  "manifest_sha256": "e9ee8b0be53d57d6b3403661ab3d2c8fbbf7878330ad3ef7d1fd72abdbb5c1da",
+  "nodes": 3533,
+  "p1_cuts": [
+    "native-raw-live",
+    "after-main",
+    "pre-framework-1",
+    "post-frameworks",
+    "pre-external-calls",
+    "post-external-calls",
+    "publication"
+  ],
+  "p1_external_calls": 391,
+  "parsed_files": 2,
+  "parsed_languages": {
+    "go": 2
+  },
+  "requested_path": "direct",
+  "revision": "1a742a090f940dfcd9469f7bebda56352fc5edf3",
+  "scope": "supported",
+  "shadow": false,
+  "source_export": "see overlay receipt and input pins",
+  "streams": {
+    "accepted-inputs": {
+      "rows": 2,
+      "sha256": "8dfbfcb41d1f07b401cc0e7148dbb3ed5a072cac7f4c089609af8494eede69f7"
+    },
+    "after-main": {
+      "rows": 18045,
+      "sha256": "0b801fef56ae5270cd4ed18452a47c91de70750df8d4be1f90893fd0605855da"
+    },
+    "c5-native-raw": {
+      "rows": 577,
+      "sha256": "81cf7f95f7112202b7603d1dcb01193eca346aabc6dcc66ff461ba2395ad9a15"
+    },
+    "c5-native-sqlite": {
+      "rows": 576,
+      "sha256": "8f6a7a24a971630b42b994ed4e4f60384abec3c5a73946171817720ca22efa25"
+    },
+    "c5-rank": {
+      "rows": 15,
+      "sha256": "3a542cedf8fdc7eeb74e15687318c3546615f4490a49ff21a7cde2481ea3761e"
+    },
+    "native-builtins": {
+      "rows": 11606,
+      "sha256": "8bc77ceaa7e1b36a2fdcb532d18249545bc175d78bbc972a48f52538f8a7eda1"
+    },
+    "native-contracts-before-write": {
+      "rows": 576,
+      "sha256": "2497f7750dcd733413e002e095f8c442e024bb34a0911987ec294b792a567b52"
+    },
+    "native-events": {
+      "rows": 385,
+      "sha256": "ccfd420b6bb5b5d8cdf54c7272b61dc72cf0fa3f08e5c43855f81749719f4c0b"
+    },
+    "native-k3-trace": {
+      "rows": 866,
+      "sha256": "c8e108e7e9a59730c370b6e03c70a293f259d5ed1f6a1b4e1f9edb7f4a22912a"
+    },
+    "native-k3-typed": {
+      "rows": 576,
+      "sha256": "8f6a7a24a971630b42b994ed4e4f60384abec3c5a73946171817720ca22efa25"
+    },
+    "native-order": {
+      "rows": 32,
+      "sha256": "91df2b8e79fe149dc709b9e547240b026c5cf64a5e19a107b5b83af85ee2cbd9"
+    },
+    "native-parse-facts": {
+      "rows": 7,
+      "sha256": "0c1b7adc6a11b6281ab8c705f95c4c0e0bac8fc41c237299fa8a55b6f6ad2c3e"
+    },
+    "native-raw-live": {
+      "rows": 17401,
+      "sha256": "1dbeb384161257b3eb87389471775631e6c3c902db919fdda886255aaa020604"
+    },
+    "native-raw-row-receipts": {
+      "rows": 18209,
+      "sha256": "2ce6510d3601d03fbfd01b3d10570a21699af29bca568c2dc365008998a61f2f"
+    },
+    "native-search-documents": {
+      "rows": 1912,
+      "sha256": "913e5b0da8ba4c2fb6ff414a25f9d39bf77f77edaa06362a5d592934660bb57c"
+    },
+    "native-search-ordered": {
+      "rows": 5,
+      "sha256": "caa75c9652b1802e60f2b40dd4128fbceec628f53fa7df0527c737395f28bf91"
+    },
+    "native-typed-status": {
+      "rows": 2883,
+      "sha256": "7671802d42dea675b580e815a8ac591a1dba1a2708a9d5fbe4786ad949bde2e4"
+    },
+    "post-external-calls": {
+      "rows": 19495,
+      "sha256": "3d39dfba787cd1e17b329eb90ff4993feac795a48458866632ea8fabd0afe4ce"
+    },
+    "post-frameworks": {
+      "rows": 19497,
+      "sha256": "bd76676e46e464cddbf8f319e0ce37f52934afccc596aed52c871665bcf32ba3"
+    },
+    "pre-external-calls": {
+      "rows": 19497,
+      "sha256": "bd76676e46e464cddbf8f319e0ce37f52934afccc596aed52c871665bcf32ba3"
+    },
+    "pre-framework-1": {
+      "rows": 19473,
+      "sha256": "f3283249f9d7bfc533530079b7ee762b50fb4489b1685f955dca919978571baa"
+    },
+    "publication": {
+      "rows": 19495,
+      "sha256": "3d39dfba787cd1e17b329eb90ff4993feac795a48458866632ea8fabd0afe4ce"
+    },
+    "raw-admission": {
+      "rows": 18209,
+      "sha256": "5ababa2e7beac4d4f1a8038e5d4fbc9c4fd08d750e0b8b166e68cf2f243ee96e"
+    }
+  }
+}

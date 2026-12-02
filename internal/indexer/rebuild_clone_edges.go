@@ -31,12 +31,14 @@ func applyRebuildCloneRelations(ctx context.Context, build *store_pebble.BuildSt
 	receipts iter.Seq2[store_pebble.ParseFacts, error], predecessors rebuildClonePredecessors, threshold float64,
 ) (rebuildCloneRelationStats, error) {
 	var stats rebuildCloneRelationStats
-	err := build.ApplyRebuildCloneRelations(ctx, func(nodes func(*graph.Node) error, edges func(*graph.Edge) error) error {
-		var err error
-		stats, err = visitRebuildCloneRelations(ctx, build, receipts, predecessors, threshold, nodes, edges)
-		return err
-	})
-	if err != nil {
+	run := func(ctx context.Context) error {
+		return build.ApplyRebuildCloneRelations(ctx, func(nodes func(*graph.Node) error, edges func(*graph.Edge) error) error {
+			var err error
+			stats, err = visitRebuildCloneRelations(ctx, build, receipts, predecessors, threshold, nodes, edges)
+			return err
+		})
+	}
+	if err := w3R51ProductCloneApply(ctx, threshold, &stats, run); err != nil {
 		return rebuildCloneRelationStats{}, err
 	}
 	return stats, nil
@@ -82,12 +84,18 @@ func visitRebuildClonePairs(ctx context.Context, build *store_pebble.BuildStore,
 ) (rebuildCloneSignatureCounts, store_pebble.RebuildClonePairStats, error) {
 	view := build.RebuildView()
 	var signatures rebuildCloneSignatureCounts
+	capture, _ := ctx.Value(w3R51ProductCloneKey{}).(*w3R51ProductCloneCapture)
 	items := func(yield func(clones.Item, error) bool) {
 		stopped := errors.New("clone pair consumer stopped")
 		var err error
 		signatures, err = visitRebuildCloneSignatures(ctx, build, receipts, predecessors, func(row rebuildCloneInput, sig clones.Signature, kept bool) error {
 			if yieldNode != nil {
 				if err := yieldRebuildCloneNodeStamp(ctx, view, row, sig, kept, yieldNode); err != nil {
+					return err
+				}
+			}
+			if capture != nil {
+				if err := capture.signature(row, sig, kept); err != nil {
 					return err
 				}
 			}
@@ -98,6 +106,15 @@ func visitRebuildClonePairs(ctx context.Context, build *store_pebble.BuildStore,
 		})
 		if err != nil && err != stopped {
 			yield(clones.Item{}, err)
+		}
+	}
+	if capture != nil {
+		next := yieldPair
+		yieldPair = func(pair clones.Pair) error {
+			if err := capture.pair(pair); err != nil {
+				return err
+			}
+			return next(pair)
 		}
 	}
 	stats, err := build.VisitRebuildClonePairs(ctx, items, threshold, yieldPair)
