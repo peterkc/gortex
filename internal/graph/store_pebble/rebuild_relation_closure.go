@@ -65,12 +65,14 @@ type RebuildRelationClosureStats struct {
 // (including checked skips), not a reopened receipt or a chosen live winner.
 func (b *BuildStore) MarkRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules) (RebuildRelationClosureStats, error) {
 	var stats RebuildRelationClosureStats
+	trace := r52ClosureAttributionFromEnv()
 	err := b.withWrites(func() error {
 		if len(deferred) == 0 {
 			return nil
 		}
-		return b.markRebuildRelationClosures(ctx, deferred, rules, &stats)
+		return b.markRebuildRelationClosures(ctx, deferred, rules, &stats, trace)
 	})
+	trace.writeResult(stats, err)
 	return stats, err
 }
 
@@ -87,7 +89,7 @@ const (
 
 type rebuildClosureFile struct{ file, language string }
 
-func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules, stats *RebuildRelationClosureStats) (err error) {
+func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred []string, rules RebuildRelationClosureRules, stats *RebuildRelationClosureStats, trace *r52ClosureAttribution) (err error) {
 	for _, col := range []byte{rebuildClosureColumn, rebuildClosureResult, rebuildClosureBridgeColumn, rebuildClosurePropagatedColumn, rebuildClosureExpansionColumn, rebuildClosureReexportColumn, rebuildClosureImportColumn} {
 		occupied, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey(col, nil))
 		if err != nil {
@@ -112,7 +114,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		}
 		return b.pending.Set(appendKeyString(append(rebuildClosureGroup(kind, token), 0), language), nil, pebble.NoSync)
 	}
-	project := func(deferred string, files ...string) RebuildRelationClosureEmit {
+	project := func(deferred string, node *graph.Node, edge *graph.Edge, files ...string) RebuildRelationClosureEmit {
 		var selected []rebuildClosureFile
 		var loaded bool
 		return func(kind RebuildRelationClosure, token string) error {
@@ -135,8 +137,18 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 				return seed(kind, token, deferred)
 			}
 			key := append(rebuildClosureGroup(kind, token), 1)
+			// Side 1 values are not used by the closure. Carry the exact token
+			// through this disposable scratch row without changing its key.
+			var attribution []byte
+			if trace != nil && len(selected) != 0 && len(token) <= r52ClosureFieldLimit {
+				attribution = []byte(token)
+			}
 			for _, f := range selected {
-				if err := b.pending.Set(keyStrings(key, f.file, f.language), nil, pebble.NoSync); err != nil {
+				if trace != nil && kind == RebuildRelationName && token == "framework:held-declaration\x00name" &&
+					f.file == "internal/config/gitignore_chain.go" && f.language == "go" {
+					trace.noteV4Origin(node, edge)
+				}
+				if err := b.pending.Set(keyStrings(key, f.file, f.language), attribution, pebble.NoSync); err != nil {
 					return err
 				}
 			}
@@ -151,7 +163,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 			return err
 		}
 		seen[language] = true
-		return rules.Node(n, true, project(language))
+		return rules.Node(n, true, project(language, nil, nil))
 	}); err != nil {
 		return err
 	}
@@ -164,7 +176,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		if file == "" && n.Kind == graph.KindFile {
 			file = n.ID
 		}
-		if err := rules.Node(n, false, project("", file)); err != nil {
+		if err := rules.Node(n, false, project("", n, nil, file)); err != nil {
 			return err
 		}
 		if rules.NodeBridge == nil {
@@ -240,7 +252,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		if target != nil {
 			files = append(files, target.FilePath)
 		}
-		if err := rules.Edge(e, source, target, false, project("", files...), seed); err != nil {
+		if err := rules.Edge(e, source, target, false, project("", nil, e, files...), seed); err != nil {
 			return err
 		}
 		var sourceHeld, targetHeld string
@@ -276,7 +288,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 			source.FilePath == e.FilePath && source.FilePath == string(receipt) && sourceHeld == receiptLanguage
 		var seededImport bool
 		projectHeld := func(language string) RebuildRelationClosureEmit {
-			emit := project(language)
+			emit := project(language, nil, nil)
 			if e.Kind != graph.EdgeImports {
 				return emit
 			}
@@ -360,7 +372,7 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		{RebuildRelationGuardReexport, &stats.GuardReexport, &stats.GuardReexportTime},
 	} {
 		start := time.Now()
-		count, err := b.applyRebuildRelationClosure(ctx, pass.kind)
+		count, err := b.applyRebuildRelationClosure(ctx, pass.kind, trace)
 		if err != nil {
 			return err
 		}
@@ -545,7 +557,7 @@ func (b *BuildStore) recordRebuildGuardEligibility(token string) error {
 	return b.pending.Set(key, nil, pebble.NoSync)
 }
 
-func (b *BuildStore) applyRebuildRelationClosure(ctx context.Context, kind RebuildRelationClosure) (uint64, error) {
+func (b *BuildStore) applyRebuildRelationClosure(ctx context.Context, kind RebuildRelationClosure, trace *r52ClosureAttribution) (uint64, error) {
 	prefix := rebuildHoldoutKey(rebuildClosureColumn, []byte{byte(kind)})
 	var cohort, guardGroup [32]byte
 	var deferred, activation []string
@@ -613,6 +625,9 @@ func (b *BuildStore) applyRebuildRelationClosure(ctx context.Context, kind Rebui
 				return err
 			}
 			count++ // a joined hit, including pairs already hit by another cohort
+			if trace != nil {
+				trace.hit(kind, r.value, r52ClosureTriple{first, supported, language})
+			}
 		}
 		return nil
 	})
