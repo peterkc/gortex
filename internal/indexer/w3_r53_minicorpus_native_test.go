@@ -77,7 +77,9 @@ func TestW3R53MiniNative(t *testing.T) {
 					} else {
 						require.Zero(t, *actual.DrainedEdges)
 					}
-					w3R53MiniRefs(t, out, filepath.Join(dir, arm.name+".refs.ndjson"), sites)
+					refs := filepath.Join(dir, arm.name+".refs.ndjson")
+					w3R53MiniRefs(t, out, refs, sites)
+					w3R53MiniCheckWriterRefs(t, refs, *actual.Shadow)
 					rows := w3R53MiniProject(t, fixture, map[string]string{
 						"raw-admission": filepath.Join(out, "native-raw-live.ndjson"),
 						"after-main":    filepath.Join(out, "after-main.ndjson"),
@@ -97,6 +99,60 @@ func TestW3R53MiniNative(t *testing.T) {
 	if !t.Failed() {
 		w3BPlusSmallArchive(t, archive)
 	}
+}
+
+// Check the writer fields in the refs this capture will archive.
+func w3R53MiniCheckWriterRefs(t *testing.T, refs string, shadow bool) {
+	t.Helper()
+	f, err := os.Open(refs)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, f.Close()) }()
+	dec := json.NewDecoder(f)
+	drainBatches := map[string]bool{}
+	var sawShadowRow, sawCommit, sawDrainCommit bool
+	for {
+		var ref [3]json.RawMessage
+		err := dec.Decode(&ref)
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		if string(ref[0]) != `"r51-native-lineage"` {
+			continue
+		}
+		var event struct {
+			Producer string                     `json:"producer"`
+			Op       string                     `json:"op"`
+			Data     map[string]json.RawMessage `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(ref[2], &event))
+		line := string(ref[1])
+		batch := string(event.Data["batch"])
+		switch {
+		case event.Producer == "shadow.add-batch" && event.Op == "row":
+			switch string(event.Data["outcome"]) {
+			case `"inserted"`, `"replaced"`:
+				for _, key := range []string{"shard", "slot"} {
+					var index *int
+					require.NoError(t, json.Unmarshal(event.Data[key], &index), "shadow.add-batch %s at lineage line %s", key, line)
+					require.NotNil(t, index, "shadow.add-batch %s at lineage line %s", key, line)
+					require.GreaterOrEqual(t, *index, 0, "shadow.add-batch %s at lineage line %s", key, line)
+				}
+				sawShadowRow = true
+			}
+		case event.Producer == "shadow.drain" && event.Op == "batch":
+			require.NotEmpty(t, batch, "shadow.drain batch at lineage line %s", line)
+			drainBatches[batch] = true
+		case event.Producer == "sqlite.add-batch" && event.Op == "write-committed":
+			drain := drainBatches[batch]
+			require.Equal(t, fmt.Sprint(drain), string(event.Data["drain"]), "sqlite.add-batch write-committed drain at lineage line %s", line)
+			sawCommit = true
+			sawDrainCommit = sawDrainCommit || drain
+		}
+	}
+	require.Equal(t, shadow, sawShadowRow, "successful shadow.add-batch row in refs")
+	require.True(t, sawCommit, "sqlite.add-batch write-committed in refs")
+	require.Equal(t, shadow, sawDrainCommit, "sqlite.add-batch commit for a shadow drain batch in refs")
 }
 
 // Every selected source must enter the real parser input observer. go.mod
