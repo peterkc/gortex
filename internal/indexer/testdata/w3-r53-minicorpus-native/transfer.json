@@ -1,0 +1,17 @@
+{
+  "schema": "w3-bplus-ci-fixture-transfer/1",
+  "phase": "native",
+  "archive_sha256": "9249754aee777c5b389095fdf7b87a0ed808e1200a85143e2faf9d4ca616a22f",
+  "archive_bytes": 3300,
+  "files": {
+    "external-calls-p1/ORACLE-DIRECT.accepted-inputs.ndjson": "22879e2c5fba3073c5f3e010900d2a450391e7e52a9bc92a1caf60280e643b8a",
+    "external-calls-p1/ORACLE-DIRECT.binary.sha256": "873734d7d1167e2dd4cb6e9796cc4c966f20cab66f5530f0ab874ee0791da632",
+    "external-calls-p1/ORACLE-DIRECT.json": "5ae72d34c82e71aaac699ba7e549e7433f92c00da8a5f5642cb8cd745f538293",
+    "external-calls-p1/ORACLE-DIRECT.native-receipt.json": "ec085aa9c1a715ac85c7d843147214d83fa87c6d3a332570d8e713fbf917fc5e",
+    "external-calls-p1/ORACLE-SHADOW.accepted-inputs.ndjson": "22879e2c5fba3073c5f3e010900d2a450391e7e52a9bc92a1caf60280e643b8a",
+    "external-calls-p1/ORACLE-SHADOW.binary.sha256": "873734d7d1167e2dd4cb6e9796cc4c966f20cab66f5530f0ab874ee0791da632",
+    "external-calls-p1/ORACLE-SHADOW.json": "345e61f39a2132f43fa1eaabd82943fefad158b5b47c42831c9bb5695b1f24b4",
+    "external-calls-p1/ORACLE-SHADOW.native-receipt.json": "77c00c4be05ef26850381d19cbf48b67d788830e2feaef4617c3c22426f60007",
+    "external-calls-p1/manifest.json": "35ee7ebc0e5514e98f1d172ab170908f0ef7797e9350a11a96f6307540ce4754"
+  }
+}

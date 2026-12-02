@@ -8222,6 +8222,7 @@ func (idx *Indexer) contractFileSrc(filePath string) []byte {
 }
 
 func (idx *Indexer) readAcceptedContractSource(filePath string) ([]byte, error) {
+	if err := w3C5AfterParse("readAcceptedContractSource", filePath); err != nil { return nil, err }
 	if idx.contractAcceptedFileSource == nil {
 		err := fmt.Errorf("accepted contract source unavailable: %s", filePath)
 		idx.rememberContractInputError(err)
