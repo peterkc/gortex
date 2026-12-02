@@ -257,6 +257,26 @@ func TestGoUseApplySameLineUsesShareOneEdge(t *testing.T) {
 	}
 }
 
+// Given one use with no edge at its line and two free heuristic edges of the
+// pair, stored line 9 first and then line-less, when the provider applies,
+// then on both graph backends the use confirms the line-less edge (first by
+// file and line) and line 9 keeps its heuristic tier.
+func TestGoUseApplyFallbackFollowsFileAndLine(t *testing.T) {
+	for name, open := range useSitesStores() {
+		t.Run(name, func(t *testing.T) {
+			root := resolvedTempDir(t)
+			g := open(t)
+			g.AddBatch(useSitesFixture(t, root, 1), []*graph.Edge{heuristicCall(9), heuristicCall(0)})
+			_, err := newTestProvider(t).Enrich(g, root)
+			require.NoError(t, err)
+			calls := helloCalls(t, g)
+			require.Equal(t, []int{0, 9}, sortedLines(calls))
+			requireConfirmed(t, calls[0], 0)
+			assert.Less(t, calls[9].Confidence, 1.0)
+		})
+	}
+}
+
 // Given two calls of strings.TrimSpace on line 6, one inside the other, and
 // either one resolver stub at that line or no edge, when the provider
 // applies, then the second use takes the edge the first one upgraded or
@@ -329,4 +349,48 @@ func TestGoUseApplyMovedStubStaysWithItsUse(t *testing.T) {
 	require.Len(t, calls, 2, "%v", calls)
 	assert.True(t, strings.HasSuffix(calls[0], "Builder.Reset"), "the line-less stub: %v", calls)
 	assert.True(t, strings.HasSuffix(calls[9], "Reader.Reset"), "the Reader use's own edge: %v", calls)
+}
+
+// Given one function that calls Hello from 2,000 lines, heuristic edges at
+// every tenth use line, a line-less one and one at the import line, when the
+// provider applies and then applies again over its own output, then on both
+// graph backends each pass leaves the same edges: the heuristic edges are
+// confirmed in place, the first two uses without an edge of their own take
+// the line-less and the import-line edge, in file and line order, and every
+// other use line has its own edge. The second pass adds none.
+func TestGoUseApplyManyUsesOfOnePair(t *testing.T) {
+	const calls = 2000
+	for name, open := range useSitesStores() {
+		t.Run(name, func(t *testing.T) {
+			root := resolvedTempDir(t)
+			g := open(t)
+			heuristics := []*graph.Edge{heuristicCall(0), heuristicCall(3)}
+			want := []int{0, 3}
+			for line := 6; line < 6+calls; line++ {
+				switch {
+				case (line-6)%10 == 0:
+					heuristics = append(heuristics, heuristicCall(line))
+					want = append(want, line)
+				case line != 7 && line != 8: // lines 7 and 8 took edges 0 and 3
+					want = append(want, line)
+				}
+			}
+			g.AddBatch(useSitesFixture(t, root, calls), heuristics)
+			for pass := 1; pass <= 2; pass++ {
+				res, err := newTestProvider(t).Enrich(g, root)
+				require.NoError(t, err)
+				got := helloCalls(t, g)
+				require.Equal(t, want, sortedLines(got), "pass %d: %d call edges", pass, len(got))
+				for _, line := range want {
+					requireConfirmed(t, got[line], line)
+				}
+				for _, line := range []int{0, 3, 6, 16, 6 + calls - 10} {
+					assert.Equal(t, "yes", got[line].Meta["heuristic"], "pass %d line %d: confirmed in place", pass, line)
+				}
+				if pass == 2 {
+					assert.Zero(t, res.EdgesAdded, "a re-apply over its own output adds no edge")
+				}
+			}
+		})
+	}
 }

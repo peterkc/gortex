@@ -2972,8 +2972,15 @@ func (s *goUseSites) added(edge *graph.Edge) {
 	if !ok {
 		return
 	}
-	// No cursor moves back: an added edge stands at a use's own site, which is
-	// taken, so the fallback walk never takes it.
+	// No cursor moves back. Every added edge's To is the target of the use
+	// that wrote or upgraded it: an in-repo node ID (objToNode) or an
+	// ext::go: ID (resolveSymbol), never a stub target (stdlib::, dep::,
+	// unresolved::extern::). The callers are the two new-edge sites and the
+	// upgraded-stub site in the apply loop; the implements pass adds to its
+	// own candidate set, never bound here. So an added edge joins only buckets
+	// that useEdge reads, where the judging target is the bucket target and
+	// the edge stands at its use's site, which is taken: the fallback walk
+	// never takes it. A stub bucket, judged with another target, gets none.
 	b.sorted = slices.Insert(b.sorted, b.search(edge.FilePath, edge.Line+1), edge)
 }
 
