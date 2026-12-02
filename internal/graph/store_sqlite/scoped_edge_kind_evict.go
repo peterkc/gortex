@@ -1,7 +1,9 @@
 package store_sqlite
 
 import (
+	"cmp"
 	"context"
+	"slices"
 
 	"github.com/zzet/gortex/internal/graph"
 )
@@ -70,12 +72,15 @@ func (s *Store) EvictEdgesFromSourcesByKinds(
 		panicOnFatal(err)
 		return 0, err
 	}
+	w := newR51SQLiteWriter("sqlite.evict-scoped", graph.R51WriterBatch(ctx), s.viewGen)
+	before := w.scoped(ctx, tx, sourcesJSON, kindsJSON)
 	res, err := countEdgeWrite(tx.ExecContext(ctx, `
 DELETE FROM edges
 WHERE from_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))
   AND kind IN (SELECT CAST(value AS TEXT) FROM json_each(?))
   AND view_gen = ?`, sourcesJSON, kindsJSON, s.viewGen))
 	if err != nil {
+		w.fail(err)
 		_ = tx.Rollback()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return 0, ctxErr
@@ -85,14 +90,28 @@ WHERE from_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))
 	}
 	removed64, err := res.RowsAffected()
 	if err != nil {
+		w.fail(err)
 		_ = tx.Rollback()
 		panicOnFatal(err)
 		return 0, err
 	}
+	if w.active() {
+		w.event("scope", map[string]any{"sources": sources, "kinds": kindValues})
+		keys := make([]sqliteReindexKey, 0, len(before))
+		for key := range before {
+			keys = append(keys, key)
+		}
+		slices.SortFunc(keys, func(a, b sqliteReindexKey) int {
+			return cmp.Compare(before[a].id, before[b].id)
+		})
+		w.statement("delete", "source-kind", w.deleteOffers(keys), before, w.scoped(ctx, tx, sourcesJSON, kindsJSON), removed64)
+	}
 	if err := s.commitPayloadTx(tx); err != nil {
+		w.fail(err)
 		panicOnFatal(err)
 		return 0, err
 	}
+	w.commit()
 	changed := removed64 > 0
 	s.finishAnalysisMutationLocked(changed)
 	if changed {
