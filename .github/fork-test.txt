@@ -1,0 +1,3 @@
+os windows-latest
+race false
+pkg ./internal/graph/store_pebble ^TestRouteOwnerStartupRestoresOnlyCheckedCheckpoint$
