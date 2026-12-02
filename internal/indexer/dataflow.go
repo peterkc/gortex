@@ -186,24 +186,43 @@ func rewriteDataflowBatch(g graph.Store, edges []*graph.Edge) int {
 // callee parameter index, the caller call index, the reindex) on legs, and
 // reading the callee parameter index through params when set.
 func rewriteDataflowBatchLegs(g graph.Store, edges []*graph.Edge, legs *refFactLegs, params *editDeltaParamIndex) int {
+	graph.R51Observe("dataflow", "batch-begin", func() map[string]any {
+		return map[string]any{"inputs": len(edges), "incremental_param_cache": params != nil}
+	})
 	if len(edges) == 0 {
+		graph.R51Observe("dataflow", "batch-end", func() map[string]any {
+			return map[string]any{"offers": 0}
+		})
 		return 0
 	}
 	var argEdges []*graph.Edge
 	var returns []pendingReturnsTo
 	callees := make(map[string]struct{})
 	callers := make(map[string]struct{})
-	for _, edge := range edges {
+	for inputOrdinal, edge := range edges {
 		switch {
 		case edge == nil:
 			continue
 		case edge.Kind == graph.EdgeArgOf:
-			if calleeID, _, ok := argOfRewriteTarget(edge); ok {
+			calleeID, pos, ok := argOfRewriteTarget(edge)
+			graph.R51Observe("dataflow", "arg-of-classify", func() map[string]any {
+				return map[string]any{
+					"input_ordinal": inputOrdinal, "input": graph.R51Edge(edge),
+					"eligible": ok, "decision_ordinal": len(argEdges), "callee": calleeID, "position": pos,
+				}
+			})
+			if ok {
 				argEdges = append(argEdges, edge)
 				callees[calleeID] = struct{}{}
 			}
 		case edge.Kind == graph.EdgeReturnsTo:
 			callerID, callLine, calleeText, ok := returnsToRewriteTarget(edge)
+			graph.R51Observe("dataflow", "returns-to-classify", func() map[string]any {
+				return map[string]any{
+					"input_ordinal": inputOrdinal, "input": graph.R51Edge(edge), "eligible": ok,
+					"decision_ordinal": len(returns), "caller": callerID, "call_line": callLine, "callee_text": calleeText,
+				}
+			})
 			if ok {
 				returns = append(returns, pendingReturnsTo{
 					edge: edge, callerID: callerID,
@@ -228,14 +247,22 @@ func rewriteDataflowBatchLegs(g graph.Store, edges []*graph.Edge, legs *refFactL
 	// A bounded input batch can contain duplicate pointers when a synthetic
 	// source is shared. Stage each stored identity once so ordered delete/insert
 	// semantics stay deterministic.
-	seen := make(map[*graph.Edge]struct{}, len(edges))
-	for _, edge := range argEdges {
-		if _, duplicate := seen[edge]; duplicate {
+	seen := make(map[*graph.Edge]int, len(edges))
+	for ordinal, edge := range argEdges {
+		if first, duplicate := seen[edge]; duplicate {
+			r51DataflowDuplicate("arg-of", ordinal, first)
 			continue
 		}
-		seen[edge] = struct{}{}
+		seen[edge] = ordinal
 		calleeID, pos, _ := argOfRewriteTarget(edge)
 		paramID := paramIdx[calleeID][pos]
+		graph.R51Observe("dataflow", "arg-of-election", func() map[string]any {
+			return map[string]any{
+				"decision_ordinal": ordinal, "callee": calleeID, "position": pos,
+				"selected_param": paramID, "offer_ordinal": len(reindexes),
+				"outcome": r51DataflowOutcome(paramID, edge.To, "no-matching-slot"),
+			}
+		})
 		if paramID == "" || paramID == edge.To {
 			continue
 		}
@@ -247,13 +274,21 @@ func rewriteDataflowBatchLegs(g graph.Store, edges []*graph.Edge, legs *refFactL
 			RefreshIdentity: true, OldFilePath: oldFilePath, OldLine: oldLine,
 		})
 	}
-	for _, pending := range returns {
+	for ordinal, pending := range returns {
 		edge := pending.edge
-		if _, duplicate := seen[edge]; duplicate {
+		if first, duplicate := seen[edge]; duplicate {
+			r51DataflowDuplicate("returns-to", ordinal, first)
 			continue
 		}
-		seen[edge] = struct{}{}
+		seen[edge] = ordinal
 		resolvedCallee := callIdx.resolve(pending.callerID, pending.callLine, pending.calleeText)
+		graph.R51Observe("dataflow", "returns-to-election", func() map[string]any {
+			return map[string]any{
+				"decision_ordinal": ordinal, "caller": pending.callerID,
+				"call_line": pending.callLine, "callee_text": pending.calleeText, "selected_callee": resolvedCallee,
+				"offer_ordinal": len(reindexes), "outcome": r51DataflowOutcome(resolvedCallee, edge.From, "no-matching-call"),
+			}
+		})
 		if resolvedCallee == "" || resolvedCallee == edge.From {
 			continue
 		}
@@ -267,10 +302,39 @@ func rewriteDataflowBatchLegs(g graph.Store, edges []*graph.Edge, legs *refFactL
 	}
 	legs.lap("rewrite")
 	if len(reindexes) > 0 {
+		graph.R51Observe("dataflow", "reindex-batch", func() map[string]any {
+			offers := make([]any, 0, len(reindexes))
+			for _, job := range reindexes {
+				offers = append(offers, map[string]any{
+					"output": graph.R51Edge(job.Edge), "old_from": job.OldFrom, "old_to": job.OldTo,
+					"old_file": job.OldFilePath, "old_line": job.OldLine, "refresh_identity": job.RefreshIdentity,
+				})
+			}
+			return map[string]any{"offers": offers}
+		})
 		g.ReindexEdges(reindexes)
 	}
 	legs.lap("reindex")
+	graph.R51Observe("dataflow", "batch-end", func() map[string]any {
+		return map[string]any{"arg_of_eligible": len(argEdges), "returns_to_eligible": len(returns), "offers": len(reindexes)}
+	})
 	return len(reindexes)
+}
+
+func r51DataflowDuplicate(kind string, ordinal, first int) {
+	graph.R51Observe("dataflow", "duplicate-no-offer", func() map[string]any {
+		return map[string]any{"decision_kind": kind, "decision_ordinal": ordinal, "first_decision_ordinal": first}
+	})
+}
+
+func r51DataflowOutcome(selected, old, miss string) string {
+	if selected == "" {
+		return miss
+	}
+	if selected == old {
+		return "unchanged"
+	}
+	return "offer"
 }
 
 // buildParamPositionIndex maps each callee id to its argument
@@ -290,7 +354,11 @@ func buildParamPositionIndex(g graph.Store, callees map[string]struct{}) map[str
 		ids = append(ids, id)
 	}
 	var inEdges map[string][]*graph.Edge
-	if reader, ok := g.(dataflowParamEdgeBatchStore); ok {
+	reader, batched := g.(dataflowParamEdgeBatchStore)
+	graph.R51Observe("dataflow", "param-lookup", func() map[string]any {
+		return map[string]any{"owners": ids, "specialized_reader": batched}
+	})
+	if batched {
 		inEdges = reader.GetDataflowParamEdgesByOwnerIDs(ids)
 	} else {
 		inEdges = g.GetInEdgesByNodeIDs(ids)
@@ -299,8 +367,15 @@ func buildParamPositionIndex(g graph.Store, callees map[string]struct{}) map[str
 	var pairs []ownerParam
 	paramSet := make(map[string]struct{})
 	for owner, edges := range inEdges {
-		for _, e := range edges {
-			if e != nil && e.Kind == graph.EdgeParamOf && e.From != "" {
+		for inOrdinal, e := range edges {
+			eligible := e != nil && e.Kind == graph.EdgeParamOf && e.From != ""
+			graph.R51Observe("dataflow", "param-in-edge", func() map[string]any {
+				return map[string]any{
+					"owner": owner, "in_ordinal": inOrdinal, "edge_view": graph.R51Edge(e),
+					"eligible": eligible, "pair_ordinal": len(pairs),
+				}
+			})
+			if eligible {
 				pairs = append(pairs, ownerParam{owner: owner, param: e.From})
 				paramSet[e.From] = struct{}{}
 			}
@@ -315,13 +390,15 @@ func buildParamPositionIndex(g graph.Store, callees map[string]struct{}) map[str
 	}
 	nodes := g.GetNodesByIDs(paramIDs)
 	idx := make(map[string]map[int]string, len(inEdges))
-	for _, pr := range pairs {
+	for pairOrdinal, pr := range pairs {
 		n := nodes[pr.param]
 		if n == nil || n.Kind != graph.KindParam {
+			r51DataflowParam(pairOrdinal, n, 0, "missing-or-non-param-node", "")
 			continue
 		}
 		pos, ok := intFromMeta(n.Meta, "position")
 		if !ok {
+			r51DataflowParam(pairOrdinal, n, 0, "invalid-position", "")
 			continue
 		}
 		m := idx[pr.owner]
@@ -329,11 +406,23 @@ func buildParamPositionIndex(g graph.Store, callees map[string]struct{}) map[str
 			m = make(map[int]string)
 			idx[pr.owner] = m
 		}
-		if _, exists := m[pos]; !exists {
+		if first, exists := m[pos]; !exists {
+			r51DataflowParam(pairOrdinal, n, pos, "first-slot-claim", n.ID)
 			m[pos] = n.ID
+		} else {
+			r51DataflowParam(pairOrdinal, n, pos, "held-slot", first)
 		}
 	}
 	return idx
+}
+
+func r51DataflowParam(ordinal int, node *graph.Node, pos int, outcome, selected string) {
+	graph.R51Observe("dataflow", "param-candidate", func() map[string]any {
+		return map[string]any{
+			"pair_ordinal": ordinal, "node": graph.R51Node(node),
+			"position": pos, "outcome": outcome, "selected_param": selected,
+		}
+	})
 }
 
 func returnsToRewriteTarget(e *graph.Edge) (callerID string, callLine int, calleeText string, ok bool) {
@@ -356,20 +445,23 @@ type dataflowCallTargets struct {
 	byName   map[string]string
 }
 
-func (targets *dataflowCallTargets) add(to string) {
+func (targets *dataflowCallTargets) add(to string) (fallbackClaim, nameClaim bool) {
 	if targets.fallback == "" {
 		targets.fallback = to
+		fallbackClaim = to != ""
 	}
 	name := resolvedCallTargetName(to)
 	if name == "" {
-		return
+		return fallbackClaim, false
 	}
 	if targets.byName == nil {
 		targets.byName = make(map[string]string)
 	}
 	if _, exists := targets.byName[name]; !exists {
 		targets.byName[name] = to
+		nameClaim = true
 	}
+	return fallbackClaim, nameClaim
 }
 
 func (targets *dataflowCallTargets) resolve(calleeText string) string {
@@ -406,7 +498,11 @@ func buildCallTargetIndex(g graph.Store, callers map[string]struct{}) dataflowCa
 		ids = append(ids, id)
 	}
 	var outgoing map[string][]*graph.Edge
-	if reader, ok := g.(dataflowCallEdgeBatchStore); ok {
+	reader, batched := g.(dataflowCallEdgeBatchStore)
+	graph.R51Observe("dataflow", "call-lookup", func() map[string]any {
+		return map[string]any{"callers": ids, "specialized_reader": batched}
+	})
+	if batched {
 		outgoing = reader.GetDataflowCallEdgesByCallerIDs(ids)
 	} else {
 		outgoing = g.GetOutEdgesByNodeIDs(ids)
@@ -426,8 +522,11 @@ func buildCallTargetIndex(g graph.Store, callers map[string]struct{}) dataflowCa
 			}
 			return a.To < b.To
 		})
-		for _, edge := range edges {
+		for sortedOrdinal, edge := range edges {
 			if edge == nil || edge.Kind != graph.EdgeCalls || strings.HasPrefix(edge.To, "unresolved::") {
+				graph.R51Observe("dataflow", "call-candidate-rejected", func() map[string]any {
+					return map[string]any{"caller": callerID, "sorted_ordinal": sortedOrdinal, "edge_view": graph.R51Edge(edge)}
+				})
 				continue
 			}
 			all := idx.allByCaller[callerID]
@@ -435,7 +534,7 @@ func buildCallTargetIndex(g graph.Store, callers map[string]struct{}) dataflowCa
 				all = &dataflowCallTargets{}
 				idx.allByCaller[callerID] = all
 			}
-			all.add(edge.To)
+			allFallback, allNamed := all.add(edge.To)
 			byLine := idx.lineByCaller[callerID]
 			if byLine == nil {
 				byLine = make(map[int]*dataflowCallTargets)
@@ -446,7 +545,14 @@ func buildCallTargetIndex(g graph.Store, callers map[string]struct{}) dataflowCa
 				lineTargets = &dataflowCallTargets{}
 				byLine[edge.Line] = lineTargets
 			}
-			lineTargets.add(edge.To)
+			lineFallback, lineNamed := lineTargets.add(edge.To)
+			graph.R51Observe("dataflow", "call-candidate", func() map[string]any {
+				return map[string]any{
+					"caller": callerID, "sorted_ordinal": sortedOrdinal, "edge_view": graph.R51Edge(edge),
+					"all_fallback_claim": allFallback, "all_name_claim": allNamed,
+					"line_fallback_claim": lineFallback, "line_name_claim": lineNamed,
+				}
+			})
 		}
 	}
 	return idx
