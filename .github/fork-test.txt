@@ -1,0 +1,7 @@
+# gtx-uw8k bcdb9d68: the indexer group that hit the 45-min job limit, split in two. Race on.
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^Test[D-M]
+pkg ./internal/indexer/ ^(Test[N-Z_a-z0-9]|Example|Fuzz)
