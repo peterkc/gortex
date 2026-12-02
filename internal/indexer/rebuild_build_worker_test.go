@@ -773,6 +773,8 @@ func TestRebuildBuildFatalChildDiagnostic(t *testing.T) {
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_FATAL", "1")
+	// A coverage-built child would otherwise write a warning after its diagnostic.
+	t.Setenv("GOCOVERDIR", t.TempDir())
 	req := rebuildBuildRequest{Root: root, Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{1}}}
 	err = withRebuildBuildInputs(ctx, parent, src, map[string]*rebuildInput{"go.mod": nil, "package.json": nil}, req, nil,
 		func(lease string, bound rebuildBuildRequest) error {
