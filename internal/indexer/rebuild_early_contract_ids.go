@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/zzet/gortex/internal/contracts"
@@ -36,7 +37,14 @@ func (idx *Indexer) readRebuildEarlyContractFacts(ctx context.Context, view stor
 ) (*rebuildEarlyContractFacts, error) {
 	reader := rebuildContractReceiptReader{idx: idx, job: job, store: store, census: census, linkView: view, markIsolationAffected: markIsolationAffected}
 	out := &rebuildEarlyContractFacts{registry: contracts.NewRegistry(), receipts: reader, routers: make(map[string]contracts.RouterFacts)}
+	if w3K3ProductEnabled() {
+		w3K3EarlyConstants = true
+		defer func() { w3K3EarlyConstants = false }()
+	}
 	if err := reader.visitFilesAtParseCut(ctx, view, func(path string, records []contracts.Contract, facts *contracts.FileFacts) error {
+		if err := w3HoldoutEarly("constant-refresh", path, map[string]any{"raw_records": facts.Records, "questions": facts.Questions, "answers_as_records": records}); err != nil {
+			return err
+		}
 		out.registry.AddAllScoped(records, idx.repoPrefix, idx.workspaceID, idx.projectID)
 		if facts.Router != nil {
 			out.routers[pathkey.Normalize(path)] = *facts.Router
@@ -47,6 +55,9 @@ func (idx *Indexer) readRebuildEarlyContractFacts(ctx context.Context, view stor
 	}
 	// The checked root fact contains precisely GoModExtractor's IDs for the
 	// admitted empty tracked-repo set, regardless of which IDs seed a row.
+	if err := w3HoldoutEarly("root-dependencies", "go.mod", rootDeps); err != nil {
+		return nil, err
+	}
 	for _, module := range rootDeps {
 		out.registry.Add(contracts.Contract{
 			ID: "dep::" + module, Type: contracts.ContractDependency, Role: contracts.RoleConsumer, FilePath: "go.mod",
@@ -71,6 +82,9 @@ func (s *rebuildEndpointConstants) lookup(name, file, repo string) string {
 		return ""
 	}
 	var values contracts.EndpointConstantValues
+	if w3K3EarlyConstants {
+		if err := w3K3ProductEvidence("constant-begin", [3]string{file,repo,name}, nil); err != nil { s.err=err; return "" }
+	}
 	count := 0
 	prefix := repo + "/"
 	s.err = s.view.VisitNameCandidates(s.ctx, name, nil, func(n *graph.Node) error {
@@ -83,6 +97,11 @@ func (s *rebuildEndpointConstants) lookup(name, file, repo string) string {
 			return nil
 		}
 		row, err := s.view.ConstantValue(s.ctx, n.ID)
+		if w3K3EarlyConstants {
+			var value *string
+			if row != nil { value = &row.Value }
+			if evidenceErr := w3K3ProductEvidence("constant-candidate", [3]string{file,repo,name}, map[string]any{"id":n.ID,"file":n.FilePath,"value":value,"read_error":err!=nil}); evidenceErr != nil { return evidenceErr }
+		}
 		if err != nil || row == nil {
 			return err
 		}
@@ -103,23 +122,53 @@ func (s *rebuildEndpointConstants) lookup(name, file, repo string) string {
 // finish runs after main. Collect only native DI records, without running
 // the Spring linkage writer, and let the native join rewrite route IDs.
 func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebble.RebuildView, repo, workspace, project string) (rebuildEarlyContractIDs, error) {
+	supported := w3K3ProductEnabled()
+	eligible := 0
 	if err := view.VisitDIContractEdges(ctx, repo, func(e *graph.Edge) error {
 		if c, ok := diContractFromEdge(e); ok {
 			c.RepoPrefix, c.WorkspaceID, c.ProjectID = repo, workspace, project
+			var edge any = e
+			if supported {
+				edge = struct {
+					*graph.Edge
+					ConfidenceBits uint64         `json:"confidence_bits"`
+					Meta           map[string]any `json:"meta"`
+				}{e, math.Float64bits(e.Confidence), e.Meta}
+				eligible++
+			}
+			if err := w3HoldoutEarly("post-main-DI", c.ID, map[string]any{"edge_key": []any{e.From, e.Kind, e.To, e.FilePath, e.Line}, "edge": edge, "confidence": e.Confidence, "record": c}); err != nil {
+				return err
+			}
 			f.registry.Add(c)
 		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
+	if supported {
+		if err := w3HoldoutEarly("post-main-DI-complete", "", map[string]int{"eligible": eligible}); err != nil {
+			return nil, err
+		}
+	}
 	if err := f.bindRouterHandlerIDs(ctx, view); err != nil {
+		return nil, err
+	}
+	if err := w3HoldoutEarly("pre-router-join", repo, map[string]any{"records": f.registry.All(), "facts": f.routers}); err != nil {
 		return nil, err
 	}
 	overlapFiles, err := joinRebuildRouterPrefixes(ctx, view, f.registry, repo, workspace, f.routers)
 	if err != nil {
 		return nil, err
 	}
+	if w3K3ProductEnabled() {
+		buckets:=make(map[string][]contracts.Contract)
+		for _, c := range f.registry.All() { buckets[c.ID]=f.registry.ByID(c.ID) }
+		if err:=w3K3ProductEvidence("mount-after", "all", map[string]any{"records":f.registry.All(),"buckets":buckets,"overlap":overlapFiles}); err!=nil { return nil,err }
+	}
 	f.routerOverlapFiles = overlapFiles
+	if err := w3HoldoutEarly("post-router-join", repo, map[string]any{"records": f.registry.All(), "overlap": overlapFiles}); err != nil {
+		return nil, err
+	}
 	ids := make(rebuildEarlyContractIDs)
 	for _, c := range f.registry.All() {
 		// contractGraphRows sorts by file path first within each ID.

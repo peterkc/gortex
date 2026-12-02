@@ -1,0 +1,14 @@
+[
+  {
+    "name": "find-one",
+    "path": "bench/fixtures/di/nestjs/src/auth/auth.service.ts",
+    "line": 17,
+    "kind": "calls"
+  },
+  {
+    "name": "validate-control",
+    "path": "bench/fixtures/di/nestjs/src/auth/auth.service.ts",
+    "line": 9,
+    "kind": "calls"
+  }
+]

@@ -1,0 +1,21 @@
+{
+  "schema": "w3-bplus-ci-fixture-transfer/1",
+  "phase": "native",
+  "archive_sha256": "acceaa7f5f3e8c2b1f226c11fa3dec730768ca24f561f5d534c1d1d03d20d511",
+  "archive_bytes": 5525,
+  "files": {
+    "nestjs/ORACLE-AUTO.accepted-inputs.ndjson": "ba566fc8580ee7699eb434bd0dc0cd40c730cb8e49cd91412e9e9ad2964e655a",
+    "nestjs/ORACLE-AUTO.binary.sha256": "9d2401f626df616a7ebaaeacbdbcf86782079b65eb734427fcc5729201294113",
+    "nestjs/ORACLE-AUTO.json": "c154f47579be0924fcdb996ec63e3832f8efcdfa91f336fb76eca6070784be78",
+    "nestjs/ORACLE-AUTO.native-receipt.json": "08a8a4394722231c0fdfdab4caa00ab57809eeb9009f8e2905ea032d318e23e7",
+    "nestjs/ORACLE-DIRECT.accepted-inputs.ndjson": "6201d01d9038ef7dd89c2de6c962ff5280c3d21e8972e3de3541de0f9913b8eb",
+    "nestjs/ORACLE-DIRECT.binary.sha256": "9d2401f626df616a7ebaaeacbdbcf86782079b65eb734427fcc5729201294113",
+    "nestjs/ORACLE-DIRECT.json": "c154f47579be0924fcdb996ec63e3832f8efcdfa91f336fb76eca6070784be78",
+    "nestjs/ORACLE-DIRECT.native-receipt.json": "313f2d8f56ce7ca541c55e082f11c56d153ff44d8f62addd794ea8669a23553a",
+    "nestjs/ORACLE-SHADOW.accepted-inputs.ndjson": "65141d15843cd4197d17dd63641179eb556a62b638d656ad8c3147ac667077ad",
+    "nestjs/ORACLE-SHADOW.binary.sha256": "9d2401f626df616a7ebaaeacbdbcf86782079b65eb734427fcc5729201294113",
+    "nestjs/ORACLE-SHADOW.json": "c154f47579be0924fcdb996ec63e3832f8efcdfa91f336fb76eca6070784be78",
+    "nestjs/ORACLE-SHADOW.native-receipt.json": "df688ace85e5cb0639b4106fff6ede8e581c5287714f181fcadeab42e004d18a",
+    "nestjs/manifest.json": "b6e30a4ee5c40d5431962419fde42a8d156080c0c0467817910acb19577df9a5"
+  }
+}
