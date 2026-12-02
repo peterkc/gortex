@@ -512,9 +512,6 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		if express && source != nil && e.Kind == graph.EdgeMemberOf && (source.Kind == graph.KindMethod || source.Kind == graph.KindFunction) {
 			if class, ok := expressMemberOwner(e); ok {
 				key := rebuildPassExpressCandidate + "\x00" + class + "\x00" + source.Name
-				if held {
-					key = rebuildPassHeldConventionKey(key)
-				}
 				if err := emit(name, key); err != nil {
 					return err
 				}
