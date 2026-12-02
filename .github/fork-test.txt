@@ -1,0 +1,6 @@
+# B2 landing series step 2 compile-only check (tree bbc63ec5), from compile-check/index.json 87da0c4a.
+os ubuntu-24.04-arm
+race false
+compile-only true
+pkg ./internal/indexer
+pkg ./internal/mcp
