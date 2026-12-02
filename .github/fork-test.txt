@@ -1,0 +1,6 @@
+# K1 Product occurrence recorder qualification (disposable overlay only).
+os ubuntu-24.04-arm
+race false
+timeout 40
+count 1
+pkg ./internal/indexer ^TestW3K1Product$
