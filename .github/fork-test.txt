@@ -1,0 +1,6 @@
+# R53 NestJS project context: add verified native receipt pin before launch.
+os ubuntu-24.04-arm
+race false
+timeout 40
+count 1
+pkg ./internal/indexer ^TestW3R53NestContextProduct$
