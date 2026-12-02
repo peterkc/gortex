@@ -4948,7 +4948,7 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			}
 			workspaceFP = idx.saveMerkleBaselineWithKnownFiles(absRoot, paths, merkleBaseline.take())
 		}
-		idx.persistRepoIndexState(diskTarget, absRoot, workspaceFP, nodes, edges)
+		idx.persistRepoIndexState(diskTarget, absRoot, workspaceFP, nodes, edges, providerOutputStamp{current: true})
 	}
 	if diskTarget != nil {
 		publishShadowBaseline = publishBaseline
@@ -7345,6 +7345,15 @@ func (idx *Indexer) incrementalReindexPathsMode(
 	if !merkleMode && fullRoot {
 		extractorStaleLangs = idx.extractorVersionStaleLangSet()
 	}
+	// A provider output version raise restages its languages' files from the
+	// stamp in both modes, not from the Merkle diff: the diff saves the new
+	// tree before the restage runs, so after an interrupted pass it would no
+	// longer list the files left to do. Those files are forced below so their
+	// old provider output is dropped.
+	var providerStaleLangs map[string]struct{}
+	if fullRoot {
+		providerStaleLangs = idx.providerOutputStaleLangSet()
+	}
 
 	for _, p := range paths {
 		absPath := p
@@ -7404,7 +7413,8 @@ func (idx *Indexer) incrementalReindexPathsMode(
 				// consistently with fileMtimes for non-ASCII names.
 				relPath := idx.relKey(path)
 				diskFiles[relPath] = true
-				if !merkleMode && (idx.IsStale(relPath) || extractorLangStale(extractorStaleLangs, relPath)) {
+				if extractorLangStale(providerStaleLangs, relPath) ||
+					(!merkleMode && (idx.IsStale(relPath) || extractorLangStale(extractorStaleLangs, relPath))) {
 					staleFiles = append(staleFiles, path)
 				}
 				return nil
@@ -7467,9 +7477,12 @@ func (idx *Indexer) incrementalReindexPathsMode(
 	// Failure rows also inventory files that have never produced graph nodes
 	// or mtimes. A recovered read must be retried even when those ledgers say
 	// nothing changed (including Merkle mode and prior parse failures).
+	var failureRetries []string
 	for _, graphPath := range idx.fileIndexFailurePaths() {
 		if relPath, ok := idx.graphPathRelKey(graphPath); ok && diskFiles[relPath] {
-			staleFiles = append(staleFiles, filepath.Join(absRoot, filepath.FromSlash(relPath)))
+			retry := filepath.Join(absRoot, filepath.FromSlash(relPath))
+			staleFiles = append(staleFiles, retry)
+			failureRetries = append(failureRetries, retry)
 		}
 	}
 	staleFiles = appendUniqueSorted(nil, staleFiles...)
@@ -7590,9 +7603,15 @@ func (idx *Indexer) incrementalReindexPathsMode(
 	if len(markerBatches) > 0 && markerBatches[0] != nil {
 		markerBatch = markerBatches[0]
 	}
-	invalidation, reparsedFiles, failedFiles, versionChangedFiles := idx.reindexIncrementalFilesBatched(
-		sourceStaleFiles, deletedFiles, markerBatch, mode.surfaceFirstVersionChange,
+	var (
+		invalidation                                    DerivedInvalidationPlan
+		reparsedFiles, failedFiles, versionChangedFiles []string
 	)
+	idx.withForcedReparse(idx.providerForcedFiles(sourceStaleFiles, providerStaleLangs, failureRetries), func() {
+		invalidation, reparsedFiles, failedFiles, versionChangedFiles = idx.reindexIncrementalFilesBatched(
+			sourceStaleFiles, deletedFiles, markerBatch, mode.surfaceFirstVersionChange,
+		)
+	})
 	if idx.contractRestatementErr != nil {
 		return nil, idx.contractRestatementErr
 	}
@@ -7707,9 +7726,9 @@ func (idx *Indexer) incrementalReindexPathsMode(
 	// restage successful files of the same language forever. Discovery failures
 	// can hide an entire subtree, and torn passes cannot attest a completed
 	// restage. Keep the language-wide fence for either, or for an unsafe ledger.
-	if len(extractorStaleLangs) > 0 && len(discoveryFailed) == 0 && result.mutationErr == nil &&
+	if (len(extractorStaleLangs) > 0 || len(providerStaleLangs) > 0) && len(discoveryFailed) == 0 && result.mutationErr == nil &&
 		idx.failedFilesSafelyRetryable(failedFiles) {
-		idx.reconcileRepoIndexState(context.Background(), absRoot)
+		idx.reconcileRepoIndexState(context.Background(), absRoot, len(providerStaleLangs) > 0)
 	}
 	idx.warnIfEdgeSanityViolated(result)
 	// Partial work always queues the exact changed/deleted/dependent graph-file

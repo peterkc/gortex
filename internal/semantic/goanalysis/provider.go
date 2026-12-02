@@ -170,6 +170,24 @@ func NewProvider(mode LoadMode, includeTest bool, logger *zap.Logger) *Provider 
 func (p *Provider) Name() string        { return "go-types" }
 func (p *Provider) Languages() []string { return []string{"go"} }
 
+// OutputVersion is the version of what the go-types pass writes. Raise it in
+// the same change that alters what the pass writes for an unchanged corpus: an
+// edge or node added, removed, retargeted or re-keyed, or given another kind,
+// line, origin, confidence or Meta. Version 2 covers the fixes that confirm
+// only verified implements edges, follow the default build in partial loads,
+// load nested modules of the main build, give external struct fields their own
+// node, and keep in-repo replace targets out of external nodes. After a raise,
+// the first warm reconcile of the whole repository re-parses every Go file
+// once, which drops the pass's old output before it runs again; a scoped
+// reconcile leaves that to the next whole-repository one
+// (indexer.SetProviderOutputVersions).
+const OutputVersion = 2
+
+// OutputVersion implements semantic.OutputVersioner.
+func (p *Provider) OutputVersion() int { return OutputVersion }
+
+var _ semantic.OutputVersioner = (*Provider)(nil)
+
 // Close drops the compact in-memory binding index. Full compiler programs are
 // local to an enrichment call and therefore require no provider-level cleanup.
 func (p *Provider) Close() error {

@@ -112,7 +112,7 @@ func (s *Server) freshnessRiderFor(toolName string, req mcp.CallToolRequest) map
 	}
 	if len(staleLangs) > 0 {
 		out["extractor_stale_langs"] = staleLangs
-		out["extractor_stale_hint"] = "this file's language extractor was upgraded since indexing; reindex to pick up the newer extraction (gortex index .)"
+		out["extractor_stale_hint"] = "this file's language extractor, or a semantic provider's output for its language, was upgraded since indexing; reindex to pick up the newer output (gortex index .)"
 	}
 	if mismatch {
 		out["worktree_mismatch"] = true

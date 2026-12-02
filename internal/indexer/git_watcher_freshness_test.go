@@ -27,11 +27,14 @@ import (
 //
 // The fix re-stamps that row at the new HEAD at the end of every
 // reconcile. This test proves the persisted IndexedSHA advances to the
-// commit the watcher caught up to.
+// commit the watcher caught up to, and that the re-stamp keeps a stored
+// go-types output version that is behind the running one: the watcher ran no
+// provider restage, so the next whole-repository reconcile must still run it.
 func TestGitWatcher_ReconcileUpdatesFreshness(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available in PATH")
 	}
+	withProviderOutputVersions(t, goTypesOutputV2)
 
 	repoDir := t.TempDir()
 	runGit(t, repoDir, "init", "-q", "-b", "main")
@@ -63,6 +66,8 @@ func TestGitWatcher_ReconcileUpdatesFreshness(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found, "full index must persist a freshness row")
 	require.Equal(t, firstSHA, st.IndexedSHA, "freshness row must record the indexed commit")
+	st.ExtractorVersions = snapshotJSON(t, map[string]int{"_provider:go-types": 1})
+	require.NoError(t, graph.Store(store).(graph.RepoIndexStateWriter).SetRepoIndexState(st))
 
 	gw, err := NewGitWatcher(repoDir, idx, zap.NewNop())
 	require.NoError(t, err)
@@ -96,6 +101,8 @@ func TestGitWatcher_ReconcileUpdatesFreshness(t *testing.T) {
 	assert.Equal(t, secondSHA, st.IndexedSHA,
 		"reconcile must re-stamp the freshness row at the new HEAD")
 	assert.False(t, st.Dirty, "working tree is clean after the commit")
+	v, _ := storedProviderVersion(t, st.ExtractorVersions)
+	assert.Equal(t, 1, v, "the re-stamp keeps the stored provider output version")
 }
 
 // gitHead returns the full HEAD commit SHA of a repo, isolated from any

@@ -52,7 +52,7 @@ func (idx *Indexer) cleanCensusRepoCounts(ctx context.Context) (nodes, edges int
 		// Nothing stored: store the count, so the next start reuses it. A
 		// row that exists without counts is left alone (its extractor
 		// versions and baseline are not the census's to restamp).
-		idx.persistRepoIndexState(nil, idx.rootPath, "", nodes, edges)
+		idx.persistRepoIndexState(nil, idx.rootPath, "", nodes, edges, providerOutputStamp{})
 	}
 	idx.logCensusCounts("counted", generation, nodes, edges)
 	return nodes, edges, nil
