@@ -42,12 +42,16 @@ func (g *rebuildCrossPackageGuard) Append(ctx context.Context, batch []graph.Edg
 	if g.sealed || g.spillAt < 1 {
 		return rebuildGuardError(errors.New("append outside the guard capture phase"))
 	}
+	trace := store_pebble.W3R53CurrentProductGuardTrace()
 	for _, m := range batch {
 		if err := ctx.Err(); err != nil {
 			return rebuildGuardError(err)
 		}
 		e := m.Edge
 		if e == nil || !guardCandidateJob(&reindexJob{kind: e.Kind, oldTo: m.OldTo, origin: e.Origin, confidence: e.Confidence}) {
+			if before := trace.Snapshot(e); before != nil {
+				trace.Record("spool", "not_checked", "guard_candidate_job_rejected", m.OldTo, e.To, before)
+			}
 			continue
 		}
 		record := resolveGuardRecord{
@@ -69,6 +73,7 @@ func (g *rebuildCrossPackageGuard) Append(ctx context.Context, batch []graph.Edg
 		if err := g.spool.append(record); err != nil {
 			return rebuildGuardError(err)
 		}
+		trace.Record("spool", "queued", "guard_candidate_job_accepted", m.OldTo, e.To, trace.Snapshot(e))
 		if g.spool.count%resolvePendingPageRows == 0 {
 			g.pageBytes = 0
 		}
@@ -171,6 +176,8 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 	// records borrow the same mutable row, just as native site candidates do.
 	live := make(map[graph.EdgeIdentity]*graph.Edge, len(records))
 	matched := make([]*graph.Edge, len(records))
+	trace := store_pebble.W3R53CurrentProductGuardTrace()
+	var frozen map[int]*store_pebble.W3R53ProductGuardEdge
 	for i, r := range records {
 		if r.From == "" {
 			continue // native exact-site projection excludes an empty source
@@ -191,14 +198,26 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 			live[key] = e
 			matched[i] = e
 			stats.Matched++
+			if before := trace.Snapshot(e); before != nil {
+				if frozen == nil {
+					frozen = make(map[int]*store_pebble.W3R53ProductGuardEdge)
+				}
+				frozen[i] = before
+			}
 		}
 	}
 	var moves []graph.EdgeReindex
 	var sources []graph.PlaceholderRepoint
 	var refreshes []lspSpoolRevert
+	var finishReverts []func()
 	for i, r := range records {
 		e := matched[i]
-		if e == nil || e.Origin == graph.OriginLSPResolved {
+		if e == nil {
+			continue
+		}
+		before := frozen[i]
+		if e.Origin == graph.OriginLSPResolved {
+			trace.Record("guard", "not_checked", "lsp_owned", r.OldTo, r.CurrentTo, before)
 			continue
 		}
 		caller, err := s.view.Node(s.ctx, e.From)
@@ -217,14 +236,23 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 			}
 		}
 		if file == "" || target == nil {
+			trace.Record("guard", "indeterminate", "caller_file_or_target_missing", r.OldTo, r.CurrentTo, before)
 			continue
 		}
-		keep, err := s.keep(r, e, file, caller, target, prefix)
+		keep, reason, err := s.keep(r, e, file, caller, target, prefix)
 		if err != nil {
 			return err
 		}
 		if keep {
+			decision := "keep"
+			if reason == "target_file_missing" || reason == "caller_import_closure_missing" {
+				decision = "indeterminate"
+			}
+			trace.Record("guard", decision, reason, r.OldTo, r.CurrentTo, before)
 			continue
+		}
+		if finish := trace.Revert(r.OldTo, r.CurrentTo, before, e); finish != nil {
+			finishReverts = append(finishReverts, finish)
 		}
 		old := e.To
 		if reconcile {
@@ -249,6 +277,9 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 	if err != nil {
 		return err
 	}
+	for _, finish := range finishReverts {
+		finish()
+	}
 	if len(refreshes) != 0 {
 		if err := refresh(refreshes); err != nil {
 			return err
@@ -260,17 +291,23 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 	return nil
 }
 
-func (s *rebuildGuardStage) keep(r resolveGuardRecord, e *graph.Edge, file string, caller, target *graph.Node, repo string) (bool, error) {
-	if target.FilePath == "" || filePathDir(file) == filePathDir(target.FilePath) || sameScopePackage(caller, target) {
-		return true, nil
+func (s *rebuildGuardStage) keep(r resolveGuardRecord, e *graph.Edge, file string, caller, target *graph.Node, repo string) (bool, string, error) {
+	if target.FilePath == "" {
+		return true, "target_file_missing", nil
+	}
+	if filePathDir(file) == filePathDir(target.FilePath) {
+		return true, "same_directory", nil
+	}
+	if sameScopePackage(caller, target) {
+		return true, "same_scope_package", nil
 	}
 	known, err := s.closure.HasCaller(s.ctx, file)
 	if err != nil || !known {
-		return !known, err
+		return !known, "caller_import_closure_missing", err
 	}
 	reachable, err := s.closure.Reachable(s.ctx, file, filePathDir(target.FilePath))
 	if err != nil || reachable {
-		return reachable, err
+		return reachable, "import_closure_contains_target", err
 	}
 	var visible csharpFileNS
 	ns, _ := target.Meta["scope_ns"].(string)
@@ -281,21 +318,21 @@ func (s *rebuildGuardStage) keep(r resolveGuardRecord, e *graph.Edge, file strin
 	if csharpLone || extension || usingStatic {
 		visible, err = s.csharpVisibility(file)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
 	lone, err := s.loneMember(r.OldTo, e, target, repo, visible, ns)
 	if err != nil || lone {
-		return lone, err
+		return lone, "lone_member_definition", err
 	}
 	if extension && rebuildGuardExtensionVisible(caller, target, visible, ns) {
-		return true, nil
+		return true, "csharp_extension_visible", nil
 	}
 	if usingStatic {
 		_, ok := csharpUsingStaticOwner(visible, target)
-		return ok, nil
+		return ok, "csharp_using_static_visible", nil
 	}
-	return false, nil
+	return false, "", nil
 }
 
 func (s *rebuildGuardStage) loneMember(oldTo string, e *graph.Edge, target *graph.Node, repo string, visible csharpFileNS, ns string) (bool, error) {

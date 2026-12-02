@@ -31,7 +31,7 @@ func TestW3R53NestContextProduct(t *testing.T) {
 	require.Equal(t, strings.TrimSpace(string(stamp)), fmt.Sprintf("%x", sha256.Sum256(raw)))
 	require.Equal(t, "w3-bplus-ci-fixture-transfer/1", transfer.Schema)
 	require.Equal(t, "native", transfer.Phase)
-	require.Len(t, transfer.Files, len(groups)*13)
+	require.Len(t, transfer.Files, len(groups)*16)
 
 	for _, fixture := range groups {
 		t.Run(fixture, func(t *testing.T) {
@@ -84,6 +84,7 @@ func TestW3R53NestContextProduct(t *testing.T) {
 					require.Equal(t, binary, read(arm+".binary.sha256"))
 				}
 				w3R53MiniCheckAccepted(t, fixtureBytes, read(arm+".accepted-inputs.ndjson"))
+				require.NotEmpty(t, read(arm+".guard-trace.json"))
 				var rows []w3R53MiniObservation
 				require.NoError(t, json.Unmarshal(read(arm+".json"), &rows))
 				observed[route] = rows
@@ -99,7 +100,13 @@ func TestW3R53NestContextProduct(t *testing.T) {
 			t.Setenv("W3_PROFILE", "full")
 			t.Setenv("W3_SPILL_BYTES", "1048576")
 			t.Setenv("W3_PRODUCT_CHILD", "")
+			if fixture == "nestjs" {
+				t.Setenv("W3_R53_PRODUCT_GUARD", "1")
+			}
 			w3ProductProjection(t, true)
+			if fixture == "nestjs" {
+				w3R53LogProductGuard(t, out, fixture, manifestSHA)
+			}
 			accepted, err := os.ReadFile(filepath.Join(out, "accepted-inputs.ndjson"))
 			require.NoError(t, err)
 			w3R53MiniCheckAccepted(t, fixtureBytes, accepted)

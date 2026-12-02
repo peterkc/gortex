@@ -1,21 +1,21 @@
 {
-  "accepted_files": 33,
-  "admitted_files": 33,
+  "accepted_files": 34,
+  "admitted_files": 34,
   "admitted_languages": {
     "json": 2,
-    "typescript": 31
+    "typescript": 32
   },
   "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
   "corpus": "gortex-r53-minicorpus",
   "drained_edges": 0,
-  "edges": 591,
-  "index_ctx_with_observers_ns": 230548979,
-  "manifest_sha256": "260542fda801cb8a66752a14cc3f5d2629ce6ab87600c4126ff279b1eea396f7",
-  "nodes": 260,
-  "parsed_files": 33,
+  "edges": 613,
+  "index_ctx_with_observers_ns": 232281706,
+  "manifest_sha256": "1c298e30d85b9d473a02f180dc7924ad39b8c32ad96763c71bfc7dc61bad06e3",
+  "nodes": 270,
+  "parsed_files": 34,
   "parsed_languages": {
     "json": 2,
-    "typescript": 31
+    "typescript": 32
   },
   "requested_path": "direct",
   "revision": "1a742a090f940dfcd9469f7bebda56352fc5edf3",
@@ -24,12 +24,12 @@
   "source_export": "see overlay receipt and input pins",
   "streams": {
     "accepted-inputs": {
-      "rows": 33,
-      "sha256": "0c084098bc1283ccef0e7c3021b74459016841cbe6fa9673f04254d4ce6d8c4c"
+      "rows": 34,
+      "sha256": "80356f87ddf24a04811d50f0982d2dcb13fe4cfdada34322e85694f0abaeeaaa"
     },
     "after-main": {
-      "rows": 828,
-      "sha256": "7e9a7bccbbc79673bc882b3a79ed8f261c8dbe7ce44d994957e10e9b23a27f7d"
+      "rows": 860,
+      "sha256": "74bcdeebd4a4d0c7b2c188fd376e7c30bd0d1008b34772debaf315289d386d2a"
     },
     "c5-native-raw": {
       "rows": 22,
@@ -41,23 +41,23 @@
     },
     "c5-rank": {
       "rows": 15,
-      "sha256": "4e3fc52285886a36e11f61ac753d791231a5dabdd0aa7928af6ed8660db39a60"
+      "sha256": "e075d31c379b14e889977a1ac4876f8d0489990eaa48ba602a35ea6d94203eef"
     },
     "native-builtins": {
       "rows": 56,
-      "sha256": "301a1985e52233aadd16b39ace60e7e7d9fe174030af79a9cb2c41fe3b33f59d"
+      "sha256": "b131f42e6a07c961456a0d23f546c0bc32d67c8593ff3dfe8c63c7a886723dd3"
     },
     "native-contracts-before-write": {
       "rows": 21,
       "sha256": "f7483bcebce939ce174bd55a89365a4cb1ea8e8d14ab7d517c050c08e30ac27b"
     },
     "native-events": {
-      "rows": 586,
-      "sha256": "82e1353724baad4bb3c10d19465f9ccd95097dbfb736ffdc201b33eb45b50a3c"
+      "rows": 593,
+      "sha256": "d485ec1b7a3a027423c5e1a356ab143858913c959174e8592d8e9efa05f0d569"
     },
     "native-k3-trace": {
       "rows": 38,
-      "sha256": "7c9a51d4ab3a254480aceffebb243270777fe9ebf1228e2a65d2f24109d54681"
+      "sha256": "190b0f5adee0084d971f52a59b2d5b4edbc6f77b9c7d3c05e360fbc8409d1dd0"
     },
     "native-k3-typed": {
       "rows": 21,
@@ -65,47 +65,47 @@
     },
     "native-order": {
       "rows": 4,
-      "sha256": "21ad0c89a6ded18f568b1ca356ae0c799f85c2118900bbe5ccc00de6dbaed44a"
+      "sha256": "fbe9d1f0ce4e461225c25d2a9ad0416a3a145597684917b597bae51af55a8a19"
     },
     "native-parse-facts": {
-      "rows": 99,
-      "sha256": "a53d9bbac1d9df98db3b0492f8985cf66f3421959dc03a6310072aae0d826ae6"
+      "rows": 102,
+      "sha256": "713f1ec739b5d6df4acf8111522a9150dec99cd935454af881cb1e1de0d11fa2"
     },
     "native-raw-live": {
-      "rows": 828,
-      "sha256": "83be9b8e1f1bd446c02efc0e1a28e545eb48becb1bf6576ef6cf1e3665b2a9a4"
+      "rows": 860,
+      "sha256": "70a9ae30801732fcedfa2ea59bedf5362d1303e4522c952cdfe4f88293d5adbb"
     },
     "native-raw-row-receipts": {
-      "rows": 851,
-      "sha256": "fc09d16d7a82ddb482c6cd4cd5df79cadc56fd8e55aade5df8102de3e89b05c5"
+      "rows": 884,
+      "sha256": "da5f8aedc245bb365bf9ffa4577fc4589da5e7c27ce6096fbaa4f3bc4d705a6e"
     },
     "native-search-documents": {
-      "rows": 139,
-      "sha256": "795967ed26d28106fb9383ec69badec8aa8222ec6509864585158d2c5787a1bb"
+      "rows": 145,
+      "sha256": "a8e12a9ed4c46d0c0ca0fd0be30c6147c2a961fd1376ebaa21f0ce3b2cb653b5"
     },
     "native-search-ordered": {
       "rows": 5,
-      "sha256": "1ed5faa79b658f25fae9c1be1b6865cee9a44de367d056305ab448b1c0dfd2bc"
+      "sha256": "478f03fde57a0595dfbc8b6b56e0144fbe5c0ee683c9d58b986292c579e369ac"
     },
     "native-typed-status": {
       "rows": 116,
-      "sha256": "f27b117b3dbc8bd6cbdde5785575307d3033f25e71d46da82f54f76526b726da"
+      "sha256": "1622cf93761ddd96664166f7cf6a355703d38486fc8170230aeede9142bb9c17"
     },
     "post-frameworks": {
-      "rows": 851,
-      "sha256": "f0cba1a133bd7ddfe8dbefaad782bd96780a59b1c13810f2cea667e7ae7f292f"
+      "rows": 883,
+      "sha256": "9be7ec4b302fb865c4f0b19244b2d3997dabf9eef8a14c63c373fecade3474cc"
     },
     "pre-framework-1": {
-      "rows": 851,
-      "sha256": "f0cba1a133bd7ddfe8dbefaad782bd96780a59b1c13810f2cea667e7ae7f292f"
+      "rows": 883,
+      "sha256": "9be7ec4b302fb865c4f0b19244b2d3997dabf9eef8a14c63c373fecade3474cc"
     },
     "publication": {
-      "rows": 851,
-      "sha256": "f0cba1a133bd7ddfe8dbefaad782bd96780a59b1c13810f2cea667e7ae7f292f"
+      "rows": 883,
+      "sha256": "9be7ec4b302fb865c4f0b19244b2d3997dabf9eef8a14c63c373fecade3474cc"
     },
     "raw-admission": {
-      "rows": 851,
-      "sha256": "e854f041417fb3c84a5c2e35e5f15b391ad4fd035c5b1203c11dc3f65ab663ed"
+      "rows": 884,
+      "sha256": "8fa7a1b187e918e382f407313963b8d2c567ec94fee99ebdef0ba8a79eded239"
     }
   }
 }

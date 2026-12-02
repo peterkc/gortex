@@ -80,6 +80,9 @@ func (b *BuildStore) W3ProductPrivate(ctx context.Context, tag string, physical 
 			}
 			proof, err := pendingGet(b.pending, rebuildLinkRecorderKey(r.key), copyValue)
 			if err != nil { return err }
+			if tag == "after-main" {
+				W3R53CurrentProductGuardTrace().afterMain(e, r.value)
+			}
 			return enc.Encode([]any{"E", w3EdgeKey(e), map[string]any{
 				"edge":w3ProductEdgeValue(e), "sha256":fmt.Sprintf("%x", sha256.Sum256(r.value)), "raw_key":rawKey,
 				"proof_code":custody.proof, "proof_source":custody.source, "recorder_bytes":proof,

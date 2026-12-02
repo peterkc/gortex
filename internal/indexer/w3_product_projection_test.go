@@ -305,8 +305,46 @@ func TestW3ProductProjectionChild(t *testing.T) {
 	cfg.Level=zap.NewAtomicLevelAt(zap.DebugLevel)
 	logger,err:=cfg.Build()
 	if err!=nil {fmt.Fprintln(os.Stderr,err);os.Exit(1)}
+	var guard *store_pebble.W3R53ProductGuardTrace
+	if os.Getenv("W3_R53_PRODUCT_GUARD") == "1" && os.Getenv("W3_CORPUS") == w3R53MiniCorpus {
+		guard, err = store_pebble.W3R53StartProductGuardTrace()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	if err:=RunRebuildBuildWorker(t.Context(),os.Args[len(os.Args)-1],os.Stdin,os.Stdout,logger,link);err!=nil{
 		fmt.Fprintln(os.Stderr,err);os.Exit(1)
 	}
+	if guard != nil {
+		rows, err := guard.Finish()
+		if err == nil {
+			err = store_pebble.W3ProductRows(store_pebble.W3R53ProductGuardFile, false, func(enc *json.Encoder) error {
+				return enc.Encode(json.RawMessage(rows))
+			})
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	os.Exit(0)
+}
+
+func w3R53LogProductGuard(t *testing.T, out, fixture, manifestSHA string) {
+	t.Helper()
+	f, err := os.Open(filepath.Join(out, store_pebble.W3R53ProductGuardFile))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, f.Close()) }()
+	rows, err := io.ReadAll(io.LimitReader(f, store_pebble.W3R53ProductGuardMaxBytes+1))
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(rows), store_pebble.W3R53ProductGuardMaxBytes)
+	evidence, err := json.Marshal(struct {
+		Schema      string          `json:"schema"`
+		Fixture     string          `json:"fixture"`
+		ManifestSHA string          `json:"manifest_sha256"`
+		Rows        json.RawMessage `json:"rows"`
+	}{"w3-r53-product-guard-trace/v1", fixture, manifestSHA, rows})
+	require.NoError(t, err)
+	fmt.Printf("R53_MINICORPUS_PRODUCT_GUARD %s\n", evidence)
 }
