@@ -12,12 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zeebo/blake3"
 	"github.com/zzet/gortex/internal/clones"
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/contracts"
@@ -34,6 +36,10 @@ import (
 const rebuildTestIncarnation = "0198abcd-0123-7abc-8def-0123456789ab"
 
 func TestRebuildBuildChildStages(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		testRebuildBuildWindowsRefusal(t)
+		return
+	}
 	for _, tc := range []struct {
 		name        string
 		edit        bool
@@ -170,6 +176,159 @@ func TestRebuildBuildChildStages(t *testing.T) {
 	}
 }
 
+// Exercise both owner entry points with a real child executable and a checked
+// previous publication. A child that starts writes the marker before work.
+func testRebuildBuildWindowsRefusal(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	root, src := rebuildInputFixture(t)
+	cfg := config.Default().Index
+	idx := newTestIndexer(graph.New())
+	t.Cleanup(idx.Close)
+	req := rebuildBuildRequest{
+		Root: root, ParseDir: t.TempDir(), ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
+		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"go": {1}},
+		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
+		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
+	}
+	headDir, leases := t.TempDir(), t.TempDir()
+	old := store_pebble.Witness{
+		Input: store_pebble.HeadDigest{1}, Recipe: store_pebble.HeadDigest{1},
+		Profile: req.Witness.Profile, Stage: store_pebble.StageManifest,
+	}
+	const oldSource = "package p\nfunc Old() {}\n"
+	file := store_pebble.ManifestFile{Path: "old.go", Language: "go", Kind: 'f', Size: int64(len(oldSource)),
+		Content: blake3.Sum256([]byte(oldSource)), Extractor: store_pebble.HeadDigest{3}}
+	manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), []store_pebble.ManifestFile{file}, old, req.Incarnation)
+	require.NoError(t, err)
+	// Build a complete previous head with the ordinary store seals, using no
+	// staged worker or sidecar. This is the same fixture shape as route_owner_test.
+	worker, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "fixture"), old.Profile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, worker.Close()) })
+	node := &graph.Node{ID: "old.go::Old", Name: "Old", Kind: graph.KindFunction, FilePath: file.Path, Language: file.Language}
+	require.NoError(t, worker.AddParsedFile("", store_pebble.ParseFacts{
+		Nodes: []*graph.Node{node},
+		File:  graph.FileMetaRow{FilePath: file.Path, Size: len(oldSource), ContentHash: fmt.Sprintf("%x", file.Content), NodeCount: 1},
+	}))
+	files, err := worker.PrepareFileGraph(ctx, t.TempDir(), manifest.Witness, req.Incarnation)
+	require.NoError(t, err)
+	fileBase, err := worker.RetainFileGraph(ctx, files)
+	require.NoError(t, err)
+	relations, err := worker.PrepareRelations(ctx, t.TempDir(), fileBase, nil)
+	require.NoError(t, err)
+	relations.Witness.Relations = &store_pebble.RelationCoverage{}
+	relationBase, err := worker.RetainRelations(ctx, fileBase, relations)
+	require.NoError(t, err)
+	contracts, err := worker.PrepareContracts(ctx, t.TempDir(), relationBase, func(func(store_pebble.RebuildContractBatch, error) bool) {}, store_pebble.ContractCoverage{})
+	require.NoError(t, err)
+	derived, err := store_pebble.PrepareDeferredDerived(t.TempDir(), contracts)
+	require.NoError(t, err)
+	search, err := worker.PrepareSearch(ctx, t.TempDir(), derived.Witness, req.Incarnation, func(n *graph.Node) (string, bool) { return n.Name, true })
+	require.NoError(t, err)
+	marker := filepath.Join(t.TempDir(), "worker-started")
+	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
+	t.Setenv("GORTEX_TEST_REBUILD_BUILD_STARTED", marker)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	args := []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}
+	var record store_pebble.LocalPublicationRecord
+	if !t.Run("refuse without touching last good", func(t *testing.T) {
+		publish := func(context.Context, store_pebble.StageTables) error {
+			t.Fatal("unsupported staged build must not reach the publisher")
+			return nil
+		}
+		h, err := store_pebble.OpenHead(headDir, req.Incarnation, old.Profile)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, h.Close()) }()
+		for _, tables := range []store_pebble.StageTables{manifest, files, relations, contracts, derived, search} {
+			_, err = h.PublishStage(ctx, tables)
+			require.NoError(t, err)
+		}
+		before, expected, err := h.ReconcilePublication(nil)
+		require.NoError(t, err)
+		require.Equal(t, search.Witness, before)
+		record = expected
+
+		err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe, args, leases, headDir, publish)
+		require.ErrorIs(t, err, errors.ErrUnsupported)
+		entries, err := os.ReadDir(leases)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+
+		// Also exercise the prepared-lease launch boundary directly. This
+		// covers both bound and explicitly unbound staged requests.
+		for _, boundInputs := range []bool{false, true} {
+			err = withRebuildBuildInputs(ctx, leases, src, map[string]*rebuildInput{"go.mod": nil, "package.json": nil}, req,
+				func(_ *int64, emit func(rebuildSidecarRow) error) error {
+					if boundInputs {
+						return emit(rebuildSidecarRow{Kind: rebuildNamespaceCloseExactFact, Path: []byte(".")})
+					}
+					return nil
+				}, func(lease string, bound rebuildBuildRequest) error {
+					require.NoError(t, bound.checkProjectRecipe())
+					require.Equal(t, boundInputs, bound.Witness.FrozenInputs != (store_pebble.HeadDigest{}))
+					err := runRebuildBuild(ctx, exe, args, lease, headDir, bound, cfg, nil, publish)
+					require.ErrorIs(t, err, errors.ErrUnsupported)
+					_, err = os.Lstat(filepath.Join(lease, rebuildRequestName))
+					require.ErrorIs(t, err, os.ErrNotExist)
+					return nil
+				})
+			require.NoError(t, err)
+		}
+		_, err = os.Lstat(marker)
+		require.ErrorIs(t, err, os.ErrNotExist, "no child started")
+		entries, err = os.ReadDir(leases)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+		entries, err = os.ReadDir(req.ParseDir)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+		w, got, err := h.ReconcilePublication(nil)
+		require.NoError(t, err)
+		require.Equal(t, before, w)
+		require.Equal(t, expected, got)
+	}) {
+		return
+	}
+	if !t.Run("reopen last good", func(t *testing.T) {
+		h, err := store_pebble.OpenHead(headDir, req.Incarnation, old.Profile)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, h.Close()) }()
+		w, got, err := h.ReconcilePublication(&record)
+		require.NoError(t, err)
+		require.Equal(t, search.Witness, w)
+		require.Equal(t, record, got)
+		snap := h.OpenSnapshot()
+		defer func() { require.NoError(t, snap.Close()) }()
+		require.NoError(t, snap.RequireStage(store_pebble.StageSearch))
+		gotFile, err := snap.ManifestFile(file.Path)
+		require.NoError(t, err)
+		require.Equal(t, file, gotFile)
+		require.NotNil(t, snap.GetNode(node.ID))
+		require.NoError(t, snap.VerifyEdgeIdentities())
+		require.NoError(t, snap.ReadError())
+	}) {
+		return
+	}
+
+	// The hidden child entry also refuses a direct invocation before it
+	// consumes the owner pipe or writes an offer.
+	lease := t.TempDir()
+	in, owner, err := os.Pipe()
+	require.NoError(t, err)
+	defer in.Close()
+	// EOF makes an unexpected protocol read fail rather than wait for an ACK.
+	require.NoError(t, owner.Close())
+	var reply bytes.Buffer
+	err = RunRebuildBuildWorker(ctx, lease, in, &reply, zap.NewNop(), rebuildTestLinkOptions(t))
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+	require.Empty(t, reply.Bytes())
+	entries, err := os.ReadDir(lease)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
 func TestRunRebuildCheckoutManifestRefusalAfterRetention(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -211,6 +370,16 @@ func TestRunRebuildCheckoutManifestRefusalAfterRetention(t *testing.T) {
 				require.NoError(t, streamRebuildInputSidecar(retainedRebuildInputPath(headDir, ref), io.Discard, ref))
 				return refused
 			})
+		if runtime.GOOS == "windows" {
+			require.ErrorIs(t, err, errors.ErrUnsupported)
+			require.Empty(t, stages)
+			entries, err := os.ReadDir(leases)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+			_, _, err = h.ReconcilePublication(nil)
+			require.ErrorIs(t, err, store_pebble.ErrNotPublished)
+			return
+		}
 		require.ErrorIs(t, err, refused)
 		require.Equal(t, []store_pebble.Stage{store_pebble.StageManifest}, stages)
 		entries, err := os.ReadDir(leases)
@@ -220,6 +389,10 @@ func TestRunRebuildCheckoutManifestRefusalAfterRetention(t *testing.T) {
 		defer func() { require.NoError(t, snap.Close()) }()
 		require.ErrorIs(t, snap.RequireStage(store_pebble.StageManifest), store_pebble.ErrNotPublished)
 	}) {
+		return
+	}
+
+	if runtime.GOOS == "windows" {
 		return
 	}
 
@@ -576,6 +749,9 @@ func TestRebuildBuildChildEntry(t *testing.T) {
 	if os.Getenv("GORTEX_TEST_REBUILD_BUILD_CHILD") != "1" {
 		t.Skip("worker entry point")
 	}
+	if marker := os.Getenv("GORTEX_TEST_REBUILD_BUILD_STARTED"); marker != "" {
+		require.NoError(t, os.WriteFile(marker, nil, 0o600))
+	}
 	if err := RunRebuildBuildWorker(t.Context(), os.Args[len(os.Args)-1], os.Stdin, os.Stdout, zap.NewNop(), rebuildTestLinkOptions(t)); err != nil {
 		os.Exit(1)
 	}
@@ -600,7 +776,7 @@ func TestRebuildBuildFatalChildDiagnostic(t *testing.T) {
 	req := rebuildBuildRequest{Root: root, Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{1}}}
 	err = withRebuildBuildInputs(ctx, parent, src, map[string]*rebuildInput{"go.mod": nil, "package.json": nil}, req, nil,
 		func(lease string, bound rebuildBuildRequest) error {
-			return runRebuildBuild(ctx, exe, []string{"-test.run=^TestRebuildBuildFatalChildEntry$", "--"}, lease, parent, bound, config.Default().Index, nil,
+			return runRebuildBuildProcess(ctx, exe, []string{"-test.run=^TestRebuildBuildFatalChildEntry$", "--"}, lease, parent, bound, config.Default().Index, nil,
 				func(context.Context, store_pebble.StageTables) error {
 					t.Fatal("failed child did not complete a stage")
 					return nil
@@ -733,7 +909,7 @@ func TestRebuildBuildRequestRejectsInvalidIncarnation(t *testing.T) {
 			in, owner, err := os.Pipe()
 			require.NoError(t, err)
 			defer owner.Close()
-			err = RunRebuildBuildWorker(t.Context(), lease, in, &reply, zap.NewNop(), store_pebble.RebuildLinkOptions{})
+			err = runRebuildBuildWorker(t.Context(), lease, in, &reply, zap.NewNop(), store_pebble.RebuildLinkOptions{})
 			require.ErrorIs(t, err, tc.want)
 			err = receiveRebuildStages(t.Context(), lease, req, &reply, &acks, func(context.Context, store_pebble.StageTables) error {
 				t.Fatal("an invalid request must not publish")
@@ -1261,6 +1437,13 @@ func TestRunRebuildCheckoutExternalCallSynthesis(t *testing.T) {
 					_, err := h.PublishStage(ctx, offer)
 					return err
 				})
+			if runtime.GOOS == "windows" {
+				require.ErrorIs(t, err, errors.ErrUnsupported)
+				require.Empty(t, stages)
+				_, _, err = h.ReconcilePublication(nil)
+				require.ErrorIs(t, err, store_pebble.ErrNotPublished)
+				return
+			}
 			require.NoError(t, err)
 			wantStages := store_pebble.CoreStages()
 			require.Equal(t, wantStages[:], stages)
@@ -1515,6 +1698,12 @@ func TestRunRebuildCheckout(t *testing.T) {
 			require.Equal(t, "unowned", entries[0].Name())
 			s := h.OpenSnapshot()
 			defer func() { require.NoError(t, s.Close()) }()
+			if runtime.GOOS == "windows" {
+				require.ErrorIs(t, err, errors.ErrUnsupported)
+				require.Empty(t, stages)
+				require.ErrorIs(t, s.RequireStage(store_pebble.StageManifest), store_pebble.ErrNotPublished)
+				return
+			}
 			if tc.mismatch {
 				require.ErrorIs(t, err, ErrBuildInputChanged)
 				require.Empty(t, stages)
