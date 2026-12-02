@@ -5155,6 +5155,11 @@ func (r *Resolver) resolveFieldRef(e *graph.Edge, fieldName string, stats *Resol
 }
 
 func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *ResolveStats) {
+	probe := graph.R53BeginNativeCandidate(e)
+	if probe != nil {
+		probe.Record("method_begin", []any{e.To, methodName, e.Origin})
+		defer func() { probe.Record("method_end", []any{e.To, e.Origin, e.Kind}) }()
+	}
 	if phpEdgeMetaString(e, "php_property_path") != "" && phpTypedReceiverCaller(r.cachedGetNode(e.From)) {
 		target, known := r.phpPropertyCallTarget(e, methodName)
 		if target != nil {
@@ -5182,9 +5187,12 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// method call across a repo boundary by name. A cross-repo method
 	// call is left unresolved for CrossRepoResolver, which carries the
 	// import-reachability + workspace-boundary evidence.
-	rawCandidates := r.cachedFindNodesByNameInRepoForEdge(methodName, r.callerRepoPrefix(e), e)
+	repo := r.callerRepoPrefix(e)
+	rawCandidates := r.cachedFindNodesByNameInRepoForEdge(methodName, repo, e)
+	probe.Record("lookup", []any{methodName, repo})
+	probe.List("raw_candidates", rawCandidates)
 	if len(rawCandidates) == 0 {
-		if r.applyBuiltinIfKnown(e, methodName, stats) {
+		if probe.Test("builtin_pick", r.applyBuiltinIfKnown(e, methodName, stats)) {
 			return
 		}
 		stats.Unresolved++
@@ -5196,7 +5204,8 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// most cross-package name collisions before any later pass has to
 	// guess. The filter is conservative — when the index is missing or
 	// would empty the list, the original candidates pass through.
-	candidates := r.filterByReachability(e.FilePath, rawCandidates)
+	candidates := r.filterByReachability(e.FilePath, rawCandidates, probe)
+	probe.List("reachability_filtered", candidates)
 
 	// #559: consult applicability before any pick. C# call edges carry
 	// arg_count / type_arg_count and candidates carry parameter stamps,
@@ -5206,12 +5215,14 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// through untouched, and a filter that would empty a set keeps it.
 	rawCandidates = csharpNarrowMethodByApplicability(e, rawCandidates)
 	candidates = csharpNarrowMethodByApplicability(e, candidates)
+	probe.List("applicability_raw", rawCandidates)
+	probe.List("applicability_filtered", candidates)
 
 	// Per-language scope rule lands binding when its evidence is
 	// strong (C static / C++ namespace + ADL / Java enclosing class /
 	// PHP parent::/self::/namespace). Empty return falls through to
 	// the existing receiver-type cascade unchanged.
-	if pick := r.preferScopeCandidate(e, methodName, candidates); pick != nil {
+	if pick := r.preferScopeCandidate(e, methodName, candidates); probe.Test("scope_pick_present", pick != nil) {
 		e.To = pick.ID
 		e.Origin = graph.OriginASTResolved
 		e.Confidence = 0.92
@@ -5236,6 +5247,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 
 	callerDir := r.dirFor(e.FilePath)
 	receiverType := edgeReceiverType(e)
+	probe.Record("receiver_context", []any{callerDir, receiverType})
 
 	// If we have a type hint, try exact type match first. These passes scan
 	// the UNFILTERED candidate set: a receiver typed as T binds to T's method
@@ -5245,7 +5257,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// imports, leaving a same-named method in the caller's own class as the
 	// only survivor — so the exact-type match must see every candidate, not
 	// just the reachable ones.
-	if receiverType != "" {
+	if probe.Test("typed_receiver", receiverType != "", receiverType) {
 		// An exact receiver-type match is structural evidence — the
 		// receiver's type is known and the method belongs to it — so it
 		// resolves at ast_resolved (not the name-only ast_inferred tier the
@@ -5254,9 +5266,10 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		// import groups routinely leave unresolved.
 		// Pass 1: same-directory + exact type match (highest confidence).
 		for _, c := range rawCandidates {
-			if c.Kind == graph.KindMethod &&
-				r.dirFor(c.FilePath) == callerDir &&
-				nodeReceiverType(c) == receiverType {
+			if probe.Test("typed_same_dir_method_kind", c.Kind == graph.KindMethod, c.ID, c.Kind) &&
+				probe.Equal("typed_same_dir", c.ID, r.dirFor(c.FilePath), callerDir) &&
+				probe.Equal("typed_same_dir_receiver", c.ID, nodeReceiverType(c), receiverType) {
+				probe.Record("pick", "typed_same_directory")
 				e.To = c.ID
 				e.Confidence = 0.95
 				e.Origin = graph.OriginASTResolved
@@ -5269,15 +5282,17 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		// another package is never mis-picked).
 		var exact *graph.Node
 		for _, c := range rawCandidates {
-			if c.Kind == graph.KindMethod && nodeReceiverType(c) == receiverType {
-				if exact != nil && exact.ID != c.ID {
+			if probe.Test("typed_exact_method_kind", c.Kind == graph.KindMethod, c.ID, c.Kind) &&
+				probe.Equal("typed_exact_receiver", c.ID, nodeReceiverType(c), receiverType) {
+				if exact != nil && !probe.Equal("typed_exact_same_key", c.ID, exact.ID, c.ID) {
 					exact = nil
 					break
 				}
 				exact = c
 			}
 		}
-		if exact != nil {
+		if probe.Test("typed_exact_unique", exact != nil) {
+			probe.Record("pick", "typed_unique")
 			e.To = exact.ID
 			e.Confidence = 0.85
 			e.Origin = graph.OriginASTResolved
@@ -5293,13 +5308,13 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		// picks the first implementer alphabetically, which produced
 		// SmsNotifier.notify instead of the module-bound EmailNotifier
 		// on the NestJS DI fixture.
-		if bound := r.boundImplsFor(receiverType); len(bound) > 0 {
+		if bound := r.boundImplsFor(receiverType); probe.Test("di_bindings", len(bound) > 0, receiverType, bound) {
 			for _, c := range candidates {
 				if c.Kind != graph.KindMethod {
 					continue
 				}
 				recv := nodeReceiverType(c)
-				if _, ok := bound[recv]; !ok {
+				if _, ok := bound[recv]; !probe.Test("di_receiver_member", ok, c.ID, recv) {
 					continue
 				}
 				e.To = c.ID
@@ -5308,6 +5323,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 					e.Meta = map[string]any{}
 				}
 				e.Meta["resolution"] = "useClass_binding"
+				probe.Record("pick", "di_binding")
 				stats.Resolved++
 				return
 			}
@@ -5333,7 +5349,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// hierarchy is not in the graph either, so withholding the fallbacks would
 	// only lose the edge without anywhere better to put it.
 	if receiverType != "" &&
-		r.hasInRepoType(phpBaseTypeName(receiverType), r.callerRepoPrefix(e)) {
+		probe.Test("typed_php_repo_type", r.hasInRepoType(phpBaseTypeName(receiverType), r.callerRepoPrefix(e)), receiverType) {
 		if caller := r.cachedGetNode(e.From); phpTypedReceiverCaller(caller) {
 			stats.Unresolved++
 			return
@@ -5356,14 +5372,18 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// semantic enrichment.
 	memberCall, _ := e.Meta["member_call"].(bool)
 	callerNode := r.cachedGetNode(e.From)
-	if callerNode != nil && callerNode.Kind == graph.KindMethod && !memberCall {
+	if probe != nil {
+		probe.Record("caller_receiver_node", graph.R53CandidateNodePlacement(callerNode))
+	}
+	if probe.Test("caller_receiver_eligible", callerNode != nil && callerNode.Kind == graph.KindMethod && !memberCall, e.From, memberCall) {
 		callerRecv := nodeReceiverType(callerNode)
-		if callerRecv != "" {
+		if probe.Test("caller_receiver_present", callerRecv != "", callerRecv) {
 			// Same receiver type + same directory = very high confidence.
 			for _, c := range candidates {
-				if c.Kind == graph.KindMethod &&
-					r.dirFor(c.FilePath) == callerDir &&
-					nodeReceiverType(c) == callerRecv {
+				if probe.Test("caller_same_dir_method_kind", c.Kind == graph.KindMethod, c.ID, c.Kind) &&
+					probe.Equal("caller_same_dir", c.ID, r.dirFor(c.FilePath), callerDir) &&
+					probe.Equal("caller_same_dir_receiver", c.ID, nodeReceiverType(c), callerRecv) {
+					probe.Record("pick", "caller_receiver_same_directory")
 					e.To = c.ID
 					e.Confidence = 0.9
 					stats.Resolved++
@@ -5372,7 +5392,9 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 			}
 			// Same receiver type, any directory.
 			for _, c := range candidates {
-				if c.Kind == graph.KindMethod && nodeReceiverType(c) == callerRecv {
+				if probe.Test("caller_exact_method_kind", c.Kind == graph.KindMethod, c.ID, c.Kind) &&
+					probe.Equal("caller_exact_receiver", c.ID, nodeReceiverType(c), callerRecv) {
+					probe.Record("pick", "caller_receiver_any_directory")
 					e.To = c.ID
 					e.Confidence = 0.8
 					stats.Resolved++
@@ -5387,7 +5409,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// extension. Bind precisely (typed match, else unambiguous name);
 	// ambiguous stays unresolved rather than misattributing to a same-name
 	// method on an unrelated type.
-	if r.tryBindCSharpExtension(e, methodName, receiverType, rawCandidates, stats) {
+	if probe.Test("csharp_extension_pick", r.tryBindCSharpExtension(e, methodName, receiverType, rawCandidates, stats)) {
 		return
 	}
 
@@ -5413,27 +5435,28 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		// Extension methods are bound only by the type-directed extension
 		// rule above; a locality guess must never pick one, which would
 		// misattribute `x.Foo()` to an unrelated extension named Foo.
-		if isCSharpExtension(c) {
+		if probe.Test("locality_extension", isCSharpExtension(c), c.ID) {
 			continue
 		}
 		// A member call never locality-binds to the calling method itself:
 		// `x.Foo()` inside Foo is the facade shape wrapping a same-named
 		// member on x, not recursion — self-recursion through `this`
 		// carries receiver_type and resolves in the typed passes above.
-		if memberCall && c.ID == e.From {
+		if probe.Test("locality_self_member", memberCall && c.ID == e.From, c.ID, e.From, memberCall) {
 			continue
 		}
+		probe.Record("locality_kind", []any{c.ID, c.Kind})
 		switch c.Kind {
 		case graph.KindMethod:
 			methodCount++
-			if r.dirFor(c.FilePath) == callerDir && sameDirMethod == nil {
+			if probe.Equal("locality_method_same_dir", c.ID, r.dirFor(c.FilePath), callerDir) && sameDirMethod == nil {
 				sameDirMethod = c
 			}
 			if anyMethod == nil {
 				anyMethod = c
 			}
 		case graph.KindFunction:
-			if r.dirFor(c.FilePath) == callerDir && sameDirFunc == nil {
+			if probe.Equal("locality_function_same_dir", c.ID, r.dirFor(c.FilePath), callerDir) && sameDirFunc == nil {
 				sameDirFunc = c
 			}
 			if anyFunc == nil {
@@ -5445,7 +5468,10 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// Without receiver evidence, more than one reachable method is ambiguous.
 	// Preserve the unresolved placeholder instead of inventing a caller for an
 	// arbitrary same-named method.
-	if receiverType == "" && methodCount > 1 {
+	if probe != nil {
+		probe.Record("locality_buckets", []any{methodCount, graph.R53CandidateNodeKey(sameDirMethod), graph.R53CandidateNodeKey(anyMethod), graph.R53CandidateNodeKey(sameDirFunc), graph.R53CandidateNodeKey(anyFunc)})
+	}
+	if probe.Test("locality_ambiguous", receiverType == "" && methodCount > 1, receiverType, methodCount) {
 		stats.Unresolved++
 		return
 	}
@@ -5456,7 +5482,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// so downstream consumers don't treat the picked target as
 	// definitive. Done before the locality picks so it applies whether
 	// the chosen target lands in the same-dir or any-dir bucket.
-	if methodCount > 1 && r.receiverIsInterface(e, receiverType) {
+	if methodCount > 1 && probe.Test("locality_receiver_interface", r.receiverIsInterface(e, receiverType), receiverType) {
 		if e.Meta == nil {
 			e.Meta = map[string]any{}
 		}
@@ -5492,6 +5518,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// every same-named method in the package. (Free-function calls resolve in
 	// resolveFunctionCall, whose same-directory pick stays untagged.)
 	if sameDirMethod != nil {
+		probe.Record("pick", "locality_same_directory_method")
 		e.To = sameDirMethod.ID
 		if e.Origin == "" {
 			e.Origin = graph.OriginTextMatched
@@ -5500,6 +5527,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		return
 	}
 	if anyMethod != nil {
+		probe.Record("pick", "locality_first_method")
 		e.To = anyMethod.ID
 		if e.Origin == "" {
 			e.Origin = graph.OriginTextMatched
@@ -5508,6 +5536,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		return
 	}
 	if sameDirFunc != nil {
+		probe.Record("pick", "locality_same_directory_function")
 		e.To = sameDirFunc.ID
 		if e.Origin == "" {
 			e.Origin = graph.OriginTextMatched
@@ -5516,6 +5545,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		return
 	}
 	if anyFunc != nil {
+		probe.Record("pick", "locality_first_function")
 		e.To = anyFunc.ID
 		if e.Origin == "" {
 			e.Origin = graph.OriginTextMatched
@@ -5529,7 +5559,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// `arr.push` on an Array may also match an unrelated `push` method
 	// elsewhere in the graph, in which case we'd rather label it as a
 	// built-in than silently misresolve.
-	if r.applyBuiltinIfKnown(e, methodName, stats) {
+	if probe.Test("builtin_pick", r.applyBuiltinIfKnown(e, methodName, stats)) {
 		return
 	}
 	stats.Unresolved++
@@ -5776,17 +5806,23 @@ func (r *Resolver) buildReachabilityIndex() {
 
 	for _, e := range imports {
 		var importedDir string
+		branch := "placement"
 		switch {
 		case graph.IsUnresolvedTarget(e.To) && strings.HasPrefix(graph.UnresolvedName(e.To), "import::"):
+			branch = "unresolved_import_spec"
 			path := strings.TrimPrefix(graph.UnresolvedName(e.To), "import::")
 			importedDir = r.importedDirForSpec(jsTSImportCallerFile(e), path)
 		case strings.HasPrefix(e.To, "external::"):
+			branch = "external"
 			// External / unindexed package — nothing to add.
 		default:
-			if placement, ok := placements[e.To]; ok && placement.Kind == graph.KindFile {
+			placement, ok := placements[e.To]
+			graph.R53NativeCandidateFile(e.FilePath, "reachability_global_placement", e.From, e.To, ok, placement)
+			if ok && placement.Kind == graph.KindFile {
 				importedDir = filePathDir(placement.FilePath)
 			}
 		}
+		graph.R53NativeCandidateFile(e.FilePath, "reachability_global_import", e.From, e.To, branch, importedDir)
 		if importedDir != "" {
 			addDir(e.From, importedDir)
 		}
@@ -5911,6 +5947,7 @@ func (r *Resolver) buildReachabilityIndexForPendingCached(
 		dir := filePathDir(filePath)
 		dirs[filePath] = dir
 		if cached, ok := stableByFile[filePath]; ok {
+			graph.R53NativeCandidateFile(filePath, "reachability_page_stable_reuse", cached)
 			reachable[filePath] = cached
 			stats.cached++
 			continue
@@ -5928,6 +5965,7 @@ func (r *Resolver) buildReachabilityIndexForPendingCached(
 		projectFiles = make([]string, 0, len(missingFiles))
 		for _, filePath := range missingFiles {
 			if cached, ok := adjacency[filePath]; ok {
+				graph.R53NativeCandidateFile(filePath, "reachability_page_adjacency_reuse", cached)
 				importsByFile[filePath] = cached
 				stats.adjCached++
 				continue
@@ -5956,6 +5994,7 @@ func (r *Resolver) buildReachabilityIndexForPendingCached(
 			}
 		}
 		for filePath, targets := range projected {
+			graph.R53NativeCandidateFile(filePath, "reachability_page_adjacency_read", complete, targets)
 			importsByFile[filePath] = targets
 		}
 	}
@@ -5982,8 +6021,10 @@ func (r *Resolver) buildReachabilityIndexForPendingCached(
 		stable := true
 		for _, targetID := range importsByFile[filePath] {
 			var importedDir string
+			branch := "placement"
 			switch {
 			case graph.IsUnresolvedTarget(targetID) && strings.HasPrefix(graph.UnresolvedName(targetID), "import::"):
+				branch = "unresolved_import_spec"
 				stable = false
 				if r.dirIndex == nil {
 					r.buildDirIndexes()
@@ -5991,14 +6032,19 @@ func (r *Resolver) buildReachabilityIndexForPendingCached(
 				path := strings.TrimPrefix(graph.UnresolvedName(targetID), "import::")
 				importedDir = r.importedDirForSpec(filePath, path)
 			case graph.IsUnresolvedTarget(targetID):
+				branch = "unresolved_other"
 				stable = false
 			case strings.HasPrefix(targetID, "external::"):
+				branch = "external"
 			default:
-				if target, ok := targets[targetID]; ok && target.FilePath != "" {
+				target, ok := targets[targetID]
+				graph.R53NativeCandidateFile(filePath, "reachability_page_placement", targetID, ok, target)
+				if ok && target.FilePath != "" {
 					importedDir = filePathDir(target.FilePath)
 					dirs[target.FilePath] = importedDir
 				}
 			}
+			graph.R53NativeCandidateFile(filePath, "reachability_page_import", targetID, branch, importedDir)
 			if importedDir != "" {
 				reachable[filePath][importedDir] = struct{}{}
 			}
@@ -6220,21 +6266,24 @@ func (r *Resolver) dirFor(path string) string {
 // a Resolve* pass) or when no candidate is reachable — better to keep
 // candidates and let downstream passes handle them than to drop the
 // edge in cases where the index is incomplete.
-func (r *Resolver) filterByReachability(callerFileID string, candidates []*graph.Node) []*graph.Node {
+func (r *Resolver) filterByReachability(callerFileID string, candidates []*graph.Node, probe *graph.R53NativeCandidateProbe) []*graph.Node {
 	if r.reachableDirsByFile == nil || callerFileID == "" {
+		probe.Record("reachability_no_index_or_caller", []any{r.reachableDirsByFile == nil, callerFileID})
 		return candidates
 	}
 	reachable, ok := r.reachableDirsByFile[callerFileID]
+	probe.Record("reachability_entry", []any{callerFileID, ok, reachable})
 	if !ok || len(reachable) == 0 {
 		return candidates
 	}
 	out := candidates[:0:0]
 	for _, c := range candidates {
-		if _, ok := reachable[r.dirFor(c.FilePath)]; ok {
+		dir := r.dirFor(c.FilePath)
+		if _, ok := reachable[dir]; probe.Test("reachability_member", ok, c.ID, dir) {
 			out = append(out, c)
 		}
 	}
-	if len(out) == 0 {
+	if probe.Test("reachability_empty_fallback", len(out) == 0) {
 		return candidates
 	}
 	return out

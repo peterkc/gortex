@@ -122,6 +122,7 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		callerFile := r.edgeCallerFile(j.edge)
 		callerNode := r.cachedGetNode(j.edge.From)
 		target := r.cachedGetNode(j.newTo)
+		graph.R53NativeCandidateGuardLookup(j.edge, j.oldTo, j.newTo, origin, callerFile, callerNode, target)
 		if callerFile == "" || target == nil {
 			observeR53Guard(j, "guard", "indeterminate", "caller_file_or_target_missing")
 			continue
@@ -136,7 +137,9 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// receivers (owner.foo() → BaseType.foo two packages up) never name the
 		// declaring package, so the import closure structurally misses them.
 		// Keep the resolution.
-		if r.loneMemberDefnKeep(target, j.edge, j.oldTo, callerFile) {
+		loneMemberKeep := r.loneMemberDefnKeep(target, j.edge, j.oldTo, callerFile)
+		graph.R53NativeCandidateGuard(j.edge, "guard_lone_member_keep", j.newTo, loneMemberKeep)
+		if loneMemberKeep {
 			observeR53Guard(j, "guard", "keep", "lone_member_definition")
 			continue
 		}
@@ -147,13 +150,17 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// class) — none of which leaves an import edge on the calling
 		// file for the reachability closure to see. Re-check the same
 		// visibility evidence the bind used and keep it when it holds.
-		if r.csharpExtensionGuardKeep(j.edge, callerFile, target) {
+		extensionKeep := r.csharpExtensionGuardKeep(j.edge, callerFile, target)
+		graph.R53NativeCandidateGuard(j.edge, "guard_extension_keep", j.newTo, extensionKeep)
+		if extensionKeep {
 			observeR53Guard(j, "guard", "keep", "csharp_extension_visible")
 			continue
 		}
 		// Same shape for a receiverless call bound through `using static`:
 		// the directive is the scope evidence, never an import edge.
-		if r.csharpUsingStaticGuardKeep(j.edge, callerFile, target) {
+		staticKeep := r.csharpUsingStaticGuardKeep(j.edge, callerFile, target)
+		graph.R53NativeCandidateGuard(j.edge, "guard_static_keep", j.newTo, staticKeep)
+		if staticKeep {
 			observeR53Guard(j, "guard", "keep", "csharp_using_static_visible")
 			continue
 		}
@@ -299,7 +306,9 @@ func (r *Resolver) targetImportReachable(callerFile string, callerNode, target *
 	}
 	callerDir := filePathDir(callerFile)
 	targetDir := filePathDir(target.FilePath)
-	if targetDir == callerDir {
+	sameDir := targetDir == callerDir
+	graph.R53NativeCandidateGuard(j.edge, "guard_directories", j.newTo, callerDir, targetDir, sameDir)
+	if sameDir {
 		observeR53Guard(j, "guard", "keep", "same_directory")
 		return true
 	}
@@ -309,11 +318,14 @@ func (r *Resolver) targetImportReachable(callerFile string, callerNode, target *
 	// directory-only closure reports a false "unreachable" for every
 	// test→production same-package call. scope_pkg is stamped only on JVM
 	// member nodes, so this never fires for directory-scoped ecosystems.
-	if sameScopePackage(callerNode, target) {
+	samePackage := sameScopePackage(callerNode, target)
+	graph.R53NativeCandidateGuard(j.edge, "guard_same_scope_package", j.newTo, samePackage)
+	if samePackage {
 		observeR53Guard(j, "guard", "keep", "same_scope_package")
 		return true
 	}
 	dirs, ok := closure[callerFile]
+	graph.R53NativeCandidateGuard(j.edge, "guard_closure_entry", j.newTo, callerFile, ok, dirs)
 	if !ok {
 		// No closure entry for the caller (its file node or imports were
 		// not indexed). Be conservative: without evidence of isolation
@@ -322,6 +334,7 @@ func (r *Resolver) targetImportReachable(callerFile string, callerNode, target *
 		return true
 	}
 	_, reachable := dirs[targetDir]
+	graph.R53NativeCandidateGuard(j.edge, "guard_closure_member", j.newTo, targetDir, reachable)
 	if reachable {
 		observeR53Guard(j, "guard", "keep", "import_closure_contains_target")
 	}
@@ -330,6 +343,7 @@ func (r *Resolver) targetImportReachable(callerFile string, callerNode, target *
 
 func observeR53Guard(job *reindexJob, stage, decision, reason string) {
 	graph.R53RecordNativeGuardTrace(stage, decision, reason, job.oldTo, job.oldKind, job.newTo, job.edge)
+	graph.R53NativeCandidateGuard(job.edge, "guard_trace", stage, decision, reason, job.oldTo, job.oldKind, job.newTo, job.edge.Origin)
 }
 
 // scopePkgOf returns a node's stamped source package (scope_pkg Meta),
@@ -814,8 +828,12 @@ func (r *Resolver) assembleImportClosure(
 				continue
 			}
 		}
-		if target, ok := placements[e.To]; ok && target.FilePath != "" && callerFile != "" {
-			add(callerFile, filePathDir(target.FilePath))
+		target, ok := placements[e.To]
+		graph.R53NativeCandidateFile(callerFile, "guard_import_placement", e.From, e.To, ok, target)
+		if ok && target.FilePath != "" && callerFile != "" {
+			targetDir := filePathDir(target.FilePath)
+			graph.R53NativeCandidateFile(callerFile, "guard_import_directory", e.From, e.To, targetDir)
+			add(callerFile, targetDir)
 			if len(reexpTargets[target.FilePath]) == 0 {
 				continue
 			}
@@ -825,6 +843,7 @@ func (r *Resolver) assembleImportClosure(
 				barrelDirCache[target.FilePath] = dirs
 			}
 			for _, dir := range dirs {
+				graph.R53NativeCandidateFile(callerFile, "guard_reexport_directory", e.To, dir)
 				add(callerFile, dir)
 			}
 		}
