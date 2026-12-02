@@ -1,0 +1,38 @@
+[
+  {
+    "name": "lane-argument",
+    "path": "bench/check-budgets/lane.go",
+    "line": 209,
+    "kind": "arg_of"
+  },
+  {
+    "name": "lane-read",
+    "path": "bench/check-budgets/lane.go",
+    "line": 209,
+    "kind": "reads"
+  },
+  {
+    "name": "lane-field-observation",
+    "path": "bench/check-budgets/lane.go",
+    "line": 209,
+    "kind": "accesses_field"
+  },
+  {
+    "name": "metric-reference",
+    "path": "bench/check-budgets/edit_loop.go",
+    "line": 146,
+    "kind": "references"
+  },
+  {
+    "name": "reports-comparable-loads",
+    "path": "bench/check-budgets/reports.go",
+    "line": 390,
+    "kind": "arg_of"
+  },
+  {
+    "name": "reports-comparable-repeats",
+    "path": "bench/check-budgets/reports.go",
+    "line": 404,
+    "kind": "arg_of"
+  }
+]

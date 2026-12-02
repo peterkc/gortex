@@ -1,0 +1,10 @@
+{
+  "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "corpus": "gortex-r53-minicorpus",
+  "files": {
+    "go.mod": "dc2a226444c5d39d2ec48bfb7b3fa5c8bd5fc24449166d5bac7908f2200fdf3d",
+    "internal/astquery/rules_sast_python.go": "dbe2d5bd8e8c06286fa12bd09bdd9800178b75e3d4cbf216e03f7074135278c4",
+    "internal/parser/tsitter/tsitter.go": "70987e6d4cd8b3e673f552a92e235a59ee510e5306af2e94894d743ec30d1802"
+  },
+  "scope": "supported"
+}

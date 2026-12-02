@@ -1,0 +1,12 @@
+{
+  "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "corpus": "gortex-r53-minicorpus",
+  "files": {
+    "bench/check-budgets/edit_loop.go": "2cc102503ad896378fff0938c1431bc12bcfc4ad7f8347f3405faded76830f89",
+    "bench/check-budgets/lane.go": "4c589bc063da34747e4217d8550d5f47b88262102dfb0285174936ee6b41cf16",
+    "bench/check-budgets/policy.go": "b810f81440148153b20960c24641dcc24d024e01213fbf18c7d5d74397a57db0",
+    "bench/check-budgets/reports.go": "fca5b19e8dcd3172016831be67e16e1e2721192f7c783e517e553937e4025dea",
+    "go.mod": "dc2a226444c5d39d2ec48bfb7b3fa5c8bd5fc24449166d5bac7908f2200fdf3d"
+  },
+  "scope": "supported"
+}
