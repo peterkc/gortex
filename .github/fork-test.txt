@@ -1,0 +1,6 @@
+# R53 P2 native receipt; fresh forced Shadow and Direct stores.
+os ubuntu-24.04-arm
+race false
+timeout 40
+count 1
+pkg ./internal/indexer ^(TestW3BPlusSmallIdentity|TestW3R53P2Native)$
