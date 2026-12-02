@@ -485,7 +485,6 @@ func (p *RebuildTemporalPass) QueueAdd(ctx context.Context, e *graph.Edge) error
 		return err
 	}
 	size := len(key) + len(raw)
-	p.peakAddCharge = max(p.peakAddCharge, uint64(p.addBytes)+uint64(size))
 	if len(p.addRows) != 0 && size > p.threshold-p.addBytes {
 		if err := p.spillAdds(ctx); err != nil {
 			return err
@@ -493,6 +492,7 @@ func (p *RebuildTemporalPass) QueueAdd(ctx context.Context, e *graph.Edge) error
 	}
 	p.addRows = append(p.addRows, row{key, raw})
 	p.addBytes += size
+	p.peakAddCharge = max(p.peakAddCharge, uint64(p.addBytes))
 	if p.addBytes >= p.threshold {
 		return p.spillAdds(ctx)
 	}
