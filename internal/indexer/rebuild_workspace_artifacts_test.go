@@ -103,6 +103,7 @@ func TestRebuildWorkspaceArtifactsMetadataOnlyPnpm(t *testing.T) {
 				for _, in := range inputs {
 					require.NotContains(t, []string{"go", "javascript", "typescript"}, in.Language)
 				}
+				require.NoError(t, src.Close())
 				moved := filepath.Join(t.TempDir(), "relocated[1]")
 				require.NoError(t, os.Rename(root, moved))
 				_, err := os.Stat(root)

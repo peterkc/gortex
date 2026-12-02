@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,6 +32,9 @@ func TestRebuildModuleInputPolicy(t *testing.T) {
 		{name: "digest_mismatch_refuses", path: "go.mod", body: "module example.test/project\n", mismatch: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && tc.link && tc.path == "go.mod" {
+				t.Skip(rebuildWindowsRootManifestLinkSkip)
+			}
 			ctx := t.Context()
 			root, src := rebuildInputFixture(t)
 			const target = "root-manifest-data"
