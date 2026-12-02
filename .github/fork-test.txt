@@ -1,0 +1,6 @@
+# R53 P1 native pre/post external-call and line 45 raw control.
+os ubuntu-24.04-arm
+race false
+timeout 40
+count 1
+pkg ./internal/indexer ^(TestW3BPlusSmallIdentity|TestW3BPlusSmallExternalCut|TestW3R53P1Native|TestW3R53P1RejectsInvalidEvidence)$
