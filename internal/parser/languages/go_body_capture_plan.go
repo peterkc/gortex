@@ -286,7 +286,8 @@ func goRangeDeclares(n *sitter.Node) bool {
 // definition to link to. A parameter is `<closure>#param:<name>`, a KindParam
 // linked by EdgeParamOf with its position; a local is
 // `<closure>#local:<name>@+<offset>`, a KindLocal linked by EdgeMemberOf, its
-// offset counted from the literal's first line. A parameter's type stays in
+// offset counted from the literal's first line. A named result is a node as
+// for a declaration (emitGoResultNodes). A parameter's type stays in
 // Meta with no typed_as edge: the go-types pass already links the type's use
 // on that line from the enclosing function. No dataflow edges are emitted
 // inside the literal.
@@ -294,6 +295,7 @@ func emitGoLiteralBindings(closureID string, startLine int, work *goPlannedClosu
 	if params := work.node.ChildByFieldName("parameters"); params != nil {
 		emitGoParamList(closureID, params, src, filePath, false, result)
 	}
+	emitGoResultNodes(closureID, work.node.ChildByFieldName("result"), src, filePath, result)
 	seen := map[string]bool{}
 	for _, ident := range work.decls {
 		name := ident.Content(src)
@@ -487,12 +489,16 @@ func emitGoFunctionShapeWithCapturePlan(ownerID string, defNode *sitter.Node, pa
 	receiver, receiverType := emitGoReceiverNode(ownerID, defNode, src, filePath, result)
 	emitGoParamNodes(ownerID, paramsCap, src, filePath, declLine, result)
 	emitGoReturnEdges(ownerID, resultCap, src, filePath, declLine, result)
+	results := emitGoResultNodes(ownerID, capturedGoNode(resultCap), src, filePath, result)
 	emitGoGenericParamNodes(ownerID, defNode, src, filePath, declLine, result)
 	emitGoPlannedClosures(ownerID, declLine, src, filePath, result, plan)
 	emitGoPlannedChannels(ownerID, src, filePath, result, plan)
 	params := goParamNamesFromCapture(paramsCap, src)
 	if receiver != "" {
 		params[receiver] = receiverType
+	}
+	for name, typ := range results {
+		params[name] = typ
 	}
 	emitGoPlannedDataflow(ownerID, declLine, plan, params, imports, src, filePath, result)
 }
