@@ -1,0 +1,13 @@
+# fork-test gtx-hprk tests (race on ubuntu) for fix/go-receiver-nodes 34aace11
+# internal/indexer whole in two jobs split by test name (each pattern once).
+os ubuntu-24.04
+race true
+timeout 90
+pkg ./internal/indexer ^Test[A-C]
+pkg ./internal/indexer/ ^(Test[D-Z_a-z0-9]|Example|Fuzz)
+pkg ./internal/mcp
+pkg ./internal/parser/languages
+pkg ./internal/semantic/goanalysis
+pkg ./internal/resolver
+pkg ./internal/analysis
+pkg ./internal/graph/...
