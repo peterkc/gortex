@@ -130,7 +130,7 @@ func TestR53NativeCandidateTrace(t *testing.T) {
 			wantErr string
 		}{
 			// Two completed methods plus 1023 small rows exceed only the row limit.
-			{"row_limit", 1023, "", "row limit exceeded"},
+			{"row_limit", 1022, "", "row limit exceeded"},
 			// Sixteen 8 KiB payloads exceed the total byte limit, not the per-row limit.
 			{"byte_limit", 16, strings.Repeat("x", 8<<10), "byte limit exceeded"},
 		} {
