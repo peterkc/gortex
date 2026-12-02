@@ -1255,6 +1255,71 @@ func rebuildSavedReceiverKinds(root string, decls []rebuildDeclaration) (int, er
 	}
 	return changed, nil
 }
+
+// rebuildSavedResultKinds gives a named-result declaration from a saved
+// oracle the kind the fresh path gives it (rebuildCompilerDeclarations:
+// param, since the definition matcher maps a named result to its result
+// node). An oracle saved before that rule stored named results as variable
+// with no owner. It parses each declaring file under root and turns a
+// variable declaration into a param where its name and position are a name
+// in a FuncDecl's result list, or in the result list of a function literal
+// directly in a FuncDecl body. A nested literal's results stay variable, as
+// the fresh path leaves them. It reads only the corpus source, never the
+// graph, so every head gets the same declarations. It returns how many it
+// changed.
+func rebuildSavedResultKinds(root string, decls []rebuildDeclaration) (int, error) {
+	byFile := map[string][]int{}
+	for i, d := range decls {
+		if d.Kind == string(graph.KindVariable) {
+			byFile[d.File] = append(byFile[d.File], i)
+		}
+	}
+	changed := 0
+	for _, file := range slices.Sorted(maps.Keys(byFile)) {
+		fset := token.NewFileSet()
+		parsed, err := goparser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(file)), nil, goparser.SkipObjectResolution)
+		if err != nil {
+			return changed, fmt.Errorf("parse %s for named results: %w", file, err)
+		}
+		results := map[string]bool{}
+		mark := func(list *ast.FieldList) {
+			if list == nil {
+				return
+			}
+			for _, field := range list.List {
+				for _, name := range field.Names {
+					pos := fset.Position(name.Pos())
+					results[fmt.Sprintf("%s:%d:%d", name.Name, pos.Line, pos.Column)] = true
+				}
+			}
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			mark(fn.Type.Results)
+			if fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.FuncLit); ok {
+					mark(lit.Type.Results)
+					return false
+				}
+				return true
+			})
+		}
+		for _, i := range byFile[file] {
+			if results[fmt.Sprintf("%s:%d:%d", decls[i].Name, decls[i].Line, decls[i].Column)] {
+				decls[i].Kind = string(graph.KindParam)
+				changed++
+			}
+		}
+	}
+	return changed, nil
+}
+
 func rebuildMapNodes(nodes []*graph.Node, decls []rebuildDeclaration) (map[string]string, map[string]int, map[string]int) {
 	byName := map[string][]rebuildDeclaration{}
 	for _, d := range decls {
@@ -2478,6 +2543,41 @@ func (r *T) M() {}
 	require.Equal(t, "package_level", rebuildTargetGroup("go:a.go:5:5:v", declared))
 }
 
+// Given a saved oracle that stores a package var, a function's named result,
+// a top-level literal's named result and a nested literal's named result as
+// variable, when the saved kinds are rebuilt, then the function's and the
+// top-level literal's results become param, and the package var and the
+// nested literal's result stay variable, as the fresh path classes them.
+func TestRebuildSavedResultKinds(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte(`package a
+
+var v int
+
+func F() (n int) {
+	_ = func() (lr int) {
+		_ = func() (nr int) { return }
+		return
+	}
+	return
+}
+`), 0o644))
+	decls := []rebuildDeclaration{
+		{ID: "go:a.go:3:5:v", File: "a.go", Name: "v", Kind: "variable", Line: 3, Column: 5, StartLine: 3, EndLine: 3},
+		{ID: "go:a.go:5:11:n", File: "a.go", Name: "n", Kind: "variable", Line: 5, Column: 11, StartLine: 5, EndLine: 5},
+		{ID: "go:a.go:6:14:lr", File: "a.go", Name: "lr", Kind: "variable", Line: 6, Column: 14, StartLine: 6, EndLine: 6},
+		{ID: "go:a.go:7:15:nr", File: "a.go", Name: "nr", Kind: "variable", Line: 7, Column: 15, StartLine: 7, EndLine: 7},
+	}
+	changed, err := rebuildSavedResultKinds(root, decls)
+	require.NoError(t, err)
+	require.Equal(t, 2, changed)
+	var kinds []string
+	for _, d := range decls {
+		kinds = append(kinds, d.Kind)
+	}
+	require.Equal(t, []string{"variable", "param", "param", "variable"}, kinds)
+}
+
 func TestRebuildGoLinkAccuracy(t *testing.T) {
 	if *rebuildAccuracyConfig == "" {
 		t.Skip("isolated P0 accuracy requires -rebuild-accuracy-config")
@@ -2657,6 +2757,9 @@ func rebuildSavedOracleRun(t *testing.T, opts rebuildOptions, controls map[strin
 	receivers, e := rebuildSavedReceiverKinds(opts.Root, decls)
 	require.NoError(t, e)
 	fmt.Printf("P0_SAVED_RECEIVERS as_param=%d\n", receivers)
+	results, e := rebuildSavedResultKinds(opts.Root, decls)
+	require.NoError(t, e)
+	fmt.Printf("P0_SAVED_RESULTS as_param=%d\n", results)
 	var coverage struct {
 		Covered  map[string]bool          `json:"covered_files"`
 		Packages []rebuildCoveragePackage `json:"packages"`
