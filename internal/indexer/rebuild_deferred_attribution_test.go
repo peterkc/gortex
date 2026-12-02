@@ -3,9 +3,11 @@ package indexer
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -190,10 +192,15 @@ func TestRebuildDeferredArgOfRefusal(t *testing.T) {
 					return nil
 				})
 		})
-	require.ErrorIs(t, err, store_pebble.ErrRebuildUnknownProvenance)
-	require.ErrorContains(t, err, "unknown_provenance=1")
-	require.ErrorContains(t, err, `"arg_of","z.go::Sink","z.go",2`)
-	require.Equal(t, []store_pebble.Stage{store_pebble.StageManifest, store_pebble.StageFileGraph}, stages)
+	if runtime.GOOS == "windows" {
+		require.ErrorIs(t, err, errors.ErrUnsupported)
+		require.Empty(t, stages)
+	} else {
+		require.ErrorIs(t, err, store_pebble.ErrRebuildUnknownProvenance)
+		require.ErrorContains(t, err, "unknown_provenance=1")
+		require.ErrorContains(t, err, `"arg_of","z.go::Sink","z.go",2`)
+		require.Equal(t, []store_pebble.Stage{store_pebble.StageManifest, store_pebble.StageFileGraph}, stages)
+	}
 	entries, err := os.ReadDir(leases)
 	require.NoError(t, err)
 	require.Empty(t, entries, "the owner must discard the refused working store")

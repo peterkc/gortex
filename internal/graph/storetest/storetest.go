@@ -11,6 +11,7 @@
 package storetest
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,11 @@ type Semantics struct {
 	// ConcurrentSnapshotReads replaces the live-read fixture for a backend
 	// whose visibility contract requires a published reader (D38).
 	ConcurrentSnapshotReads func(*testing.T)
+
+	// Deferred enrichment writers must return ErrUnsupported until their
+	// published reader families are implemented.
+	DeferredReleaseEnrichment bool
+	DeferredBlameEnrichment   bool
 }
 
 // RunConformance runs the full conformance suite against the Store
@@ -193,8 +199,8 @@ func RunConformance(t *testing.T, factory Factory, semantics Semantics) {
 	t.Run("CloneShingleSidecar", func(t *testing.T) { testCloneShingleSidecar(t, factory) })
 	t.Run("ChurnEnrichmentSidecar", func(t *testing.T) { testChurnEnrichmentSidecar(t, factory) })
 	t.Run("CoverageEnrichmentSidecar", func(t *testing.T) { testCoverageEnrichmentSidecar(t, factory) })
-	t.Run("ReleaseEnrichmentSidecar", func(t *testing.T) { testReleaseEnrichmentSidecar(t, factory) })
-	t.Run("BlameEnrichmentSidecar", func(t *testing.T) { testBlameEnrichmentSidecar(t, factory) })
+	t.Run("ReleaseEnrichmentSidecar", func(t *testing.T) { testReleaseEnrichmentSidecar(t, factory, semantics.DeferredReleaseEnrichment) })
+	t.Run("BlameEnrichmentSidecar", func(t *testing.T) { testBlameEnrichmentSidecar(t, factory, semantics.DeferredBlameEnrichment) })
 	t.Run("ContractBridgeRoundTrip", func(t *testing.T) { testContractBridgeRoundTrip(t, factory) })
 	t.Run("PrefixDiagnostics", func(t *testing.T) { testPrefixDiagnostics(t, factory) })
 	t.Run("EdgePersistRoundTrip", func(t *testing.T) { testEdgePersistRoundTrip(t, factory) })
@@ -4307,16 +4313,28 @@ func testCoverageEnrichmentSidecar(t *testing.T, factory Factory) {
 }
 
 // testReleaseEnrichmentSidecar mirrors the churn/coverage sidecar conformance.
-func testReleaseEnrichmentSidecar(t *testing.T, factory Factory) {
+func testReleaseEnrichmentSidecar(t *testing.T, factory Factory, deferred bool) {
 	t.Helper()
 	s := factory(t)
 	w, ok := s.(graph.ReleaseEnrichmentWriter)
 	if !ok {
+		if deferred {
+			t.Fatal("backend declares deferred release enrichment without a writer to refuse it")
+		}
 		t.Skip("backend does not implement graph.ReleaseEnrichmentWriter")
 	}
 	r, ok := s.(graph.ReleaseEnrichmentReader)
 	if !ok {
-		t.Skip("backend implements ReleaseEnrichmentWriter but not ReleaseEnrichmentReader")
+		if !deferred {
+			t.Fatal("backend implements ReleaseEnrichmentWriter but not ReleaseEnrichmentReader without declared deferral")
+		}
+		if err := w.BulkSetReleases("repoA", []graph.ReleaseEnrichment{{NodeID: "a.go", AddedIn: "v1.0.0"}}); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("deferred BulkSetReleases: %v, want ErrUnsupported", err)
+		}
+		if err := w.DeleteReleases([]string{"a.go"}); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("deferred DeleteReleases: %v, want ErrUnsupported", err)
+		}
+		t.Skip("release enrichment declared deferred and writes refuse with ErrUnsupported")
 	}
 	if err := w.BulkSetReleases("repoA", nil); err != nil {
 		t.Fatalf("BulkSetReleases(nil): %v", err)
@@ -4355,16 +4373,28 @@ func testReleaseEnrichmentSidecar(t *testing.T, factory Factory) {
 }
 
 // testBlameEnrichmentSidecar mirrors the other enrichment sidecars.
-func testBlameEnrichmentSidecar(t *testing.T, factory Factory) {
+func testBlameEnrichmentSidecar(t *testing.T, factory Factory, deferred bool) {
 	t.Helper()
 	s := factory(t)
 	w, ok := s.(graph.BlameEnrichmentWriter)
 	if !ok {
+		if deferred {
+			t.Fatal("backend declares deferred blame enrichment without a writer to refuse it")
+		}
 		t.Skip("backend does not implement graph.BlameEnrichmentWriter")
 	}
 	r, ok := s.(graph.BlameEnrichmentReader)
 	if !ok {
-		t.Skip("backend implements BlameEnrichmentWriter but not BlameEnrichmentReader")
+		if !deferred {
+			t.Fatal("backend implements BlameEnrichmentWriter but not BlameEnrichmentReader without declared deferral")
+		}
+		if err := w.BulkSetBlame("repoA", []graph.BlameEnrichment{{NodeID: "a.go::Foo", Commit: "abc"}}); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("deferred BulkSetBlame: %v, want ErrUnsupported", err)
+		}
+		if err := w.DeleteBlame([]string{"a.go::Foo"}); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("deferred DeleteBlame: %v, want ErrUnsupported", err)
+		}
+		t.Skip("blame enrichment declared deferred and writes refuse with ErrUnsupported")
 	}
 	if err := w.BulkSetBlame("repoA", nil); err != nil {
 		t.Fatalf("BulkSetBlame(nil): %v", err)

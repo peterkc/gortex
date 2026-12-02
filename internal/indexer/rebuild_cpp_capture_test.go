@@ -24,15 +24,17 @@ func TestRebuildCppCaptureOrder(t *testing.T) {
 		require.NoError(t, err)
 		return data
 	}
+	firstRoot := t.TempDir()
+	outside := toolchainIncludeDir(firstRoot)
 	rootDB := encode(
 		compileCommand{File: "src/a.c", Arguments: []string{"cc", "-Iignored"}},
-		compileCommand{File: "src/b.c", Command: `cc -I"quoted dir" -isystem z -iquote /unrelated -idirafter z private_token`},
+		compileCommand{File: "src/b.c", Command: `cc -I"quoted dir" -isystem z -iquote ` + outside + ` -idirafter z private_token`},
 		compileCommand{File: "src/empty.c", Arguments: []string{"cc", "-Ioverridden"}},
 	)
 	fastDB := encode(compileCommand{File: "src/a.c", Arguments: []string{"cc", "-Ifast"}})
 	buildDB := encode(
 		compileCommand{File: "src/a.c", Command: "cc -Iunused", Arguments: []string{"cc", "-I", "final", "-I./final"}},
-		compileCommand{File: "src/empty.c", Arguments: []string{"cc", "-I/unrelated"}},
+		compileCommand{File: "src/empty.c", Arguments: []string{"cc", "-I" + outside}},
 	)
 	wantDBs := []rebuildCppFact{
 		{Kind: rebuildCppDatabase, Path: compileDBName, Present: true, Digest: blake3.Sum256(rootDB)},
@@ -40,9 +42,8 @@ func TestRebuildCppCaptureOrder(t *testing.T) {
 		{Kind: rebuildCppDatabase, Path: "build-fast/" + compileDBName, Present: true, Digest: blake3.Sum256(fastDB)},
 		{Kind: rebuildCppDatabase, Path: "build/" + compileDBName, Present: true, Digest: blake3.Sum256(buildDB)},
 	}
-	capture := func() []rebuildCppFact {
+	capture := func(dir string) []rebuildCppFact {
 		t.Helper()
-		dir := t.TempDir()
 		for rel, data := range map[string][]byte{
 			compileDBName: rootDB, "build/" + compileDBName: buildDB, "build-fast/" + compileDBName: fastDB,
 			"build-absent/keep": nil, "build-not-dir": nil,
@@ -78,12 +79,12 @@ func TestRebuildCppCaptureOrder(t *testing.T) {
 		require.Equal(t, loadCompileCommands(newDiskManifestTree(dir)), tus)
 		encoded, err := json.Marshal(facts)
 		require.NoError(t, err)
-		for _, secret := range []string{dir, "private_token", "/unrelated", "cc -Iunused"} {
+		for _, secret := range []string{dir, "private_token", outside, "cc -Iunused"} {
 			require.NotContains(t, string(encoded), secret)
 		}
 		return facts
 	}
-	require.Equal(t, capture(), capture(), "equal bytes and topology at a different root")
+	require.Equal(t, capture(firstRoot), capture(t.TempDir()), "equal bytes and topology at a different root")
 }
 
 func TestRebuildCppCaptureLinks(t *testing.T) {
