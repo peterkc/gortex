@@ -1,0 +1,10 @@
+# R53 NestJS 36-path paired replay product (bundle fork-test.txt 00a5f66b), option C:
+# arm is the evidence run (race does not apply on arm); ubuntu-24.04 runs the same list with race on.
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/graph/store_pebble ^TestW3ProductPrivatePFixtureScope$
+pkg ./internal/resolver ^TestW3R53Product(GuardTrace(Branches|Bound)|CandidateObservation)$
+pkg ./internal/indexer ^(TestW3NestContextHeldCensus|TestW3R53NestContextProduct)$
