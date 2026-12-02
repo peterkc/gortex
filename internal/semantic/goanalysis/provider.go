@@ -180,12 +180,13 @@ func (p *Provider) Languages() []string { return []string{"go"} }
 // load nested modules of the main build, give external struct fields their own
 // node, and keep in-repo replace targets out of external nodes. Version 3
 // writes one edge per use line of a caller, target and kind. Version 4 links
-// reads of a method's named receiver to its receiver node. After a raise,
+// reads of a method's named receiver to its receiver node. Version 5 maps a
+// function literal's parameter or local only to a node on its own line. After a raise,
 // the first warm reconcile of the whole repository re-parses every Go file
 // once, which drops the pass's old output before it runs again; a scoped
 // reconcile leaves that to the next whole-repository one
 // (indexer.SetProviderOutputVersions).
-const OutputVersion = 4
+const OutputVersion = 5
 
 // OutputVersion implements semantic.OutputVersioner.
 func (p *Provider) OutputVersion() int { return OutputVersion }

@@ -2626,9 +2626,14 @@ func stripTypeShape(result *parser.ExtractionResult) {
 // wire a config dependency through the parser layer.
 func stripFunctionShape(result *parser.ExtractionResult) {
 	stripped := make(map[string]struct{})
-	keptNodes := result.Nodes[:0]
 	for _, n := range result.Nodes {
 		if isFunctionShapeNode(n.Kind) {
+			stripped[n.ID] = struct{}{}
+		}
+	}
+	keptNodes := result.Nodes[:0]
+	for _, n := range result.Nodes {
+		if _, ok := stripped[n.ID]; ok || isUnderStrippedClosure(n.ID, stripped) {
 			stripped[n.ID] = struct{}{}
 			continue
 		}
@@ -2649,6 +2654,17 @@ func stripFunctionShape(result *parser.ExtractionResult) {
 		keptEdges = append(keptEdges, e)
 	}
 	result.Edges = keptEdges
+}
+
+// isUnderStrippedClosure reports a Go function literal's local,
+// `<closure>#local:<name>@+N`, whose closure node was stripped.
+func isUnderStrippedClosure(id string, stripped map[string]struct{}) bool {
+	i := strings.LastIndex(id, "#local:")
+	if i <= 0 {
+		return false
+	}
+	_, ok := stripped[id[:i]]
+	return ok
 }
 
 func isFunctionShapeNode(kind graph.NodeKind) bool {

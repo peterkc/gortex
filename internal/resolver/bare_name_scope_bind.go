@@ -53,7 +53,7 @@ func (r *Resolver) bindBareNameScopeRefs() {
 	owned := map[string][]scopeNode{}
 	for node := range graph.ScopeBindingNodesSeq(r.graph, graph.KindLocal, graph.KindParam) {
 		owner := enclosingFunctionForBinding(node.ID)
-		if owner == "" {
+		if owner == "" || isGoLiteralBinding(node.ID) {
 			continue
 		}
 		owned[owner] = append(owned[owner], scopeNode{
@@ -95,7 +95,7 @@ func (r *Resolver) bindBareNameScopeRefsForFile(filePath string) {
 			continue
 		}
 		owner := enclosingFunctionForBinding(n.ID)
-		if owner == "" {
+		if owner == "" || isGoLiteralBinding(n.ID) {
 			continue
 		}
 		owned[owner] = append(owned[owner], scopeNode{
@@ -194,6 +194,15 @@ func pickInScopeBinding(owned []scopeNode, name string, refLine int) string {
 		return bestLocal.id
 	}
 	return paramID
+}
+
+// isGoLiteralBinding reports a parameter or local of a Go function literal,
+// `<function>#closure@+N...#param:x` or `...#local:x@+M`. Reads inside a
+// literal are attributed to the enclosing function, so indexing its bindings
+// under that function would let a literal's `t` hide the function's `t` and
+// catch reads outside the literal. They are left out of the scope index.
+func isGoLiteralBinding(id string) bool {
+	return strings.Contains(id, "#closure@")
 }
 
 // enclosingFunctionForBinding strips the per-binding suffix added by

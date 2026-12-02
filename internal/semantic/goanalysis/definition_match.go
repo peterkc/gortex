@@ -32,9 +32,12 @@ const (
 // goDefinitionContext records syntax facts that go/types.Object does not
 // expose, notably whether a *types.Var is a receiver, parameter, result, or
 // local. owner is the graph-facing owner identity (for example Widget.Run).
+// literal marks a declaration inside a function literal, whose parameters and
+// locals map only to a node on their own line.
 type goDefinitionContext struct {
-	role  goDefinitionRole
-	owner string
+	role    goDefinitionRole
+	owner   string
+	literal bool
 }
 
 // buildGoDefinitionContexts projects just enough AST parent information to
@@ -152,10 +155,15 @@ func markGoLocalDefinitions(body *ast.BlockStmt, owner string, contexts map[*ast
 			// A closure has its own parameters/results and lexical body. Its
 			// graph owner is line-based rather than a source identifier, so do
 			// not borrow the outer callable identity for owner matching.
-			markGoFieldListDefinitions(node.Type.TypeParams, goDefinitionGenericParam, "", contexts)
-			markGoFieldListDefinitions(node.Type.Params, goDefinitionParam, "", contexts)
-			markGoFieldListDefinitions(node.Type.Results, goDefinitionResult, "", contexts)
-			markGoLocalDefinitions(node.Body, "", contexts)
+			literal := make(map[*ast.Ident]goDefinitionContext)
+			markGoFieldListDefinitions(node.Type.TypeParams, goDefinitionGenericParam, "", literal)
+			markGoFieldListDefinitions(node.Type.Params, goDefinitionParam, "", literal)
+			markGoFieldListDefinitions(node.Type.Results, goDefinitionResult, "", literal)
+			markGoLocalDefinitions(node.Body, "", literal)
+			for ident, context := range literal {
+				context.literal = true
+				contexts[ident] = context
+			}
 			return false
 		case *ast.AssignStmt:
 			if node.Tok == token.DEFINE {
@@ -234,6 +242,10 @@ func matchRepoDefinitionNode(nodes []*graph.Node, position token.Position, ident
 		return nil
 	}
 	expectedOwner := goDefinitionExpectedOwner(obj, context)
+	// A literal's parameter or local has a node only on its own line, under
+	// its closure. A nearby same-name binding is another variable (the
+	// enclosing function's, or an outer literal's for a nested literal).
+	exactLine := context.literal && (context.role == goDefinitionParam || context.role == goDefinitionLocal)
 
 	candidates := make([]goDefinitionCandidate, 0, 2)
 	for _, node := range nodes {
@@ -257,6 +269,9 @@ func matchRepoDefinitionNode(nodes []*graph.Node, position token.Position, ident
 			}
 		}
 
+		if exactLine && node.StartLine != position.Line {
+			continue
+		}
 		endLine := node.EndLine
 		if endLine < node.StartLine {
 			endLine = node.StartLine

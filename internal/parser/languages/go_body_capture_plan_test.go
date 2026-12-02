@@ -98,8 +98,16 @@ func TestGoBodyCapturePlan_OrderedIndependentBodyParity(t *testing.T) {
 					require.Equal(t, metricOracle.Meta[key], legacyMetrics.Meta[key], "superseded fused metrics retain the independent oracle")
 				}
 				require.Equal(t, metricOracle.Meta, owner.Meta, "all body metrics and surrounding metadata retain old independent walkers")
+				// A literal's own parameters and locals have no legacy walker;
+				// go_literal_bindings_test.go covers them.
+				literalBinding := func(id string) bool {
+					return strings.HasPrefix(id, owner.ID+"#closure@") && (strings.Contains(id, "#param:") || strings.Contains(id, "#local:"))
+				}
 				var actualNodes []*graph.Node
 				for _, n := range actual.Nodes {
+					if literalBinding(n.ID) {
+						continue
+					}
 					if strings.HasPrefix(n.ID, owner.ID+"#closure@") || strings.HasPrefix(n.ID, owner.ID+"#local:") {
 						actualNodes = append(actualNodes, n)
 					}
@@ -119,7 +127,7 @@ func TestGoBodyCapturePlan_OrderedIndependentBodyParity(t *testing.T) {
 					case graph.EdgeCaptures, graph.EdgeSends, graph.EdgeRecvs, graph.EdgeValueFlow, graph.EdgeArgOf, graph.EdgeReturnsTo:
 						actualEdges = append(actualEdges, edge)
 					case graph.EdgeMemberOf:
-						if strings.HasPrefix(edge.From, owner.ID+"#closure@") || strings.HasPrefix(edge.From, owner.ID+"#local:") {
+						if !literalBinding(edge.From) && (strings.HasPrefix(edge.From, owner.ID+"#closure@") || strings.HasPrefix(edge.From, owner.ID+"#local:")) {
 							actualEdges = append(actualEdges, edge)
 						}
 					case graph.EdgeSpawns:

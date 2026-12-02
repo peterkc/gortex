@@ -111,6 +111,11 @@ func resolveValueRefs(g graph.Store, scope map[string]bool) int {
 				}
 				m[n.Name] = append(m[n.Name], n)
 			case graph.KindParam, graph.KindField, graph.KindLocal:
+				if isGoLiteralBinding(n.ID) {
+					// A literal's binding shadows only inside the literal, and
+					// the read's source is the enclosing function.
+					continue
+				}
 				m := localsByFile[n.FilePath]
 				if m == nil {
 					m = map[string][]*graph.Node{}
