@@ -73,6 +73,7 @@ func (s *resolveGuardSpool) appendJobs(groups [][]reindexJob) error {
 		for j := range groups[i] {
 			job := &groups[i][j]
 			if job.edge == nil || !guardCandidateJob(job) {
+				observeR53Guard(job, "spool", "not_checked", "guard_candidate_job_rejected")
 				continue
 			}
 			payload := spoolSnapshotPersistedEdge(job.edge)
@@ -85,6 +86,7 @@ func (s *resolveGuardSpool) appendJobs(groups [][]reindexJob) error {
 			if err := s.append(record); err != nil {
 				return err
 			}
+			observeR53Guard(job, "spool", "queued", "guard_candidate_job_accepted")
 		}
 	}
 	return nil

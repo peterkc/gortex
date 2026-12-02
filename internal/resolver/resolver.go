@@ -1351,6 +1351,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 				applyGuardSpoolElapsed += time.Since(spoolStart)
 				if guardSpoolErr != nil {
 					r.logger.Error("resolver: append guard spool", zap.Error(guardSpoolErr))
+					graph.R53FailNativeGuardTrace(guardSpoolErr)
 					if graph.R51Capturing() {
 						graph.R51Abort(fmt.Errorf("R51 append guard spool: %w", guardSpoolErr))
 					}
@@ -1826,6 +1827,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 			records, exhausted, err := guardSpool.nextPage(resolvePendingPageRows)
 			if err != nil {
 				r.logger.Error("resolver: read guard spool", zap.Error(err))
+				graph.R53FailNativeGuardTrace(err)
 				if graph.R51Capturing() {
 					graph.R51Abort(fmt.Errorf("R51 read guard spool: %w", err))
 				}

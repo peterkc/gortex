@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/graph"
 )
 
 // Reuse the completed native observer, not the selected-only K3 arm, and
@@ -43,7 +44,12 @@ func TestW3R53NestContextNative(t *testing.T) {
 					for _, key := range []string{"W3_BPLUS_FLOOR", "W3_NATIVE_K3", "W3_R51_CL", "W3_R51_LINEAGE_LIMITS", "W3_BPLUS_WRITER_SITES", "W3_PROFILE_FORMAT_CONTROL", "W3_PROFILE_QUERIES"} {
 						t.Setenv(key, "")
 					}
+					trace, err := graph.R53StartNativeGuardTrace()
+					require.NoError(t, err)
+					defer trace.Close()
 					w3NativeLanguageProjection(t, true)
+					guardTrace, err := trace.Finish()
+					require.NoError(t, err)
 					accepted, err := os.ReadFile(filepath.Join(out, "accepted-inputs.ndjson"))
 					require.NoError(t, err)
 					w3R53MiniCheckAccepted(t, accepted, spec.Files)
@@ -80,6 +86,7 @@ func TestW3R53NestContextNative(t *testing.T) {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, arm.name+".native-receipt.json"), receipt, 0600))
 					require.NoError(t, os.WriteFile(filepath.Join(dir, arm.name+".accepted-inputs.ndjson"), accepted, 0600))
 					require.NoError(t, os.WriteFile(filepath.Join(dir, arm.name+".binary.sha256"), []byte(exeSHA+"  "+exe+"\n"), 0600))
+					require.NoError(t, os.WriteFile(filepath.Join(dir, arm.name+".guard-trace.json"), guardTrace, 0600))
 				})
 			}
 		})

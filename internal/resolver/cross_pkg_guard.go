@@ -70,6 +70,7 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// this edge since it resolved; reverting + reindexing it would
 		// half-resurrect it. Skip — it is no longer in the graph.
 		if r.validateLiveness && !liveJobs.containsEdge(j.edge) {
+			observeR53Guard(j, "guard", "not_checked", "job_not_live")
 			continue
 		}
 		// The deferred LSP batch may have re-bound (or confirmed) this edge
@@ -81,9 +82,11 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// be LSP-owned; before, the batch only touched heuristic-unresolved
 		// edges, disjoint from these jobs, and this never fired.)
 		if j.edge.Origin == graph.OriginLSPResolved {
+			observeR53Guard(j, "guard", "not_checked", "lsp_owned")
 			continue
 		}
 		if !isCallLikeEdge(j.kind) {
+			observeR53Guard(j, "guard", "not_checked", "not_call_like")
 			continue
 		}
 		// A parked reference that bound back to its own prior target is the
@@ -91,6 +94,7 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// target; re-judging it on the restub's bare placeholder would give
 		// the per-save path a different answer from the same tree.
 		if j.restubRoundTrip {
+			observeR53Guard(j, "guard", "not_checked", "restub_round_trip")
 			continue
 		}
 		// Only the two weakest tiers — a name-only guess — are in scope.
@@ -101,6 +105,7 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 			origin = graph.DefaultOriginFor(j.kind, j.confidence, "")
 		}
 		if origin != graph.OriginTextMatched && origin != graph.OriginASTInferred {
+			observeR53Guard(j, "guard", "not_checked", "not_weak_origin")
 			continue
 		}
 		// The pre-resolution target must be a bare-name placeholder —
@@ -111,15 +116,17 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// dedicated passes, and a non-`unresolved::` target was never a
 		// guess to begin with.
 		if !isBareNameCallTarget(j.oldTo) {
+			observeR53Guard(j, "guard", "not_checked", "not_bare_name_placeholder")
 			continue
 		}
 		callerFile := r.edgeCallerFile(j.edge)
 		callerNode := r.cachedGetNode(j.edge.From)
 		target := r.cachedGetNode(j.newTo)
 		if callerFile == "" || target == nil {
+			observeR53Guard(j, "guard", "indeterminate", "caller_file_or_target_missing")
 			continue
 		}
-		if r.targetImportReachable(callerFile, callerNode, target, closure) {
+		if r.targetImportReachable(callerFile, callerNode, target, closure, j) {
 			continue
 		}
 		// A member call whose only in-repo definition of the name is this
@@ -130,6 +137,7 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// declaring package, so the import closure structurally misses them.
 		// Keep the resolution.
 		if r.loneMemberDefnKeep(target, j.edge, j.oldTo, callerFile) {
+			observeR53Guard(j, "guard", "keep", "lone_member_definition")
 			continue
 		}
 		// A C# extension-method bind is corroborated by namespace
@@ -140,11 +148,13 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// file for the reachability closure to see. Re-check the same
 		// visibility evidence the bind used and keep it when it holds.
 		if r.csharpExtensionGuardKeep(j.edge, callerFile, target) {
+			observeR53Guard(j, "guard", "keep", "csharp_extension_visible")
 			continue
 		}
 		// Same shape for a receiverless call bound through `using static`:
 		// the directive is the scope evidence, never an import edge.
 		if r.csharpUsingStaticGuardKeep(j.edge, callerFile, target) {
+			observeR53Guard(j, "guard", "keep", "csharp_using_static_visible")
 			continue
 		}
 		// Not reachable — revert to the unresolved placeholder and
@@ -154,6 +164,7 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		// revert + re-bucket follows. Both go in their respective
 		// batches so the whole pass commits in two chunks instead of
 		// 2×N per-edge transactions.
+		observeR53Guard(j, "guard", "revert", "not_import_reachable_no_exception")
 		graph.R51Observe("resolver.guard", "reverted", func() map[string]any {
 			return map[string]any{"old": graph.R51Edge(j.edge), "unresolved_to": j.oldTo, "caller": graph.R51Node(callerNode), "target": graph.R51Node(target), "caller_file": callerFile, "ordinal": len(reindexBatch)}
 		})
@@ -279,15 +290,17 @@ func (r *Resolver) edgeCallerFile(e *graph.Edge) string {
 // targetImportReachable reports whether target sits in a package the
 // caller's file can see: the caller's own directory (same package), or
 // a directory present in the caller's import closure.
-func (r *Resolver) targetImportReachable(callerFile string, callerNode, target *graph.Node, closure map[string]map[string]struct{}) bool {
+func (r *Resolver) targetImportReachable(callerFile string, callerNode, target *graph.Node, closure map[string]map[string]struct{}, j *reindexJob) bool {
 	if target.FilePath == "" {
 		// A target with no file (synthetic / external stub) can't be
 		// shown unreachable — leave the edge alone.
+		observeR53Guard(j, "guard", "indeterminate", "target_file_missing")
 		return true
 	}
 	callerDir := filePathDir(callerFile)
 	targetDir := filePathDir(target.FilePath)
 	if targetDir == callerDir {
+		observeR53Guard(j, "guard", "keep", "same_directory")
 		return true
 	}
 	// Same source package across different directories is reachable without
@@ -297,6 +310,7 @@ func (r *Resolver) targetImportReachable(callerFile string, callerNode, target *
 	// test→production same-package call. scope_pkg is stamped only on JVM
 	// member nodes, so this never fires for directory-scoped ecosystems.
 	if sameScopePackage(callerNode, target) {
+		observeR53Guard(j, "guard", "keep", "same_scope_package")
 		return true
 	}
 	dirs, ok := closure[callerFile]
@@ -304,10 +318,18 @@ func (r *Resolver) targetImportReachable(callerFile string, callerNode, target *
 		// No closure entry for the caller (its file node or imports were
 		// not indexed). Be conservative: without evidence of isolation
 		// we keep the edge rather than risk dropping a real one.
+		observeR53Guard(j, "guard", "indeterminate", "caller_import_closure_missing")
 		return true
 	}
 	_, reachable := dirs[targetDir]
+	if reachable {
+		observeR53Guard(j, "guard", "keep", "import_closure_contains_target")
+	}
 	return reachable
+}
+
+func observeR53Guard(job *reindexJob, stage, decision, reason string) {
+	graph.R53RecordNativeGuardTrace(stage, decision, reason, job.oldTo, job.oldKind, job.newTo, job.edge)
 }
 
 // scopePkgOf returns a node's stamped source package (scope_pkg Meta),
