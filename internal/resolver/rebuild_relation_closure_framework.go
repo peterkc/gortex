@@ -332,6 +332,11 @@ func rebuildRelationFrameworkRoles(emit store_pebble.RebuildRelationClosureEmit,
 }
 
 func rebuildRelationFrameworkNameField(field string, fnValue bool) bool {
+	if field == "goframe_request_pkg" {
+		// GoFrame compares package strings on tagged routes and handlers;
+		// it does not look up a declaration named after the package.
+		return false
+	}
 	if fnValue {
 		switch field {
 		case metaFnValueName, "fn_ref_recv_hint", "fn_value_ungated":
