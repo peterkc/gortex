@@ -1,0 +1,9 @@
+# fork-test gtx-4yxb tests (race on ubuntu) for fix/go-types-every-use-line b810caef
+# internal/indexer whole in two jobs split by test name (each pattern once);
+# about 34 min of race-on tests each, so the timeout is 60.
+os ubuntu-24.04
+race true
+timeout 60
+pkg ./internal/indexer ^Test[A-C]
+pkg ./internal/indexer/ ^(Test[D-Z_a-z0-9]|Example|Fuzz)
+pkg ./internal/semantic/goanalysis
