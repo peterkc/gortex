@@ -179,10 +179,11 @@ func TestGoUseApplyKeepsEveryExternalUseLine(t *testing.T) {
 	require.Equal(t, []int{0, 7}, lines, "the claimed line-less stub and the second use's own edge")
 }
 
-// Given receiver-node links, then the go-types output version is 4. A raise is
-// a deliberate edit of this test, made with the change it versions.
+// Given exact-line mapping of function-literal bindings, then the go-types
+// output version is 5. A raise is a deliberate edit of this test, made with the
+// change it versions.
 func TestGoTypesOutputVersionIsPinned(t *testing.T) {
-	assert.Equal(t, 4, OutputVersion)
+	assert.Equal(t, 5, OutputVersion)
 }
 
 // Given a value use of strings.TrimSpace on line 6 and a call of it on line 7,

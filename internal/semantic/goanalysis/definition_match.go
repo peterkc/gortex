@@ -27,14 +27,21 @@ const (
 	goDefinitionType
 	goDefinitionInterface
 	goDefinitionGenericParam
+	// goDefinitionUnmapped marks a nested function literal's parameter or
+	// local: the extractor gives nodes only to a function body's own
+	// literals, so these map to nothing.
+	goDefinitionUnmapped
 )
 
 // goDefinitionContext records syntax facts that go/types.Object does not
 // expose, notably whether a *types.Var is a receiver, parameter, result, or
 // local. owner is the graph-facing owner identity (for example Widget.Run).
+// literal marks a declaration inside a function literal, whose parameters and
+// locals map only to a node on their own line.
 type goDefinitionContext struct {
-	role  goDefinitionRole
-	owner string
+	role    goDefinitionRole
+	owner   string
+	literal bool
 }
 
 // buildGoDefinitionContexts projects just enough AST parent information to
@@ -75,7 +82,7 @@ func markGoFuncDeclDefinitions(decl *ast.FuncDecl, contexts map[*ast.Ident]goDef
 	markGoFieldListDefinitions(decl.Type.TypeParams, goDefinitionGenericParam, callableOwner, contexts)
 	markGoFieldListDefinitions(decl.Type.Params, goDefinitionParam, callableOwner, contexts)
 	markGoFieldListDefinitions(decl.Type.Results, goDefinitionResult, callableOwner, contexts)
-	markGoLocalDefinitions(decl.Body, callableOwner, contexts)
+	markGoLocalDefinitions(decl.Body, callableOwner, false, contexts)
 }
 
 func markGoFieldListDefinitions(list *ast.FieldList, role goDefinitionRole, owner string, contexts map[*ast.Ident]goDefinitionContext) {
@@ -142,7 +149,8 @@ func markGoTypeSpecDefinitions(spec *ast.TypeSpec, contexts map[*ast.Ident]goDef
 	}
 }
 
-func markGoLocalDefinitions(body *ast.BlockStmt, owner string, contexts map[*ast.Ident]goDefinitionContext) {
+// inLiteral is true for a function literal's body.
+func markGoLocalDefinitions(body *ast.BlockStmt, owner string, inLiteral bool, contexts map[*ast.Ident]goDefinitionContext) {
 	if body == nil {
 		return
 	}
@@ -152,10 +160,18 @@ func markGoLocalDefinitions(body *ast.BlockStmt, owner string, contexts map[*ast
 			// A closure has its own parameters/results and lexical body. Its
 			// graph owner is line-based rather than a source identifier, so do
 			// not borrow the outer callable identity for owner matching.
-			markGoFieldListDefinitions(node.Type.TypeParams, goDefinitionGenericParam, "", contexts)
-			markGoFieldListDefinitions(node.Type.Params, goDefinitionParam, "", contexts)
-			markGoFieldListDefinitions(node.Type.Results, goDefinitionResult, "", contexts)
-			markGoLocalDefinitions(node.Body, "", contexts)
+			literal := make(map[*ast.Ident]goDefinitionContext)
+			markGoFieldListDefinitions(node.Type.TypeParams, goDefinitionGenericParam, "", literal)
+			markGoFieldListDefinitions(node.Type.Params, goDefinitionParam, "", literal)
+			markGoFieldListDefinitions(node.Type.Results, goDefinitionResult, "", literal)
+			markGoLocalDefinitions(node.Body, "", true, literal)
+			for ident, context := range literal {
+				context.literal = true
+				if inLiteral && (context.role == goDefinitionParam || context.role == goDefinitionLocal) {
+					context.role = goDefinitionUnmapped
+				}
+				contexts[ident] = context
+			}
 			return false
 		case *ast.AssignStmt:
 			if node.Tok == token.DEFINE {
@@ -234,6 +250,10 @@ func matchRepoDefinitionNode(nodes []*graph.Node, position token.Position, ident
 		return nil
 	}
 	expectedOwner := goDefinitionExpectedOwner(obj, context)
+	// A literal's parameter or local has a node only on its own line, under
+	// its closure. A nearby same-name binding is another variable, such as
+	// the enclosing function's.
+	exactLine := context.literal && (context.role == goDefinitionParam || context.role == goDefinitionLocal)
 
 	candidates := make([]goDefinitionCandidate, 0, 2)
 	for _, node := range nodes {
@@ -257,6 +277,9 @@ func matchRepoDefinitionNode(nodes []*graph.Node, position token.Position, ident
 			}
 		}
 
+		if exactLine && node.StartLine != position.Line {
+			continue
+		}
 		endLine := node.EndLine
 		if endLine < node.StartLine {
 			endLine = node.StartLine
@@ -363,9 +386,10 @@ func goDefinitionKindRanks(obj types.Object, context goDefinitionContext) map[gr
 			ranks[graph.KindLocal] = 0
 		case goDefinitionPackageVar:
 			ranks[graph.KindVariable] = 0
-		case goDefinitionResult:
-			// Named results have no graph definition node. Mapping one to a
-			// nearby param/local would fabricate identity, so leave it unmapped.
+		case goDefinitionResult, goDefinitionUnmapped:
+			// Named results and nested literals' bindings have no graph
+			// definition node. Mapping one to a nearby param/local would
+			// fabricate identity, so leave it unmapped.
 			return ranks
 		default:
 			switch {
