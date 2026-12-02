@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"errors"
 	"context"
 	"fmt"
 	"slices"
@@ -90,6 +91,8 @@ func (r rebuildContractReceiptReader) loadRaw(ctx context.Context, input rebuild
 // visitFilesAtParseCut answers endpoint questions before main can change the
 // graph's candidates. Each call borrows one file's records and checked facts.
 // The caller must not retain a whole receipt census for the late pass.
+var w3K3EarlyConstants bool
+
 func (r rebuildContractReceiptReader) visitFilesAtParseCut(ctx context.Context, view store_pebble.RebuildView,
 	visit func(path string, records []contracts.Contract, facts *contracts.FileFacts) error,
 ) error {
@@ -135,6 +138,14 @@ func (r rebuildContractReceiptReader) visitFilesAtParseCut(ctx context.Context, 
 					}
 				}
 				return value
+			}
+		}
+		if w3K3EarlyConstants {
+			actualLookup := lookup
+			lookup = func(name,file,repo string) string {
+				answer := actualLookup(name,file,repo)
+				if err := w3K3ProductEvidence("constant", [3]string{file,repo,strings.TrimSpace(name)}, map[string]any{"answer":answer,"read_error":constants.err!=nil}); err != nil { constants.err=errors.Join(constants.err,err) }
+				return answer
 			}
 		}
 		records, err := contracts.ResolveEndpointQuestionsWithLookup(facts.Records, facts.Questions, lookup)

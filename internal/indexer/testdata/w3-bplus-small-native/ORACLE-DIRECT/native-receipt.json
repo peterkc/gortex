@@ -1,0 +1,140 @@
+{
+  "accepted_files": 5,
+  "admitted_files": 5,
+  "admitted_languages": {
+    "go": 2,
+    "php": 1,
+    "python": 1,
+    "text": 1
+  },
+  "bplus_writers_sha256": "2a92af8a13323be6ea0f7bd3a8a19ab4c3184606ca9d41d72a112196bb3c29bf",
+  "commit": "fixture:bplus-small/v1",
+  "corpus": "bplus-small-fixture",
+  "drained_edges": 0,
+  "edges": 61,
+  "index_ctx_with_observers_ns": 69585817,
+  "manifest_sha256": "61cb1e1363b8e6b2fadfa9a938c43217cf4cd878b028e8f9c008d91f5ea20555",
+  "nodes": 38,
+  "parsed_files": 5,
+  "parsed_languages": {
+    "go": 2,
+    "php": 1,
+    "python": 1,
+    "text": 1
+  },
+  "requested_path": "direct",
+  "revision": "1a742a090f940dfcd9469f7bebda56352fc5edf3",
+  "scope": "mixed",
+  "shadow": false,
+  "source_export": "see overlay receipt and input pins",
+  "streams": {
+    "accepted-inputs": {
+      "rows": 5,
+      "sha256": "b6149671615056a20c1a38709beca9bce62847207e5570a41d088be92f50280c"
+    },
+    "after-main": {
+      "rows": 94,
+      "sha256": "508d3bb762eda30e6a7ceabfe0b2f0eddaa821db47e2144eb7b2c6390b9f416a"
+    },
+    "bplus-writer-sites": {
+      "rows": 1,
+      "sha256": "215067d09b14f5ebfafe68d3e2271440a5de6af13700a4d33de657e83a05b883"
+    },
+    "c5-native-raw": {
+      "rows": 3,
+      "sha256": "1d6b79a24c0b1aa0f1d2b5807af7c9187a2bb26ba541df8a8e17f1c4b7c588dd"
+    },
+    "c5-native-sqlite": {
+      "rows": 2,
+      "sha256": "7b2a741a4a0b823b75a3ce9b6dad5c1195014dbefa81a9bfdd97fc2a01894722"
+    },
+    "c5-rank": {
+      "rows": 15,
+      "sha256": "c553319d2982775667041729ab104e778c2d1126f964e3419cbb4b8354bddbef"
+    },
+    "native-builtins": {
+      "rows": 35,
+      "sha256": "77ab556a30bab8f3a1e9fd128a2bdcc8323b5d4e734efddac012ef50ea65c200"
+    },
+    "native-contracts-before-write": {
+      "rows": 2,
+      "sha256": "cd8054d1208db9c42f8f29e628f064a996de65de5010f338f3409ee51cd00788"
+    },
+    "native-events": {
+      "rows": 379,
+      "sha256": "381be0d99bbc5e20643e3522c05414f71e5b2c43d5264a9b1dd6a51cd04c7573"
+    },
+    "native-k3-trace": {
+      "rows": 5,
+      "sha256": "3dcda082eb25f43b6bbe0e8255f161d7aeb150a1841e705fb7b52135ed142f39"
+    },
+    "native-k3-typed": {
+      "rows": 2,
+      "sha256": "7b2a741a4a0b823b75a3ce9b6dad5c1195014dbefa81a9bfdd97fc2a01894722"
+    },
+    "native-order": {
+      "rows": 2,
+      "sha256": "3050b1a6a1f8bb3a1af61e0363d4e1d00d82d97b2675f6afd553209ab27acf40"
+    },
+    "native-parse-facts": {
+      "rows": 13,
+      "sha256": "0a835f3959423ef80817e56d19f44ee4617897bc56c99328a7d2a9218adb1e80"
+    },
+    "native-raw-live": {
+      "rows": 90,
+      "sha256": "8a5d8c098c9f0da80c58aaca827211eb799fecfa77139729b2c0a4a7f65feba2"
+    },
+    "native-raw-row-receipts": {
+      "rows": 90,
+      "sha256": "5e8e844a879e1efea8e7cf5be23afadd36f743441a389e797081a2574a51b444"
+    },
+    "native-search-documents": {
+      "rows": 13,
+      "sha256": "b4c51ebbad40027753a469b4d07c90f4324fc431243beedb7b884334ee75cc53"
+    },
+    "native-search-ordered": {
+      "rows": 5,
+      "sha256": "58923d186b7f5db33bd60d2c200c0257e4607eb09275a97c6f28cfbf0064118b"
+    },
+    "native-typed-status": {
+      "rows": 11,
+      "sha256": "ff6df0c4330a7dc5d14d80b8ff038c37e9009d28bec0390e495aa708f8f5e137"
+    },
+    "post-external-calls": {
+      "rows": 99,
+      "sha256": "ab0342ce71a9436981854fd6875db21a37f4c2792b28fac197be8f909c7ccfce"
+    },
+    "post-frameworks": {
+      "rows": 99,
+      "sha256": "ab0342ce71a9436981854fd6875db21a37f4c2792b28fac197be8f909c7ccfce"
+    },
+    "pre-framework-1": {
+      "rows": 99,
+      "sha256": "ab0342ce71a9436981854fd6875db21a37f4c2792b28fac197be8f909c7ccfce"
+    },
+    "publication": {
+      "rows": 99,
+      "sha256": "ab0342ce71a9436981854fd6875db21a37f4c2792b28fac197be8f909c7ccfce"
+    },
+    "r51-cl-native-checked": {
+      "rows": 3,
+      "sha256": "2de083b40b84a3ffd1fa7c466db0ffd291fbfb659e3fc88c46ad63d12cda1ced"
+    },
+    "r51-cl-native-native-raw-live": {
+      "rows": 3,
+      "sha256": "93f4c273f5dd04692d122c080c6e35eae18c2146ad511407e29326e0f031404e"
+    },
+    "r51-cl-native-pre-framework-1": {
+      "rows": 3,
+      "sha256": "2b4c9ecafbcb5a7bf6081654bdcb8e33d10a5a8e8408f340cfb1f68f5f90121c"
+    },
+    "r51-cl-native-publication": {
+      "rows": 3,
+      "sha256": "0d231ecd366210cee16102a14a66ed69378ba681226e595547cecd19d99bdf53"
+    },
+    "raw-admission": {
+      "rows": 90,
+      "sha256": "2230c367480eb97b8f2699dccb1f4daa0bae2b3d598eece5ad9fd2c5b77d7722"
+    }
+  }
+}

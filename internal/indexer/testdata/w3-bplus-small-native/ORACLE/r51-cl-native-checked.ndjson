@@ -1,0 +1,3 @@
+{"cut":"clone-detection","effective_threshold_bits":4605561122934164029,"record":"begin","repo":"","requested_threshold_bits":0,"store":"*graph.Graph"}
+{"a":"peer.go::FixtureCloneB","b":"sample.go::FixtureCloneA","ordinal":1,"record":"direct-pair","similarity_bits":4607182418800017408}
+{"corpus":2,"items":2,"pair_rows":1,"record":"complete","sidecar_baseline_complete":false,"skipped_bucket_items":0,"skipped_buckets":0}

@@ -1,0 +1,144 @@
+{
+  "accepted_files": 5,
+  "admitted_files": 5,
+  "admitted_languages": {
+    "go": 2,
+    "php": 1,
+    "python": 1,
+    "text": 1
+  },
+  "bplus_writers_sha256": "b4e8a240ec8d8167e95abae257ae1cf466d871891ba08ac76054fa3f48c03d28",
+  "commit": "fixture:bplus-small/v1",
+  "corpus": "bplus-small-fixture",
+  "drained_edges": 61,
+  "edges": 61,
+  "index_ctx_with_observers_ns": 55730455,
+  "manifest_sha256": "61cb1e1363b8e6b2fadfa9a938c43217cf4cd878b028e8f9c008d91f5ea20555",
+  "nodes": 38,
+  "parsed_files": 5,
+  "parsed_languages": {
+    "go": 2,
+    "php": 1,
+    "python": 1,
+    "text": 1
+  },
+  "requested_path": "auto",
+  "revision": "1a742a090f940dfcd9469f7bebda56352fc5edf3",
+  "scope": "mixed",
+  "shadow": true,
+  "source_export": "see overlay receipt and input pins",
+  "streams": {
+    "accepted-inputs": {
+      "rows": 5,
+      "sha256": "b6149671615056a20c1a38709beca9bce62847207e5570a41d088be92f50280c"
+    },
+    "after-main": {
+      "rows": 94,
+      "sha256": "cd58afdfb4cee0740c211c6e4b2614f7cc410c715c5e2cd0598d8e26d3533378"
+    },
+    "bplus-writer-sites": {
+      "rows": 1,
+      "sha256": "215067d09b14f5ebfafe68d3e2271440a5de6af13700a4d33de657e83a05b883"
+    },
+    "c5-native-raw": {
+      "rows": 3,
+      "sha256": "1d6b79a24c0b1aa0f1d2b5807af7c9187a2bb26ba541df8a8e17f1c4b7c588dd"
+    },
+    "c5-native-sqlite": {
+      "rows": 2,
+      "sha256": "7b2a741a4a0b823b75a3ce9b6dad5c1195014dbefa81a9bfdd97fc2a01894722"
+    },
+    "c5-rank": {
+      "rows": 15,
+      "sha256": "c553319d2982775667041729ab104e778c2d1126f964e3419cbb4b8354bddbef"
+    },
+    "native-builtins": {
+      "rows": 35,
+      "sha256": "5b2be532cb10c9c225fb2720ad967e21575ab3d7b57d2d60ed94559956955ed2"
+    },
+    "native-content-fts": {
+      "rows": 1,
+      "sha256": "0062f228774bb51fded172d6af4451662f36be1c2972101459db06fcf0d06ba4"
+    },
+    "native-contracts-before-write": {
+      "rows": 2,
+      "sha256": "cd8054d1208db9c42f8f29e628f064a996de65de5010f338f3409ee51cd00788"
+    },
+    "native-events": {
+      "rows": 380,
+      "sha256": "82a7785aae941e75e65b4eb5ad0fd954c6199009b9073c2a0565d988281188ff"
+    },
+    "native-k3-trace": {
+      "rows": 5,
+      "sha256": "3dcda082eb25f43b6bbe0e8255f161d7aeb150a1841e705fb7b52135ed142f39"
+    },
+    "native-k3-typed": {
+      "rows": 2,
+      "sha256": "7b2a741a4a0b823b75a3ce9b6dad5c1195014dbefa81a9bfdd97fc2a01894722"
+    },
+    "native-order": {
+      "rows": 2,
+      "sha256": "03fcf91f7690ad4f6aa59e8a9d182d497d9d5f61cf5f5feb020c74e36ddaf896"
+    },
+    "native-parse-facts": {
+      "rows": 13,
+      "sha256": "82173ad072af2d80e9012dc66c0fb7042b91f6beb2b5a4a5a7f3893608894a7f"
+    },
+    "native-raw-live": {
+      "rows": 90,
+      "sha256": "2802469755b8cb8a8c3efccbd442a10dbdec0bfa8c94e6c1859e42a33209a82f"
+    },
+    "native-raw-row-receipts": {
+      "rows": 90,
+      "sha256": "5e8e844a879e1efea8e7cf5be23afadd36f743441a389e797081a2574a51b444"
+    },
+    "native-search-documents": {
+      "rows": 13,
+      "sha256": "b4c51ebbad40027753a469b4d07c90f4324fc431243beedb7b884334ee75cc53"
+    },
+    "native-search-ordered": {
+      "rows": 5,
+      "sha256": "58923d186b7f5db33bd60d2c200c0257e4607eb09275a97c6f28cfbf0064118b"
+    },
+    "native-typed-status": {
+      "rows": 11,
+      "sha256": "ff6df0c4330a7dc5d14d80b8ff038c37e9009d28bec0390e495aa708f8f5e137"
+    },
+    "post-external-calls": {
+      "rows": 99,
+      "sha256": "d4202b0f94aa3e59726578e0927fc9ab464564fb283c65e827b6df664f4f16b5"
+    },
+    "post-frameworks": {
+      "rows": 99,
+      "sha256": "8c0b7b35088c8a3a2a565539d7292663703661c0e775aaa00fe8988e82f420a1"
+    },
+    "pre-framework-1": {
+      "rows": 99,
+      "sha256": "81f8dbdde109ff54e54478a550ecfad5e39f2de8575db6dbb170a0a43bbb78bb"
+    },
+    "publication": {
+      "rows": 99,
+      "sha256": "1343453c25cc7e2b73f04e27bc0dd2944ed76ba2f655e3ee874ab09093720514"
+    },
+    "r51-cl-native-checked": {
+      "rows": 3,
+      "sha256": "6e9114972a145ea76ae41079d2947c7038c90e01f807b3f598fd92e4f0ce359a"
+    },
+    "r51-cl-native-native-raw-live": {
+      "rows": 1,
+      "sha256": "0fc467935069cbb243b24ef2e97c67257a6746e05afcb0c44c8b545a57e5e3a9"
+    },
+    "r51-cl-native-pre-framework-1": {
+      "rows": 3,
+      "sha256": "fe7c245582501ecd8527837258d67638b37d2e305bfc1d60db325a3374ce29fc"
+    },
+    "r51-cl-native-publication": {
+      "rows": 3,
+      "sha256": "0d231ecd366210cee16102a14a66ed69378ba681226e595547cecd19d99bdf53"
+    },
+    "raw-admission": {
+      "rows": 90,
+      "sha256": "2230c367480eb97b8f2699dccb1f4daa0bae2b3d598eece5ad9fd2c5b77d7722"
+    }
+  }
+}

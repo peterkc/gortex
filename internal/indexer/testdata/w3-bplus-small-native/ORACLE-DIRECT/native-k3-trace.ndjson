@@ -1,0 +1,5 @@
+["schema","native",{"corpus":"bplus-small-fixture","manifest_sha256":"61cb1e1363b8e6b2fadfa9a938c43217cf4cd878b028e8f9c008d91f5ea20555","revision":"1a742a090f940dfcd9469f7bebda56352fc5edf3","schema":"native-k3-v1","scope":"mixed","selected":false}]
+["record",["","env::R53FIXTURETOKEN","sample.go","sample.go::RehearsalCaller","consumer"],{"all_ordinal":0,"contract":{"id":"env::R53FIXTURETOKEN","type":"env","role":"consumer","symbol_id":"sample.go::RehearsalCaller","file_path":"sample.go","line":5,"meta":{"var":"R53FIXTURETOKEN"},"confidence":0.9},"typed_meta":["map[string]interface {}",false,{"var":["string","R53FIXTURETOKEN"]}]}]
+["occurrence",["env::R53FIXTURETOKEN",0],{"contract":{"id":"env::R53FIXTURETOKEN","type":"env","role":"consumer","symbol_id":"sample.go::RehearsalCaller","file_path":"sample.go","line":5,"meta":{"var":"R53FIXTURETOKEN"},"confidence":0.9},"typed_meta":["map[string]interface {}",false,{"var":["string","R53FIXTURETOKEN"]}]}]
+["registry-complete","all",{"ids":1,"records":1}]
+["election",["","env::R53FIXTURETOKEN","sample.go","sample.go::RehearsalCaller","consumer"],{"owner":"sample.go::RehearsalCaller","rank":0,"winner":true}]

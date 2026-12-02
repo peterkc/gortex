@@ -1,0 +1,68 @@
+{
+  "commit": "fixture:bplus-small/v1",
+  "corpus": "bplus-small-fixture",
+  "drained_edges": 0,
+  "index_ctx_with_observers_ns": 15836272,
+  "k3_schema": "native-k3-v1",
+  "k3_selected": true,
+  "manifest_sha256": "61cb1e1363b8e6b2fadfa9a938c43217cf4cd878b028e8f9c008d91f5ea20555",
+  "requested_path": "shadow",
+  "revision": "1a742a090f940dfcd9469f7bebda56352fc5edf3",
+  "scope": "mixed",
+  "shadow": true,
+  "stop": "before-clones",
+  "streams": {
+    "accepted-inputs": {
+      "rows": 5,
+      "sha256": "b6149671615056a20c1a38709beca9bce62847207e5570a41d088be92f50280c"
+    },
+    "bplus-writer-sites": {
+      "rows": 1,
+      "sha256": "215067d09b14f5ebfafe68d3e2271440a5de6af13700a4d33de657e83a05b883"
+    },
+    "c5-native-raw": {
+      "rows": 3,
+      "sha256": "1d6b79a24c0b1aa0f1d2b5807af7c9187a2bb26ba541df8a8e17f1c4b7c588dd"
+    },
+    "native-contracts-before-write": {
+      "rows": 2,
+      "sha256": "cd8054d1208db9c42f8f29e628f064a996de65de5010f338f3409ee51cd00788"
+    },
+    "native-events": {
+      "rows": 313,
+      "sha256": "daffe6bddb9a8b01690a04f893486cee3a614924dad2121f43968be9873ed0e8"
+    },
+    "native-k3-trace": {
+      "rows": 37,
+      "sha256": "7fe69ea1ee69e700154a75a7b60366588eb2266fbb2a9daa5abbc7bd4912e785"
+    },
+    "native-k3-typed": {
+      "rows": 2,
+      "sha256": "7b2a741a4a0b823b75a3ce9b6dad5c1195014dbefa81a9bfdd97fc2a01894722"
+    },
+    "native-order": {
+      "rows": 1,
+      "sha256": "193c547231e4312955b004fe288de69d91744a5e55aadd9fb53434c5e948a48e"
+    },
+    "native-parse-facts": {
+      "rows": 13,
+      "sha256": "e9061ae3dd0164d3f984ce5757e51c5709b7600567932a66ecde76c8298e94df"
+    },
+    "native-raw-live": {
+      "rows": 90,
+      "sha256": "f3f8a5a12b0cbe21c6af4fe20b636545096bcd9cd9dfdc2c276b0582de55424d"
+    },
+    "native-raw-row-receipts": {
+      "rows": 90,
+      "sha256": "5e8e844a879e1efea8e7cf5be23afadd36f743441a389e797081a2574a51b444"
+    },
+    "native-typed-status": {
+      "rows": 8,
+      "sha256": "22d72ff77efa883ae746fdacdc2888d029044cb2d55d6e3299e8ac32d53bce67"
+    },
+    "raw-admission": {
+      "rows": 90,
+      "sha256": "2230c367480eb97b8f2699dccb1f4daa0bae2b3d598eece5ad9fd2c5b77d7722"
+    }
+  }
+}
