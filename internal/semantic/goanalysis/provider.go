@@ -1,6 +1,7 @@
 package goanalysis
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,12 +178,13 @@ func (p *Provider) Languages() []string { return []string{"go"} }
 // line, origin, confidence or Meta. Version 2 covers the fixes that confirm
 // only verified implements edges, follow the default build in partial loads,
 // load nested modules of the main build, give external struct fields their own
-// node, and keep in-repo replace targets out of external nodes. After a raise,
+// node, and keep in-repo replace targets out of external nodes. Version 3
+// writes one edge per use line of a caller, target and kind. After a raise,
 // the first warm reconcile of the whole repository re-parses every Go file
 // once, which drops the pass's old output before it runs again; a scoped
 // reconcile leaves that to the next whole-repository one
 // (indexer.SetProviderOutputVersions).
-const OutputVersion = 2
+const OutputVersion = 3
 
 // OutputVersion implements semantic.OutputVersioner.
 func (p *Provider) OutputVersion() int { return OutputVersion }
@@ -1420,6 +1423,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 				zap.Duration("elapsed", time.Since(applyStart)))
 		}
 
+		// One site record per package: a pair's uses can span chunks, and
+		// each chunk reads its candidates again (new pointers on SQLite).
+		useSites := newGoUseSites(resolvedUses)
 		const goUseApplyChunkSize = 512
 		for chunkStart := 0; chunkStart < len(resolvedUses); chunkStart += goUseApplyChunkSize {
 			if err := ctx.Err(); err != nil {
@@ -1475,7 +1481,11 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 						zap.Duration("elapsed", lookupElapsed))
 				}
 				externals.edgeCandidates = &candidates
-				defer func() { externals.edgeCandidates = nil }()
+				useSites.bind(&candidates)
+				defer func() {
+					externals.edgeCandidates = nil
+					useSites.bind(nil)
+				}()
 
 				var confirmedEdges []*graph.Edge
 				var newEdges []*graph.Edge
@@ -1485,11 +1495,13 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 					// External: claim a resolver-stub edge if one exists, else add
 					// a fresh edge. Internal: confirm or add as before.
 					if use.external != nil {
-						if upgraded := externals.claimAndUpgradeProjectedStub(use.callerID, use.external, use.targetNodeID, use.line); upgraded != nil {
+						if upgraded := externals.claimAndUpgradeProjectedStub(use.external, useSiteOf(use), useSites); upgraded != nil {
+							useSites.taken[siteOfEdge(upgraded)] = struct{}{}
+							useSites.added(upgraded)
 							result.EdgesConfirmed++
 							continue
 						}
-						existing := candidates.EndpointKind(use.callerID, use.targetNodeID, use.kind)
+						existing := useEdge(use, useSites)
 						if existing != nil {
 							if existing.Confidence < 1.0 {
 								semantic.ConfirmEdge(existing, p.Name())
@@ -1502,6 +1514,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 							edge := semantic.NewSemanticEdge(use.callerID, use.targetNodeID, use.kind,
 								use.graphPath, use.line, p.Name())
 							candidates.Add(edge)
+							useSites.added(edge)
 							newEdges = append(newEdges, edge)
 							result.EdgesAdded++
 						}
@@ -1527,7 +1540,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 							}
 						}
 					}
-					existing := candidates.EndpointKind(use.callerID, use.targetNodeID, use.kind)
+					existing := useEdge(use, useSites)
 					if existing != nil {
 						if existing.Confidence < 1.0 {
 							semantic.ConfirmEdge(existing, p.Name())
@@ -1539,6 +1552,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 							edge := semantic.NewSemanticEdge(use.callerID, use.targetNodeID, use.kind,
 								use.graphPath, use.line, p.Name())
 							candidates.Add(edge)
+							useSites.added(edge)
 							newEdges = append(newEdges, edge)
 							result.EdgesAdded++
 						}
@@ -2862,11 +2876,11 @@ func fileHasLineDirective(file *ast.File) bool {
 }
 
 // sortResolvedGoUses puts a package's uses in source order. TypesInfo.Uses
-// is a map, and the apply keeps the first use of a caller/target/kind as the
-// edge (later uses of the same pair confirm it): without an order, which
-// line a new edge carries, and which resolver stub an external use claims,
-// changed from one pass to the next over identical source. The earliest use
-// wins now, in every pass and in a whole index alike.
+// is a map, and the apply writes or confirms one edge per use line of a
+// caller/target/kind (see useEdge). Without an order, which resolver stub an
+// external use claims, and which edge of the pair at no use's line a use
+// confirms, changed from one pass to the next over identical source. The
+// earlier use claims first now, in every pass and in a whole index alike.
 func sortResolvedGoUses(uses []resolvedGoUse) {
 	sort.Slice(uses, func(i, j int) bool {
 		a, b := uses[i], uses[j]
@@ -2884,6 +2898,175 @@ func sortResolvedGoUses(uses []resolvedGoUse) {
 		}
 		return a.kind < b.kind
 	})
+}
+
+// goUseSite is an edge's identity: caller, target, kind, file and line.
+type goUseSite struct {
+	from, to string
+	kind     graph.EdgeKind
+	file     string
+	line     int
+}
+
+func siteOfEdge(edge *graph.Edge) goUseSite {
+	return goUseSite{from: edge.From, to: edge.To, kind: edge.Kind, file: edge.FilePath, line: edge.Line}
+}
+
+// useSiteOf is a use's own site.
+func useSiteOf(use resolvedGoUse) goUseSite {
+	return goUseSite{from: use.callerID, to: use.targetNodeID, kind: use.kind, file: use.graphPath, line: use.line}
+}
+
+// goUseSites is one package's apply record of edge sites. taken holds the
+// site of every use and of every edge a use took, so that no use takes the
+// edge at another use's line. took maps a use site to the site of the edge it
+// took away from its own line, so a later use at the same site (B(B(1)))
+// gets that edge again instead of adding a second one. buckets indexes the
+// bound chunk's candidate edges once per caller, target and kind, so a pick
+// does not copy, scan and sort the whole bucket again for every use.
+type goUseSites struct {
+	taken      map[goUseSite]struct{}
+	took       map[goUseSite]goUseSite
+	candidates *graph.EdgeCandidateSet
+	buckets    map[goUseBucketKey]*goUseBucket
+}
+
+// goUseBucketKey names the edges of one caller, target and kind.
+type goUseBucketKey struct {
+	from, to string
+	kind     graph.EdgeKind
+}
+
+// goUseBucket holds one bucket's edges as EndpointKindEdges lists them,
+// stable-sorted by file and line, so edges at one file and line keep their
+// bucket order. An upgrade moves a stub edge to the use's target, so an edge
+// stays listed after it leaves; holds checks that it is still in the bucket.
+// next maps the target a pick judges sites with to the first sorted edge that
+// pick may still take: every edge before it was taken or left the bucket, and
+// neither is undone (an upgraded stub never returns to its stub target).
+type goUseBucket struct {
+	key    goUseBucketKey
+	sorted []*graph.Edge
+	next   map[string]int
+}
+
+func newGoUseSites(uses []resolvedGoUse) *goUseSites {
+	sites := &goUseSites{taken: make(map[goUseSite]struct{}, len(uses)), took: make(map[goUseSite]goUseSite)}
+	for _, use := range uses {
+		sites.taken[useSiteOf(use)] = struct{}{}
+	}
+	return sites
+}
+
+// bind starts a chunk: picks read candidates, indexing each bucket again on
+// its first read (a chunk reads new pointers on SQLite). nil releases them.
+func (s *goUseSites) bind(candidates *graph.EdgeCandidateSet) {
+	s.candidates, s.buckets = candidates, nil
+}
+
+// added records an edge just added to the bound candidates where
+// EndpointKindEdges lists it next: last in its bucket, so after the edges at
+// its file and line. A bucket not yet indexed reads it when it is indexed.
+func (s *goUseSites) added(edge *graph.Edge) {
+	b, ok := s.buckets[goUseBucketKey{from: edge.From, to: edge.To, kind: edge.Kind}]
+	if !ok {
+		return
+	}
+	// No cursor moves back. Every added edge's To is the target of the use
+	// that wrote or upgraded it: an in-repo node ID (objToNode) or an
+	// ext::go: ID (resolveSymbol), never a stub target (stdlib::, dep::,
+	// unresolved::extern::). The callers are the two new-edge sites and the
+	// upgraded-stub site in the apply loop; the implements pass adds to its
+	// own candidate set, never bound here. So an added edge joins only buckets
+	// that useEdge reads, where the judging target is the bucket target and
+	// the edge stands at its use's site, which is taken: the fallback walk
+	// never takes it. A stub bucket, judged with another target, gets none.
+	b.sorted = slices.Insert(b.sorted, b.search(edge.FilePath, edge.Line+1), edge)
+}
+
+func (s *goUseSites) bucket(key goUseBucketKey) *goUseBucket {
+	if b, ok := s.buckets[key]; ok {
+		return b
+	}
+	// Store bucket order differs between backends; file and line do not.
+	edges := s.candidates.EndpointKindEdges(key.from, key.to, key.kind)
+	slices.SortStableFunc(edges, func(a, b *graph.Edge) int {
+		return cmp.Or(cmp.Compare(a.FilePath, b.FilePath), cmp.Compare(a.Line, b.Line))
+	})
+	b := &goUseBucket{key: key, sorted: edges}
+	if s.buckets == nil {
+		s.buckets = make(map[goUseBucketKey]*goUseBucket)
+	}
+	s.buckets[key] = b
+	return b
+}
+
+// search returns the index of the first sorted edge at or after file and line.
+func (b *goUseBucket) search(file string, line int) int {
+	i, _ := slices.BinarySearchFunc(b.sorted, goUseSite{file: file, line: line}, func(edge *graph.Edge, at goUseSite) int {
+		return cmp.Or(cmp.Compare(edge.FilePath, at.file), cmp.Compare(edge.Line, at.line))
+	})
+	return i
+}
+
+// at returns the first edge still in the bucket at file and line that match
+// accepts, in bucket order.
+func (b *goUseBucket) at(file string, line int, match func(*graph.Edge) bool) *graph.Edge {
+	for i := b.search(file, line); i < len(b.sorted) && b.sorted[i].FilePath == file && b.sorted[i].Line == line; i++ {
+		if edge := b.sorted[i]; b.holds(edge) && match(edge) {
+			return edge
+		}
+	}
+	return nil
+}
+
+func (b *goUseBucket) holds(edge *graph.Edge) bool {
+	return edge.From == b.key.from && edge.To == b.key.to && edge.Kind == b.key.kind
+}
+
+// pick returns the edge of the bucket a use at site takes: the one at the
+// site's file and line, else the one an earlier use at this site took, else
+// the first by file and line whose site is not taken, which it takes. An
+// edge's site counts with the use's target, so a resolver stub a use upgrades
+// is judged where it will stand. nil: the use takes none.
+func (s *goUseSites) pick(site goUseSite, key goUseBucketKey) *graph.Edge {
+	b := s.bucket(key)
+	siteOf := func(edge *graph.Edge) goUseSite {
+		return goUseSite{from: edge.From, to: site.to, kind: edge.Kind, file: edge.FilePath, line: edge.Line}
+	}
+	if edge := b.at(site.file, site.line, func(*graph.Edge) bool { return true }); edge != nil {
+		return edge
+	}
+	if took, ok := s.took[site]; ok {
+		if edge := b.at(took.file, took.line, func(edge *graph.Edge) bool { return siteOf(edge) == took }); edge != nil {
+			return edge
+		}
+	}
+	if b.next == nil {
+		b.next = make(map[string]int)
+	}
+	for i := b.next[site.to]; i < len(b.sorted); i++ {
+		edge := b.sorted[i]
+		b.next[site.to] = i + 1
+		if !b.holds(edge) {
+			continue
+		}
+		if _, ok := s.taken[siteOf(edge)]; ok {
+			continue
+		}
+		s.taken[siteOf(edge)] = struct{}{}
+		s.took[site] = siteOf(edge)
+		return edge
+	}
+	return nil
+}
+
+// useEdge returns the existing edge a use confirms (goUseSites.pick over the
+// edges of its caller, target and kind). nil means the use adds its own edge,
+// at its line. One edge per use line follows the AST extractors, whose edges
+// are keyed by file and line too.
+func useEdge(use resolvedGoUse, sites *goUseSites) *graph.Edge {
+	return sites.pick(useSiteOf(use), goUseBucketKey{from: use.callerID, to: use.targetNodeID, kind: use.kind})
 }
 
 // packageMayContainGraphVisibleGoCaller retains packages with a graph-visible

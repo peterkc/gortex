@@ -155,6 +155,13 @@ func captureIncrementalState(g graph.Store, graphPath string) (reuse map[reuseKe
 				}
 				continue
 			}
+			// No semanticMeta: this capture keeps no confirmation meta and
+			// applyResolvedOutEdges restores none. Two sites of a key that bind
+			// alike and differ in that meta alone (a provider-confirmed
+			// extractor edge beside a provider-added edge) therefore cannot
+			// pass it to each other here, so, unlike the batch capture
+			// (captureIncrementalStateFromView), this key stays reusable.
+			// TestReuseCaptureKeepsConfirmationMetaPerSite pins both.
 			reuse[k] = &reuseVal{
 				to:         e.To,
 				confidence: e.Confidence,

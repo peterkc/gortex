@@ -136,14 +136,14 @@ func resolvedTempDir(t *testing.T) string {
 	return dir
 }
 
-func writeFile(t *testing.T, dir, rel, content string) {
+func writeFile(t testing.TB, dir, rel, content string) {
 	t.Helper()
 	full := filepath.Join(dir, rel)
 	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
 	require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
 }
 
-func writeGoMod(t *testing.T, dir, module string) {
+func writeGoMod(t testing.TB, dir, module string) {
 	t.Helper()
 	writeFile(t, dir, "go.mod", "module "+module+"\n\ngo 1.21\n")
 }
