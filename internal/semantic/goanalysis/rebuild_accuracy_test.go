@@ -1202,6 +1202,10 @@ func rebuildNodeKind(k string) string {
 	switch k {
 	case "struct", "type_alias":
 		return "type"
+	case "enum_member":
+		// An iota-block constant is a KindEnumMember node; the compiler
+		// declares it a constant.
+		return "constant"
 	default:
 		return k
 	}
@@ -2431,6 +2435,15 @@ func rebuildCodeGraph(t *testing.T, path string) ([]*graph.Node, []*graph.Edge) 
 // variable both as variable with no owner, when its declarations are loaded,
 // then the receiver becomes a param and maps to the method's receiver node,
 // and the package-level variable stays a variable and maps to its node.
+// Given an enum-member node of an iota block and its constant declaration,
+// then the node maps to the declaration.
+func TestRebuildMapNodesMapsEnumMembers(t *testing.T) {
+	decls := []rebuildDeclaration{{ID: "go:a.go:4:2:Red", File: "a.go", Name: "Red", Kind: "constant", Line: 4, Column: 2, StartLine: 4, EndLine: 4}}
+	nodes := []*graph.Node{{ID: "a.go::Red", Name: "Red", Kind: graph.KindEnumMember, FilePath: "a.go", Language: "go", StartLine: 3, EndLine: 6}}
+	mapping, _, _ := rebuildMapNodes(nodes, decls)
+	require.Equal(t, "go:a.go:4:2:Red", mapping["a.go::Red"])
+}
+
 func TestRebuildSavedReceiverKinds(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte(`package a
