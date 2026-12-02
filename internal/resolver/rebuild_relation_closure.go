@@ -300,7 +300,7 @@ func rebuildRelationSiteNames(emit store_pebble.RebuildRelationClosureEmit, e *g
 			!strings.Contains(strings.ToLower(e.To), graph.UnresolvedMarker):
 			// A detached flow to a concrete local is not a main resolver site.
 		case source == nil && e.Kind == graph.EdgeArgOf && e.Origin == graph.OriginASTInferred &&
-			graph.IsUnresolvedTarget(e.From) && strings.HasSuffix(e.FilePath, ".go") &&
+			graph.IsUnresolvedTarget(e.From) &&
 			len(e.Meta) == 1 && e.Meta["arg_position"] != nil && token.IsIdentifier(name):
 			// A raw Go dataflow site with a bare callee has no applicability
 			// hints or web value fallback. Only callable nodes can change it.
