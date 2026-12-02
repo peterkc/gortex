@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/zeebo/blake3"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -152,6 +153,19 @@ func copyRebuildInputSidecar(ctx context.Context, from, to string, digest rebuil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+
+	// Windows cannot establish the final directory entry's durability. Keep the
+	// source and existing-binding integrity checks, but never create a new name.
+	if runtime.GOOS == "windows" {
+		if _, err := os.Lstat(to); err == nil {
+			if err := streamRebuildInputSidecar(to, io.Discard, digest); err != nil {
+				return fmt.Errorf("retain existing sidecar: %w", err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: inspect sidecar destination: %w", errRebuildInputSidecar, err)
+		}
+		return fmt.Errorf("%w: %w", errRebuildInputSidecar, errRebuildBuildUnsupported)
 	}
 
 	// Link the complete synced inode without replacing an existing binding.

@@ -2,8 +2,10 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -360,6 +362,13 @@ export function caller() { componentCall(); }`,
 					_, err := h.PublishStage(ctx, offer)
 					return err
 				})
+			if runtime.GOOS == "windows" {
+				require.ErrorIs(t, err, errors.ErrUnsupported)
+				require.Empty(t, stages)
+				_, _, err = h.ReconcilePublication(nil)
+				require.ErrorIs(t, err, store_pebble.ErrNotPublished)
+				return
+			}
 			require.NoError(t, err)
 			wantStages := store_pebble.CoreStages()
 			require.Equal(t, wantStages[:], stages)

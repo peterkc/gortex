@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/zzet/gortex/internal/excludes"
 	"github.com/zzet/gortex/internal/graph"
@@ -90,6 +91,9 @@ func (idx *Indexer) runRebuildCheckout(ctx context.Context, src *source.Filesyst
 	flat *excludes.Matcher, gitCheckout bool, exe string, args []string, leases, headDir string,
 	publish func(context.Context, store_pebble.StageTables) error,
 ) error {
+	if runtime.GOOS == "windows" {
+		return errRebuildBuildUnsupported
+	}
 	if err := req.checkTrackedRepos(); err != nil {
 		return err
 	}
