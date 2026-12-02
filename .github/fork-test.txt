@@ -1,0 +1,6 @@
+# R53 NestJS context: same verified native receipts, checked fixture scope.
+os ubuntu-24.04-arm
+race true
+timeout 40
+count 1
+pkg ./internal/resolver ^TestW3R53ProductGuardTrace(Branches|Bound)$
