@@ -1,10 +1,13 @@
 package indexer
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -45,6 +48,22 @@ func TestRebuildSidecarRetentionReplay(t *testing.T) {
 			require.NoError(t, err)
 			exact = raw
 			// The owner retains before it can hand off the referencing witness.
+			if runtime.GOOS == "windows" {
+				// Age the directory to detect a temp entry even after cleanup.
+				past := time.Now().Add(-time.Hour)
+				require.NoError(t, os.Chtimes(headDir, past, past))
+				before, err := os.Stat(headDir)
+				require.NoError(t, err)
+				err = retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(ref))
+				require.ErrorIs(t, err, errors.ErrUnsupported)
+				after, err := os.Stat(headDir)
+				require.NoError(t, err)
+				require.Equal(t, before.ModTime(), after.ModTime(), "refusal must not write to the head")
+				entries, err := os.ReadDir(headDir)
+				require.NoError(t, err)
+				require.Empty(t, entries)
+				return nil
+			}
 			require.NoError(t, retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(ref)))
 			require.NoError(t, retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(ref)))
 			return os.WriteFile(filepath.Join(lease, rebuildInputSidecarName), []byte("changed scratch"), 0o600)
@@ -58,6 +77,20 @@ func TestRebuildSidecarRetentionReplay(t *testing.T) {
 	// A fresh lease reopens by the manifest reference alone. No original
 	// worker, checkout input, or already-open sidecar is available.
 	resume := t.TempDir()
+	if runtime.GOOS == "windows" {
+		// Seed an already-visible binding as a fixture, not a durable publish.
+		// Equal bytes cannot establish the directory entry's durability.
+		retained := retainedRebuildInputPath(headDir, rebuildDigest(ref))
+		require.NoError(t, os.WriteFile(retained, exact, 0o600))
+		require.ErrorIs(t, restoreRebuildInputSidecar(ctx, headDir, resume, rebuildDigest(ref)), errors.ErrUnsupported)
+		entries, err := os.ReadDir(resume)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+		got, err := os.ReadFile(retained)
+		require.NoError(t, err)
+		require.Equal(t, exact, got)
+		return
+	}
 	require.NoError(t, restoreRebuildInputSidecar(ctx, headDir, resume, rebuildDigest(ref)))
 	got, err = os.ReadFile(filepath.Join(resume, rebuildInputSidecarName))
 	require.NoError(t, err)
@@ -73,7 +106,11 @@ func TestRebuildSidecarRetentionReplay(t *testing.T) {
 }
 
 func TestRebuildSidecarRetentionRefusals(t *testing.T) {
-	for _, name := range []string{"invalid digest", "occupied digest", "wrong type", "symlink", "oversize"} {
+	names := []string{"invalid digest", "occupied digest", "wrong type", "symlink", "oversize"}
+	if runtime.GOOS == "windows" {
+		names = append(names, "occupied valid digest")
+	}
+	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			lease, headDir := t.TempDir(), t.TempDir()
@@ -90,11 +127,13 @@ func TestRebuildSidecarRetentionRefusals(t *testing.T) {
 			var occupied bool
 			var collision []byte
 			switch name {
-			case "occupied digest":
+			case "occupied digest", "occupied valid digest":
 				occupied = true
 				raw, err := os.ReadFile(filepath.Join(lease, rebuildInputSidecarName))
 				require.NoError(t, err)
-				raw[len(raw)-2] ^= 1
+				if name == "occupied digest" {
+					raw[len(raw)-2] ^= 1
+				}
 				collision = raw
 				require.NoError(t, os.WriteFile(retained, collision, 0o600))
 			case "wrong type":
@@ -111,6 +150,11 @@ func TestRebuildSidecarRetentionRefusals(t *testing.T) {
 			require.NoError(t, err)
 			err = retainRebuildInputSidecar(ctx, headDir, lease, digest)
 			require.ErrorIs(t, err, errRebuildInputSidecar)
+			if name == "occupied valid digest" {
+				require.ErrorIs(t, err, errors.ErrUnsupported)
+			} else {
+				require.NotErrorIs(t, err, errors.ErrUnsupported)
+			}
 			if name == "oversize" {
 				require.ErrorIs(t, err, errRebuildCppCaptureLimit)
 			}
@@ -135,6 +179,11 @@ func TestRebuildSidecarRetentionRefusals(t *testing.T) {
 			require.ErrorIs(t, err, errRebuildInputSidecar)
 			if !occupied {
 				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+			if name == "occupied valid digest" {
+				require.ErrorIs(t, err, errors.ErrUnsupported)
+			} else {
+				require.NotErrorIs(t, err, errors.ErrUnsupported)
 			}
 			entries, err := os.ReadDir(resume)
 			require.NoError(t, err)
@@ -168,7 +217,13 @@ func TestRebuildSidecarCheckpoint(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join(inputLease, rebuildInputSidecarName))
 			require.NoError(t, err)
 			if name != "missing" {
-				require.NoError(t, retainRebuildInputSidecar(ctx, headDir, inputLease, digest))
+				if runtime.GOOS == "windows" {
+					// Seed an existing sidecar for checkpoint verification. Do not
+					// claim this fixture established a durable directory entry.
+					require.NoError(t, os.WriteFile(retainedRebuildInputPath(headDir, digest), raw, 0o600))
+				} else {
+					require.NoError(t, retainRebuildInputSidecar(ctx, headDir, inputLease, digest))
+				}
 			}
 			w := store_pebble.Witness{
 				Input: store_pebble.HeadDigest{1}, Recipe: store_pebble.HeadDigest{2},
@@ -200,8 +255,16 @@ func TestRebuildSidecarCheckpoint(t *testing.T) {
 					require.NoError(t, os.WriteFile(retainedRebuildInputPath(headDir, digest), raw, 0o600))
 				}
 				got, err := checkpointRebuildHead(t.Context(), head, headDir, ownerLease, rebuildTestIncarnation, w.Profile)
+				if runtime.GOOS == "windows" && name == "bound" {
+					require.ErrorIs(t, err, errors.ErrUnsupported)
+					require.Zero(t, got, "refusal must not return a registrable record")
+					_, err = os.Lstat(retainedRebuildInputPath(dest, digest))
+					require.ErrorIs(t, err, os.ErrNotExist)
+					return
+				}
 				if name == "missing" || name == "corrupt" {
 					require.ErrorIs(t, err, errRebuildInputSidecar)
+					require.NotErrorIs(t, err, errors.ErrUnsupported)
 					if name == "missing" {
 						require.ErrorIs(t, err, os.ErrNotExist)
 					}
@@ -218,7 +281,7 @@ func TestRebuildSidecarCheckpoint(t *testing.T) {
 			// Reopen the source first, so the success case also proves that the
 			// checkpoint survives a restart of the original database.
 			checkRebuildCheckpointManifest(t, headDir, tables.Witness, expected, file)
-			if name == "missing" || name == "corrupt" {
+			if name == "missing" || name == "corrupt" || runtime.GOOS == "windows" && name == "bound" {
 				return
 			}
 			checkRebuildCheckpointManifest(t, dest, tables.Witness, expected, file)

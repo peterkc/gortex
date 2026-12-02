@@ -3,8 +3,10 @@ package indexer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -99,6 +101,12 @@ func BlankValue(x int) (int, int, int) { return x._, sub._, _ }
 			_, err := h.PublishStage(ctx, offer)
 			return err
 		})
+	if runtime.GOOS == "windows" {
+		require.ErrorIs(t, err, errors.ErrUnsupported)
+		_, _, err = h.ReconcilePublication(nil)
+		require.ErrorIs(t, err, store_pebble.ErrNotPublished)
+		return
+	}
 	require.NoError(t, err)
 	snap := h.OpenSnapshot()
 	defer snap.Close()

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/zeebo/blake3"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -138,6 +139,25 @@ func copyRebuildInputSidecar(ctx context.Context, from, to string, digest rebuil
 		return fmt.Errorf("%w: open destination directory: %w", errRebuildInputSidecar, err)
 	}
 	defer func() { err = errors.Join(err, parent.Close()) }()
+
+	// Windows cannot establish the final directory entry's durability. Keep the
+	// source and existing-binding integrity checks without staging a copy.
+	if runtime.GOOS == "windows" {
+		if err := streamRebuildInputSidecar(from, io.Discard, digest); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(to); err == nil {
+			if err := streamRebuildInputSidecar(to, io.Discard, digest); err != nil {
+				return fmt.Errorf("retain existing sidecar: %w", err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: inspect sidecar destination: %w", errRebuildInputSidecar, err)
+		}
+		return fmt.Errorf("%w: %w", errRebuildInputSidecar, errRebuildBuildUnsupported)
+	}
 
 	tmp, err := os.CreateTemp(dir, ".build-inputs-*")
 	if err != nil {
