@@ -1,0 +1,5 @@
+os ubuntu-24.04
+race false
+pkg ./internal/graph/store_pebble
+pkg ./internal/graph/store_sqlite
+pkg ./internal/graph/storetest
