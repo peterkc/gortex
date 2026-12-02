@@ -299,7 +299,7 @@ func rebuildRelationSiteNames(emit store_pebble.RebuildRelationClosureEmit, e *g
 		case source == nil && e.Kind == graph.EdgeValueFlow && target != nil && target.Kind == graph.KindLocal &&
 			!strings.Contains(strings.ToLower(e.To), graph.UnresolvedMarker):
 			// A detached flow to a concrete local is not a main resolver site.
-		case source == nil && e.Kind == graph.EdgeValueFlow && e.Origin == graph.OriginASTResolved &&
+		case source == nil && e.Kind == graph.EdgeValueFlow &&
 			graph.IsUnresolvedTarget(e.From) && !strings.Contains(strings.ToLower(e.To), graph.UnresolvedMarker) &&
 			target != nil && target.Language == "go" && (target.Kind == graph.KindFunction || target.Kind == graph.KindMethod) &&
 			e.FilePath != "" && e.FilePath == target.FilePath && len(e.Meta) == 1 && e.Meta["return_position"] != nil:
