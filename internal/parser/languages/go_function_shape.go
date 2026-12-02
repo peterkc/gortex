@@ -189,7 +189,12 @@ func emitGoParamNodes(ownerID string, paramsCap *parser.CapturedNode, src []byte
 	if paramsCap == nil || paramsCap.Node == nil {
 		return
 	}
-	list := paramsCap.Node
+	emitGoParamList(ownerID, paramsCap.Node, src, filePath, true, result)
+}
+
+// emitGoParamList emits the KindParam nodes and EdgeParamOf edges of one
+// parameter_list, and with typedAs an EdgeTypedAs per typed parameter.
+func emitGoParamList(ownerID string, list *sitter.Node, src []byte, filePath string, typedAs bool, result *parser.ExtractionResult) {
 	pos := 0
 	for i, _nc := 0, int(list.NamedChildCount()); i < _nc; i++ {
 		decl := list.NamedChild(i)
@@ -250,7 +255,7 @@ func emitGoParamNodes(ownerID string, paramsCap *parser.CapturedNode, src []byte
 				Line:     int(c.StartPoint().Row) + 1,
 				Origin:   graph.OriginASTResolved,
 			})
-			if typeName != "" {
+			if typedAs && typeName != "" {
 				result.Edges = append(result.Edges, &graph.Edge{
 					From:     paramID,
 					To:       "unresolved::" + typeName,
