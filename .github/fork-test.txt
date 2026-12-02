@@ -1,0 +1,10 @@
+# R53 NestJS context: same verified native receipts, checked fixture scope.
+# Option C (gortex-storage): arm = evidence run (race off there); amd64 = race check.
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/graph/store_pebble ^TestW3ProductPrivatePFixtureScope$
+pkg ./internal/resolver ^TestW3R53ProductGuardTrace(Branches|Bound)$
+pkg ./internal/indexer ^(TestW3NestContextHeldCensus|TestW3R53NestContextProduct)$
