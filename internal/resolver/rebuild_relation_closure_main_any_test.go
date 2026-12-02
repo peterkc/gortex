@@ -132,3 +132,60 @@ func TestRebuildRelationClosureMainAnyUnclassifiedValueCallee(t *testing.T) {
 		FilePath: caller.FilePath, SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-scope", Count: 1,
 	}}, partial.Affected)
 }
+
+func TestRebuildRelationClosureMainAnyGoReturnOwner(t *testing.T) {
+	t.Setenv("GORTEX_RESOLVE_FROM_RECONCILE", "1")
+	const file = "app/caller.go"
+	const ownerID, fieldID = file + "::record.name", file + "::record.label"
+	raw, err := languages.NewGoExtractor().Extract(file, []byte(`package app
+type record struct{ label string }
+func (r record) name() string {
+    return r.label
+}
+`))
+	require.NoError(t, err)
+	var flow, read *graph.Edge
+	for _, e := range raw.Edges {
+		switch {
+		case e.Kind == graph.EdgeValueFlow && e.To == ownerID:
+			require.Nil(t, flow)
+			flow = e
+		case e.Kind == graph.EdgeReads && e.From == ownerID && e.To == "unresolved::*.label":
+			require.Nil(t, read)
+			read = e
+		}
+	}
+	require.NotNil(t, flow)
+	require.NotNil(t, read)
+	require.Equal(t, read.Line, flow.Line)
+	require.Equal(t, read.To, flow.From)
+	require.Equal(t, graph.OriginASTResolved, flow.Origin)
+	require.Equal(t, map[string]any{"return_position": 0}, flow.Meta)
+
+	const configFile = "config/package.json"
+	cfg, err := languages.NewJSONExtractor().Extract(configFile, []byte(`{"name":"fixture"}`))
+	require.NoError(t, err)
+	require.Len(t, cfg.Nodes, 2)
+	require.Equal(t, graph.KindVariable, cfg.Nodes[1].Kind)
+	require.Equal(t, "name", cfg.Nodes[1].Name)
+	facts := []store_pebble.ParseFacts{
+		rebuildEventFacts(file, "go", raw.Nodes, flow, read),
+		rebuildEventFacts(configFile, "json", cfg.Nodes, cfg.Edges...),
+	}
+
+	// The real read still binds and repoints the source of the return flow.
+	// The unrelated JSON name cannot change either endpoint.
+	for _, includeHeld := range []bool{false, true} {
+		native := crossPassNative(facts, includeHeld)
+		require.Nil(t, native.GetNode(flow.From))
+		_, err := New(native).ResolveAllContext(t.Context())
+		require.NoError(t, err)
+		want := *flow
+		want.From = fieldID
+		require.Equal(t, []*graph.Edge{&want}, native.GetInEdges(ownerID))
+	}
+
+	rules := RebuildRelationClosureRules(crossPassSelection(t, SynthExpressResolve, SynthReactResolve), nil)
+	snap := sealFrameworkClosure(t, rules, facts...)
+	require.NoError(t, snap.RequireRelationCoverageContext(t.Context(), []string{"go"}, []string{file}))
+}
