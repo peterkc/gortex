@@ -150,7 +150,7 @@ func TestRebuildRelationClosuresMalformedJoinRows(t *testing.T) {
 			}
 			require.NoError(t, b.pending.Set(tc.key, nil, pebble.NoSync))
 			err := b.withWrites(func() error {
-				count, err := b.applyRebuildRelationClosure(ctx, RebuildRelationName)
+				count, err := b.applyRebuildRelationClosure(ctx, RebuildRelationName, nil)
 				require.Zero(t, count)
 				return err
 			})
