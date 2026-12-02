@@ -188,7 +188,7 @@ func testRebuildBuildWindowsRefusal(t *testing.T) {
 	req := rebuildBuildRequest{
 		Root: root, ParseDir: t.TempDir(), ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
 		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"go": {1}},
-		Bounds: rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
+		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
 		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
 	}
 	headDir, leases := t.TempDir(), t.TempDir()
@@ -209,7 +209,7 @@ func testRebuildBuildWindowsRefusal(t *testing.T) {
 	node := &graph.Node{ID: "old.go::Old", Name: "Old", Kind: graph.KindFunction, FilePath: file.Path, Language: file.Language}
 	require.NoError(t, worker.AddParsedFile("", store_pebble.ParseFacts{
 		Nodes: []*graph.Node{node},
-		File: graph.FileMetaRow{FilePath: file.Path, Size: len(oldSource), ContentHash: fmt.Sprintf("%x", file.Content), NodeCount: 1},
+		File:  graph.FileMetaRow{FilePath: file.Path, Size: len(oldSource), ContentHash: fmt.Sprintf("%x", file.Content), NodeCount: 1},
 	}))
 	files, err := worker.PrepareFileGraph(ctx, t.TempDir(), manifest.Witness, req.Incarnation)
 	require.NoError(t, err)
