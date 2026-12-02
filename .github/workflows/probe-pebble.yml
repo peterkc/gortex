@@ -1,0 +1,51 @@
+name: probe-pebble
+
+# Fork-only probe for gortex-storage's cause 7A: resolve the peterkc/pebble
+# fork commit to its Go pseudo-version and checksums, and run the fork's
+# regression test in Pebble's own module. Runs only on probe/pebble-* pushes.
+on:
+  push:
+    branches: ['probe/pebble-*']
+
+permissions:
+  contents: read
+
+jobs:
+  pebble:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PEBBLE_OID: 18304d0b393fb0a21b04645226de7054c687b424
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: peterkc/pebble
+          ref: ${{ env.PEBBLE_OID }}
+          path: pebble
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check the fork commit
+        run: test "$(git -C pebble rev-parse HEAD)" = "$PEBBLE_OID"
+
+      - name: Resolve the fork commit with Go
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          cd "$dir"
+          go mod init probe
+          go mod download -json "github.com/peterkc/pebble/v2@$PEBBLE_OID" | tee info.json
+          version="$(jq -r .Version info.json)"
+          test "$(jq -r .Origin.Hash info.json)" = "$PEBBLE_OID"
+          echo "go.sum lines:"
+          echo "github.com/peterkc/pebble/v2 $version $(jq -r .Sum info.json)"
+          echo "github.com/peterkc/pebble/v2 $version/go.mod $(jq -r .GoModSum info.json)"
+
+      - name: Run the fork's regression test
+        working-directory: pebble
+        run: go test . -run '^TestFindCurrentManifestClosesMalformedMarker$' -count=1 -v
