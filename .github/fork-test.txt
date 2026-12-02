@@ -1,0 +1,6 @@
+os ubuntu-24.04-arm
+race false
+timeout 40
+count 1
+pkg ./internal/resolver ^TestRebuild(Relation|Framework)Closure
+pkg ./internal/graph/store_pebble ^Test.*(IsolationCoverage|RelationClosure)
