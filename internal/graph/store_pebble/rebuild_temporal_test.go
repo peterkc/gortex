@@ -399,3 +399,27 @@ func TestRebuildTemporalNodeWitnessCap(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildTemporalAddCharge(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	ctx := t.Context()
+	const threshold = 1 << 20
+	first := &graph.Edge{From: "caller", To: "a", Kind: graph.EdgeCalls, Via: "first"}
+	second := &graph.Edge{From: "caller", To: "b", Kind: graph.EdgeCalls, Via: "second"}
+	var want uint64
+	for _, e := range []*graph.Edge{first, second} {
+		raw, err := encodeEdge(e)
+		require.NoError(t, err)
+		want += uint64(len(rebuildTemporalKey('a')) + 8 + len(raw))
+	}
+	stats, err := b.RebuildTemporal(ctx, func(func(ParseFacts, error) bool) {}, threshold,
+		func(p *RebuildTemporalPass) (RebuildTemporalStats, error) {
+			require.NoError(t, p.QueueAdd(ctx, first))
+			require.NoError(t, p.QueueAdd(ctx, second))
+			return RebuildTemporalStats{}, nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, want, stats.PeakAddChargeBytes)
+	require.Zero(t, stats.SpillRuns)
+	require.Zero(t, stats.SpillBytes)
+}
