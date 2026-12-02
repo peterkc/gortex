@@ -15,7 +15,7 @@ const literalBindingsSource = `package foo
 
 func Run(items []string) {
 	f := func(v int, rest ...string) int {
-		x := v
+		x := v; const c = 1; y, _ := v, c; _ = y
 		var a, b int
 		for i, s := range rest {
 			_ = s
@@ -71,16 +71,18 @@ func TestGoLiteralParamsAreParamNodesOfTheirClosure(t *testing.T) {
 // Given a function literal that declares locals by short variable
 // declaration, a var spec with two names, a := range clause, a for-loop
 // initializer, a var with a value and two same-name declarations on one line
-// (one node), and that also has a type switch
-// variable, a range clause that assigns (=) and a nested literal, when the Go
-// extractor runs, then each declared local is a KindLocal node under the
-// closure, offset from the literal's first line and linked by member_of, and
-// the type switch variable, the assigning range and the nested literal's
-// bindings get no node. No dataflow edge starts or ends at a literal binding.
+// (one node), and that also has a constant, a blank name in a short variable
+// declaration, a type switch variable, a range clause that assigns (=) and a
+// nested literal, when the Go extractor runs, then each declared local is a
+// KindLocal node under the closure, offset from the literal's first line and
+// linked by member_of, and the constant, the blank name, the type switch
+// variable, the assigning range and the nested literal's bindings get no
+// node. No dataflow edge starts or ends at a literal binding.
 func TestGoLiteralLocalsAreLocalNodesOfTheirClosure(t *testing.T) {
 	fix := runGoExtract(t, literalBindingsSource)
 	want := map[string]int{
 		literalF + "#local:x@+2":    5,
+		literalF + "#local:y@+2":    5,
 		literalF + "#local:a@+3":    6,
 		literalF + "#local:b@+3":    6,
 		literalF + "#local:i@+4":    7,
@@ -100,6 +102,9 @@ func TestGoLiteralLocalsAreLocalNodesOfTheirClosure(t *testing.T) {
 		}
 	}
 	assert.Equal(t, want, got)
+	for _, id := range []string{literalF + "#local:c@+2", literalF + "#local:_@+2"} {
+		assert.Nil(t, fix.nodesByID[id], "no node for %s", id)
+	}
 	for id := range want {
 		assert.Equal(t, literalF, receiverEdge(t, fix, id, graph.EdgeMemberOf).To, id)
 	}

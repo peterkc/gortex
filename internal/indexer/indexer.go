@@ -2634,7 +2634,6 @@ func stripFunctionShape(result *parser.ExtractionResult) {
 	keptNodes := result.Nodes[:0]
 	for _, n := range result.Nodes {
 		if _, ok := stripped[n.ID]; ok || isUnderStrippedClosure(n.ID, stripped) {
-			stripped[n.ID] = struct{}{}
 			continue
 		}
 		keptNodes = append(keptNodes, n)

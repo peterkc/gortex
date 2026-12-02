@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -157,4 +158,57 @@ func G(n int) int { return F(n) }
 		}
 	}
 	assert.Contains(t, argOf, "a.go::G#param:n", "G's argument reaches F's x")
+}
+
+// literalBindingIDs returns the sorted IDs of the function-literal parameters
+// and locals in one file of r.
+func literalBindingIDs(r graph.Reader, path string) []string {
+	var out []string
+	for _, n := range r.GetFileNodes(path) {
+		if strings.Contains(n.ID, "#closure@") && (strings.Contains(n.ID, "#param:") || strings.Contains(n.ID, "#local:")) {
+			out = append(out, n.ID)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Given a committed checkout whose function F holds a literal with parameter
+// v and local x, when the working copy renames v to w and adds a local y, and
+// the working-tree generation is built by the edit-delta path, then the
+// composed view holds exactly the literal bindings a clean index of the edited
+// tree holds, and nothing is left of the old parameter v: no node and no edge.
+func TestGoLiteralNodesFollowEditDelta(t *testing.T) {
+	const (
+		before = "package a\n\nfunc F() {\n\t_ = func(v int) {\n\t\tx := v\n\t\t_ = x\n\t}\n}\n"
+		after  = "package a\n\nfunc F() {\n\t_ = func(w int) {\n\t\tx := w\n\t\ty := x\n\t\t_ = y\n\t}\n}\n"
+	)
+	builderIsolateGit(t)
+	store := builderOpenStore(t, "literal")
+	repoDir := builderTempDir(t, "checkout-literal")
+	builderGit(t, repoDir, "init", "--initial-branch=main")
+	builderWriteTree(t, repoDir, map[string]string{"go.mod": "module example.com/a\n\ngo 1.22\n", "a/a.go": before})
+	builderGit(t, repoDir, "add", "-A")
+	builderGit(t, repoDir, "commit", "-q", "-m", "base")
+	builderIndex(t, store, repoDir)
+	path := builderGraphPath(builderRepoPrefix, "a/a.go")
+	closure := path + "::F#closure@+2"
+	require.Equal(t, []string{closure + "#local:x@+2", closure + "#param:v"}, literalBindingIDs(store, path))
+
+	builder := builderNewBuilder(store)
+	h := newDirtyChainBuilder(t, builder, store, repoDir, false)
+	builderWriteFile(t, repoDir, "a/a.go", after)
+	id, _, err := builder.BuildDirtyLayer(context.Background(), h.request())
+	require.NoError(t, err)
+	composed := dirtyChainComposed(t, store, []int64{id})
+	clean := builderOpenStore(t, "literal-clean")
+	builderIndex(t, clean, repoDir)
+
+	want := []string{closure + "#local:x@+2", closure + "#local:y@+3", closure + "#param:w"}
+	assert.Equal(t, want, literalBindingIDs(clean, path))
+	assert.Equal(t, want, literalBindingIDs(composed, path))
+	old := closure + "#param:v"
+	assert.Nil(t, composed.GetNode(old))
+	assert.Empty(t, composed.GetOutEdges(old))
+	assert.Empty(t, composed.GetInEdges(old))
 }

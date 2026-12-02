@@ -262,9 +262,6 @@ func collectGoClosureCapturePlan(funcLit *sitter.Node, src []byte) goPlannedClos
 // clause's left side, or of a var spec, whose type and value are not
 // identifiers.
 func appendGoDeclaringIdents(out []*sitter.Node, list *sitter.Node) []*sitter.Node {
-	if list.Type() == "identifier" {
-		return append(out, list)
-	}
 	for i, count := 0, int(list.NamedChildCount()); i < count; i++ {
 		if c := list.NamedChild(i); c != nil && c.Type() == "identifier" {
 			out = append(out, c)
