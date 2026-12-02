@@ -399,3 +399,43 @@ func TestRebuildTemporalNodeWitnessCap(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildTemporalAddCharge(t *testing.T) {
+	first := &graph.Edge{From: "caller", To: "a", Kind: graph.EdgeCalls, Via: "first"}
+	second := &graph.Edge{From: "caller", To: "b", Kind: graph.EdgeCalls, Via: "second"}
+	var want uint64
+	for _, e := range []*graph.Edge{first, second} {
+		raw, err := encodeEdge(e)
+		require.NoError(t, err)
+		want += uint64(len(rebuildTemporalKey('a')) + 8 + len(raw))
+	}
+	for _, tc := range []struct {
+		name      string
+		threshold int
+		runs      uint64
+	}{
+		{"fits", int(want) + 1, 0},
+		{"equality spills", int(want), 1},
+		{"pre-append spills", int(want) - 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			ctx := t.Context()
+			stats, err := b.RebuildTemporal(ctx, func(func(ParseFacts, error) bool) {}, tc.threshold,
+				func(p *RebuildTemporalPass) (RebuildTemporalStats, error) {
+					require.NoError(t, p.QueueAdd(ctx, first))
+					require.NoError(t, p.QueueAdd(ctx, second))
+					return RebuildTemporalStats{}, nil
+				})
+			require.NoError(t, err)
+			require.Equal(t, want, stats.PeakAddChargeBytes)
+			require.Equal(t, tc.runs, stats.SpillRuns)
+			if tc.runs == 0 {
+				require.Less(t, stats.PeakAddChargeBytes, uint64(tc.threshold))
+				require.Zero(t, stats.SpillBytes)
+			} else {
+				require.Positive(t, stats.SpillBytes)
+			}
+		})
+	}
+}
