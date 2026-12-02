@@ -23,9 +23,10 @@ var w3R53ProductGuardActive atomic.Pointer[W3R53ProductGuardTrace]
 // W3R53ProductGuardTrace belongs to the serial projection child. Only its
 // main resolver and the following custody walk append observations.
 type W3R53ProductGuardTrace struct {
-	rows  []*w3R53ProductGuardRow
-	bytes int
-	err   error
+	rows       []*w3R53ProductGuardRow
+	bytes      int
+	err        error
+	candidates w3R53ProductCandidates
 }
 
 type W3R53ProductGuardEdge struct {

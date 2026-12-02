@@ -52,16 +52,25 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		(edge.Kind == graph.EdgeArgOf || edge.Kind == graph.EdgeValueFlow) {
 		selected = true
 	}
+	_, hasTypeArgs := metaIntValue(edge.Meta["type_arg_count"])
+	_, hasArgs := metaIntValue(edge.Meta["arg_count"])
+	member, _ := edge.Meta["member_call"].(bool)
+	trace := store_pebble.W3R53CurrentProductGuardTrace()
+	var observation *store_pebble.W3R53ProductCandidate
+	if trace != nil {
+		observation = trace.Candidate(graph.EdgeIdentityFor(edge), "member_start", map[string]any{
+			"name": name, "repo": repo, "language": lang, "receiver": receiver, "caller_receiver": callerRecv,
+			"caller_found": caller != nil, "caller_directory": dir, "selected_language": selected,
+			"has_type_args": hasTypeArgs, "has_args": hasArgs, "member_call": member,
+		})
+	}
 	var dirs map[string]struct{}
 	if selected && name != "" {
-		dirs, err = f.reachableDirectories(ctx, edge.FilePath)
+		dirs, err = f.reachableDirectories(ctx, edge.FilePath, observation)
 		if err != nil {
 			return rebuildMainQuery{}, err
 		}
 	}
-	_, hasTypeArgs := metaIntValue(edge.Meta["type_arg_count"])
-	_, hasArgs := metaIntValue(edge.Meta["arg_count"])
-	member, _ := edge.Meta["member_call"].(bool)
 	bound := f.providesFor[receiver]
 	var firstDir string
 	mixedDirs := false
@@ -84,6 +93,9 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		query.consider = func(n *graph.Node) error {
 			one := [1]*graph.Node{n}
 			if len(genericInstantiationOnly(edge, withoutAttributedTerminals(one[:]))) == 0 {
+				if observation != nil {
+					observation.Record("member_candidate", map[string]any{"id": n.ID, "admitted": false})
+				}
 				return nil
 			}
 			candidateDir, recv := filePathDir(n.FilePath), nodeReceiverType(n)
@@ -114,15 +126,36 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			typeOK := hasTypeArgs && csharpAcceptsTypeArgCount(edge, n)
 			argOK := hasArgs && csharpMethodAcceptsArgCount(edge, n)
 			all.consider(n, candidateDir == dir, exact, di, callerMethod, locality, typeOK, argOK)
-			if _, ok := dirs[candidateDir]; ok {
+			_, inDirect := dirs[candidateDir]
+			if inDirect {
 				reachable.consider(n, candidateDir == dir, exact, di, callerMethod, locality, typeOK, argOK)
+			}
+			if observation != nil {
+				var direct any
+				if dirs != nil {
+					direct = inDirect
+				}
+				observation.Record("member_candidate", map[string]any{
+					"id": n.ID, "admitted": true, "file": n.FilePath, "directory": candidateDir, "kind": n.Kind,
+					"receiver": recv, "language": n.Language, "direct_directory_member": direct,
+					"same_directory": candidateDir == dir, "exact_receiver_method": exact, "di_method": di,
+					"caller_receiver_method": callerMethod, "locality_eligible": locality,
+					"type_args_eligible": typeOK, "arity_eligible": argOK,
+				})
 			}
 			return nil
 		}
 	}
 	query.finish = func() error {
+		branch := "no_member_winner"
+		if observation != nil {
+			defer func() {
+				observation.Record("member_finish", map[string]any{"branch": branch, "to": edge.To, "origin": edge.Origin})
+			}()
+		}
 		for i, id := range fields {
 			if id != "" {
+				branch = [...]string{"local_receiver_field", "receiver_field", "caller_field", "local_field"}[i]
 				edge.To, edge.Confidence = id, [4]float64{0.95, 0.85, 0.85, 0.6}[i]
 				return nil
 			}
@@ -135,12 +168,17 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			return refuse("PHP property or FQN receiver lookup")
 		}
 
-		raw := all.narrow()
+		raw := all.narrow(observation, "all")
 		filtered := raw
 		// Native first filters the whole compatible name group, then applies
 		// applicability independently to both groups. A filter miss keeps all.
 		if reachable.all.count != 0 {
-			filtered = reachable.narrow()
+			filtered = reachable.narrow(observation, "direct_import")
+		}
+		if observation != nil {
+			observation.Record("member_direct_filter", map[string]any{
+				"direct_lookup_ran": dirs != nil, "direct_count": reachable.all.count, "used_direct_group": reachable.all.count != 0,
+			})
 		}
 		// With one candidate directory, reachability keeps all or discards all
 		// and then restores all. With no recorded edge path native skips it.
@@ -156,10 +194,14 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				}
 			} else {
 				pick, missing := filtered.scope.pick()
+				if observation != nil {
+					observation.Record("member_scope_pick", map[string]any{"winner": pick.id, "missing": missing})
+				}
 				if missing != "" {
 					return refuse(missing)
 				}
 				if pick.id != "" {
+					branch = "scope"
 					picked = true
 					e.To, e.Confidence, e.Origin = pick.id, 0.92, graph.OriginASTResolved
 					e.Meta = maps.Clone(e.Meta)
@@ -174,9 +216,11 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				case lang == "php" && scopeMetaString(edge.Meta, MetaScopeKind) == ScopeKindParent:
 					return refuse("PHP parent lookup")
 				case raw.localExact != "":
+					branch = "local_exact_receiver"
 					picked = true
 					e.To, e.Confidence, e.Origin = raw.localExact, 0.95, graph.OriginASTResolved
 				case raw.exact != "" && !raw.ambiguous:
+					branch = "unique_exact_receiver"
 					picked = true
 					e.To, e.Confidence, e.Origin = raw.exact, 0.85, graph.OriginASTResolved
 				case receiver != "" && lang == "php":
@@ -186,6 +230,7 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				case receiver != "" && raw.method && (!selected || f.providesFor == nil):
 					return refuse("native first-use useClass bindings")
 				case selected && filtered.diMethod != "":
+					branch = "useClass_binding"
 					picked = true
 					e.To, e.Confidence = filtered.diMethod, 0.9
 					e.Meta = maps.Clone(e.Meta)
@@ -196,23 +241,29 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				case filtered.callerMethod && !selected:
 					return refuse("caller-receiver method fallback")
 				case selected && filtered.dirCallerMethod != "":
+					branch = "local_caller_receiver"
 					picked = true
 					e.To, e.Confidence = filtered.dirCallerMethod, 0.9
 				case selected && filtered.firstCallerMethod != "":
+					branch = "first_caller_receiver"
 					picked = true
 					e.To, e.Confidence = filtered.firstCallerMethod, 0.8
 				case lang == "csharp" && raw.extension:
 					return refuse("C# extension visibility and hierarchy evidence")
 				case receiver == "" && filtered.methodCount > 1:
+					branch = "untyped_ambiguous"
 					return nil // native leaves an untyped ambiguous member unresolved
 				case filtered.locality && !selected:
 					return refuse("method locality or interface dispatch fallback")
 				case filtered.locality:
 					// Native marks a typed ambiguous interface pick before locality.
 					if receiver != "" && filtered.methodCount > 1 {
-						isInterface, err := rebuildMemberReceiverIsInterface(ctx, f, edge, receiver, repo, lang)
+						isInterface, err := rebuildMemberReceiverIsInterface(ctx, f, edge, receiver, repo, lang, observation)
 						if err != nil {
 							return err
+						}
+						if observation != nil {
+							observation.Record("member_interface_result", map[string]any{"receiver": receiver, "repo": repo, "is_interface": isInterface})
 						}
 						if isInterface {
 							e.Meta = maps.Clone(e.Meta)
@@ -229,8 +280,9 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 							e.Confidence = 0.7
 						}
 					}
-					for _, id := range [...]string{filtered.dirMethod, filtered.firstMethod, filtered.dirFunc, filtered.firstFunc} {
+					for i, id := range [...]string{filtered.dirMethod, filtered.firstMethod, filtered.dirFunc, filtered.firstFunc} {
 						if id != "" {
+							branch = [...]string{"locality_local_method", "locality_first_method", "locality_local_function", "locality_first_function"}[i]
 							picked, e.To = true, id
 							if e.Origin == "" {
 								e.Origin = graph.OriginTextMatched
@@ -247,8 +299,10 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				repo = sourceSpellingRepoPrefix(e.From)
 			}
 			if e.Kind == graph.EdgeCalls && (language == "js" || language == "ts") {
+				branch = "web_member_fallback"
 				settleRebuildWebMember(&e, repo, language, name)
 			} else if category, ok := classifyBuiltin(name, language); ok {
+				branch = "builtin_fallback"
 				e.To = graph.StubID(repo, graph.StubKindBuiltin, language, category, name)
 			}
 		}
@@ -279,14 +333,18 @@ func settleRebuildWebMember(e *graph.Edge, repo, language, name string) {
 
 // The native receiver interface predicate is a compatible same-repo name
 // lookup, not a test of structural method satisfaction or reachability.
-func rebuildMemberReceiverIsInterface(ctx context.Context, f *rebuildLinkFrontier, edge *graph.Edge, receiver, repo, lang string) (bool, error) {
+func rebuildMemberReceiverIsInterface(ctx context.Context, f *rebuildLinkFrontier, edge *graph.Edge, receiver, repo, lang string, observation *store_pebble.W3R53ProductCandidate) (bool, error) {
 	_, langs := resolverCompatibleLanguages(lang)
 	req := store_pebble.LinkRequest{Kind: store_pebble.LinkName, Key: receiver, RepoPrefix: repo, Languages: langs}
 	var found bool
 	_, err := f.candidates(ctx, []store_pebble.LinkRequest{req}, func(_ int, n *graph.Node) error {
 		one := [1]*graph.Node{n}
-		if n.Kind == graph.KindInterface && len(genericInstantiationOnly(edge, withoutAttributedTerminals(one[:]))) != 0 {
+		matched := n.Kind == graph.KindInterface && len(genericInstantiationOnly(edge, withoutAttributedTerminals(one[:]))) != 0
+		if matched {
 			found = true
+		}
+		if observation != nil {
+			observation.Record("member_interface_candidate", map[string]any{"id": n.ID, "kind": n.Kind, "matched": matched})
 		}
 		return nil
 	})
@@ -335,13 +393,25 @@ func (g *rebuildMemberGroup) consider(n *graph.Node, sameDir, exact, di, callerM
 	}
 }
 
-func (g *rebuildMemberGroup) narrow() *rebuildMemberChoices {
+func (g *rebuildMemberGroup) narrow(observation *store_pebble.W3R53ProductCandidate, group string) *rebuildMemberChoices {
 	choices, withArity := &g.all, &g.arity
-	if choices.count > 1 && g.typed.count != 0 {
+	typed := choices.count > 1 && g.typed.count != 0
+	if typed {
 		choices, withArity = &g.typed, &g.typedArity
 	}
-	if choices.count > 1 && withArity.count != 0 {
+	arity := choices.count > 1 && withArity.count != 0
+	if arity {
 		choices = withArity
+	}
+	if observation != nil {
+		observation.Record("member_group", map[string]any{
+			"group": group, "all_count": g.all.count, "typed_count": g.typed.count, "arity_count": withArity.count,
+			"used_typed": typed, "used_arity": arity, "count": choices.count, "method_count": choices.methodCount,
+			"local_exact": choices.localExact, "exact": choices.exact, "ambiguous": choices.ambiguous,
+			"di_method": choices.diMethod, "local_caller_method": choices.dirCallerMethod, "first_caller_method": choices.firstCallerMethod,
+			"locality_available": choices.locality, "local_method": choices.dirMethod, "first_method": choices.firstMethod,
+			"first_method_language": choices.firstMethodLanguage, "local_function": choices.dirFunc, "first_function": choices.firstFunc,
+		})
 	}
 	return choices
 }

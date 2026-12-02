@@ -24,17 +24,23 @@ type rebuildLinkFrontier struct {
 }
 
 // reachableDirectories returns the precommit direct-import set for one file.
-func (f *rebuildLinkFrontier) reachableDirectories(ctx context.Context, file string) (map[string]struct{}, error) {
+func (f *rebuildLinkFrontier) reachableDirectories(ctx context.Context, file string, observation *store_pebble.W3R53ProductCandidate) (map[string]struct{}, error) {
 	if file == "" {
 		return nil, nil
 	}
 	if dirs, ok := f.pageReach[file]; ok {
+		if observation != nil {
+			observation.Record("direct_import_query", map[string]any{"file": file, "cache_hit": true})
+		}
 		return dirs, nil
 	}
 	// Bound the retained page independently of the per-file projection. It
 	// contains only directory strings, never candidate or graph rows.
 	if len(f.pageReach) >= resolvePendingPageRows {
 		return nil, fmt.Errorf("%w: direct-import page file count", store_pebble.ErrRebuildLinkInputSize)
+	}
+	if observation != nil {
+		observation.Record("direct_import_query", map[string]any{"file": file, "cache_hit": false})
 	}
 	dirs, err := f.directImportDirectories(ctx, file)
 	if err != nil {

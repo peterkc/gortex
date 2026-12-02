@@ -31,7 +31,7 @@ func TestW3R53NestContextProduct(t *testing.T) {
 	require.Equal(t, strings.TrimSpace(string(stamp)), fmt.Sprintf("%x", sha256.Sum256(raw)))
 	require.Equal(t, "w3-bplus-ci-fixture-transfer/1", transfer.Schema)
 	require.Equal(t, "native", transfer.Phase)
-	require.Len(t, transfer.Files, len(groups)*16)
+	require.Len(t, transfer.Files, len(groups)*19)
 
 	for _, fixture := range groups {
 		t.Run(fixture, func(t *testing.T) {
@@ -52,6 +52,7 @@ func TestW3R53NestContextProduct(t *testing.T) {
 			var binary []byte
 			for _, route := range []string{"auto", "shadow", "direct"} {
 				arm := "ORACLE-" + strings.ToUpper(route)
+				require.NotEmpty(t, read(arm+".candidate-trace.json"))
 				var receipt struct {
 					Corpus      string `json:"corpus"`
 					Scope       string `json:"scope"`
@@ -106,6 +107,7 @@ func TestW3R53NestContextProduct(t *testing.T) {
 			w3ProductProjection(t, true)
 			if fixture == "nestjs" {
 				w3R53LogProductGuard(t, out, fixture, manifestSHA)
+				w3R53LogProductCandidates(t, out, fixture, manifestSHA)
 			}
 			accepted, err := os.ReadFile(filepath.Join(out, "accepted-inputs.ndjson"))
 			require.NoError(t, err)

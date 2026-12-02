@@ -2,6 +2,7 @@
 package indexer
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -323,12 +324,58 @@ func TestW3ProductProjectionChild(t *testing.T) {
 				return enc.Encode(json.RawMessage(rows))
 			})
 		}
+		if err == nil {
+			err = w3R53WriteProductCandidates(guard)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 	}
 	os.Exit(0)
+}
+
+const w3R53ProductCandidateSchema = "w3-r53-product-candidates/v1"
+
+type w3R53ProductCandidateEnvelope struct {
+	Schema      string          `json:"schema"`
+	Fixture     string          `json:"fixture"`
+	ManifestSHA string          `json:"manifest_sha256"`
+	Rows        json.RawMessage `json:"rows"`
+}
+
+func w3R53WriteProductCandidates(trace *store_pebble.W3R53ProductGuardTrace) error {
+	rows, err := trace.Candidates()
+	if err != nil {
+		return err
+	}
+	manifest, err := os.ReadFile(os.Getenv("W3_MANIFEST"))
+	if err != nil {
+		return err
+	}
+	evidence := w3R53ProductCandidateEnvelope{w3R53ProductCandidateSchema, "nestjs", fmt.Sprintf("%x", sha256.Sum256(manifest)), rows}
+	return store_pebble.W3ProductRows(store_pebble.W3R53ProductCandidatesFile, false, func(enc *json.Encoder) error {
+		return enc.Encode(evidence)
+	})
+}
+
+func w3R53LogProductCandidates(t *testing.T, out, fixture, manifestSHA string) {
+	t.Helper()
+	f, err := os.Open(filepath.Join(out, store_pebble.W3R53ProductCandidatesFile))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, f.Close()) }()
+	data, err := io.ReadAll(io.LimitReader(f, store_pebble.W3R53ProductCandidatesMaxBytes+1))
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(data), store_pebble.W3R53ProductCandidatesMaxBytes)
+	var envelope w3R53ProductCandidateEnvelope
+	require.NoError(t, json.Unmarshal(data, &envelope))
+	require.Equal(t, w3R53ProductCandidateSchema, envelope.Schema)
+	require.Equal(t, fixture, envelope.Fixture)
+	require.Equal(t, manifestSHA, envelope.ManifestSHA)
+	var rows []json.RawMessage
+	require.NoError(t, json.Unmarshal(envelope.Rows, &rows))
+	require.NotNil(t, rows)
+	fmt.Printf("R53_MINICORPUS_PRODUCT_CANDIDATES %s\n", bytes.TrimSpace(data))
 }
 
 func w3R53LogProductGuard(t *testing.T, out, fixture, manifestSHA string) {

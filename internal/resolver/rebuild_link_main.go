@@ -228,6 +228,9 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 			return nil, err
 		}
 		if resolutionExempt(edge) {
+			if trace := store_pebble.W3R53CurrentProductGuardTrace(); trace != nil {
+				trace.Candidate(graph.EdgeIdentityFor(edge), "main_exempt", nil)
+			}
 			continue
 		}
 		target := rebuildMainTarget(edge)
@@ -358,8 +361,14 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 		updates[site.index] = &e
 	}
 	var moves []graph.EdgeReindex
+	trace := store_pebble.W3R53CurrentProductGuardTrace()
 	for i, e := range updates {
 		old := page[i]
+		if trace != nil && e != nil {
+			trace.Candidate(graph.EdgeIdentityFor(old), "main_result", map[string]any{
+				"to": e.To, "kind": e.Kind, "origin": e.Origin, "move_offered": e.To != old.To,
+			})
+		}
 		if e == nil || e.To == old.To {
 			continue
 		}

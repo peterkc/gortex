@@ -165,6 +165,7 @@ func (p *reexportPass) load(ctx context.Context, v RebuildView, repos map[string
 	}); err != nil {
 		return err
 	}
+	trace := W3R53CurrentProductGuardTrace()
 	return v.VisitEdges(ctx, func(e *graph.Edge) error {
 		column := reexportHop
 		switch e.Kind {
@@ -194,6 +195,11 @@ func (p *reexportPass) load(ctx context.Context, v RebuildView, repos map[string
 		}
 		if from == "" {
 			return nil
+		}
+		if trace != nil && column == reexportImport && from == w3R53ProductGuardPath {
+			trace.candidates.record("guard_closure_import_endpoint", 0, w3EdgeKey(e), map[string]any{
+				"source_file": from, "target_file": to,
+			})
 		}
 		return p.set(reexportKey(column, from, to), nil)
 	})

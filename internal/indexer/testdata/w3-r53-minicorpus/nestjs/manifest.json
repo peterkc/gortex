@@ -2,8 +2,10 @@
   "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
   "corpus": "gortex-r53-minicorpus",
   "files": {
+    "bench/fixtures/di/angular/src/app/auth/auth.service.ts": "187bf8f8c45b31d15c8467f691f9c1135f570647a852f57f8e11bccb4027ee9d",
     "bench/fixtures/di/angular/src/app/auth/session.service.ts": "29c6eae97c799757cc284916327dfe2424a8f076e4b0013d2e381da7dfa8549c",
     "bench/fixtures/di/angular/src/app/users/user.model.ts": "c4d25e9c1b04c251f75729a4747e9a4fa8414aa2afa5f0ba318edab9e3f9fb97",
+    "bench/fixtures/di/angular/src/app/users/users.controller.ts": "e43df685a3816ef50b3a0011988c359add166d56aa1b581d89a5fe9caf3adf1b",
     "bench/fixtures/di/angular/src/app/users/users.service.ts": "a65f1b68f26fda1af740f441b6fd58bd4aabb1fc2cc10a30765291a21d50d2ff",
     "bench/fixtures/di/nestjs/package.json": "89406f377336e0fae5c5ef206e1866dcbbe209ab21f0251c39d8b765f3892603",
     "bench/fixtures/di/nestjs/src/app.module.ts": "6c6bf3117f8261d0b3180c0a240a4408f477648ffae2c07a94368d3ee656c20a",

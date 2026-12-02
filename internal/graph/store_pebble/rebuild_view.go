@@ -128,6 +128,7 @@ const (
 // external, missing and pathless targets have an empty targetFile.
 // The caller must discard tentative results on any error.
 func (v RebuildView) VisitFileImportTargets(ctx context.Context, file string, yield func(targetID, targetFile string) error) error {
+	trace := W3R53CurrentProductGuardTrace()
 	if file == "" || yield == nil {
 		return fmt.Errorf("%w: file imports require a file and visitor", ErrRebuildView)
 	}
@@ -195,15 +196,21 @@ func (v RebuildView) VisitFileImportTargets(ctx context.Context, file string, yi
 				if err != nil {
 					return err
 				}
-				targetFile := ""
+				targetFile, placement := "", "skipped"
 				if !graph.IsUnresolvedTarget(e.To) && !strings.HasPrefix(e.To, "external::") {
+					placement = "missing"
 					target, err := readNode(e.To)
 					if err != nil {
 						return err
 					}
 					if target != nil {
-						targetFile = target.FilePath
+						targetFile, placement = target.FilePath, "found"
 					}
+				}
+				if trace != nil && file == w3R53ProductGuardPath {
+					trace.candidates.record("direct_import_endpoint", 0, w3EdgeKey(e), map[string]any{
+						"source_file": file, "target_file": targetFile, "placement": placement,
+					})
 				}
 				return yield(e.To, targetFile)
 			})

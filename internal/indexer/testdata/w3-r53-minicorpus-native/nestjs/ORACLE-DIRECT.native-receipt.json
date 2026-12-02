@@ -1,21 +1,21 @@
 {
-  "accepted_files": 34,
-  "admitted_files": 34,
+  "accepted_files": 36,
+  "admitted_files": 36,
   "admitted_languages": {
     "json": 2,
-    "typescript": 32
+    "typescript": 34
   },
   "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
   "corpus": "gortex-r53-minicorpus",
   "drained_edges": 0,
-  "edges": 613,
-  "index_ctx_with_observers_ns": 232281706,
-  "manifest_sha256": "1c298e30d85b9d473a02f180dc7924ad39b8c32ad96763c71bfc7dc61bad06e3",
-  "nodes": 270,
-  "parsed_files": 34,
+  "edges": 661,
+  "index_ctx_with_observers_ns": 260031733,
+  "manifest_sha256": "8f85432e318bc25c31725dbb2812218f117b3c363f505d2fcc5d77df03cfee46",
+  "nodes": 292,
+  "parsed_files": 36,
   "parsed_languages": {
     "json": 2,
-    "typescript": 32
+    "typescript": 34
   },
   "requested_path": "direct",
   "revision": "1a742a090f940dfcd9469f7bebda56352fc5edf3",
@@ -24,12 +24,12 @@
   "source_export": "see overlay receipt and input pins",
   "streams": {
     "accepted-inputs": {
-      "rows": 34,
-      "sha256": "80356f87ddf24a04811d50f0982d2dcb13fe4cfdada34322e85694f0abaeeaaa"
+      "rows": 36,
+      "sha256": "ffa99bb2407fdc010412675793425405baff1cc59cf9215c2b39033291607630"
     },
     "after-main": {
-      "rows": 860,
-      "sha256": "74bcdeebd4a4d0c7b2c188fd376e7c30bd0d1008b34772debaf315289d386d2a"
+      "rows": 930,
+      "sha256": "5f1931393c9a67050ea49a2f316c57a0e874b2629d7285bd4ab85ae71f8f5807"
     },
     "c5-native-raw": {
       "rows": 22,
@@ -37,27 +37,27 @@
     },
     "c5-native-sqlite": {
       "rows": 31,
-      "sha256": "9a7c578a4fd7587c04893ddedcd5d22b81aafe92a57d1d9e71aa316397a8b177"
+      "sha256": "046dc7ef1bb5ac7473eef1aee63886bbc6281fe813fa33cc8360b801b1cc94c2"
     },
     "c5-rank": {
       "rows": 15,
-      "sha256": "e075d31c379b14e889977a1ac4876f8d0489990eaa48ba602a35ea6d94203eef"
+      "sha256": "d4b10a006a7a9fc6139c36fbfc1fd4febc26b77a2a0b4ec34f4d489c116b79df"
     },
     "native-builtins": {
-      "rows": 56,
-      "sha256": "b131f42e6a07c961456a0d23f546c0bc32d67c8593ff3dfe8c63c7a886723dd3"
+      "rows": 60,
+      "sha256": "aa1e8dfff85fc886b36cafb569a5fe186066356794ee58df0cf4deb8d86e9cd4"
     },
     "native-contracts-before-write": {
       "rows": 21,
       "sha256": "f7483bcebce939ce174bd55a89365a4cb1ea8e8d14ab7d517c050c08e30ac27b"
     },
     "native-events": {
-      "rows": 593,
-      "sha256": "d485ec1b7a3a027423c5e1a356ab143858913c959174e8592d8e9efa05f0d569"
+      "rows": 607,
+      "sha256": "e1204e556fc8c81a9fbf69bc55df8dab6b60acb4e4b49825775096c75319ce27"
     },
     "native-k3-trace": {
       "rows": 38,
-      "sha256": "190b0f5adee0084d971f52a59b2d5b4edbc6f77b9c7d3c05e360fbc8409d1dd0"
+      "sha256": "48a61426cfecb5623f36c7e7d3f1b8c94e3d3592e412e8fba1440884d56e2631"
     },
     "native-k3-typed": {
       "rows": 21,
@@ -65,47 +65,47 @@
     },
     "native-order": {
       "rows": 4,
-      "sha256": "fbe9d1f0ce4e461225c25d2a9ad0416a3a145597684917b597bae51af55a8a19"
+      "sha256": "24e6d5a47ea980f11ced92b49ed1ae9a8339ee833752ea6cb3adef953d0a2fcc"
     },
     "native-parse-facts": {
-      "rows": 102,
-      "sha256": "713f1ec739b5d6df4acf8111522a9150dec99cd935454af881cb1e1de0d11fa2"
+      "rows": 108,
+      "sha256": "d4a26ad897d1992425331756ae375caad4b5579467f99d73c364f27ff6b02457"
     },
     "native-raw-live": {
-      "rows": 860,
-      "sha256": "70a9ae30801732fcedfa2ea59bedf5362d1303e4522c952cdfe4f88293d5adbb"
+      "rows": 930,
+      "sha256": "fa1938cce8a4d6ef06ada17b92d5aa0a926fb75b065d5a6fb704e0bec054a336"
     },
     "native-raw-row-receipts": {
-      "rows": 884,
-      "sha256": "da5f8aedc245bb365bf9ffa4577fc4589da5e7c27ce6096fbaa4f3bc4d705a6e"
+      "rows": 955,
+      "sha256": "1cc6e85b0a22f5fb7838acaa2733edb328fdba00570b516b9c62d41bd322fabc"
     },
     "native-search-documents": {
-      "rows": 145,
-      "sha256": "a8e12a9ed4c46d0c0ca0fd0be30c6147c2a961fd1376ebaa21f0ce3b2cb653b5"
+      "rows": 159,
+      "sha256": "3442607cb61ce70c3acef6d2088254f8e73666eaf14ef1e74cc6542025cedf02"
     },
     "native-search-ordered": {
       "rows": 5,
-      "sha256": "478f03fde57a0595dfbc8b6b56e0144fbe5c0ee683c9d58b986292c579e369ac"
+      "sha256": "421308eed142394a095e5347cf71f0c34888577cb1313ae5bcb2541a7d50e4a4"
     },
     "native-typed-status": {
       "rows": 116,
-      "sha256": "1622cf93761ddd96664166f7cf6a355703d38486fc8170230aeede9142bb9c17"
+      "sha256": "c80631550d59c966d7609233dbea6c8dd1fd235b5e51fde1863ea09dd8feb105"
     },
     "post-frameworks": {
-      "rows": 883,
-      "sha256": "9be7ec4b302fb865c4f0b19244b2d3997dabf9eef8a14c63c373fecade3474cc"
+      "rows": 953,
+      "sha256": "3ea4aad8929f5279509f78f5347c77dadb863bec7dbcd09b239993d37eb6a8bb"
     },
     "pre-framework-1": {
-      "rows": 883,
-      "sha256": "9be7ec4b302fb865c4f0b19244b2d3997dabf9eef8a14c63c373fecade3474cc"
+      "rows": 953,
+      "sha256": "3ea4aad8929f5279509f78f5347c77dadb863bec7dbcd09b239993d37eb6a8bb"
     },
     "publication": {
-      "rows": 883,
-      "sha256": "9be7ec4b302fb865c4f0b19244b2d3997dabf9eef8a14c63c373fecade3474cc"
+      "rows": 953,
+      "sha256": "3ea4aad8929f5279509f78f5347c77dadb863bec7dbcd09b239993d37eb6a8bb"
     },
     "raw-admission": {
-      "rows": 884,
-      "sha256": "8fa7a1b187e918e382f407313963b8d2c567ec94fee99ebdef0ba8a79eded239"
+      "rows": 955,
+      "sha256": "c5fa4f6cefc0743ce2ec9ec94c44b138bfd0e3c4ec380d8ce5a1c0b0147851d7"
     }
   }
 }

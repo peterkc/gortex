@@ -111,6 +111,9 @@ func (g *rebuildCrossPackageGuard) Apply(
 	}()
 	_, err = withRebuildImportClosure(ctx, stage.view, nil, func(closure *store_pebble.RebuildImportClosure) error {
 		hasCallers, err := closure.AnyCaller(ctx)
+		if err == nil {
+			store_pebble.W3R53CurrentProductGuardTrace().CandidateClosure(hasCallers)
+		}
 		if err != nil || !hasCallers {
 			return err
 		}
@@ -178,6 +181,10 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 	matched := make([]*graph.Edge, len(records))
 	trace := store_pebble.W3R53CurrentProductGuardTrace()
 	var frozen map[int]*store_pebble.W3R53ProductGuardEdge
+	var observations map[int]*store_pebble.W3R53ProductCandidate
+	if trace != nil {
+		observations = make(map[int]*store_pebble.W3R53ProductCandidate)
+	}
 	for i, r := range records {
 		if r.From == "" {
 			continue // native exact-site projection excludes an empty source
@@ -194,7 +201,16 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 			// Keep only rows that match. A losing record may point at a
 			// different payload much larger than its recorded job.
 		}
-		if payload.matches(e) {
+		matches := payload.matches(e)
+		if trace != nil {
+			obs := trace.Candidate(key, "guard_lookup", map[string]any{
+				"old_to": r.OldTo, "live_cache_hit": hit, "edge_found": e != nil, "payload_matched": matches,
+			})
+			if obs != nil {
+				observations[i] = obs
+			}
+		}
+		if matches {
 			live[key] = e
 			matched[i] = e
 			stats.Matched++
@@ -216,6 +232,7 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 			continue
 		}
 		before := frozen[i]
+		observation := observations[i]
 		if e.Origin == graph.OriginLSPResolved {
 			trace.Record("guard", "not_checked", "lsp_owned", r.OldTo, r.CurrentTo, before)
 			continue
@@ -235,11 +252,21 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 				file = caller.FilePath
 			}
 		}
+		if observation != nil {
+			var targetFile any
+			if target != nil {
+				targetFile = target.FilePath
+			}
+			observation.Record("guard_node_lookups", map[string]any{
+				"caller_found": caller != nil, "target_found": target != nil, "caller_file_used": file,
+				"repo_prefix_used": prefix, "target_file": targetFile,
+			})
+		}
 		if file == "" || target == nil {
 			trace.Record("guard", "indeterminate", "caller_file_or_target_missing", r.OldTo, r.CurrentTo, before)
 			continue
 		}
-		keep, reason, err := s.keep(r, e, file, caller, target, prefix)
+		keep, reason, err := s.keep(r, e, file, caller, target, prefix, observation)
 		if err != nil {
 			return err
 		}
@@ -291,21 +318,35 @@ func (s *rebuildGuardStage) applyPage(records []resolveGuardRecord, reconcile bo
 	return nil
 }
 
-func (s *rebuildGuardStage) keep(r resolveGuardRecord, e *graph.Edge, file string, caller, target *graph.Node, repo string) (bool, string, error) {
+func (s *rebuildGuardStage) keep(r resolveGuardRecord, e *graph.Edge, file string, caller, target *graph.Node, repo string, observation *store_pebble.W3R53ProductCandidate) (bool, string, error) {
 	if target.FilePath == "" {
 		return true, "target_file_missing", nil
 	}
-	if filePathDir(file) == filePathDir(target.FilePath) {
+	callerDir, targetDir := filePathDir(file), filePathDir(target.FilePath)
+	if observation != nil {
+		observation.Record("guard_directories", map[string]any{"caller": callerDir, "target": targetDir})
+	}
+	if callerDir == targetDir {
 		return true, "same_directory", nil
 	}
-	if sameScopePackage(caller, target) {
+	samePackage := sameScopePackage(caller, target)
+	if observation != nil {
+		observation.Record("guard_same_scope_package", map[string]any{"same": samePackage})
+	}
+	if samePackage {
 		return true, "same_scope_package", nil
 	}
 	known, err := s.closure.HasCaller(s.ctx, file)
+	if observation != nil && err == nil {
+		observation.Record("guard_closure_caller", map[string]any{"file": file, "found": known})
+	}
 	if err != nil || !known {
 		return !known, "caller_import_closure_missing", err
 	}
-	reachable, err := s.closure.Reachable(s.ctx, file, filePathDir(target.FilePath))
+	reachable, err := s.closure.Reachable(s.ctx, file, targetDir)
+	if observation != nil && err == nil {
+		observation.Record("guard_closure_reachable", map[string]any{"file": file, "target_directory": targetDir, "reachable": reachable})
+	}
 	if err != nil || reachable {
 		return reachable, "import_closure_contains_target", err
 	}

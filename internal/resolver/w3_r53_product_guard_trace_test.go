@@ -50,7 +50,7 @@ func TestW3R53ProductGuardTraceBranches(t *testing.T) {
 	stats, err := g.Apply(t.Context(), b, true, nil)
 	require.NoError(t, err)
 	require.Equal(t, 2, stats.Reverted, "includes the losing attempt")
-	require.Equal(t, 5, stats.Matched, "full Product liveness rejects the changed payload")
+	require.Equal(t, 6, stats.Matched, "global matches: two repeated keeps, two reverts, one missing-target match, and the line 18 live keep")
 	require.NoError(t, b.W3ProductPrivate(t.Context(), "after-main", false))
 
 	data, err := trace.Finish()
@@ -98,7 +98,7 @@ func TestW3R53ProductGuardTraceBranches(t *testing.T) {
 	require.Equal(t, "guard_candidate_job_rejected", spooled[5].Reason)
 	require.Equal(t, "unresolved::loser", spooled[6].OldTo)
 	require.Equal(t, "queued", spooled[6].Decision)
-	require.Len(t, evaluated, 5)
+	require.Len(t, evaluated, 5, "selected trace has five guard rows at lines 9 and 17")
 	require.Equal(t, evaluated[0], evaluated[1], "repeat must not be folded into one keep")
 	require.Equal(t, "keep", evaluated[0].Decision)
 	require.Equal(t, "import_closure_contains_target", evaluated[0].Reason)
