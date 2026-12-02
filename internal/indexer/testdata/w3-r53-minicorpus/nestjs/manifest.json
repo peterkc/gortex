@@ -2,6 +2,8 @@
   "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
   "corpus": "gortex-r53-minicorpus",
   "files": {
+    "bench/fixtures/di/angular/src/app/users/user.model.ts": "c4d25e9c1b04c251f75729a4747e9a4fa8414aa2afa5f0ba318edab9e3f9fb97",
+    "bench/fixtures/di/angular/src/app/users/users.service.ts": "a65f1b68f26fda1af740f441b6fd58bd4aabb1fc2cc10a30765291a21d50d2ff",
     "bench/fixtures/di/nestjs/package.json": "89406f377336e0fae5c5ef206e1866dcbbe209ab21f0251c39d8b765f3892603",
     "bench/fixtures/di/nestjs/src/app.module.ts": "6c6bf3117f8261d0b3180c0a240a4408f477648ffae2c07a94368d3ee656c20a",
     "bench/fixtures/di/nestjs/src/audit/audit.module.ts": "c5ac8ab3021b77af1f832da97eb67254ef189e3e599ee01c6233b7f05f46ca6e",
