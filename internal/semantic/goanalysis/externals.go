@@ -318,7 +318,9 @@ func (e *externalsAttribution) claimAndUpgradeProjectedStub(identity *externalUs
 	if identity == nil {
 		return nil
 	}
-	pick := func(edges []*graph.Edge) *graph.Edge { return sites.pick(site, edges) }
+	pick := func(target string) *graph.Edge {
+		return sites.pick(site, goUseBucketKey{from: site.from, to: target, kind: identity.kind})
+	}
 	if edge := e.claimByExactTargets(site.from, identity.stubTargets, identity.kind, site.to, pick); edge != nil {
 		return edge
 	}
@@ -335,21 +337,22 @@ func (e *externalsAttribution) claimByExactStub(callerID string, importPath stri
 	if identity == nil {
 		return nil
 	}
-	return e.claimByExactTargets(callerID, identity.stubTargets, identity.kind, newTarget, func(edges []*graph.Edge) *graph.Edge { return edges[0] })
+	return e.claimByExactTargets(callerID, identity.stubTargets, identity.kind, newTarget, func(target string) *graph.Edge {
+		if edges := e.edgeCandidates.EndpointKindEdges(callerID, target, identity.kind); len(edges) > 0 {
+			return edges[0]
+		}
+		return nil
+	})
 }
 
 // claimByExactTargets upgrades the stub pick chooses among the caller's edges
 // of kind to each resolver-shaped target, in target order.
-func (e *externalsAttribution) claimByExactTargets(callerID string, targets [3]string, kind graph.EdgeKind, newTarget string, pick func([]*graph.Edge) *graph.Edge) *graph.Edge {
+func (e *externalsAttribution) claimByExactTargets(callerID string, targets [3]string, kind graph.EdgeKind, newTarget string, pick func(target string) *graph.Edge) *graph.Edge {
 	if e.edgeCandidates == nil {
 		return nil
 	}
 	for _, target := range targets {
-		edges := e.edgeCandidates.EndpointKindEdges(callerID, target, kind)
-		if len(edges) == 0 {
-			continue
-		}
-		edge := pick(edges)
+		edge := pick(target)
 		if edge == nil {
 			continue
 		}

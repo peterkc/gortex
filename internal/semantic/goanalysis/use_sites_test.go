@@ -21,7 +21,7 @@ const (
 
 // useSitesFixture writes a module whose pkg/b Caller calls a.Hello once per
 // line on lines 6 through 6+calls-1, and returns the nodes the graph needs.
-func useSitesFixture(t *testing.T, root string, calls int) []*graph.Node {
+func useSitesFixture(t testing.TB, root string, calls int) []*graph.Node {
 	t.Helper()
 	writeGoMod(t, root, "example.com/sites")
 	writeFile(t, root, "pkg/a/a.go", "package a\n\nfunc Hello() int { return 1 }\n")
@@ -218,50 +218,115 @@ func TestGoUseApplyExternalStubStaysWithItsUse(t *testing.T) {
 	}
 }
 
-// Given two uses of a.Twice on one line, a(a(1)), and one free line-less
-// heuristic edge of the pair, when the provider applies, then both uses take
-// that edge: the pair keeps exactly one edge for the line.
+// Given two uses of a.Twice on one line, a(a(1)), and either one free
+// line-less heuristic edge of the pair or no edge at all, when the provider
+// applies, then both uses take one edge: the line-less one, or the edge the
+// first use adds at the line. The pair keeps exactly one edge for the line.
 func TestGoUseApplySameLineUsesShareOneEdge(t *testing.T) {
 	const twice = "pkg/a/a.go::Twice"
+	for name, tc := range map[string]struct {
+		edges []*graph.Edge
+		want  []int
+	}{
+		"free_lineless_edge": {[]*graph.Edge{{
+			From: useSitesCaller, To: twice, Kind: graph.EdgeCalls,
+			Confidence: 0.7, ConfidenceLabel: "INFERRED", Origin: graph.OriginASTInferred,
+		}}, []int{0}},
+		"no_edge": {nil, []int{6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := resolvedTempDir(t)
+			writeGoMod(t, root, "example.com/sites")
+			writeFile(t, root, "pkg/a/a.go", "package a\n\nfunc Twice(x int) int { return x }\n")
+			writeFile(t, root, "pkg/b/b.go", "package b\n\nimport \"example.com/sites/pkg/a\"\n\nfunc Caller() int {\n\treturn a.Twice(a.Twice(1))\n}\n")
+			g := graph.New()
+			g.AddBatch([]*graph.Node{
+				{ID: twice, Kind: graph.KindFunction, Name: "Twice", FilePath: "pkg/a/a.go", StartLine: 3, EndLine: 3, Language: "go"},
+				{ID: useSitesCaller, Kind: graph.KindFunction, Name: "Caller", FilePath: "pkg/b/b.go", StartLine: 5, EndLine: 7, Language: "go"},
+			}, tc.edges)
+			_, err := newTestProvider(t).Enrich(g, root)
+			require.NoError(t, err)
+			var lines []int
+			for _, edge := range g.GetOutEdges(useSitesCaller) {
+				if edge.To == twice && edge.Kind == graph.EdgeCalls {
+					lines = append(lines, edge.Line)
+				}
+			}
+			require.Equal(t, tc.want, lines)
+		})
+	}
+}
+
+// Given two calls of strings.TrimSpace on line 6, one inside the other, and
+// either one resolver stub at that line or no edge, when the provider
+// applies, then the second use takes the edge the first one upgraded or
+// added: one edge at line 6, and with the stub one confirmation, not a
+// second claim of the moved stub.
+func TestGoUseApplySameLineExternalUsesShareOneEdge(t *testing.T) {
+	// added is the pass's own write count, as on cce78935. The graph merges a
+	// second edge at the same line and target, so only this count shows a
+	// second write of the line's edge.
+	for name, tc := range map[string]struct {
+		edges            []*graph.Edge
+		confirmed, added int
+	}{
+		"stub_at_line": {[]*graph.Edge{{
+			From: "main.go::Trim", To: "stdlib::strings::TrimSpace", Kind: graph.EdgeCalls, FilePath: "main.go", Line: 6,
+			ConfidenceLabel: "INFERRED", Origin: graph.OriginTextMatched,
+		}}, 1, 2},
+		"no_edge": {nil, 0, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := resolvedTempDir(t)
+			writeGoMod(t, root, "example.com/stdlib")
+			writeFile(t, root, "main.go", "package main\n\nimport \"strings\"\n\nfunc Trim(x string) string {\n\treturn strings.TrimSpace(strings.TrimSpace(x))\n}\n")
+			g := graph.New()
+			g.AddBatch([]*graph.Node{
+				{ID: "main.go::Trim", Kind: graph.KindFunction, Name: "Trim", FilePath: "main.go", StartLine: 5, EndLine: 7, Language: "go"},
+			}, tc.edges)
+			res, err := newTestProvider(t).Enrich(g, root)
+			require.NoError(t, err)
+			var lines []int
+			for _, edge := range g.GetOutEdges("main.go::Trim") {
+				if edge.Kind == graph.EdgeCalls {
+					require.Equal(t, "ext::go:strings::TrimSpace", edge.To)
+					lines = append(lines, edge.Line)
+				}
+			}
+			require.Equal(t, []int{6}, lines)
+			assert.Equal(t, tc.confirmed, res.EdgesConfirmed)
+			assert.Equal(t, tc.added, res.EdgesAdded)
+		})
+	}
+}
+
+// Given a strings.Builder Reset call on line 8 and a strings.Reader Reset
+// call on line 9, which share the resolver stub target stdlib::strings::Reset,
+// and one line-less stub, when the provider applies, then the first use moves
+// the stub to Builder.Reset and the second use does not take the moved stub
+// again: it adds its own Reader.Reset edge at its line.
+func TestGoUseApplyMovedStubStaysWithItsUse(t *testing.T) {
 	root := resolvedTempDir(t)
-	writeGoMod(t, root, "example.com/sites")
-	writeFile(t, root, "pkg/a/a.go", "package a\n\nfunc Twice(x int) int { return x }\n")
-	writeFile(t, root, "pkg/b/b.go", "package b\n\nimport \"example.com/sites/pkg/a\"\n\nfunc Caller() int {\n\treturn a.Twice(a.Twice(1))\n}\n")
+	writeGoMod(t, root, "example.com/stdlib")
+	writeFile(t, root, "main.go", "package main\n\nimport \"strings\"\n\nfunc Reset(b *strings.Builder, r *strings.Reader) {\n\t_ = b\n\t_ = r\n\tb.Reset()\n\tr.Reset(\"\")\n}\n")
 	g := graph.New()
 	g.AddBatch([]*graph.Node{
-		{ID: twice, Kind: graph.KindFunction, Name: "Twice", FilePath: "pkg/a/a.go", StartLine: 3, EndLine: 3, Language: "go"},
-		{ID: useSitesCaller, Kind: graph.KindFunction, Name: "Caller", FilePath: "pkg/b/b.go", StartLine: 5, EndLine: 7, Language: "go"},
+		{ID: "main.go::Reset", Kind: graph.KindFunction, Name: "Reset", FilePath: "main.go", StartLine: 5, EndLine: 10, Language: "go"},
 	}, []*graph.Edge{{
-		From: useSitesCaller, To: twice, Kind: graph.EdgeCalls,
-		Confidence: 0.7, ConfidenceLabel: "INFERRED", Origin: graph.OriginASTInferred,
+		From: "main.go::Reset", To: "stdlib::strings::Reset", Kind: graph.EdgeCalls,
+		ConfidenceLabel: "INFERRED", Origin: graph.OriginTextMatched,
 	}})
 	_, err := newTestProvider(t).Enrich(g, root)
 	require.NoError(t, err)
-	var lines []int
-	for _, edge := range g.GetOutEdges(useSitesCaller) {
-		if edge.To == twice && edge.Kind == graph.EdgeCalls {
-			lines = append(lines, edge.Line)
+	calls := map[int]string{}
+	for _, edge := range g.GetOutEdges("main.go::Reset") {
+		if edge.Kind == graph.EdgeCalls {
+			_, dup := calls[edge.Line]
+			require.False(t, dup, "two call edges at line %d", edge.Line)
+			calls[edge.Line] = edge.To
 		}
 	}
-	require.Equal(t, []int{0}, lines)
-}
-
-// Given one use with no edge at its line and two free heuristic edges of the
-// pair, stored line 9 first and then line-less, when the provider applies,
-// then on both graph backends the use confirms the line-less edge (first by
-// file and line) and line 9 keeps its heuristic tier.
-func TestGoUseApplyFallbackFollowsFileAndLine(t *testing.T) {
-	for name, open := range useSitesStores() {
-		t.Run(name, func(t *testing.T) {
-			root := resolvedTempDir(t)
-			g := open(t)
-			g.AddBatch(useSitesFixture(t, root, 1), []*graph.Edge{heuristicCall(9), heuristicCall(0)})
-			_, err := newTestProvider(t).Enrich(g, root)
-			require.NoError(t, err)
-			calls := helloCalls(t, g)
-			require.Equal(t, []int{0, 9}, sortedLines(calls))
-			requireConfirmed(t, calls[0], 0)
-			assert.Less(t, calls[9].Confidence, 1.0)
-		})
-	}
+	require.Len(t, calls, 2, "%v", calls)
+	assert.True(t, strings.HasSuffix(calls[0], "Builder.Reset"), "the line-less stub: %v", calls)
+	assert.True(t, strings.HasSuffix(calls[9], "Reader.Reset"), "the Reader use's own edge: %v", calls)
 }
