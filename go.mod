@@ -387,4 +387,5 @@ replace github.com/mattn/go-pointer => ./internal/thirdparty/go-pointer
 // See internal/thirdparty/renameio.
 replace github.com/google/renameio => ./internal/thirdparty/renameio
 
+// D125: Drop once an upstream v2 release carries malformed-marker fix 4e40d1dc.
 replace github.com/cockroachdb/pebble/v2 => github.com/peterkc/pebble/v2 v2.0.0-20261202012436-18304d0b393f

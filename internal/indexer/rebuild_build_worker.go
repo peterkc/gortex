@@ -34,6 +34,7 @@ var errRebuildBuildUnsupported = fmt.Errorf("staged rebuild on Windows requires 
 // runRebuildBuild starts a worker in the owner's prepared input lease. The
 // process never outlives this call. The caller pins the directory owning
 // the published witness for the duration of the run. publish can refuse any stage.
+// Refuses on Windows (D124).
 func runRebuildBuild(
 	ctx context.Context, exe string, args []string, lease, headDir string, req rebuildBuildRequest,
 	cfg config.IndexConfig, inputs []rebuildInput, publish func(context.Context, store_pebble.StageTables) error,
@@ -224,7 +225,7 @@ func receiveRebuildStages(
 // RunRebuildBuildWorker is the hidden command's process entry point. Only
 // the owner pipe can acknowledge an ingest. Its EOF cancels work even if the
 // worker is between stages. The lease belongs to the owner, never to a child
-// asked to clean arbitrary paths after a failure.
+// asked to clean arbitrary paths after a failure. Refuses on Windows (D124).
 func RunRebuildBuildWorker(ctx context.Context, lease string, in *os.File, output io.Writer, logger *zap.Logger, link store_pebble.RebuildLinkOptions) error {
 	if runtime.GOOS == "windows" {
 		return errRebuildBuildUnsupported

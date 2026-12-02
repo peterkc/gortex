@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -48,8 +49,16 @@ func TestRebuildSidecarRetentionReplay(t *testing.T) {
 			exact = raw
 			// The owner retains before it can hand off the referencing witness.
 			if runtime.GOOS == "windows" {
-				err := retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(ref))
+				// Age the directory to detect a temp entry even after cleanup.
+				past := time.Now().Add(-time.Hour)
+				require.NoError(t, os.Chtimes(headDir, past, past))
+				before, err := os.Stat(headDir)
+				require.NoError(t, err)
+				err = retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(ref))
 				require.ErrorIs(t, err, errors.ErrUnsupported)
+				after, err := os.Stat(headDir)
+				require.NoError(t, err)
+				require.Equal(t, before.ModTime(), after.ModTime(), "refusal must not write to the head")
 				entries, err := os.ReadDir(headDir)
 				require.NoError(t, err)
 				require.Empty(t, entries)
