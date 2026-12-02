@@ -1,0 +1,10 @@
+# Landing-fix GREEN rerun: run 46954071833's two groups hit the 45-min job
+# limit on slower Windows runners, so ./internal/indexer runs in four groups.
+os windows-latest
+race false
+timeout 40
+count 1
+pkg ./internal/indexer ^Test([AB]|C[^o-z])
+pkg ./internal/indexer/ ^TestC[o-z]
+pkg ./internal/indexer/. ^Test[D-O]
+pkg ./internal/./indexer ^(Test[P-Z_a-z0-9]|Example|Fuzz)
