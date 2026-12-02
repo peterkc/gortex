@@ -479,7 +479,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 	if opts.CaptureBuiltinReceiverFacts {
 		builtinReceivers = collectJSBuiltinReceivers(root, src, e.Language())
 	}
-	for _, c := range calls {
+	for occurrence, c := range calls {
 		callerID := findEnclosingFunc(funcRanges, c.line)
 		if callerID == "" {
 			// Module-top-level call, or a call inside an anonymous
@@ -500,6 +500,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 					}
 					stampReturnUsage(edge, c.returnUsage)
 					result.Edges = append(result.Edges, edge)
+					w3K1ObserveCall("typescript", src, c.expr, occurrence, len(result.Edges)-1, edge)
 					continue
 				}
 				edge := &graph.Edge{
@@ -509,6 +510,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
+				w3K1ObserveCall("typescript", src, c.expr, occurrence, len(result.Edges)-1, edge)
 				continue
 			}
 			edge := &graph.Edge{
@@ -517,6 +519,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 			}
 			stampReturnUsage(edge, c.returnUsage)
 			result.Edges = append(result.Edges, edge)
+			w3K1ObserveCall("typescript", src, c.expr, occurrence, len(result.Edges)-1, edge)
 			continue
 		}
 		// Object-literal member call (`api.process()` where
@@ -534,6 +537,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
+				w3K1ObserveCall("typescript", src, c.expr, occurrence, len(result.Edges)-1, edge)
 				continue
 			}
 		}
@@ -547,6 +551,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 			stampReturnUsage(edge, c.returnUsage)
 			builtinReceivers.stamp(edge, c.expr)
 			result.Edges = append(result.Edges, edge)
+			w3K1ObserveCall("typescript", src, c.expr, occurrence, len(result.Edges)-1, edge)
 			continue
 		}
 		// Store-factory chained call: `useStore.getState().action()`.
@@ -559,6 +564,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
+				w3K1ObserveCall("typescript", src, c.expr, occurrence, len(result.Edges)-1, edge)
 				continue
 			}
 			edge := &graph.Edge{
@@ -569,6 +575,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 			stampReturnUsage(edge, c.returnUsage)
 			builtinReceivers.stamp(edge, c.expr)
 			result.Edges = append(result.Edges, edge)
+			w3K1ObserveCall("typescript", src, c.expr, occurrence, len(result.Edges)-1, edge)
 			continue
 		}
 		edge := &graph.Edge{
@@ -583,6 +590,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 		stampReturnUsage(edge, c.returnUsage)
 		builtinReceivers.stamp(edge, c.expr)
 		result.Edges = append(result.Edges, edge)
+		w3K1ObserveCall("typescript", src, c.expr, occurrence, len(result.Edges)-1, edge)
 	}
 
 	for _, v := range vars {

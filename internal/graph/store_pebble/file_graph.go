@@ -137,6 +137,9 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 				return err
 			}
 			if old != nil {
+				if err := b.w3K1Offer(f, e, false); err != nil {
+					return err
+				}
 				continue
 			}
 			var custody rebuildEdgeCustody
@@ -149,6 +152,9 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 			if deferred {
 				key := rebuildHoldoutKey('e', edgeKey)
 				if err := b.pending.Set(key, []byte(f.File.FilePath), pebble.NoSync); err != nil {
+					return err
+				}
+				if err := b.w3K1Offer(f, e, true); err != nil {
 					return err
 				}
 				continue
@@ -165,6 +171,9 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 				return err
 			}
 			if err := b.recordExternalReceipt(f, e); err != nil {
+				return err
+			}
+			if err := b.w3K1Offer(f, e, true); err != nil {
 				return err
 			}
 		}

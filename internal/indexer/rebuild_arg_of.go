@@ -64,6 +64,10 @@ func (idx *Indexer) rebuildSelectedDataflowReceipts(ctx context.Context, job reb
 				yield(store_pebble.ParseFacts{}, fmt.Errorf("%w: receipt attribution changed for %q", errParseEntryCorrupt, input.Path))
 				return
 			}
+			if err := store_pebble.W3K1Replay(facts, raw); err != nil {
+				yield(store_pebble.ParseFacts{}, err)
+				return
+			}
 			if isolated != nil {
 				facts, err = isolated.SelectRebuildLinkFacts(ctx, facts)
 				if err != nil {

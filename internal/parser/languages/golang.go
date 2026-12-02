@@ -901,7 +901,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	if opts.CaptureBuiltinReceiverFacts {
 		builtinBindings = make(map[uintptr]map[string]string)
 	}
-	for _, c := range calls {
+	for occurrence, c := range calls {
 		callerID := findEnclosingFunc(funcRanges, c.line)
 		if callerID == "" {
 			continue
@@ -927,6 +927,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
+				w3K1ObserveCall("go", src, c.callNode, occurrence, len(result.Edges)-1, edge)
 				emitGoSpawnEdge(c, callerID, target, filePath, result)
 				continue
 			}
@@ -1024,6 +1025,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
+				w3K1ObserveCall("go", src, c.callNode, occurrence, len(result.Edges)-1, edge)
 				emitGoSpawnEdge(c, callerID, target, filePath, result)
 				continue
 			}
@@ -1055,6 +1057,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				})
 			}
 			result.Edges = append(result.Edges, edge)
+			w3K1ObserveCall("go", src, c.callNode, occurrence, len(result.Edges)-1, edge)
 			emitGoSpawnEdge(c, callerID, target, filePath, result)
 			continue
 		}
@@ -1073,6 +1076,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			stampReturnUsage(edge, c.returnUsage)
 			attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
 			result.Edges = append(result.Edges, edge)
+			w3K1ObserveCall("go", src, c.callNode, occurrence, len(result.Edges)-1, edge)
 			emitGoSpawnEdge(c, callerID, target, filePath, result)
 			continue
 		}
@@ -1122,6 +1126,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		stampReturnUsage(edge, c.returnUsage)
 		attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
 		result.Edges = append(result.Edges, edge)
+		w3K1ObserveCall("go", src, c.callNode, occurrence, len(result.Edges)-1, edge)
 		emitGoSpawnEdge(c, callerID, target, filePath, result)
 	}
 

@@ -183,7 +183,17 @@ func (b *BuildStore) refreshPendingEdge(e *graph.Edge) error {
 	if err != nil {
 		return err
 	}
-	return b.putEdgeWithCustody(e, custody)
+	if w3K1 == nil {
+		return b.putEdgeWithCustody(e, custody)
+	}
+	before, err := pendingGet(b.pending, pendingEdgeKey(e), copyValue)
+	if err != nil {
+		return err
+	}
+	if err := b.putEdgeWithCustody(e, custody); err != nil {
+		return err
+	}
+	return b.w3K1Refresh(e, before)
 }
 
 // clearRecorder lets a payload replacement invalidate the old key's

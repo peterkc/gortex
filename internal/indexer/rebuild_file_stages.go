@@ -302,6 +302,9 @@ func (idx *Indexer) buildRebuildFileStages(
 			private.AddNode(n)
 		}
 	}
+	if err := private.W3K1Raw(ctx); err != nil {
+		return counts, err
+	}
 	graphDir := filepath.Join(job.workDir, store_pebble.StageFileGraph.String())
 	if err := os.Mkdir(graphDir, 0o700); err != nil {
 		return counts, err

@@ -38,9 +38,15 @@ func (idx *Indexer) loadRebuildFileWithContractFacts(ctx context.Context, src so
 			if err != nil {
 				return nil, err
 			}
+			if err := store_pebble.W3K1CheckSource(rel, raw, prepared); err != nil {
+				return nil, err
+			}
 			payload, err := store_pebble.EncodeContractParseFacts(base, facts)
 			if err != nil {
 				return nil, fmt.Errorf("encode parse facts for %s: %w", rel, err)
+			}
+			if err := store_pebble.W3K1BindReceipt(base, payload); err != nil {
+				return nil, err
 			}
 			return payload, nil
 		})
