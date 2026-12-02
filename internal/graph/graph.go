@@ -2883,7 +2883,10 @@ func (g *Graph) R51AddBatch(batch uint64, nodes []*Node, edges []*Edge) {
 				if (old != nil && keyOf(old) != keyOf(e)) || after != e {
 					R51Abort(fmt.Errorf("R51 shadow AddBatch: ambiguous outbound slot"))
 				}
-				observeR51ShadowWrite("shadow.add-batch", window, batch, ordinals[i][j], outcome, e, before, after)
+				R51Observe("shadow.add-batch", "row", func() map[string]any {
+					return map[string]any{"window": window, "batch": batch, "ordinal": ordinals[i][j], "outcome": outcome,
+						"shard": i, "slot": slot, "offer": R51Edge(e), "before": before, "after": R51Edge(after)}
+				})
 				affected++
 			}
 			if originChanged {

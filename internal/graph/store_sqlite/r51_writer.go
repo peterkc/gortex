@@ -70,7 +70,11 @@ func (w *r51SQLiteWriter) commit() {
 		w.fail(fmt.Errorf("drain reconciles %d of %d slots", w.drainRows, w.drainOffered))
 	}
 	if w.active() {
-		w.event("write-committed", map[string]any{"statements": w.statements})
+		data := map[string]any{"statements": w.statements}
+		if w.producer == "sqlite.add-batch" {
+			data["drain"] = w.drain
+		}
+		w.event("write-committed", data)
 	}
 }
 

@@ -1,11 +1,14 @@
 package indexer
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,6 +18,8 @@ import (
 // archive only selected logical rows and their actual route/input receipts.
 func TestW3R53MiniNative(t *testing.T) {
 	archive := t.TempDir()
+	limits := filepath.Join(t.TempDir(), "r51-limits.json")
+	require.NoError(t, os.WriteFile(limits, []byte(`{"Rows":100000,"Bytes":33554432,"RowBytes":4194304}`), 0600))
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	exeSHA := w3NativeDigest(t, exe)
@@ -29,7 +34,10 @@ func TestW3R53MiniNative(t *testing.T) {
 			var spec w3NativeManifest
 			require.NoError(t, json.Unmarshal(input, &spec))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), input, 0600))
-			for _, arm := range []struct{ name, route string }{{"ORACLE-SHADOW", "shadow"}, {"ORACLE-DIRECT", "direct"}} {
+			var sites []w3R53MiniSite
+			siteBytes := w3R53MiniReadJSON(t, filepath.Join(filepath.Dir(manifest), "sites.json"), &sites)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "sites.json"), siteBytes, 0600))
+			for _, arm := range []struct{ name, route string }{{"ORACLE", "auto"}, {"ORACLE-SHADOW", "shadow"}, {"ORACLE-DIRECT", "direct"}} {
 				t.Run(arm.name, func(t *testing.T) {
 					out := t.TempDir()
 					t.Setenv("W3_ROOT", root)
@@ -40,9 +48,10 @@ func TestW3R53MiniNative(t *testing.T) {
 					t.Setenv("W3_PROFILE", "full")
 					t.Setenv("W3_BPLUS_SMALL_FIXTURE", "r53-minicorpus")
 					t.Setenv("W3_NATIVE_PATH", arm.route)
-					for _, key := range []string{"W3_BPLUS_FLOOR", "W3_NATIVE_K3", "W3_R51_CL", "W3_R51_LINEAGE_LIMITS", "W3_BPLUS_WRITER_SITES", "W3_PROFILE_FORMAT_CONTROL", "W3_PROFILE_QUERIES"} {
+					for _, key := range []string{"W3_BPLUS_FLOOR", "W3_NATIVE_K3", "W3_R51_CL", "W3_BPLUS_WRITER_SITES", "W3_PROFILE_FORMAT_CONTROL", "W3_PROFILE_QUERIES"} {
 						t.Setenv(key, "")
 					}
+					t.Setenv("W3_R51_LINEAGE_LIMITS", limits)
 					w3NativeLanguageProjection(t, true)
 					accepted, err := os.ReadFile(filepath.Join(out, "accepted-inputs.ndjson"))
 					require.NoError(t, err)
@@ -60,12 +69,15 @@ func TestW3R53MiniNative(t *testing.T) {
 					require.Equal(t, arm.route, actual.RequestedPath)
 					require.NotNil(t, actual.Shadow)
 					require.NotNil(t, actual.DrainedEdges)
-					require.Equal(t, arm.route == "shadow", *actual.Shadow)
+					if arm.route != "auto" {
+						require.Equal(t, arm.route == "shadow", *actual.Shadow)
+					}
 					if *actual.Shadow {
 						require.Positive(t, *actual.DrainedEdges)
 					} else {
 						require.Zero(t, *actual.DrainedEdges)
 					}
+					w3R53MiniRefs(t, out, filepath.Join(dir, arm.name+".refs.ndjson"), sites)
 					rows := w3R53MiniProject(t, fixture, map[string]string{
 						"raw-admission": filepath.Join(out, "native-raw-live.ndjson"),
 						"after-main":    filepath.Join(out, "after-main.ndjson"),
@@ -112,4 +124,159 @@ func w3R53MiniCheckAccepted(t *testing.T, accepted []byte, files map[string]stri
 			require.Equal(t, digest, seen[path], "missing accepted source or digest mismatch: %s", path)
 		}
 	}
+}
+
+// Keep the bytes from the producer, including integer confidence bits and object
+// field order. Line numbers refer to the original sealed file, not this slice.
+func w3R53MiniRefs(t *testing.T, out, dest string, sites []w3R53MiniSite) {
+	t.Helper()
+	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, f.Close()) }()
+	write := func(stream string, n int, raw []byte) {
+		_, err := fmt.Fprintf(f, "[%q,%d,%s]\n", stream, n, raw)
+		require.NoError(t, err)
+	}
+	scan := func(stream string, visit func(int, []byte)) {
+		in, err := os.Open(filepath.Join(out, stream+".ndjson"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, in.Close()) }()
+		s := bufio.NewScanner(in)
+		s.Buffer(make([]byte, 65536), 16<<20)
+		for n := 1; s.Scan(); n++ {
+			visit(n, s.Bytes())
+		}
+		require.NoError(t, s.Err(), "%s", stream)
+	}
+	decode := func(raw []byte) any {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		var v any
+		require.NoError(t, d.Decode(&v))
+		return v
+	}
+	for _, stream := range []string{"raw-admission", "native-raw-row-receipts", "native-raw-live", "after-main", "publication", "native-events"} {
+		scan(stream, func(n int, raw []byte) {
+			var row []json.RawMessage
+			require.NoError(t, json.Unmarshal(raw, &row))
+			require.Len(t, row, 3)
+			if stream == "native-events" {
+				switch string(row[0]) {
+				case `"path-selected"`, `"graph-cut"`, `"shadow-drain-edge-batch"`:
+					write(stream, n, raw)
+				}
+			} else if string(row[0]) == `"E"` && w3R53MiniTouches(decode(row[1]), sites) {
+				write(stream, n, raw)
+			}
+		})
+	}
+
+	// The site-filtered recorder observes whole batches. Copy the selected rows
+	// plus their original window markers, not all unrelated rows in a batch.
+	const stream = "r51-native-lineage"
+	keep := map[int]bool{}
+	selected := map[json.Number]bool{}
+	anchors := map[int]json.Number{}
+	scan(stream, func(n int, raw []byte) {
+		v := decode(raw).(map[string]any)
+		switch v["type"] {
+		case "header", "footer":
+			keep[n] = true
+		case "event":
+			require.Equal(t, json.Number(fmt.Sprint(n-1)), v["seq"])
+			data := v["data"].(map[string]any)
+			window, _ := data["window"].(json.Number)
+			if v["producer"] == "shadow.drain" {
+				window, _ = data["batch"].(json.Number)
+			}
+			if v["producer"] == "packet.cut" || w3R53MiniTouches(data, sites) {
+				keep[n] = true
+				if window != "" && window != "0" {
+					selected[window] = true
+				}
+			}
+			switch v["op"] {
+			case "statement", "complete", "write-committed", "closed", "batch", "no-write":
+				anchors[n] = window
+			}
+		default:
+			t.Fatalf("unexpected lineage row type at %d: %v", n, v["type"])
+		}
+	})
+	scan(stream, func(n int, raw []byte) {
+		if keep[n] || selected[anchors[n]] {
+			write(stream, n, raw)
+		}
+	})
+}
+
+// Writer shapes include both logical edges and physical pre/postimage keys.
+// Select by the fixture's path, kind and line, never by a predicted payload.
+func w3R53MiniTouches(v any, sites []w3R53MiniSite) bool {
+	var kind, file, line any
+	switch x := v.(type) {
+	case map[string]any:
+		kind, file, line = x["kind"], x["file_path"], x["line"]
+		for _, child := range x {
+			if w3R53MiniTouches(child, sites) {
+				return true
+			}
+		}
+	case []any:
+		if len(x) == 5 {
+			kind, file, line = x[1], x[3], x[4]
+		}
+		for _, child := range x {
+			if w3R53MiniTouches(child, sites) {
+				return true
+			}
+		}
+	default:
+		return false
+	}
+	for _, site := range sites {
+		if kind == site.Kind && file == site.Path && line == json.Number(fmt.Sprint(site.Line)) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestW3R53MiniRefs(t *testing.T) {
+	dir := t.TempDir()
+	put := func(stream, rows string) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, stream+".ndjson"), []byte(rows+"\n"), 0600))
+	}
+	const other = `["E",["from","calls","to","p.go",10],{}]`
+	const selected = `["E",["from","calls","to","p.go",9],{"confidence_bits":18446744073709551615}]`
+	for _, stream := range []string{"raw-admission", "native-raw-row-receipts", "native-raw-live", "after-main", "publication"} {
+		put(stream, other+"\n"+selected+"\n"+selected)
+	}
+	put("native-events", `["path-selected","cold",{"shadow":true}]`)
+	const header = `{"type":"header"}`
+	const footer = `{"type":"footer"}`
+	const stmt = `{"type":"event","seq":1,"producer":"sqlite.add-batch","op":"statement","data":{"window":7}}`
+	const hit = `{"type":"event","seq":2,"producer":"sqlite.add-batch","op":"statement-row","data":{"window":7,"after":{"value":{"key":["from","calls","to","p.go",9]}}}}`
+	const miss = `{"type":"event","seq":3,"producer":"sqlite.add-batch","op":"statement-row","data":{"window":7,"logical_offer":{"kind":"reads","file_path":"p.go","line":9}}}`
+	const closeHit = `{"type":"event","seq":4,"producer":"sqlite.add-batch","op":"write-committed","data":{"window":7}}`
+	const closeMiss = `{"type":"event","seq":5,"producer":"sqlite.add-batch","op":"write-committed","data":{"window":8}}`
+	put("r51-native-lineage", strings.Join([]string{header, stmt, hit, miss, closeHit, closeMiss, footer}, "\n"))
+	file := filepath.Join(dir, "refs.ndjson")
+	w3R53MiniRefs(t, dir, file, []w3R53MiniSite{{Path: "p.go", Line: 9, Kind: "calls"}})
+	b, err := os.ReadFile(file)
+	require.NoError(t, err)
+	var want []string
+	for _, stream := range []string{"raw-admission", "native-raw-row-receipts", "native-raw-live", "after-main", "publication"} {
+		for _, line := range []int{2, 3} {
+			want = append(want, fmt.Sprintf("[%q,%d,%s]", stream, line, selected))
+		}
+	}
+	want = append(want, `["native-events",1,["path-selected","cold",{"shadow":true}]]`)
+	for _, row := range []struct {
+		line int
+		raw  string
+	}{{1, header}, {2, stmt}, {3, hit}, {5, closeHit}, {7, footer}} {
+		want = append(want, fmt.Sprintf(`["r51-native-lineage",%d,%s]`, row.line, row.raw))
+	}
+	require.Equal(t, strings.Join(want, "\n")+"\n", string(b))
 }

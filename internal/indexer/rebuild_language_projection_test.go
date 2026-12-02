@@ -606,6 +606,18 @@ func w3NativeLanguageProjection(t *testing.T, fixture bool) {
 			Observer: "b7ed4afe1ab55324cd2c401e36b21748b251c09b3c9dde1862a8ff849d97300a"}
 		if floorMode == "1" {
 			r.r51Header.Sites, r.r51Header.SitesSHA = w3BPlusLoadSites(t, out, r.r51Header.Manifest)
+		} else if fixture && corpus == w3R53MiniCorpus {
+			// The miniature has an explicit site inventory, not the corpus PHP/duplicate selector.
+			var sites []w3R53MiniSite
+			data := w3R53MiniReadJSON(t, filepath.Join(filepath.Dir(manifestPath), "sites.json"), &sites)
+			require.NotEmpty(t, sites)
+			r.r51Header.Sites = make(map[graph.R51Site]bool)
+			for _, site := range sites {
+				r.r51Header.Sites[graph.R51Site{File: site.Path, Line: site.Line}] = true
+			}
+			r.r51Header.SitesSHA = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		if r.r51Header.Sites != nil {
 			exe, err := os.Executable()
 			require.NoError(t, err)
 			r.r51Header.Observer = w3NativeDigest(t, exe)
