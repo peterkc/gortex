@@ -79,6 +79,9 @@ func (DjangoDescriptorResolver) ResolveBatch(g graph.Store, edges []*graph.Edge)
 		}
 	}
 	byName := g.FindNodesByNames(names)
+	if graph.W3NativeOrder != nil {
+		graph.W3NativeOrder("#96", "name-lookup", names, map[string]any{"candidates": byName, "plan": graph.W3NativeOrderLookup(g, "names", names)})
+	}
 	iterMethods := make(map[string]*graph.Node)
 	for _, node := range byName["__iter__"] {
 		if node == nil || node.Kind != graph.KindMethod || node.Meta == nil {
@@ -93,6 +96,7 @@ func (DjangoDescriptorResolver) ResolveBatch(g graph.Store, edges []*graph.Edge)
 	reindex := make([]graph.EdgeReindex, 0, len(claimed))
 	for _, edge := range claimed {
 		iterableClass := ""
+		var w3Hint *graph.Node
 		if source := sources[edge.From]; source != nil && source.Meta != nil {
 			receiver, _ := source.Meta["receiver"].(string)
 			for _, class := range byName[receiver] {
@@ -101,6 +105,7 @@ func (DjangoDescriptorResolver) ResolveBatch(g graph.Store, edges []*graph.Edge)
 				}
 				if hint, _ := class.Meta["django_iterable_class"].(string); hint != "" {
 					iterableClass = hint
+					w3Hint = class
 					break
 				}
 			}
@@ -109,6 +114,10 @@ func (DjangoDescriptorResolver) ResolveBatch(g graph.Store, edges []*graph.Edge)
 			iterableClass = djangoDefaultIterableClass
 		}
 		target := iterMethods[iterableClass]
+		if graph.W3NativeOrder != nil {
+			graph.W3NativeOrder("#96", "claim", [5]any{edge.From, edge.Kind, edge.To, edge.FilePath, edge.Line},
+				map[string]any{"row": graph.W3NativeOrderEdge(edge), "source": sources[edge.From], "hint": w3Hint, "iterable_class": iterableClass, "target": target})
+		}
 		if target == nil {
 			continue
 		}
