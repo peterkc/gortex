@@ -30,10 +30,12 @@ func sealFrameworkClosureWithLink(t *testing.T, rules store_pebble.RebuildRelati
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, head.Close()) })
 	var inputs []store_pebble.ManifestFile
+	extractors := make(map[string]string, len(facts))
 	var deferred []string
 	keep := func(string) (bool, error) { return true, nil }
 	for _, f := range facts {
 		language := f.EffectiveLanguage
+		extractors[f.File.FilePath] = language
 		inputs = append(inputs, store_pebble.ManifestFile{Path: f.File.FilePath, Language: language, Kind: 'f'})
 		if store_pebble.RebuildLinkedExtractor(language) {
 			require.NoError(t, b.AddParsedFileSelected("", f, keep, true))
@@ -65,7 +67,9 @@ func sealFrameworkClosureWithLink(t *testing.T, rules store_pebble.RebuildRelati
 	require.NoError(t, b.FinishRebuildRelationClosures(ctx))
 	require.NoError(t, b.RestoreRebuildDeclarations(ctx))
 	require.NoError(t, b.CheckRebuildIsolationCoverage(deferred))
-	relations, err := b.PrepareRelations(ctx, t.TempDir(), base, nil)
+	// The seal uses the admitted receipt, not the suffix, to validate
+	// legitimate Go dataflow edges with detached sources.
+	relations, err := b.PrepareRelations(ctx, t.TempDir(), base, func(file string) string { return extractors[file] })
 	require.NoError(t, err)
 	_, err = head.PublishStage(ctx, relations)
 	require.NoError(t, err)
@@ -136,15 +140,27 @@ func TestRebuildFrameworkClosureCompetitorPassGate(t *testing.T) {
 	for _, tc := range []struct {
 		pass, name string
 		kind       graph.NodeKind
+		site       *graph.Edge
 	}{
-		{SynthExpressResolve, "AuthMiddleware", graph.KindFunction},
-		{SynthReactResolve, "AuthContext", graph.KindType},
-		{SynthStoreFactory, "useAccount", graph.KindVariable},
+		{SynthExpressResolve, "AuthMiddleware", graph.KindFunction, &graph.Edge{
+			Kind: graph.EdgeCalls, To: "unresolved::AuthMiddleware",
+			Meta: map[string]any{"express_handler_ref": true, "express_ref_name": "AuthMiddleware"},
+		}},
+		{SynthReactResolve, "AuthContext", graph.KindType, &graph.Edge{
+			Kind: graph.EdgeReferences, To: "unresolved::AuthContext", Meta: map[string]any{"via": "react_context"},
+		}},
+		{SynthStoreFactory, "useAccount", graph.KindVariable, nil},
 	} {
 		t.Run(tc.pass, func(t *testing.T) {
 			held := closureFrameworkNode("legacy/View.vue", tc.name, "vue", tc.kind)
 			live := closureFrameworkNode("client/use.ts", tc.name, "typescript", tc.kind)
 			facts := []store_pebble.ParseFacts{closureFrameworkFacts(held), closureFrameworkFacts(live)}
+			if tc.site != nil {
+				caller := closureFrameworkNode("site/consumer.tsx", "Render", "typescript", graph.KindFunction)
+				site := *tc.site
+				site.From, site.FilePath = caller.ID, caller.FilePath
+				facts = append(facts, closureFrameworkFacts(caller, &site))
+			}
 			selected := sealFrameworkClosure(t, frameworkClosureRulesFor(t, tc.pass), facts...)
 			requireFrameworkClosure(t, selected, live, "vue")
 			disabled := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthGRPCStub), facts...)
