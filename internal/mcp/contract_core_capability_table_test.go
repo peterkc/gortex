@@ -409,6 +409,7 @@ func contractCoreUnprobedCapabilities() []contractCoreCapName {
 		{"SymbolFTSNormalizationState", capOf[graph.SymbolFTSNormalizationState]},
 		{"SymbolFTSRepoReplacer", capOf[graph.SymbolFTSRepoReplacer]},
 		{"SymbolFTSRepoResetter", capOf[graph.SymbolFTSRepoResetter]},
+		{"SymbolSearchReader", capOf[graph.SymbolSearchReader]},
 		{"SymbolSearcher", capOf[graph.SymbolSearcher]},
 		{"TestCallProjectionScanner", capOf[graph.TestCallProjectionScanner]},
 		{"TestProjectionScanner", capOf[graph.TestProjectionScanner]},
@@ -441,6 +442,7 @@ func contractCoreNonStoreInterfaces() []contractCoreCapName {
 		{"GenerationLayerIdentity", capOf[graph.GenerationLayerIdentity]},
 		{"IncomingSourceNodeQuery", capOf[graph.IncomingSourceNodeQuery]},
 		{"KCorer", capOf[graph.KCorer]},
+		{"KindAdjacencyBatchReader", capOf[graph.KindAdjacencyBatchReader]},
 		{"KindAdjacencyReader", capOf[graph.KindAdjacencyReader]},
 		{"OverlayDetachedFileSummaryReader", capOf[graph.OverlayDetachedFileSummaryReader]},
 		{"OverlayDetachedNodeReader", capOf[graph.OverlayDetachedNodeReader]},
@@ -460,6 +462,7 @@ func contractCoreNonStoreInterfaces() []contractCoreCapName {
 		{"RecordedEdgeProvider", capOf[graph.RecordedEdgeProvider]},
 		{"RefFactsChainSplitter", capOf[graph.RefFactsChainSplitter]},
 		{"Unwrapper", capOf[graph.Unwrapper]},
+		{"Walker", capOf[graph.Walker]},
 	}
 }
 
