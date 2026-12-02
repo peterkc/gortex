@@ -250,6 +250,10 @@ func testRebuildBuildWindowsRefusal(t *testing.T) {
 		require.Equal(t, search.Witness, before)
 		record = expected
 
+		// A relative lease parent would fail lease setup. The Windows refusal
+		// must win before the owner reaches that boundary.
+		err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe, args, "relative-lease-parent", headDir, publish)
+		require.ErrorIs(t, err, errors.ErrUnsupported)
 		err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe, args, leases, headDir, publish)
 		require.ErrorIs(t, err, errors.ErrUnsupported)
 		entries, err := os.ReadDir(leases)
