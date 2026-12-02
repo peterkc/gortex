@@ -1,0 +1,3 @@
+os ubuntu-24.04
+race false
+pkg ./internal/graph/storetest ^TestEnrichmentWriterWithoutReaderProbe$
