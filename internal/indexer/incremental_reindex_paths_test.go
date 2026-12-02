@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_sqlite"
 )
 
 // TestIncrementalReindexPaths_EmptyPathsFallsBackToWholeRoot verifies
@@ -314,9 +315,12 @@ func TestIncrementalReindexPaths_DoesNotReembedTheWholeUnchangedCorpus(t *testin
 	root := t.TempDir()
 	path := filepath.Join(root, "main.py")
 	writeFile(t, path, "def alpha():\n    return 1\n")
+	store, err := store_sqlite.Open(filepath.Join(t.TempDir(), "store.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	emb := &poolEmbedder{}
-	idx := newVectorPersistIndexer(t, graph.New(), emb)
-	_, err := idx.Index(root)
+	idx := newVectorPersistIndexer(t, store, emb)
+	_, err = idx.Index(root)
 	require.NoError(t, err)
 	before := emb.calls
 	require.Greater(t, before, int32(0))
