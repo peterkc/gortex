@@ -88,15 +88,23 @@ func (g *Graph) EvictEdgesFromSourcesByKinds(
 			}
 		}
 	}
+	window := R51Window()
+	batch := R51WriterBatch(ctx)
+	if window != 0 {
+		R51Observe("shadow.evict-scoped", "scope", func() map[string]any {
+			return map[string]any{"window": window, "batch": batch, "sources": sources, "kinds": kinds}
+		})
+	}
 	removed := 0
-	for _, key := range keys {
+	for ordinal, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return removed, err
 		}
-		if g.RemoveEdge(key.from, key.to, key.kind) {
+		if g.removeEdgeR51(key.from, key.to, key.kind, window, batch, ordinal, "shadow.evict-scoped") {
 			removed++
 		}
 	}
+	closeR51ShadowWrite("shadow.evict-scoped", window, batch, len(keys), removed)
 	return removed, nil
 }
 
