@@ -10,11 +10,11 @@ import (
 )
 
 func TestRebuildFrameworkClosureGoFramePackageQualifier(t *testing.T) {
-	for _, tc := range []struct{ pkg, request string }{
-		{"mcp", "*LocalReq"},
-		{"query", "*query.SubGraph"},
-	} {
-		t.Run(tc.pkg, func(t *testing.T) {
+	t.Run("qualifier_is_not_a_name", func(t *testing.T) {
+		for _, tc := range []struct{ pkg, request string }{
+			{"mcp", "*LocalReq"},
+			{"query", "*query.SubGraph"},
+		} {
 			const file = "internal/mcp/consumer.go"
 			raw, err := languages.NewGoExtractor().Extract(file, []byte(`package mcp
 type Controller struct{}
@@ -42,8 +42,8 @@ func (c *Controller) Handle(req `+tc.request+`) (*Response, error) { return nil,
 			}
 			snap := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthGoFrameRoute), facts...)
 			requireFrameworkClosure(t, snap, method, "")
-		})
-	}
+		}
+	})
 }
 
 func TestRebuildFrameworkClosureGoFrameTaggedHandler(t *testing.T) {
