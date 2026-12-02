@@ -128,8 +128,9 @@ jobs:
           KEEP: ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
         run: |
           set -euo pipefail
+          # jq.exe on Windows writes CRLF; strip CR before the IDs reach gh.
           gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$PREFIX" -L 100 --json id,key |
-            jq -r --arg keep "$KEEP" '.[] | select(.key != $keep) | .id' |
+            jq -r --arg keep "$KEEP" '.[] | select(.key != $keep) | .id' | tr -d '\r' |
             while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY"; done
 
   test:
