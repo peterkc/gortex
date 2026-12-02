@@ -12,10 +12,10 @@ import (
 
 func TestRebuildRelationClosureMainAnyArgOfGuards(t *testing.T) {
 	const (
-		goFile          = "site/caller.go"
-		bare            = "unresolved::watch"
-		qualified       = "unresolved::extern::example.org/pkg::Watch"
-		bareSource      = `package app
+		goFile     = "site/caller.go"
+		bare       = "unresolved::watch"
+		qualified  = "unresolved::extern::example.org/pkg::Watch"
+		bareSource = `package app
 func run() { watch(input) }
 `
 		qualifiedSource = `package app
@@ -29,10 +29,10 @@ func run() { pkg.Watch(input) }
 	live.Meta = map[string]any{"param_count": 2}
 	for _, tc := range []struct {
 		name, file, source, target string
-		meta                      map[string]any
-		held                      *graph.Node
-		withLive                  bool
-		full, isolated            string
+		meta                       map[string]any
+		held                       *graph.Node
+		withLive                   bool
+		full, isolated             string
 	}{
 		{
 			name: "bare_control", file: goFile, source: bareSource, target: bare,
