@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"go/token"
 	"path"
 	"slices"
 	"strings"
@@ -250,6 +251,11 @@ func rebuildRelationDeclarationNames(emit store_pebble.RebuildRelationClosureEmi
 	if err := rebuildRelationNames(rebuildRelationScope(emit, "main:any:"+rebuildRelationDirection(held, true)), values...); err != nil {
 		return err
 	}
+	if n.Kind == graph.KindFunction || n.Kind == graph.KindMethod {
+		if err := rebuildRelationNames(rebuildRelationScope(emit, "main:any-callable:"+rebuildRelationDirection(held, true)), n.Name); err != nil {
+			return err
+		}
+	}
 	// Language-neutral candidate nodes participate in every native lookup.
 	if n.Language == "" {
 		return rebuildRelationNames(rebuildRelationScope(emit, "main:neutral:"+rebuildRelationDirection(held, true)), values...)
@@ -288,8 +294,23 @@ func rebuildRelationSiteNames(emit store_pebble.RebuildRelationClosureEmit, e *g
 			return err
 		}
 	} else {
-		if err := rebuildRelationNames(rebuildRelationScope(emit, "main:any:"+rebuildRelationDirection(held, false)), values...); err != nil {
-			return err
+		direction := rebuildRelationDirection(held, false)
+		switch {
+		case source == nil && e.Kind == graph.EdgeValueFlow && target != nil && target.Kind == graph.KindLocal &&
+			!strings.Contains(strings.ToLower(e.To), graph.UnresolvedMarker):
+			// A detached flow to a concrete local is not a main resolver site.
+		case source == nil && e.Kind == graph.EdgeArgOf && e.Origin == graph.OriginASTInferred &&
+			graph.IsUnresolvedTarget(e.From) && strings.HasSuffix(e.FilePath, ".go") &&
+			len(e.Meta) == 1 && e.Meta["arg_position"] != nil && token.IsIdentifier(name):
+			// A raw Go dataflow site with a bare callee has no applicability
+			// hints or web value fallback. Only callable nodes can change it.
+			if err := rebuildRelationNames(rebuildRelationScope(emit, "main:any-callable:"+direction), name); err != nil {
+				return err
+			}
+		default:
+			if err := rebuildRelationNames(rebuildRelationScope(emit, "main:any:"+direction), values...); err != nil {
+				return err
+			}
 		}
 	}
 	if err := rebuildRelationNames(rebuildRelationScope(emit, "main:neutral:"+rebuildRelationDirection(held, false)), values...); err != nil {

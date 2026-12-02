@@ -30,10 +30,12 @@ func sealFrameworkClosureWithLink(t *testing.T, rules store_pebble.RebuildRelati
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, head.Close()) })
 	var inputs []store_pebble.ManifestFile
+	extractors := make(map[string]string, len(facts))
 	var deferred []string
 	keep := func(string) (bool, error) { return true, nil }
 	for _, f := range facts {
 		language := f.EffectiveLanguage
+		extractors[f.File.FilePath] = language
 		inputs = append(inputs, store_pebble.ManifestFile{Path: f.File.FilePath, Language: language, Kind: 'f'})
 		if store_pebble.RebuildLinkedExtractor(language) {
 			require.NoError(t, b.AddParsedFileSelected("", f, keep, true))
@@ -65,7 +67,9 @@ func sealFrameworkClosureWithLink(t *testing.T, rules store_pebble.RebuildRelati
 	require.NoError(t, b.FinishRebuildRelationClosures(ctx))
 	require.NoError(t, b.RestoreRebuildDeclarations(ctx))
 	require.NoError(t, b.CheckRebuildIsolationCoverage(deferred))
-	relations, err := b.PrepareRelations(ctx, t.TempDir(), base, nil)
+	// The seal uses the admitted receipt, not the suffix, to validate
+	// legitimate Go dataflow edges with detached sources.
+	relations, err := b.PrepareRelations(ctx, t.TempDir(), base, func(file string) string { return extractors[file] })
 	require.NoError(t, err)
 	_, err = head.PublishStage(ctx, relations)
 	require.NoError(t, err)
@@ -136,15 +140,30 @@ func TestRebuildFrameworkClosureCompetitorPassGate(t *testing.T) {
 	for _, tc := range []struct {
 		pass, name string
 		kind       graph.NodeKind
+		site       *graph.Edge
 	}{
-		{SynthExpressResolve, "AuthMiddleware", graph.KindFunction},
-		{SynthReactResolve, "AuthContext", graph.KindType},
-		{SynthStoreFactory, "useAccount", graph.KindVariable},
+		{SynthExpressResolve, "AuthMiddleware", graph.KindFunction, &graph.Edge{
+			Kind: graph.EdgeCalls, To: "unresolved::AuthMiddleware",
+			Meta: map[string]any{"express_handler_ref": true, "express_ref_name": "AuthMiddleware"},
+		}},
+		{SynthReactResolve, "AuthContext", graph.KindType, &graph.Edge{
+			Kind: graph.EdgeReferences, To: "unresolved::AuthContext", Meta: map[string]any{"via": "react_context"},
+		}},
+		{SynthStoreFactory, "useAccount", graph.KindVariable, &graph.Edge{
+			Kind: graph.EdgeCalls, To: "unresolved::*.refresh",
+			Meta: map[string]any{"via": storeFactoryVia, "store_binding": "useAccount", "store_action": "refresh"},
+		}},
 	} {
 		t.Run(tc.pass, func(t *testing.T) {
 			held := closureFrameworkNode("legacy/View.vue", tc.name, "vue", tc.kind)
 			live := closureFrameworkNode("client/use.ts", tc.name, "typescript", tc.kind)
 			facts := []store_pebble.ParseFacts{closureFrameworkFacts(held), closureFrameworkFacts(live)}
+			if tc.site != nil {
+				caller := closureFrameworkNode("site/consumer.tsx", "Render", "typescript", graph.KindFunction)
+				site := *tc.site
+				site.From, site.FilePath = caller.ID, caller.FilePath
+				facts = append(facts, closureFrameworkFacts(caller, &site))
+			}
 			selected := sealFrameworkClosure(t, frameworkClosureRulesFor(t, tc.pass), facts...)
 			requireFrameworkClosure(t, selected, live, "vue")
 			disabled := sealFrameworkClosure(t, frameworkClosureRulesFor(t, SynthGRPCStub), facts...)
@@ -360,10 +379,49 @@ func TestRebuildFrameworkClosureNgRxConstantWorkspace(t *testing.T) {
 			live.WorkspaceID = "app"
 			selection, err := NewFrameworkSynthesizerSelection([]string{tc.pass})
 			require.NoError(t, err)
-			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil), closureFrameworkFacts(live), closureFrameworkFacts(held))
+			caller := closureFrameworkNode("site/effect.ts", "Load", "typescript", graph.KindFunction)
+			caller.WorkspaceID = live.WorkspaceID
+			call := &graph.Edge{From: caller.ID, To: "unresolved::*.LoadUsers", Kind: graph.EdgeCalls, FilePath: caller.FilePath,
+				Meta: map[string]any{"via": ngrxEffectVia, "ngrx_action": "LoadUsers"}}
+			snap := sealFrameworkClosure(t, RebuildRelationClosureRules(selection, nil),
+				closureFrameworkFacts(live), closureFrameworkFacts(held), closureFrameworkFacts(caller, call))
 			requireFrameworkClosure(t, snap, live, tc.want)
 		})
 	}
+}
+
+// An unresolved Call source cannot be published in Relations. Test the
+// detached-source fallback directly at the closure's node/site bridge.
+func TestRebuildFrameworkClosureNgRxDetachedSite(t *testing.T) {
+	held := closureFrameworkNode("legacy/Events.java", "LoadUsers", "java", graph.KindConstant)
+	held.WorkspaceID = "external"
+	live := closureFrameworkNode("state/actions.ts", "LoadUsers", "typescript", graph.KindVariable)
+	live.WorkspaceID = "app"
+	call := &graph.Edge{From: "unresolved::Load", To: "unresolved::*.LoadUsers", Kind: graph.EdgeCalls,
+		FilePath: "site/effect.ts", Meta: map[string]any{"via": ngrxEffectVia, "ngrx_action": "LoadUsers"}}
+	rules := frameworkClosureRulesFor(t, SynthNgRxEffect)
+	name := store_pebble.RebuildRelationName
+	inputs, outputs := map[string]bool{}, map[string]bool{}
+	require.NoError(t, rules.Node(held, true, func(kind store_pebble.RebuildRelationClosure, key string) error {
+		if kind == name {
+			inputs[key] = true
+		}
+		return nil
+	}))
+	require.NoError(t, rules.Node(live, false, func(kind store_pebble.RebuildRelationClosure, key string) error {
+		if kind == name {
+			outputs[key] = true
+		}
+		return nil
+	}))
+	var linked bool
+	require.NoError(t, rules.Bridge(call, nil, nil, func(inKind store_pebble.RebuildRelationClosure, in string,
+		outKind store_pebble.RebuildRelationClosure, out string,
+	) error {
+		linked = linked || inKind == name && outKind == name && inputs[in] && outputs[out]
+		return nil
+	}))
+	require.True(t, linked, "a detached NgRx site must join candidates across workspaces")
 }
 
 func TestRebuildFrameworkClosureTemporalForwarding(t *testing.T) {
