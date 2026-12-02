@@ -1,0 +1,10 @@
+{
+  "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "corpus": "gortex-r53-minicorpus",
+  "files": {
+    "bench/fixtures/di/nestjs/src/auth/auth.service.ts": "970ff2da9b900ee55bdc4a12705a17cd8a53c205c21762db877d3be45843cde6",
+    "bench/fixtures/di/nestjs/src/users/user.entity.ts": "2d663b6a2f41d04389be4e1894b83e55d86c95eac20a659cd4eed37317e46fc9",
+    "bench/fixtures/di/nestjs/src/users/users.service.ts": "d4455144b08a08c8bad19c1a1cad707493604dbc6a9ae4a499f3fbf1dc648c32"
+  },
+  "scope": "supported"
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "name": "parent-confidence",
+    "path": "internal/astquery/rules_sast_python.go",
+    "line": 914,
+    "kind": "calls"
+  }
+]
