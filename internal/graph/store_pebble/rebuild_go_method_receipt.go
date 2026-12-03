@@ -113,8 +113,11 @@ func (b *BuildStore) rebuildGoMissingMethodOwnerProved(r row, e *graph.Edge, ext
 		return false, nil
 	}
 	branch, err := readGoMethodEvidence(b.pending, rebuildGoMethodFrontierKey, 1)
-	if err != nil || branch == nil {
+	if err != nil {
 		return false, err
+	}
+	if branch == nil {
+		return true, nil
 	}
 	outcome, err := readGoMethodEvidence(b.pending, rebuildGoMethodOutcomeKey, 1)
 	if err != nil {
