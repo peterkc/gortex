@@ -5427,6 +5427,16 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// first reachable one — Pass 0 already guaranteed reachability, so
 	// this is no longer an arbitrary alphabetical choice across the
 	// whole graph but a choice within the caller's import closure.
+	// JS/TS has no directory-wide module scope. A member's spelling alone
+	// cannot identify a free function, even when its module is imported
+	// for an unrelated binding. Only a receiver->module hint can do so.
+	jsMember := e.Kind == graph.EdgeCalls && isJSTSPath(e.FilePath)
+	var moduleTarget string
+	if jsMember {
+		if spec, _ := e.Meta["js_member_import"].(string); spec != "" {
+			moduleTarget = resolveJSTSImportTarget(r.cachedGetNode, r.pathAlias, e.FilePath, spec+"::"+methodName)
+		}
+	}
 	var sameDirMethod, sameDirFunc, anyMethod, anyFunc *graph.Node
 	methodCount := 0
 	for _, c := range candidates {
@@ -5453,6 +5463,9 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 				anyMethod = c
 			}
 		case graph.KindFunction:
+			if jsMember && (c.ID != moduleTarget || !isImportableCallee(c, methodName)) {
+				continue
+			}
 			if r.dirFor(c.FilePath) == callerDir && sameDirFunc == nil {
 				sameDirFunc = c
 			}

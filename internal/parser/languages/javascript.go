@@ -324,6 +324,8 @@ func (e *JavaScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 		}
 	}
 
+	moduleReceivers := jsModuleReceivers(root, src, calls)
+
 	// Resolve calls against funcRanges.
 	funcRanges := buildFuncRanges(result)
 	for _, c := range constructions {
@@ -388,6 +390,9 @@ func (e *JavaScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 			edge := &graph.Edge{
 				From: callerID, To: "unresolved::*." + c.name,
 				Kind: graph.EdgeCalls, FilePath: filePath, Line: c.line,
+			}
+			if path := moduleReceivers[c.receiver]; path != "" {
+				edge.Meta = map[string]any{"js_member_import": path}
 			}
 			stampReturnUsage(edge, c.returnUsage)
 			result.Edges = append(result.Edges, edge)
