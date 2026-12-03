@@ -39,7 +39,7 @@ func rebuildGoMethodIdentity(n *graph.Node) [sha256.Size]byte {
 	for _, field := range []string{n.ID, string(n.Kind), n.Language, n.RepoPrefix, n.FilePath, n.Name} {
 		raw = appendMetaString(raw, field)
 	}
-	for _, line := range []int{n.StartLine, n.EndLine, n.StartColumn, n.EndColumn} {
+	for _, line := range []int{n.EndLine, n.StartColumn, n.EndColumn} {
 		raw = binary.AppendVarint(raw, int64(line))
 	}
 	return sha256.Sum256(raw)
