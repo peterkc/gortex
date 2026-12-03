@@ -88,6 +88,16 @@ const (
 const cascadeIterationCap = 50
 
 func (s *Server) handleSafeDeleteSymbol(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if requestBoolDefault(req, "dry_run", true) {
+		return s.safeDeleteSymbolOnce(ctx, req, nil)
+	}
+	return s.safeDeleteOutsideStructuralReplace(ctx, req)
+}
+
+// safeDeleteSymbolOnce reads the graph and deletes when the reads allow it. A
+// non-nil replace is the indexers' state observed before the reads; the delete
+// is not applied when a file replacement began or ended since.
+func (s *Server) safeDeleteSymbolOnce(ctx context.Context, req mcp.CallToolRequest, replace structuralReplaceSnapshot) (*mcp.CallToolResult, error) {
 	id, err := s.symbolIDArg(ctx, req)
 	if err != nil {
 		return mcp.NewToolResultError("id is required"), nil
@@ -314,6 +324,11 @@ func (s *Server) handleSafeDeleteSymbol(ctx context.Context, req mcp.CallToolReq
 	if dryRun {
 		result["status"] = "preview"
 		return respond(result)
+	}
+	// Every read above that decides the delete ran with no file replacement
+	// in flight, or the attempt starts over (safe_delete_replace_gate.go).
+	if replace != nil && !replace.unchanged() {
+		return nil, errStructuralReplaceMoved
 	}
 
 	// Commit phase. cascadeModeApply expands the work to every entry

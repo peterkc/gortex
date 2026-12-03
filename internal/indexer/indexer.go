@@ -197,6 +197,9 @@ type deferredPassAttempt struct {
 type Indexer struct {
 	pendingColdManifests *coldManifestCensus
 	deferredAttempt      *deferredPassAttempt
+	// structuralReplace marks a file replacement between its eviction and its
+	// re-add (structural_replace_gate.go).
+	structuralReplace structuralReplaceGate
 
 	graph graph.Store
 	// primaryWatcherWriteIntent is captured from the original durable store at
@@ -5300,7 +5303,13 @@ func (idx *Indexer) indexFile(
 	priorNodes, legacyIDs, legacyPath := idx.filePriorWithLegacy(graphPath, idx.graph.GetFileNodes(graphPath))
 	var legacyCarried []*graph.Edge
 	var oldFuncIDs []string
+	// The eviction below and the AddBatch that re-adds the file are separate
+	// store transactions. The gate marks that gap for readers that must not
+	// act on an empty file (structural_replace_gate.go); every exit ends it.
+	endReplace := func() {}
+	defer func() { endReplace() }()
 	evictExisting := func(result *parser.ExtractionResult) {
+		endReplace = idx.structuralReplace.begin()
 		idx.invalidateGoModuleSourceStamp(relPath)
 		var oldFTSNodeIDs []string
 		for _, n := range priorNodes {
@@ -5346,6 +5355,7 @@ func (idx *Indexer) indexFile(
 		} else {
 			idx.evictFileIdentities([]string{graphPath}, legacyIDs, []string{legacyPath})
 		}
+		inStructuralReplaceWindow("indexFile", []string{graphPath})
 	}
 
 	// A delta probe already owns a shared admission lease together with its
@@ -5416,6 +5426,7 @@ func (idx *Indexer) indexFile(
 			}
 			evictExisting(result)
 			idx.graph.AddBatch([]*graph.Node{n}, nil)
+			endReplace()
 			if !idx.recordFileReadVersion(mtimeKey, absPath, readVersion) {
 				return idx.fileIndexFailureError(absPath)
 			}
@@ -5440,6 +5451,7 @@ func (idx *Indexer) indexFile(
 			}
 			evictExisting(result)
 			idx.graph.AddBatch([]*graph.Node{n}, nil)
+			endReplace()
 			if !idx.recordFileReadVersion(mtimeKey, absPath, readVersion) {
 				return idx.fileIndexFailureError(absPath)
 			}
@@ -5596,6 +5608,7 @@ func (idx *Indexer) indexFile(
 	idx.replaceContentSections(graphPath, result.Nodes, false)
 
 	idx.graph.AddBatch(result.Nodes, append(result.Edges, legacyCarried...))
+	endReplace()
 	idx.persistFileMeta(relPath, src, result)
 	idx.persistConstValues(result)
 	// No subsequent stage reads source bytes or the parse tree. Release both

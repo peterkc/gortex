@@ -1198,7 +1198,17 @@ func (idx *Indexer) commitStructuralIncrementalBatch(
 	idx.deleteSymbolFTS(oldFTSNodeIDs)
 	idx.applyLap("fts_delete")
 	stdlibCandidates := idx.captureStdlibCandidates(paths, view.outByNode)
+	// The eviction and the AddBatch below are two store transactions. Between
+	// their commits a reader of the live store sees these files with no nodes
+	// and no edges. MCP reads avoid that gap through the edited file's pending
+	// projection (mcp/projected_reads.go ensureProjected) or the relation
+	// barrier (mcp/relation_freshness.go awaitRelationFreshness); other readers
+	// can see it. The gate marks it for readers that must not act on such a
+	// read, such as safe_delete_symbol (structural_replace_gate.go).
+	endReplace := idx.structuralReplace.begin()
+	defer endReplace()
 	idx.evictFileIdentities(paths, legacyIDs, legacyPaths)
+	inStructuralReplaceWindow("structuralBatch", paths)
 	idx.applyLap("evict")
 	// The carried in-edges ride the same AddBatch as the fresh payload: the
 	// eviction above deletes every edge incident to a doomed node, including
@@ -1208,6 +1218,7 @@ func (idx *Indexer) commitStructuralIncrementalBatch(
 	// A function re-derived unchanged keeps its clone rows (clone_carry.go).
 	carried = append(carried, idx.carryCloneRowsOfUnchangedBodies(stages, view, nodes)...)
 	idx.graph.AddBatch(nodes, append(edges, carried...))
+	endReplace()
 	idx.restateUnchangedContracts(stages)
 	idx.applyLap("add_batch")
 	idx.relinkImportNodesToModules(nodes)

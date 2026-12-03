@@ -522,6 +522,14 @@ Before a rename, deletion, or signature change, send `require_fresh:true`,
 it is intentionally absent from tool schemas. Text and declaration capability
 scopes do not select a publication tier.
 
+Re-indexing a file replaces its graph rows in two store steps, so for a few
+milliseconds a direct graph read sees that file with no symbols or edges. Reads
+that bind the file's pending projection or wait on the relation barrier avoid
+the gap. `safe_delete_symbol` with `dry_run:false` waits for an in-flight
+replacement up to its relation wait, and otherwise refuses with the retriable
+`file_view_pending` error (`reason:"reindex_in_flight"`); it never deletes on a
+reference count read inside the gap.
+
 Pending or failed answers carry a visible tier line in text/TOON/compact output;
 GCX preserves its `GCX1` header and places the line immediately after it. JSON
 carries the same fields in its freshness block. An idle fresh answer gains no
