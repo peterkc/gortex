@@ -397,13 +397,6 @@ func (idx *Indexer) captureRebuildContractFacts(ctx context.Context, graphPath, 
 						// The Go extractor found no struct body for this declaration.
 						c.Shapes[node.ID] = nil
 						continue
-					case "type_alias":
-						// An alias can have a literal body. Never scan into the next declaration.
-						if node.EndLine < node.StartLine || node.EndLine > len(lines) {
-							c.Shapes[node.ID] = nil
-							continue
-						}
-						lines = lines[:node.EndLine]
 					}
 				}
 				shape = extract(lines, node.StartLine, node.EndLine)
