@@ -1,0 +1,7 @@
+# Evidence transport probe (gtx-gnbi), valid file set: every job must upload.
+os ubuntu-24.04-arm
+os ubuntu-24.04
+os windows-latest
+race false
+evidence internal/ciprobe/inventory.txt
+pkg ./internal/ciprobe ^TestCIEvidenceProbe$
