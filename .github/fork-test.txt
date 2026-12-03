@@ -1,0 +1,7 @@
+# P1 corrected RED (one patch on semantic tree cbf0045b), option C
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^TestRebuildP1StorageSemantic$
