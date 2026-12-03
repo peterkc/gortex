@@ -248,9 +248,7 @@ func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge) error {
 		}
 	}
 	if edge.Kind == graph.EdgeMemberOf {
-		if err := batch.Delete(rebuildGoMethodReceiptKey(key), nil); err != nil {
-			return err
-		}
+		
 		if err := batch.Delete(rebuildGoMethodRepairKey(key), nil); err != nil {
 			return err
 		}
