@@ -1,0 +1,6 @@
+# gtx-ddo7 (gortex-dev): internal/mcp whole package once, race on.
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp
