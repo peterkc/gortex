@@ -123,11 +123,7 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 				if goMethods == nil {
 					goMethods = make(map[string]*graph.Node)
 				}
-				if _, duplicate := goMethods[n.ID]; duplicate {
-					goMethods[n.ID] = nil // no unique accepted declaration at this ID
-				} else {
-					goMethods[n.ID] = n
-				}
+				goMethods[n.ID] = n
 			}
 			if deferred {
 				if err := b.captureRebuildHeldNode(n.ID, f.File.FilePath, f.EffectiveLanguage); err != nil {
