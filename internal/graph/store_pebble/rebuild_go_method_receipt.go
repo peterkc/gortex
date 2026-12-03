@@ -82,7 +82,7 @@ func (b *BuildStore) RecordRebuildGoMethodFrontier(hadPending bool) error {
 func readGoMethodEvidence(reader pebble.Reader, key []byte, size int) ([]byte, error) {
 	return pendingGet(reader, key, func(raw []byte) ([]byte, error) {
 		if len(raw) != size {
-			return nil, invalid("Go method owner evidence format")
+			return nil, nil
 		}
 		return bytes.Clone(raw), nil
 	})
