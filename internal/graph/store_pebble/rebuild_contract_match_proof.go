@@ -44,7 +44,7 @@ func (b *BuildStore) checkMatchEndpoints(e *graph.Edge) error {
 }
 
 func checkColdMatchPayload(e *graph.Edge) error {
-	if e.Kind != graph.EdgeMatches || e.From == "" || e.To == "" || e.From == e.To ||
+	if e.Kind != graph.EdgeMatches || e.To == "" || e.From == e.To ||
 		e.FilePath == "" || e.Line < 1 || e.CrossRepo || e.Meta != nil || e.Origin != graph.OriginASTResolved ||
 		e.Confidence != 1 || e.ConfidenceLabel != "EXTRACTED" {
 		return invalid("invalid cold contract match payload")
