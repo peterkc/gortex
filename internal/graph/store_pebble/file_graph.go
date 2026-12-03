@@ -158,6 +158,7 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 			method := goMethods[e.From]
 			goMember := rebuildGoMethodReceiptMatches(f.File.FilePath, e, method)
 			if goMember {
+				// A future non-capture mover must not inherit this receipt lineage.
 				custody.raw = edgeKey // explicit first-winner receipt, not implicit stationarity
 			}
 			if err := b.writePendingEdge(e, custody, false); err != nil {

@@ -57,6 +57,9 @@ func (r *Owner) Handle() {}
 		{name: "wrong receiver", change: "receipt receiver"},
 		{name: "wrong site", change: "receipt line"},
 		{name: "wrong file", change: "receipt site"},
+		{name: "raw path differs from NFC receipt", change: "raw path"},
+		{name: "non-identifier receiver", change: "receiver token"},
+		{name: "duplicate method ID", change: "duplicate method"},
 		{name: "wrong declaration file", change: "receipt node file"},
 		{name: "wrong source language", change: "receipt node language"},
 		{name: "raw receipt field", change: "receipt kind"},
@@ -115,6 +118,23 @@ func (r *Owner) Handle() {}
 				edge.Line++
 			case "receipt site":
 				edge.FilePath = "other/methods.go"
+			case "raw path":
+				// Replay normalizes the receipt file key, not the node and edge paths.
+				facts.File.FilePath = "caf\u00e9/methods.go"
+				method.FilePath = "cafe\u0301/methods.go"
+				method.ID = method.FilePath + "::Owner.Handle"
+				edge.From, edge.To, edge.FilePath = method.ID, method.FilePath+"::Owner", method.FilePath
+			case "receiver token":
+				method.Meta = map[string]any{"receiver": "pkg.Owner"}
+				method.ID = file + "::pkg.Owner.Handle"
+				edge.From, edge.To = method.ID, file+"::pkg.Owner"
+			case "duplicate method":
+				// The last declaration matches the sole membership edge. Keeping
+				// the last declaration alone would certify a duplicate ID.
+				earlier := method
+				earlier.StartLine, earlier.EndLine = 1, 1
+				facts.Nodes = []*graph.Node{&earlier, &method}
+				facts.File.NodeCount = len(facts.Nodes)
 			case "receipt node file":
 				method.FilePath = "other/methods.go"
 			case "receipt node language":
@@ -364,6 +384,8 @@ func (r *Owner) Handle() {}
 					require.ErrorContains(t, err, "working edge identity does not match key")
 				case "absent source":
 					require.ErrorContains(t, err, "dangling relations endpoint \""+method.ID+"\"")
+				case "raw path", "receiver token", "duplicate method":
+					require.ErrorContains(t, err, "dangling relations endpoint \""+edge.To+"\"")
 				}
 				require.Empty(t, tables, "no Relations offer")
 				current := stageRead(t, head)
