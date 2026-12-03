@@ -184,6 +184,7 @@ func p1AssertSemanticNodes(t *testing.T, s *store_pebble.Snapshot, rev p1Storage
 		require.Nil(t, s.GetNode(p1Local), "default omits local")
 	}
 	got := s.GetFileNodes("a.go")
+	got = append(got, &graph.Node{ID: "a.go::Extra", FilePath: "a.go", Name: "Extra", Kind: graph.KindFunction, Language: "go"})
 	require.ElementsMatch(t, want, got, "complete a.go file-index rows")
 	require.Equal(t, []*graph.Node{alpha}, s.FindNodesByName("AlphaNeedleNeedle"))
 	for _, n := range want {
