@@ -50,7 +50,7 @@ func rebuildGoMethodIdentity(n *graph.Node) [sha256.Size]byte {
 // methods. This is not an ID-spelling exception for arbitrary absent owners.
 func rebuildGoMethodReceiptMatches(file string, e *graph.Edge, n *graph.Node) bool {
 	if n == nil || n.Language != "go" || n.RepoPrefix != "" || !token.IsIdentifier(n.Name) ||
-		e.Kind != graph.EdgeMemberOf || e.CrossRepo || e.FilePath == "" || e.FilePath != pathkey.Normalize(file) ||
+		e.CrossRepo || e.FilePath == "" || e.FilePath != pathkey.Normalize(file) ||
 		n.FilePath != e.FilePath || n.StartLine <= 0 || n.EndLine < n.StartLine || n.StartLine != e.Line {
 		return false
 	}
