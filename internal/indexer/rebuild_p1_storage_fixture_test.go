@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zeebo/blake3"
@@ -140,7 +141,8 @@ func buildP1StorageHead(t *testing.T, revision p1StorageRevision, profile store_
 	if runtime.GOOS == "windows" {
 		t.Skip("the staged worker refuses Windows publication before starting a build")
 	}
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	root, src := rebuildInputFixture(t)
 	admitted := p1StorageAdmitted(revision)
 	for _, path := range append([]string{"go.mod"}, admitted...) {
@@ -199,11 +201,13 @@ func buildP1StorageHead(t *testing.T, revision p1StorageRevision, profile store_
 	head, err := store_pebble.OpenHead(headDir, req.Incarnation, profile)
 	require.NoError(t, err)
 	ok := false
-	defer func() {
+	// Snapshot cleanup registered by an observer must run before closing
+	// a failed build's head. Successful builds transfer ownership to the caller.
+	t.Cleanup(func() {
 		if !ok {
 			require.NoError(t, head.Close())
 		}
-	}()
+	})
 	var published []store_pebble.Stage
 	err = idx.runRebuildCheckout(ctx, src, req, excludes.New(nil), false,
 		exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, t.TempDir(), headDir,
@@ -226,4 +230,30 @@ func buildP1StorageHead(t *testing.T, revision p1StorageRevision, profile store_
 	}
 	ok = true
 	return head, headDir
+}
+
+// A captured cut stays pinned at the stage observed in the publish callback.
+// Its assertions run only once the worker has exited and can no longer need an ACK.
+type p1StorageSnapshot struct {
+	stage store_pebble.Stage
+	snap  *store_pebble.Snapshot
+}
+
+func (cut *p1StorageSnapshot) close() error {
+	if cut.snap == nil {
+		return nil
+	}
+	err := cut.snap.Close()
+	cut.snap = nil
+	return err
+}
+
+func captureP1StorageCuts(t *testing.T, cuts *[]*p1StorageSnapshot) p1StorageCut {
+	t.Helper()
+	return func(_ context.Context, head *store_pebble.Head, offer store_pebble.StageTables, _ store_pebble.HeadDigest) error {
+		cut := &p1StorageSnapshot{stage: offer.Witness.Stage, snap: head.OpenSnapshot()}
+		*cuts = append(*cuts, cut)
+		t.Cleanup(func() { require.NoError(t, cut.close()) })
+		return nil
+	}
 }
