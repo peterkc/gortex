@@ -35,7 +35,9 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	}
 	dir, receiver := filePathDir(edge.FilePath), edgeReceiverType(edge)
 	fieldSite := edge.Kind == graph.EdgeReads || edge.Kind == graph.EdgeWrites
+	const sameDirField = 3
 	var fields [4]string
+	ambiguousLocalField := false
 
 	// Four fixed summaries mirror the two retain-on-empty C# applicability
 	// filters. Even non-callable name matches count for these filters and for
@@ -99,7 +101,8 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 					keepFirstRebuildField(&fields[2], n.ID)
 				}
 				if candidateDir == dir {
-					keepFirstRebuildField(&fields[3], n.ID)
+					ambiguousLocalField = ambiguousLocalField || fields[sameDirField] != "" && fields[sameDirField] != n.ID
+					keepFirstRebuildField(&fields[sameDirField], n.ID)
 				}
 			}
 			if all.all.count == 0 {
@@ -123,6 +126,10 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	query.finish = func() error {
 		for i, id := range fields {
 			if id != "" {
+				// A directory match alone cannot choose a Go field owner.
+				if i == sameDirField && ambiguousLocalField && lang == "go" {
+					return nil
+				}
 				edge.To, edge.Confidence = id, [4]float64{0.95, 0.85, 0.85, 0.6}[i]
 				return nil
 			}
