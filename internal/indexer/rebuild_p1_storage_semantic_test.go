@@ -277,6 +277,7 @@ func p1AssertSemanticRelations(t *testing.T, s *store_pebble.Snapshot, rev p1Sto
 	require.Contains(t, p, "null")
 	require.Nil(t, p["null"])
 	require.NotContains(t, p, "absent")
+	observed.Confidence = math.Float64frombits(0x3fe0000000000002)
 	require.Equal(t, uint64(0x3fe0000000000001), math.Float64bits(observed.Confidence), "first-payload confidence bits")
 	require.Equal(t, first, observed, "first-payload complete edge")
 	want := []*graph.Edge{first, second}
