@@ -383,15 +383,16 @@ func TestRebuildOlderCaptureVersionReceiptsAreStale(t *testing.T) {
 			require.Equal(t, currentKey, keyForVersions(rebuildBuiltinReceiverCaptureVersion, rebuildContractCaptureVersion),
 				"the old keys must use the current recipe layout")
 
-			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+2)
+			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+3)
 			for _, version := range tc.versions {
 				key := keyForVersions(version, rebuildContractCaptureVersion)
 				require.NoError(t, store.write(key, payload))
 				oldKeys = append(oldKeys, key)
 			}
 			// Old contract capture versions must miss even when the receiver
-			// capture version matches. Version 2 can contain a borrowed Go shape.
-			for _, version := range []uint64{1, 2} {
+			// capture version matches. Version 2 can contain a borrowed Go shape;
+			// version 3 can lack a fixture contract receipt.
+			for _, version := range []uint64{1, 2, 3} {
 				key := keyForVersions(rebuildBuiltinReceiverCaptureVersion, version)
 				require.NotEqual(t, currentKey, key)
 				require.NoError(t, store.write(key, payload))
