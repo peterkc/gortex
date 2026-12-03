@@ -41,3 +41,46 @@ func TestGoTypeQualifierEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestGoReceiveChannelTypeQualifierEvidence(t *testing.T) {
+	fix := runGoExtract(t, `package p
+import "example.org/item"
+func F(ch <-chan item.Thing) <-chan item.Thing { return ch }
+`)
+	for _, kind := range []graph.EdgeKind{graph.EdgeReturns, graph.EdgeTypedAs} {
+		n := 0
+		for _, e := range fix.edgesByKind[kind] {
+			if e.To == "unresolved::Thing" {
+				n++
+				require.Equal(t, "item", e.Meta[graph.MetaGoTypeQualifier])
+			}
+		}
+		require.Equal(t, 1, n, "missing %s", kind)
+	}
+}
+
+func TestGoTypeRefQualifierMatchesTarget(t *testing.T) {
+	for _, tc := range []struct{ written, target, qualifier string }{
+		{"item.Thing", "Thing", "item"},
+		{"*item.Thing", "Thing", "item"},
+		{"[]*item.Thing", "Thing", "item"},
+		{"[4]*item.Thing", "Thing", "item"},
+		{"<-chan item.Thing", "Thing", "item"},
+		{"chan<- item.Thing", "Thing", "item"},
+		{"chan item.Thing", "", ""},
+		{"map[item.Key]item.Thing", "", ""},
+		{"func(item.Thing) item.Other", "", ""},
+		{"(item.Thing)", "Thing", "item"},
+		{"item.Box[other.Thing]", "Box", "item"},
+		{"Box[item.Thing]", "Box", ""},
+		{"*Thing", "Thing", ""},
+		{"[]Thing", "Thing", ""},
+		{"chan Thing", "", ""},
+		{"map[string]Thing", "", ""},
+	} {
+		t.Run(tc.written, func(t *testing.T) {
+			require.Equal(t, tc.target, canonicalizeGoTypeRef(tc.written))
+			require.Equal(t, tc.qualifier, goTypeQualifier(tc.written))
+		})
+	}
+}

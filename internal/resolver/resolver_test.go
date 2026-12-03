@@ -673,6 +673,19 @@ func TestResolveAll_MethodValuePromotesReadToReferences(t *testing.T) {
 func TestResolveAll_ReturnsAndTypedAsResolveToType(t *testing.T) {
 	g := graph.New()
 	g.AddNode(&graph.Node{
+		ID: "pkg/tsitter/tsitter.go", Kind: graph.KindFile, FilePath: "pkg/tsitter/tsitter.go", Language: "go",
+		Meta: map[string]any{graph.MetaGoPackageName: "tsitter"},
+	})
+	g.AddNode(&graph.Node{
+		ID: "pkg/ocaml/ocaml.go::import::example.test/p/pkg/tsitter", Kind: graph.KindImport,
+		Name: "tsitter", FilePath: "pkg/ocaml/ocaml.go", Language: "go",
+		Meta: map[string]any{"path": "example.test/p/pkg/tsitter"},
+	})
+	g.AddEdge(&graph.Edge{
+		From: "pkg/ocaml/ocaml.go", To: "pkg/ocaml/ocaml.go::import::example.test/p/pkg/tsitter",
+		Kind: graph.EdgeContains, FilePath: "pkg/ocaml/ocaml.go", Line: 2,
+	})
+	g.AddNode(&graph.Node{
 		ID: "pkg/tsitter/tsitter.go::Language", Kind: graph.KindType, Name: "Language",
 		FilePath: "pkg/tsitter/tsitter.go", StartLine: 30, Language: "go",
 	})

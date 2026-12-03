@@ -1,6 +1,8 @@
 package languages
 
 import (
+	"go/ast"
+	goparser "go/parser"
 	"strconv"
 	"strings"
 
@@ -923,6 +925,10 @@ func emitGoSpawnEdge(c goDeferredCall, callerID, target, filePath string, result
 // Returns "" for map/chan/func/struct/interface anonymous types and
 // for empty input.
 func canonicalizeGoTypeRef(t string) string {
+	if strings.Contains(t, ".") {
+		name, _ := goQualifiedTypeRef(t)
+		return name
+	}
 	t = strings.TrimSpace(t)
 	if t == "" {
 		return ""
@@ -941,38 +947,57 @@ func canonicalizeGoTypeRef(t string) string {
 		return ""
 	}
 	t = strings.TrimPrefix(t, "*")
-	if i := strings.LastIndex(t, "."); i >= 0 {
-		t = t[i+1:]
-	}
 	if i := strings.Index(t, "["); i >= 0 {
 		t = t[:i]
 	}
 	return strings.TrimSpace(t)
 }
 
-// goTypeQualifier retains the qualifier of the outer named type; the
-// existing canonical target deliberately stays unchanged. Generic argument
-// types are handled separately by the type-use pass.
-func goTypeQualifier(written string) string {
-	t := strings.TrimSpace(written)
+// goQualifiedTypeRef extracts both the target and its qualifier from the
+// same outer named type. A dot in a generic argument is not the qualifier
+// of the outer type. The qualified leaves of anonymous types are emitted
+// separately by the type-use pass.
+func goQualifiedTypeRef(written string) (name, qualifier string) {
+	if !strings.Contains(written, ".") {
+		return "", ""
+	}
+	expr, err := goparser.ParseExpr(written)
+	if err != nil {
+		return "", ""
+	}
 	for {
-		if strings.HasPrefix(t, "*") {
-			t = strings.TrimSpace(t[1:])
-		} else if strings.HasPrefix(t, "[") {
-			end := strings.Index(t, "]")
-			if end < 0 {
-				return ""
+		switch t := expr.(type) {
+		case *ast.Ident:
+			return t.Name, ""
+		case *ast.SelectorExpr:
+			if pkg, ok := t.X.(*ast.Ident); ok {
+				return t.Sel.Name, pkg.Name
 			}
-			t = strings.TrimSpace(t[end+1:])
-		} else {
-			break
+			return "", ""
+		case *ast.StarExpr:
+			expr = t.X
+		case *ast.ParenExpr:
+			expr = t.X
+		case *ast.ArrayType:
+			expr = t.Elt
+		case *ast.IndexExpr:
+			expr = t.X
+		case *ast.IndexListExpr:
+			expr = t.X
+		case *ast.ChanType:
+			if t.Dir == ast.SEND|ast.RECV {
+				return "", "" // bidirectional channels use the type-use pass
+			}
+			expr = t.Value
+		default:
+			return "", ""
 		}
 	}
-	t, _, _ = strings.Cut(t, "[")
-	if q, _, ok := strings.Cut(t, "."); ok {
-		return strings.TrimSpace(q)
-	}
-	return ""
+}
+
+func goTypeQualifier(written string) string {
+	_, qualifier := goQualifiedTypeRef(written)
+	return qualifier
 }
 
 func goTypeQualifierMeta(qualifier string) map[string]any {

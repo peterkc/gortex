@@ -258,8 +258,11 @@ func TestStaleLangsDetection(t *testing.T) {
 				t.Errorf("extractor salt for %s = %q, want %q", path, got, want)
 			}
 		}
-		// Old snapshots did not record local bindings for builtin-name calls.
-		if got, want := merkleSaltFor("model.go"), policySalt+"|go@9"; got != want {
+		// Old snapshots did not consistently pair the qualified type target and qualifier.
+		if got := ExtractorVersionStaleLangs(snapshotJSON(t, map[string]int{"go": 10})); !reflect.DeepEqual(got, []string{"go"}) {
+			t.Errorf("snapshot stored before qualified type normalization = %v, want [go]", got)
+		}
+		if got, want := merkleSaltFor("model.go"), policySalt+"|go@11"; got != want {
 			t.Errorf("Go extractor salt = %q, want %q", got, want)
 		}
 

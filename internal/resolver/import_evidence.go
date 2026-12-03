@@ -274,8 +274,8 @@ func (r *Resolver) callerOutEdges(callerFile string) []*graph.Edge {
 }
 
 // prefetchImportEdges loads, in one batched read, the outgoing edges of
-// every JS/TS caller file behind edges — the import statements
-// importedFilesFor walks for every bare call. known is an optional
+// JS/TS caller files and Go files with qualified type uses — the import
+// statements consulted by importedFilesFor and goQualifiedTypeScope. known is an optional
 // already-loaded out-edge map (the incremental page frontier) consumed
 // before asking the store. Without this every JS/TS call edge cost one
 // point GetOutEdges on the caller file, which on a disk backend is one
@@ -296,7 +296,7 @@ func (r *Resolver) prefetchImportEdges(edges []*graph.Edge, known map[string][]*
 			continue
 		}
 		caller := e.FilePath
-		if caller == "" || !isJSTSPath(caller) {
+		if caller == "" || (!isJSTSPath(caller) && e.Meta[graph.MetaGoTypeQualifier] == nil) {
 			continue
 		}
 		if _, dup := seen[caller]; dup {

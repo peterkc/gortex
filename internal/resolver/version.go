@@ -53,7 +53,8 @@ import (
 // two or more same-named fields stays unresolved.
 // Go builtin-name calls respect local lexical bindings before attribution.
 // Bare Go type and capture names bind only within the declaring package.
-const ResolutionSemanticsVersion = 14
+// Qualified Go type uses bind only in packages imported by the caller file.
+const ResolutionSemanticsVersion = 15
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
