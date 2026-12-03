@@ -332,9 +332,6 @@ func (idx *Indexer) buildRebuildFileStages(
 				return counts, err
 			}
 		}
-		if err := private.IsolateRebuildLinks(ctx); err != nil {
-			return counts, err
-		}
 		census.receipts = idx.rebuildSelectedDataflowReceipts(ctx, job, store, &census, private)
 	}
 	counts.census = &census
