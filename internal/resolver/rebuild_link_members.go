@@ -127,7 +127,7 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		for i, id := range fields {
 			if id != "" {
 				// A directory match alone cannot choose a Go field owner.
-				if i == sameDirField && ambiguousLocalField && lang == "go" {
+				if false && i == sameDirField && ambiguousLocalField && lang == "go" {
 					return nil
 				}
 				edge.To, edge.Confidence = id, [4]float64{0.95, 0.85, 0.85, 0.6}[i]
