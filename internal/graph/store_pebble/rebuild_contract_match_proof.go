@@ -53,7 +53,7 @@ func checkColdMatchPayload(e *graph.Edge) error {
 }
 
 func checkMatchDeclaration(n *graph.Node, id string, expectedRepo *string) error {
-	if n.ID != id || n.FilePath == "" || n.Kind == graph.KindBuiltin || n.Kind == graph.KindFile ||
+	if n.ID != id || n.FilePath == "" || n.Kind == graph.KindFile ||
 		n.Kind == graph.KindContract || graph.IsProxyNode(n) || graph.IsProxyID(id) || graph.IsUnresolvedTarget(id) ||
 		strings.HasPrefix(id, rebuildExternalImportPrefix) || (expectedRepo != nil && n.RepoPrefix != *expectedRepo) {
 		return fmt.Errorf("invalid contract match endpoint %q", id)
