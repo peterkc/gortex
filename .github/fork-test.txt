@@ -1,0 +1,6 @@
+# gortex-dev gtx-qvku head 0d92bccb: -count=20 of the 4 named tests on windows-latest (no race)
+os windows-latest
+race false
+timeout 40
+count 20
+pkg ./internal/semantic/goanalysis ^(TestTypecheckCacheBudgetEvictsState|TestStrippedSiblingsLoadWithSoftErrorsOnly|TestTypecheckCacheTrimmedExports.*)$
