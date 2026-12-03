@@ -1,0 +1,7 @@
+# Pass 4 field-read ambiguity pin (t3 v2), race on amd64
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver ^(TestRebuildGoFieldReadAmbiguity|TestRebuildMemberNativeRows)$
