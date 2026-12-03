@@ -1,0 +1,6 @@
+# lane.go:209 control A: test-only tree 373bb859, amd64 race on
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^TestRebuildLane209FieldTargets$
