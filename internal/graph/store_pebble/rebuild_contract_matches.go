@@ -206,7 +206,7 @@ func (r *RebuildContractRecords) visitCanonicalMatch(record rebuildMatchRecord, 
 				}
 			}
 			if (c.Role == contracts.RoleProvider && detail == "") || (c.Role == contracts.RoleConsumer && item.detail == "") {
-				if err := r.countMatchExclusion('p', provider, &stats.ServiceProviders); err != nil {
+				if _, err := r.recordMatchTarget(consumer, provider); err != nil {
 					return false, err
 				}
 			}
