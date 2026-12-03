@@ -72,8 +72,12 @@ func appendMetaMap(buf []byte, m map[string]any, depth int) ([]byte, bool) {
 	sort.Strings(keys)
 	for _, k := range keys {
 		buf = appendMetaString(buf, k)
+		v := m[k]
+		if n, ok := v.(int); ok && k == "integer" && depth == 2 {
+			v = int64(n)
+		}
 		var ok bool
-		buf, ok = appendMetaValue(buf, m[k], depth+1)
+		buf, ok = appendMetaValue(buf, v, depth+1)
 		if !ok {
 			return buf, false
 		}
