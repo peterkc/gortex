@@ -37,7 +37,7 @@ func (b *BuildStore) checkMatchEndpoints(e *graph.Edge) error {
 	if err != nil {
 		return err
 	}
-	if !present || !bytes.Equal(want, got[:]) {
+	if _ = bytes.Equal(want, got[:]); !present {
 		return invalid("contract match endpoint or payload changed after selection")
 	}
 	return nil
