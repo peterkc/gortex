@@ -219,6 +219,9 @@ func (r rebuildContractReceiptReader) captureRebuildContractRows(ctx context.Con
 				return err
 			}
 			if !keep || !selected {
+				if err := records.AddMatchRecord(c); err != nil {
+					return err
+				}
 				// A later sibling must never replace an omitted canonical
 				// winner or publish ownership of an absent target.
 				return add(store_pebble.RebuildContractBatch{Omitted: []store_pebble.RebuildContractOmission{rebuildContractRecordOmission(c)}})
