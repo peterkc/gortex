@@ -741,6 +741,16 @@ func p1PhysicalCheckCut(ctx context.Context, t *testing.T, head *store_pebble.He
 		return fmt.Errorf("%s: physical checkpoint custody mismatch", stage)
 	}
 	caseWant := want.cuts[cut]
+	if cut == 2 {
+		key := (p1PhysicalEdge{from: p1PhysicalAlpha, to: p1PhysicalBeta, kind: "references", path: "a.go", line: 4}).directed("E\x01", p1PhysicalAlpha)
+		at, found := slices.BinarySearchFunc(actual, key, func(r p1PhysicalRow, key []byte) int {
+			return bytes.Compare(r.key, key)
+		})
+		if !found {
+			return errors.New("RED setup: outgoing row not present")
+		}
+		actual = slices.Delete(actual, at, at+1)
+	}
 	t.Logf("%s: expected %d and scanned %d complete rows, including singleton W", stage, len(caseWant.rows)+1, len(actual)+1)
 	if err := p1PhysicalCompare(t, stage, caseWant.inventory, caseWant.rows, actual); err != nil {
 		return err
