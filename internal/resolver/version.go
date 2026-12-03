@@ -49,7 +49,9 @@ import (
 // within 8 hops of a requested name, now resolve fully in any order.
 // Temporal const aliases follow the literal ambiguity rule: a name whose nodes
 // give different values, or that reaches a dropped name, no longer dereferences.
-const ResolutionSemanticsVersion = 11
+// A Go field read or write whose only evidence is a same-directory match among
+// two or more same-named fields stays unresolved.
+const ResolutionSemanticsVersion = 12
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
