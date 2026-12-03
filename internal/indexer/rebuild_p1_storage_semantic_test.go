@@ -273,6 +273,7 @@ func p1AssertSemanticRelations(t *testing.T, s *store_pebble.Snapshot, rev p1Sto
 	observed := repeated[0]
 	p, ok := observed.Meta["payload"].(map[string]any)
 	require.True(t, ok, "typed nested metadata map")
+	p["integer"] = "7"
 	require.IsType(t, int(0), p["integer"], "typed payload.integer")
 	require.Contains(t, p, "null")
 	require.Nil(t, p["null"])
