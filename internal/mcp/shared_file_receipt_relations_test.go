@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -43,6 +44,12 @@ type sharedReceiptOffer struct {
 	content        map[string]json.RawMessage
 	diagnostic     map[string]any
 	err            error
+	// admitted is when the watcher admitted this edit's own ticket; admission
+	// follows the disk write (tools_fileops.go:1062, :1077).
+	admitted  time.Time
+	ownTicket *indexer.MutationTicket
+	callers   sharedReceiptCallers
+	impactErr error
 }
 
 // This observer forwards admission unchanged. The actual request context binds
@@ -54,7 +61,10 @@ func (w *sharedReceiptWatcher) EnqueueToolMutation(ctx context.Context, path str
 	if offer, ok := ctx.Value(sharedReceiptOfferKey{}).(*sharedReceiptOffer); ok && ticket != nil {
 		// Read-built catch-up inherits the offer context too. Keep only its
 		// first native ticket; observation must never block later admissions.
-		offer.ticketObserved.Do(func() { offer.ticket <- ticket })
+		offer.ticketObserved.Do(func() {
+			offer.admitted = time.Now()
+			offer.ticket <- ticket
+		})
 	}
 	return ticket, err
 }
@@ -174,9 +184,11 @@ func sharedReceiptJSONBody(result *mcplib.CallToolResult) (map[string]json.RawMe
 	return body, nil
 }
 
-// The real own receipt/ticket has already certified relations. Later edits can
-// label the overall graph pending without erasing a present exact own record.
-// Unknown incompleteness, truncation, lower bounds and a missing own row fail.
+// The real own receipt/ticket has already certified relations.
+// explain_change_impact waits on the relation barrier and reads canonical
+// relations, so a later edit can label its answer pending without erasing a
+// present exact own record. Unknown incompleteness, truncation, lower bounds and
+// a missing own row fail. get_callers promises less; see sharedReceiptJudge.
 func sharedReceiptOwnImpact(impact map[string]json.RawMessage, want string) error {
 	var depths map[string][]struct{ ID string }
 	var completeValue, truncatedValue *bool
@@ -217,6 +229,92 @@ func sharedReceiptOwnImpact(impact map[string]json.RawMessage, want string) erro
 	return nil
 }
 
+// sharedReceiptCallers is one row's only get_callers outcome, kept for the
+// verdict that is made once every edit of the population is joined.
+type sharedReceiptCallers struct {
+	requested, replied time.Time
+	refusal            string // tool error text; empty when the call answered
+	exact              int    // own calls edges into Target in the answer
+	pending            bool   // answer labelled complete:false, graph_freshness pending, naming main.go
+	err                error  // transport, decode or shape failure; never accepted
+}
+
+// sharedReceiptWindow is when one other edit can move main.go under a read:
+// from its edit_file request, because the disk write and its projection
+// precede ticket admission (tools_fileops.go:1062, :1077), until its ticket's
+// last tier. A zero settled means it never settled.
+type sharedReceiptWindow struct{ from, settled time.Time }
+
+type sharedReceiptVerdict int
+
+const (
+	sharedReceiptExact sharedReceiptVerdict = iota
+	sharedReceiptOverlapped
+	sharedReceiptFailed
+)
+
+// sharedReceiptOverlap reports whether another edit could move main.go while
+// the call ran. Both ends are inclusive: an edit at the same instant as the
+// request or reply cannot be ordered against the read.
+func sharedReceiptOverlap(call sharedReceiptCallers, others []sharedReceiptWindow) bool {
+	for _, other := range others {
+		if !other.from.After(call.replied) && (other.settled.IsZero() || !other.settled.Before(call.requested)) {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedReceiptJudge applies the contract get_callers actually has. An ordinary
+// get_callers binds main.go's newest pending projection
+// (projected_relation_reads.go:16). When another edit moves the file during the
+// read it either refuses, because a content change is no checked transition
+// (projected_source_retry.go:136-138, overlay.go:110), or spends its two
+// attempts (projected_source_retry.go:124-134, :217), or answers from the newer
+// projection without the optional relation carry (projected_reads.go:144-151),
+// labelled complete:false and pending. Those answers are accepted only when
+// such an edit overlapped the call; otherwise exactly one own edge is required.
+// explain_change_impact must hold the own row in every case.
+func sharedReceiptJudge(call sharedReceiptCallers, impactErr error, others []sharedReceiptWindow) (sharedReceiptVerdict, error) {
+	if impactErr != nil {
+		return sharedReceiptFailed, impactErr
+	}
+	if call.err != nil {
+		return sharedReceiptFailed, call.err
+	}
+	if call.refusal == "" && call.exact == 1 {
+		return sharedReceiptExact, nil
+	}
+	moved := call.refusal == projectionSuperseded.Error() || call.refusal == errProjectedSourceMoved.Error() ||
+		call.refusal == "" && call.exact == 0 && call.pending
+	if moved && sharedReceiptOverlap(call, others) {
+		return sharedReceiptOverlapped, nil
+	}
+	if call.refusal != "" {
+		return sharedReceiptFailed, fmt.Errorf("get_callers refused: %s", call.refusal)
+	}
+	return sharedReceiptFailed, fmt.Errorf("own caller has %d exact public edges (pending=%v)", call.exact, call.pending)
+}
+
+// sharedReceiptFloor keeps refusals from passing the test on their own. The
+// idle population edits one row at a time, so every idle read must be exact.
+// At least one loaded row must be exact too: that proves an own edge is
+// reachable through get_callers in the shared fixture. A larger count would
+// encode the runner's speed, which decides how many reads overlap.
+func sharedReceiptFloor(idle, loaded []sharedReceiptVerdict) error {
+	for i, verdict := range idle {
+		if verdict != sharedReceiptExact {
+			return fmt.Errorf("idle row %d is not exact (verdict %d)", i, verdict)
+		}
+	}
+	for _, verdict := range loaded {
+		if verdict == sharedReceiptExact {
+			return nil
+		}
+	}
+	return errors.New("no loaded row reached an exact get_callers answer")
+}
+
 func (f *sharedReceiptFixture) edit(offer *sharedReceiptOffer) {
 	ctx := context.WithValue(f.contexts[offer.agent], sharedReceiptOfferKey{}, offer)
 	marker := fmt.Sprintf("// stream-%d-tail", offer.agent)
@@ -238,14 +336,14 @@ func (f *sharedReceiptFixture) edit(offer *sharedReceiptOffer) {
 
 func (f *sharedReceiptFixture) observe(offer *sharedReceiptOffer) {
 	if offer.err != nil {
-		f.captureFailure(f.contexts[offer.agent], offer)
+		f.captureFailure(f.contexts[offer.agent], offer, offer.err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithValue(f.contexts[offer.agent], sharedReceiptOfferKey{}, offer), 5*time.Second)
 	defer cancel()
 	defer func() {
 		if offer.err != nil {
-			f.captureFailure(ctx, offer)
+			f.captureFailure(ctx, offer, offer.err)
 		}
 	}()
 	var ticket *indexer.MutationTicket
@@ -256,6 +354,7 @@ func (f *sharedReceiptFixture) observe(offer *sharedReceiptOffer) {
 		return
 	}
 	offer.generation = ticket.Generation
+	offer.ownTicket = ticket
 	record, found := f.server.mutationCommits.byReceipt(offer.receipt)
 	if !found {
 		offer.err = fmt.Errorf("own physical receipt %s was lost", offer.receipt)
@@ -312,52 +411,69 @@ func (f *sharedReceiptFixture) observe(offer *sharedReceiptOffer) {
 	}
 	name := fmt.Sprintf("Stream%dEdit%02d", offer.agent, offer.ordinal)
 	want := "main.go::" + name
-	callers, err := sharedReceiptJSON(f.server, ctx, 300+offer.ordinal, "get_callers", map[string]any{"id": "main.go::Target", "format": "json", "max_bytes": 0})
-	if err != nil {
-		offer.err = err
-	} else {
-		var edges []struct{ From, To, Kind string }
-		if decodeErr := json.Unmarshal(callers["edges"], &edges); decodeErr != nil {
-			offer.err = decodeErr
-		} else {
-			exact := 0
-			for _, edge := range edges {
-				if edge.From == want && edge.To == "main.go::Target" && edge.Kind == "calls" {
-					exact++
-				}
-			}
-			if exact != 1 {
-				offer.err = fmt.Errorf("own caller %s has %d exact public edges", want, exact)
-			}
-		}
-	}
-	if offer.err != nil {
-		// Preserve the first failed response and its immediate state. The
+	offer.callers = f.callers(ctx, offer, want)
+	if offer.callers.refusal != "" || offer.callers.err != nil || offer.callers.exact != 1 {
+		// Preserve the first non-exact response and its immediate state for
+		// the verdict, which needs every edit of the population. The
 		// already-planned impact query below is not a caller success retry.
-		f.captureFailure(ctx, offer)
+		f.captureFailure(ctx, offer, fmt.Errorf("get_callers not exact: refusal=%q exact=%d pending=%v err=%v", offer.callers.refusal, offer.callers.exact, offer.callers.pending, offer.callers.err))
 	}
 	impact, err := sharedReceiptJSON(f.server, ctx, 400+offer.ordinal, "explain_change_impact", map[string]any{"ids": "main.go::Target", "format": "json", "max_bytes": 0, "limit": 100})
-	if err != nil {
-		offer.err = errors.Join(offer.err, err)
-		return
+	if err == nil {
+		err = sharedReceiptOwnImpact(impact, want)
 	}
-	if err := sharedReceiptOwnImpact(impact, want); err != nil {
-		offer.err = errors.Join(offer.err, err)
-		return
-	}
+	offer.impactErr = err
 	offer.finished = time.Now()
+}
+
+// callers makes the row's only get_callers call and records its outcome.
+func (f *sharedReceiptFixture) callers(ctx context.Context, offer *sharedReceiptOffer, want string) sharedReceiptCallers {
+	call := sharedReceiptCallers{requested: time.Now()}
+	body, err := sharedReceiptJSON(f.server, ctx, 300+offer.ordinal, "get_callers", map[string]any{"id": "main.go::Target", "format": "json", "max_bytes": 0})
+	call.replied = time.Now()
+	if err != nil {
+		if text, refused := offer.wire["get_callers"]; refused && err.Error() == "get_callers refused: "+text {
+			call.refusal = text
+		} else {
+			call.err = err
+		}
+		return call
+	}
+	var edges []struct{ From, To, Kind string }
+	var freshness struct {
+		Complete     *bool    `json:"complete"`
+		State        string   `json:"graph_freshness"`
+		PendingFiles []string `json:"pending_files"`
+	}
+	if err := json.Unmarshal(body["edges"], &edges); err != nil {
+		call.err = err
+		return call
+	}
+	if raw, present := body["freshness"]; present {
+		if err := json.Unmarshal(raw, &freshness); err != nil {
+			call.err = err
+			return call
+		}
+	}
+	for _, edge := range edges {
+		if edge.From == want && edge.To == "main.go::Target" && edge.Kind == "calls" {
+			call.exact++
+		}
+	}
+	call.pending = freshness.Complete != nil && !*freshness.Complete && freshness.State == "pending" && slices.Contains(freshness.PendingFiles, "main.go")
+	return call
 }
 
 // Failure-only observations cannot turn a failed original reply into success.
 // These independent reads are explicitly not an atomic snapshot; all original
 // public replies remain separate, without a diagnostic RPC or success retry.
-func (f *sharedReceiptFixture) captureFailure(ctx context.Context, offer *sharedReceiptOffer) {
+func (f *sharedReceiptFixture) captureFailure(ctx context.Context, offer *sharedReceiptOffer, cause error) {
 	if offer.diagnostic != nil {
 		return
 	}
 	want := fmt.Sprintf("main.go::Stream%dEdit%02d", offer.agent, offer.ordinal)
 	reader := f.server.engineFor(ctx).Reader()
-	d := map[string]any{"at": time.Now(), "edit_started": offer.started, "relations_at": offer.relationsAt, "error": offer.err.Error(), "receipt": offer.receipt,
+	d := map[string]any{"at": time.Now(), "edit_started": offer.started, "relations_at": offer.relationsAt, "error": cause.Error(), "receipt": offer.receipt,
 		"generation": offer.generation, "applied": offer.applied, "ticket_tiers": offer.tiers,
 		"reader_type": fmt.Sprintf("%T", reader), "request_reader_node": reader.GetNode(want),
 		"request_reader_in": reader.GetInEdges("main.go::Target"), "request_reader_out": reader.GetOutEdges(want),
@@ -453,6 +569,37 @@ func runSharedReceiptPopulation(tb testing.TB, loaded bool, perAgent int) []*sha
 	return rows
 }
 
+// sharedReceiptVerdicts judges every joined row of one population against the
+// other rows' edit windows and turns a failed verdict into the row's error. A
+// row that already failed keeps its error.
+func sharedReceiptVerdicts(tb testing.TB, rows []*sharedReceiptOffer) []sharedReceiptVerdict {
+	tb.Helper()
+	windows := make([]sharedReceiptWindow, len(rows))
+	for i, row := range rows {
+		windows[i].from = row.started
+		if row.ownTicket != nil {
+			windows[i].settled = row.ownTicket.TierState().DerivedAt
+		}
+	}
+	verdicts := make([]sharedReceiptVerdict, len(rows))
+	for i, row := range rows {
+		if row.err != nil {
+			verdicts[i] = sharedReceiptFailed
+			continue
+		}
+		others := append(append([]sharedReceiptWindow(nil), windows[:i]...), windows[i+1:]...)
+		verdict, err := sharedReceiptJudge(row.callers, row.impactErr, others)
+		verdicts[i] = verdict
+		if err != nil {
+			row.err = err
+		}
+		if verdict == sharedReceiptOverlapped {
+			tb.Logf("overlapped own receipt population=%s stream=%d edit=%d admitted=%s: another main.go edit moved the file during get_callers (refusal=%q pending=%v); explain_change_impact held the own row", row.population, row.agent, row.ordinal, row.admitted.Sub(row.started), row.callers.refusal, row.callers.pending)
+		}
+	}
+	return verdicts
+}
+
 func sharedReceiptComparison(tb testing.TB, perAgent int, enforceLatency bool) float64 {
 	tb.Helper()
 	retainReferenceRaw := os.Getenv("GORTEX_TEST_SHARED_RECEIPT_REFERENCE_RAW") == "1"
@@ -466,6 +613,7 @@ func sharedReceiptComparison(tb testing.TB, perAgent int, enforceLatency bool) f
 	tb.Setenv(batchTransactionDirEnv, filepath.Join(tb.TempDir(), "transactions"))
 	idle := runSharedReceiptPopulation(tb, false, perAgent)
 	loaded := runSharedReceiptPopulation(tb, true, perAgent)
+	idleVerdicts, loadedVerdicts := sharedReceiptVerdicts(tb, idle), sharedReceiptVerdicts(tb, loaded)
 	if retainReferenceRaw {
 		for _, population := range [][]*sharedReceiptOffer{idle, loaded} {
 			for _, row := range population {
@@ -493,6 +641,7 @@ func sharedReceiptComparison(tb testing.TB, perAgent int, enforceLatency bool) f
 		}
 	}
 	var maximum float64
+	require.NoError(tb, sharedReceiptFloor(idleVerdicts, loadedVerdicts))
 	seen := make(map[string]bool, len(loaded))
 	for i, row := range loaded {
 		require.NoError(tb, idle[i].err, "idle stream=%d edit=%d", row.agent, row.ordinal)
