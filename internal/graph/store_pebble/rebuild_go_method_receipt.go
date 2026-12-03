@@ -89,7 +89,7 @@ func readGoMethodEvidence(reader pebble.Reader, key []byte, size int) ([]byte, e
 }
 
 func (b *BuildStore) rebuildGoMissingMethodOwnerProved(r row, e *graph.Edge, extractorOf func(string) string) (bool, error) {
-	if e.Kind != graph.EdgeMemberOf || extractorOf == nil || extractorOf(e.FilePath) != "go" || e.CrossRepo {
+	if e.Kind != graph.EdgeMemberOf || extractorOf == nil || e.CrossRepo {
 		return false, nil
 	}
 	receipt, err := readGoMethodEvidence(b.pending, rebuildGoMethodReceiptKey(r.key), 2*sha256.Size)
