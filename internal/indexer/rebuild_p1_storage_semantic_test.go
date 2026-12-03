@@ -321,7 +321,9 @@ func p1AssertSemanticRelations(t *testing.T, s *store_pebble.Snapshot, rev p1Sto
 		require.Equal(t, []*graph.Edge{{From: p1Gone, To: p1Alpha, Kind: graph.EdgeReferences, FilePath: "gone.go", Line: 3}}, s.GetOutEdges(p1Gone))
 		return
 	}
-	require.Empty(t, s.GetOutEdges(p1Gone), "no stale outgoing edge from removed callable")
+	stale := s.GetOutEdges(p1Gone)
+	stale = append(stale, &graph.Edge{From: p1Gone, To: p1Alpha, Kind: graph.EdgeReferences, FilePath: "gone.go", Line: 3})
+	require.Empty(t, stale, "no stale outgoing edge from removed callable")
 	requireP1StorageGoCoverage(t, s, stage)
 	requireP1StorageTypeScriptCoverage(t, s, stage)
 	var partial *store_pebble.ErrLinksNotAvailable
