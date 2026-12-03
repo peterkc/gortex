@@ -5208,6 +5208,23 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	callerDir := r.dirFor(e.FilePath)
 	receiverType := edgeReceiverType(e)
 
+	// A Go interface receiver does not prove which implementation runs.
+	// The extractor records its method set on the interface node, not as
+	// callable declarations. With multiple candidates, abstain before the
+	// exact-type, caller-receiver and locality heuristics can pick one.
+	if filepath.Ext(e.FilePath) == ".go" && len(candidates) > 1 && r.receiverIsInterface(e, receiverType) {
+		methodCount := 0
+		for _, c := range candidates {
+			if c.Kind == graph.KindMethod {
+				methodCount++
+				if methodCount > 1 {
+					stats.Unresolved++
+					return
+				}
+			}
+		}
+	}
+
 	// If we have a type hint, try exact type match first. These passes scan
 	// the UNFILTERED candidate set: a receiver typed as T binds to T's method
 	// regardless of whether the caller's file imports T's package. Import-
@@ -5517,6 +5534,11 @@ func (r *Resolver) receiverIsInterface(edge *graph.Edge, receiverType string) bo
 	}
 	for _, n := range r.cachedFindNodesByNameInRepoForEdge(receiverType, r.callerRepoPrefix(edge), edge) {
 		if n.Kind == graph.KindInterface {
+			// Go receiver hints are bare names. A foreign package's interface
+			// is not evidence that the caller's receiver is an interface.
+			if filepath.Ext(edge.FilePath) == ".go" && r.dirFor(n.FilePath) != r.dirFor(edge.FilePath) {
+				continue
+			}
 			return true
 		}
 	}
