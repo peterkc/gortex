@@ -1,0 +1,98 @@
+{
+  "inputs": {
+    "input-manifest.json": {
+      "bytes": 1273247,
+      "sha256": "75e62054837876398d02eb984cedf5a1f56efc0522705efe56a223811960d4ab"
+    },
+    "measurement-1/compiler-coverage.json": {
+      "bytes": 3782715,
+      "sha256": "4bf9ba33d001ffaacb2cdf8e2d21f6f577306be092a702b310dfa79a68fa6789"
+    },
+    "measurement-1/compiler-declarations.json": {
+      "bytes": 163525262,
+      "sha256": "30189b9db6ffbe9106a2d451422e220cbf63620e167cdc0fe59ca10f00c226b4"
+    },
+    "measurement-1/compiler-facts.jsonl": {
+      "bytes": 931677278,
+      "sha256": "85a45f9991d6a8e9d391eb972d7763a475b927ed7b023b06ffecaff172c82d62"
+    },
+    "measurement-1/execution.json": {
+      "bytes": 28133,
+      "sha256": "296878c61be08219a481082bc76712151693acddc1f942d201753635a4d63089"
+    },
+    "relation-identity.json": {
+      "bytes": 5353,
+      "sha256": "8aa0461e0478b3dd17f57754b5e58f9808b0ed4d9524cde0a9477e322ba42f41"
+    }
+  },
+  "selected_records": [
+    {
+      "byte_offset": 243445699,
+      "line_sha256": "6201940b178c3f7099dda127502176d784df2ba90d024fad933251cc409020fe",
+      "record": {
+        "file": "bench/check-budgets/lane.go",
+        "kind": "references",
+        "line": 203,
+        "source": "go:bench/check-budgets/lane.go:199:6:makeLanePlan",
+        "target": "go:bench/check-budgets/lane.go:49:2:Lane"
+      }
+    },
+    {
+      "byte_offset": 243445882,
+      "line_sha256": "6201940b178c3f7099dda127502176d784df2ba90d024fad933251cc409020fe",
+      "record": {
+        "file": "bench/check-budgets/lane.go",
+        "kind": "references",
+        "line": 203,
+        "source": "go:bench/check-budgets/lane.go:199:6:makeLanePlan",
+        "target": "go:bench/check-budgets/lane.go:49:2:Lane"
+      }
+    },
+    {
+      "byte_offset": 243451263,
+      "line_sha256": "04708a27293a600c84dacfcf7370f2c40cb56ec31ae5166edccdace9f721fbf6",
+      "record": {
+        "file": "bench/check-budgets/lane.go",
+        "kind": "references",
+        "line": 209,
+        "source": "go:bench/check-budgets/lane.go:199:6:makeLanePlan",
+        "target": "go:bench/check-budgets/lane.go:49:2:Lane"
+      }
+    },
+    {
+      "byte_offset": 243451446,
+      "line_sha256": "04708a27293a600c84dacfcf7370f2c40cb56ec31ae5166edccdace9f721fbf6",
+      "record": {
+        "file": "bench/check-budgets/lane.go",
+        "kind": "references",
+        "line": 209,
+        "source": "go:bench/check-budgets/lane.go:199:6:makeLanePlan",
+        "target": "go:bench/check-budgets/lane.go:49:2:Lane"
+      }
+    },
+    {
+      "byte_offset": 243452385,
+      "line_sha256": "b6188d4ca06c3ac0b0820c89bfdbd15b2e82af919945a18aa59dd1f9fefab7b8",
+      "record": {
+        "file": "bench/check-budgets/lane.go",
+        "kind": "references",
+        "line": 209,
+        "source": "go:bench/check-budgets/lane.go:199:6:makeLanePlan",
+        "target": "go:bench/check-budgets/policy.go:47:2:Lane"
+      }
+    },
+    {
+      "byte_offset": 243452570,
+      "line_sha256": "b6188d4ca06c3ac0b0820c89bfdbd15b2e82af919945a18aa59dd1f9fefab7b8",
+      "record": {
+        "file": "bench/check-budgets/lane.go",
+        "kind": "references",
+        "line": 209,
+        "source": "go:bench/check-budgets/lane.go:199:6:makeLanePlan",
+        "target": "go:bench/check-budgets/policy.go:47:2:Lane"
+      }
+    }
+  ],
+  "source_commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "warning": "P0 line-only duplicate compiler projections are not distinct source occurrences; use bound source roles."
+}
