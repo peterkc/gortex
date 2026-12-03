@@ -1,0 +1,9 @@
+# gortex-dev gtx-6bxu head d96134b8, ubuntu-24.04 race, whole packages
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver
+pkg ./internal/indexer ^Test[A-C]
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
