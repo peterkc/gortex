@@ -33,7 +33,8 @@ type TemporalConstCandidate struct {
 }
 
 // TemporalConstStats counts names visited and rounds that discovered a name or
-// changed a value. DiscoveryPasses can reach eight. CollapsePasses runs to the
+// changed a value. DiscoveryPasses can reach eight; a referent that discovery
+// then never fetched is dropped. CollapsePasses runs to the
 // fixpoint: each counted round moves at least one name from no value to a
 // value, or to dropped. ScratchBytes counts logical key/value bytes submitted.
 type TemporalConstStats struct {
@@ -174,6 +175,20 @@ func (p *temporalConstPass) resolve(ctx context.Context) error {
 		}
 		p.stats.DiscoveryPasses++
 	}
+	if p.stats.DiscoveryPasses == temporalConstPassLimit {
+		// Discovery stopped at its cap while names were still arriving. A
+		// referent it never fetched may hold a conflicting value, so it is
+		// dropped, and the collapse drops every name that reaches it.
+		if err := p.visit(ctx, temporalConstAlias, func(_, ref string) error {
+			known, err := temporalConstHas(p.view.build.pending, temporalConstKey(temporalConstName, ref))
+			if err != nil || known {
+				return err
+			}
+			return p.set(temporalConstKey(temporalConstAmbiguous, ref), "")
+		}); err != nil {
+			return fmt.Errorf("drop unfetched referents: %w", err)
+		}
+	}
 	for {
 		progress := false
 		// Native's alias rule, with live reads: a dropped name is never
@@ -247,7 +262,7 @@ func (p *temporalConstPass) discover(name string) (string, error) {
 
 func (p *temporalConstPass) resolveName(ctx context.Context, name, ordinal string) error {
 	p.stats.Names++
-	var javaLiteral, javaID, literal string
+	var literal string
 	var conflict bool
 	ingest := func(value string) {
 		if value == "" {
@@ -268,12 +283,10 @@ func (p *temporalConstPass) resolveName(ctx context.Context, name, ordinal strin
 				return err
 			}
 		}
-		// The native Java slot is last-wins with no defined candidate order.
-		// Select the last exact identity by ID, independent of T4 transport
-		// order.
-		if c.JavaLiteral != "" && (javaLiteral == "" || n.ID > javaID) {
-			javaLiteral, javaID = c.JavaLiteral, n.ID
-		}
+		// Every Java value counts like a saved literal, so two different
+		// values conflict. Native keeps the last in candidate order, which
+		// is not defined; the rebuild withholds instead.
+		ingest(c.JavaLiteral)
 		if !c.ReadSidecar {
 			return nil
 		}
@@ -288,10 +301,8 @@ func (p *temporalConstPass) resolveName(ctx context.Context, name, ordinal strin
 	}); err != nil {
 		return fmt.Errorf("read candidates for %q: %w", name, err)
 	}
-	// The chosen Java value is ingested after all selected sidecar rows.
 	// A conflict drops the name: the collapse never fills it, and it drops
 	// every alias that reaches it.
-	ingest(javaLiteral)
 	if conflict {
 		return p.set(temporalConstKey(temporalConstAmbiguous, name), "")
 	}

@@ -99,11 +99,12 @@ func TestRebuildTemporalConstDiscoveryCap(t *testing.T) {
 
 func TestRebuildTemporalConstCandidateOrderAndLiterals(t *testing.T) {
 	// The smaller ID sorts last in the T4 transport's repo order. The native
-	// Java slot is last-wins and must use the complete exact-name candidate
-	// identity. Aliases follow the ambiguity rule (#101): two targets with
-	// different values (ChooseAlias), an alias of a name whose own values
-	// conflict (AliasAfterConflict), and an own value that differs from the
-	// target's (OwnLiteral) each drop the name.
+	// Java slot is last-wins, so ChooseJava's native value follows candidate
+	// order; the rebuild drops a name with two different Java values, as it
+	// does for two literals. Aliases follow the ambiguity rule (#101): two
+	// targets with different values (ChooseAlias), an alias of a name whose
+	// own values conflict (AliasAfterConflict), and an own value that differs
+	// from the target's (OwnLiteral) each drop the name.
 	facts := []temporalConstFact{
 		{id: "a", repo: "z", name: "ChooseAlias", kind: graph.KindMethod, ref: "Left"},
 		{id: "z", repo: "a", name: "ChooseAlias", kind: graph.KindFunction, ref: "Right"},
@@ -139,8 +140,10 @@ func TestRebuildTemporalConstCandidateOrderAndLiterals(t *testing.T) {
 			require.Equal(t, map[string]string{
 				"ChooseJava": "right-java", "Left": "left", "Right": "right", "Agree": "same",
 			}, locked)
+			want := maps.Clone(locked)
+			delete(want, "ChooseJava")
 			got, stats := readRebuildTemporalConst(t, view, seeds, queries)
-			require.Equal(t, orderedTemporalConstRows(locked), got)
+			require.Equal(t, orderedTemporalConstRows(want), got)
 			require.Equal(t, 13, stats.Names)
 			t.Logf("raw reverse candidates: %v; saved order-locked results (%d): %v", orderedTemporalConstRows(rawReverse), len(got), got)
 		})
@@ -179,6 +182,35 @@ func TestRebuildTemporalConstLateConflictingAlias(t *testing.T) {
 	require.Equal(t, len(seeds), stats.Names)
 	require.Zero(t, stats.DiscoveryPasses)
 	require.Equal(t, 10, stats.CollapsePasses)
+}
+
+// Only N is a seed. Discovery stops at its cap of eight passes, after H7, so
+// H8 is never fetched and its value is unknown. H8 is dropped, and the
+// collapse then drops H7 to H1, B and N. Without that drop, N would take "x"
+// from A alone.
+func TestRebuildTemporalConstDiscoveryCapDropsUnfetchedRef(t *testing.T) {
+	facts := []temporalConstFact{
+		{id: "n1", name: "N", kind: graph.KindConstant, ref: "A"},
+		{id: "n2", name: "N", kind: graph.KindConstant, ref: "B"},
+		{id: "a", name: "A", kind: graph.KindConstant, sidecar: "x"},
+		{id: "b", name: "B", kind: graph.KindConstant, ref: "H1"},
+		{id: "y", name: "Y", kind: graph.KindConstant, sidecar: "y"},
+	}
+	queries := []string{"N", "A", "B", "Y"}
+	for hop := 1; hop <= 8; hop++ {
+		name, ref := fmt.Sprintf("H%d", hop), fmt.Sprintf("H%d", hop+1)
+		if hop == 8 {
+			ref = "Y"
+		}
+		facts = append(facts, temporalConstFact{id: strings.ToLower(name), name: name, kind: graph.KindConstant, ref: ref})
+		queries = append(queries, name)
+	}
+	view, _ := temporalConstFixture(t, facts)
+	got, stats := readRebuildTemporalConst(t, view, []string{"N"}, queries)
+	require.Equal(t, []temporalConstRow{{"A", "x"}}, got)
+	require.Equal(t, 10, stats.Names) // N, A, B and H1 to H7
+	require.Equal(t, 8, stats.DiscoveryPasses)
+	require.Equal(t, 9, stats.CollapsePasses)
 }
 
 // Force candidate order only, then call the unchanged native component.
