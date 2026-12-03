@@ -234,7 +234,7 @@ func (r *RebuildContractRecords) recordMatchTarget(c, p contracts.Contract) (amb
 	if prior == nil {
 		return false, r.build.putRebuildScratch(key, []byte(p.SymbolID), goldBufferBytes, "contract match vote")
 	}
-	if *prior == p.SymbolID || *prior == "" {
+	if *prior == "" {
 		return *prior == "", nil
 	}
 	return true, r.putMatchMarker('v', c)
