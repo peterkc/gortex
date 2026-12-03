@@ -162,9 +162,6 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 	if err := build.RecordRebuildGoMethodFrontier(hadPending); err != nil {
 		return err
 	}
-	if !hadPending {
-		return nil
-	}
 	if _, err := build.RebuildGoMethodReceivers(ctx, in.Receipts); err != nil {
 		return err
 	}
