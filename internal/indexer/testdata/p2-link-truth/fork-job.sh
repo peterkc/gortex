@@ -6,7 +6,6 @@ umask 077
 
 P2_DIR=internal/indexer/testdata/p2-link-truth
 export P2_ROSTER="$PWD/$P2_DIR/roster"
-export P2_FIXTURES="$P2_ROSTER/fixtures"
 export P2_SLICE="${P2_SLICE:?core or all}"
 [[ "$P2_SLICE" = core || "$P2_SLICE" = all ]]
 [[ "$(uname -s)" = Linux ]]
@@ -32,6 +31,15 @@ export P2_GO_FACTS_DIR="$P2_OUTPUT/go-facts"
 export P2_PRODUCT_DIR="$P2_OUTPUT/product"
 mkdir "$P2_GO_FACTS_DIR" "$P2_PRODUCT_DIR"
 python3 -B -m unittest discover -s "$P2_DIR" -p test_score.py -v
+fixture_tmp="$(mktemp -d "${RUNNER_TEMP:?}/p2-fixtures.XXXXXXXX")"
+trap 'rm -rf -- "$fixture_tmp" "${tools:-}"' EXIT
+export P2_FIXTURES="$fixture_tmp/fixtures"
+PYTHONPATH="$PWD/$P2_DIR" python3 -B -c '
+from pathlib import Path
+import sys
+from score import materialize_fixtures
+materialize_fixtures(*(Path(arg) for arg in sys.argv[1:]))
+' "$P2_ROSTER" "$P2_FIXTURES"
 
 go test -p=1 -count=1 -v -timeout=3m -run '^TestP2CompilerFacts$' ./internal/p2oracle
 truth_args=("$P2_ROSTER" "$P2_GO_FACTS_DIR" --slice "$P2_SLICE")
@@ -42,7 +50,6 @@ if [[ "$P2_SLICE" = all ]]; then
         *) exit 2 ;;
     esac
     tools="$(mktemp -d "${RUNNER_TEMP:?}/p2-tools.XXXXXXXX")"
-    trap 'rm -rf -- "$tools"' EXIT
     node="node-v26.13.1-linux-$arch.tar.xz"
     ts=typescript-6.0.3.tgz
     curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 180 \

@@ -268,6 +268,8 @@ func (o *oracle) facts(p packageFiles) []fact {
 	return rows
 }
 
+const repeatFlowSHA = "624b8ee412edc78b17f02b863d1b8d7a435f7eb36c442b61ce08a16008550051"
+
 // TestP2CompilerFacts emits selected sealed mini-root facts only. It never
 // loads the full D26 package; that package uses its saved P0 compiler receipt.
 func TestP2CompilerFacts(t *testing.T) {
@@ -328,6 +330,9 @@ func emit(t *testing.T, root, destination string, identity map[string]string) er
 			return err
 		}
 		o.files[p] = fmt.Sprintf("%x", sha256.Sum256(b))
+		if filepath.Base(root) == "gp" && p == "flow.go" && o.files[p] != repeatFlowSHA {
+			return fmt.Errorf("repeat-key source hash mismatch: %s", p)
+		}
 		if p == "go.mod" {
 			return nil
 		}
@@ -347,6 +352,9 @@ func emit(t *testing.T, root, destination string, identity map[string]string) er
 		return nil
 	}); err != nil {
 		return err
+	}
+	if filepath.Base(root) == "gp" && o.files["flow.go"] != repeatFlowSHA {
+		return fmt.Errorf("verified repeat-key source missing")
 	}
 	if len(o.inputs) == 0 {
 		return fmt.Errorf("no source input")

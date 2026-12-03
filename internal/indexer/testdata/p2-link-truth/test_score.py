@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -407,6 +408,48 @@ class ReviewGuardTest(unittest.TestCase):
                           {**bad, "cuts": [rel]}):
             with self.assertRaisesRegex(score.Refuse, "unexpected worker refusal"):
                 score.check_identity(malformed, "mixed-clear", spec, identity)
+
+    def test_fixture_envelope_materializes_exact_go_bytes(self):
+        roster = Path(__file__).parent / "roster"
+        source = roster / "fixtures" / "gp" / "flow.go.txt"
+        raw = source.read_bytes()
+        self.assertIn(b"Pair(a,a); Pair(a,b)", raw.splitlines()[9])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "prepared"
+            score.materialize_fixtures(roster, root)
+            self.assertEqual((root / "gp" / "flow.go").read_bytes(), raw)
+            self.assertFalse((root / "gp" / "flow.go.txt").exists())
+            ordinary = Path("gp/target.go")
+            self.assertEqual((root / ordinary).read_bytes(),
+                             (roster / "fixtures" / ordinary).read_bytes())
+            with self.assertRaises(FileExistsError):
+                score.materialize_fixtures(roster, root)
+
+    def test_fixture_envelope_refuses_extra_symlink_and_changed_bytes(self):
+        roster = Path(__file__).parent / "roster"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "roster"
+            shutil.copytree(roster, root)
+            dest = Path(tmp) / "prepared"
+            source = root / "fixtures" / "gp" / "flow.go.txt"
+            raw = source.read_bytes()
+            source.write_bytes(raw.replace(b"Pair(a,a)", b"Pair(a,b)", 1))
+            with self.assertRaisesRegex(score.Refuse, "gp source digest flow.go"):
+                score.materialize_fixtures(root, dest)
+            self.assertFalse(dest.exists())
+            original = Path(tmp) / "original.txt"
+            original.write_bytes(raw)
+            source.unlink()
+            source.symlink_to(original)
+            with self.assertRaisesRegex(score.Refuse, "source type"):
+                score.materialize_fixtures(root, dest)
+            self.assertFalse(dest.exists())
+            source.unlink()
+            source.write_bytes(raw)
+            source.with_suffix("").write_bytes(raw)
+            with self.assertRaisesRegex(score.Refuse, "gp source inventory"):
+                score.materialize_fixtures(root, dest)
+            self.assertFalse(dest.exists())
 
     def test_symbol_is_checks_path_for_path_only_target(self):
         symbol = {"name": "F", "declaration": {"path": "real.go"}}

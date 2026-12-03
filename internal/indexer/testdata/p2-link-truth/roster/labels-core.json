@@ -365,44 +365,44 @@
       "role": "reads",
       "site": {
         "column": 23,
-        "end": 219,
+        "end": 217,
         "line": 10,
         "path": "lane.go",
-        "start": 213,
+        "start": 211,
         "text": "b.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 128,
+        "end": 126,
         "kind": "function",
         "line": 8,
         "owner": "",
         "path": "lane.go",
-        "start": 116,
+        "start": 114,
         "text": "makeLanePlan"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 76,
+          "column": 21,
+          "end": 74,
           "kind": "field",
           "line": 4,
           "owner": "budget",
           "path": "policy.go",
-          "start": 72,
+          "start": 70,
           "text": "Lane"
         }
       ],
       "variant": "lane-mini",
       "wrong_target": {
-        "column": 30,
-        "end": 61,
+        "column": 29,
+        "end": 60,
         "kind": "field",
         "line": 5,
         "owner": "budgetEvidence",
         "path": "lane.go",
-        "start": 57,
+        "start": 56,
         "text": "Lane"
       }
     },
@@ -422,44 +422,44 @@
       "role": "reads",
       "site": {
         "column": 31,
-        "end": 227,
+        "end": 225,
         "line": 10,
         "path": "lane.go",
-        "start": 221,
+        "start": 219,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 128,
+        "end": 126,
         "kind": "function",
         "line": 8,
         "owner": "",
         "path": "lane.go",
-        "start": 116,
+        "start": 114,
         "text": "makeLanePlan"
       },
       "targets": [
         {
-          "column": 26,
-          "end": 100,
+          "column": 25,
+          "end": 98,
           "kind": "field",
           "line": 6,
           "owner": "laneConfig",
           "path": "lane.go",
-          "start": 96,
+          "start": 94,
           "text": "Lane"
         }
       ],
       "variant": "lane-mini",
       "wrong_target": {
-        "column": 30,
-        "end": 61,
+        "column": 29,
+        "end": 60,
         "kind": "field",
         "line": 5,
         "owner": "budgetEvidence",
         "path": "lane.go",
-        "start": 57,
+        "start": 56,
         "text": "Lane"
       }
     },
@@ -478,44 +478,44 @@
       "role": "reads",
       "site": {
         "column": 44,
-        "end": 353,
+        "end": 351,
         "line": 18,
         "path": "lane.go",
-        "start": 347,
+        "start": 345,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 282,
+        "end": 280,
         "kind": "function",
         "line": 17,
         "owner": "",
         "path": "lane.go",
-        "start": 275,
+        "start": 273,
         "text": "neutral"
       },
       "targets": [
         {
-          "column": 26,
-          "end": 100,
+          "column": 25,
+          "end": 98,
           "kind": "field",
           "line": 6,
           "owner": "laneConfig",
           "path": "lane.go",
-          "start": 96,
+          "start": 94,
           "text": "Lane"
         }
       ],
       "variant": "lane-mini",
       "wrong_target": {
-        "column": 30,
-        "end": 61,
+        "column": 29,
+        "end": 60,
         "kind": "field",
         "line": 5,
         "owner": "budgetEvidence",
         "path": "lane.go",
-        "start": 57,
+        "start": 56,
         "text": "Lane"
       }
     },
@@ -537,44 +537,44 @@
       "role": "accesses_field",
       "site": {
         "column": 23,
-        "end": 219,
+        "end": 217,
         "line": 10,
         "path": "lane.go",
-        "start": 213,
+        "start": 211,
         "text": "b.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 128,
+        "end": 126,
         "kind": "function",
         "line": 8,
         "owner": "",
         "path": "lane.go",
-        "start": 116,
+        "start": 114,
         "text": "makeLanePlan"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 76,
+          "column": 21,
+          "end": 74,
           "kind": "field",
           "line": 4,
           "owner": "budget",
           "path": "policy.go",
-          "start": 72,
+          "start": 70,
           "text": "Lane"
         }
       ],
       "variant": "lane-mini",
       "wrong_target": {
-        "column": 30,
-        "end": 61,
+        "column": 29,
+        "end": 60,
         "kind": "field",
         "line": 5,
         "owner": "budgetEvidence",
         "path": "lane.go",
-        "start": 57,
+        "start": 56,
         "text": "Lane"
       }
     },
@@ -596,44 +596,44 @@
       "role": "accesses_field",
       "site": {
         "column": 31,
-        "end": 227,
+        "end": 225,
         "line": 10,
         "path": "lane.go",
-        "start": 221,
+        "start": 219,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 128,
+        "end": 126,
         "kind": "function",
         "line": 8,
         "owner": "",
         "path": "lane.go",
-        "start": 116,
+        "start": 114,
         "text": "makeLanePlan"
       },
       "targets": [
         {
-          "column": 26,
-          "end": 100,
+          "column": 25,
+          "end": 98,
           "kind": "field",
           "line": 6,
           "owner": "laneConfig",
           "path": "lane.go",
-          "start": 96,
+          "start": 94,
           "text": "Lane"
         }
       ],
       "variant": "lane-mini",
       "wrong_target": {
-        "column": 30,
-        "end": 61,
+        "column": 29,
+        "end": 60,
         "kind": "field",
         "line": 5,
         "owner": "budgetEvidence",
         "path": "lane.go",
-        "start": 57,
+        "start": 56,
         "text": "Lane"
       }
     },
@@ -654,44 +654,44 @@
       "role": "accesses_field",
       "site": {
         "column": 44,
-        "end": 353,
+        "end": 351,
         "line": 18,
         "path": "lane.go",
-        "start": 347,
+        "start": 345,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 282,
+        "end": 280,
         "kind": "function",
         "line": 17,
         "owner": "",
         "path": "lane.go",
-        "start": 275,
+        "start": 273,
         "text": "neutral"
       },
       "targets": [
         {
-          "column": 26,
-          "end": 100,
+          "column": 25,
+          "end": 98,
           "kind": "field",
           "line": 6,
           "owner": "laneConfig",
           "path": "lane.go",
-          "start": 96,
+          "start": 94,
           "text": "Lane"
         }
       ],
       "variant": "lane-mini",
       "wrong_target": {
-        "column": 30,
-        "end": 61,
+        "column": 29,
+        "end": 60,
         "kind": "field",
         "line": 5,
         "owner": "budgetEvidence",
         "path": "lane.go",
-        "start": 57,
+        "start": 56,
         "text": "Lane"
       }
     },
@@ -817,13 +817,13 @@
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 13,
-        "end": 25,
+        "column": 14,
+        "end": 26,
         "kind": "parameter",
         "line": 3,
         "owner": "Pair",
         "path": "target.go",
-        "start": 24,
+        "start": 25,
         "text": "y"
       }
     },
@@ -882,13 +882,13 @@
       },
       "targets": [
         {
-          "column": 13,
-          "end": 25,
+          "column": 14,
+          "end": 26,
           "kind": "parameter",
           "line": 3,
           "owner": "Pair",
           "path": "target.go",
-          "start": 24,
+          "start": 25,
           "text": "y"
         }
       ],
@@ -1026,13 +1026,13 @@
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 13,
-        "end": 25,
+        "column": 14,
+        "end": 26,
         "kind": "parameter",
         "line": 3,
         "owner": "Pair",
         "path": "target.go",
-        "start": 24,
+        "start": 25,
         "text": "y"
       }
     },
@@ -1091,13 +1091,13 @@
       },
       "targets": [
         {
-          "column": 13,
-          "end": 25,
+          "column": 14,
+          "end": 26,
           "kind": "parameter",
           "line": 3,
           "owner": "Pair",
           "path": "target.go",
-          "start": 24,
+          "start": 25,
           "text": "y"
         }
       ],
@@ -1235,13 +1235,13 @@
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 13,
-        "end": 25,
+        "column": 14,
+        "end": 26,
         "kind": "parameter",
         "line": 3,
         "owner": "Pair",
         "path": "target.go",
-        "start": 24,
+        "start": 25,
         "text": "y"
       }
     },
@@ -1300,13 +1300,13 @@
       },
       "targets": [
         {
-          "column": 13,
-          "end": 25,
+          "column": 14,
+          "end": 26,
           "kind": "parameter",
           "line": 3,
           "owner": "Pair",
           "path": "target.go",
-          "start": 24,
+          "start": 25,
           "text": "y"
         }
       ],
@@ -1444,13 +1444,13 @@
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 13,
-        "end": 25,
+        "column": 14,
+        "end": 26,
         "kind": "parameter",
         "line": 3,
         "owner": "Pair",
         "path": "target.go",
-        "start": 24,
+        "start": 25,
         "text": "y"
       }
     },
@@ -1509,13 +1509,13 @@
       },
       "targets": [
         {
-          "column": 13,
-          "end": 25,
+          "column": 14,
+          "end": 26,
           "kind": "parameter",
           "line": 3,
           "owner": "Pair",
           "path": "target.go",
-          "start": 24,
+          "start": 25,
           "text": "y"
         }
       ],
@@ -1653,13 +1653,13 @@
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 13,
-        "end": 25,
+        "column": 14,
+        "end": 26,
         "kind": "parameter",
         "line": 3,
         "owner": "Pair",
         "path": "target.go",
-        "start": 24,
+        "start": 25,
         "text": "y"
       }
     },
@@ -1718,13 +1718,13 @@
       },
       "targets": [
         {
-          "column": 13,
-          "end": 25,
+          "column": 14,
+          "end": 26,
           "kind": "parameter",
           "line": 3,
           "owner": "Pair",
           "path": "target.go",
-          "start": 24,
+          "start": 25,
           "text": "y"
         }
       ],
@@ -2123,12 +2123,12 @@
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 70,
+        "end": 78,
         "kind": "function",
         "line": 4,
         "owner": "",
         "path": "target.go",
-        "start": 61,
+        "start": 69,
         "text": "Alternate"
       }
     },
@@ -2178,12 +2178,12 @@
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 70,
+        "end": 78,
         "kind": "function",
         "line": 4,
         "owner": "",
         "path": "target.go",
-        "start": 61,
+        "start": 69,
         "text": "Alternate"
       }
     },
@@ -2233,12 +2233,12 @@
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 70,
+        "end": 78,
         "kind": "function",
         "line": 4,
         "owner": "",
         "path": "target.go",
-        "start": 61,
+        "start": 69,
         "text": "Alternate"
       }
     },
@@ -3186,12 +3186,12 @@
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 115,
+        "end": 126,
         "kind": "function",
         "line": 5,
         "owner": "",
         "path": "target.go",
-        "start": 110,
+        "start": 121,
         "text": "Count"
       }
     },
@@ -3232,12 +3232,12 @@
       "targets": [
         {
           "column": 6,
-          "end": 115,
+          "end": 126,
           "kind": "function",
           "line": 5,
           "owner": "",
           "path": "target.go",
-          "start": 110,
+          "start": 121,
           "text": "Count"
         }
       ],
@@ -3257,50 +3257,50 @@
       "meta": {},
       "mode": "positive",
       "recording_lines": [
-        22
+        23
       ],
       "relation": "writes",
       "role": "writes",
       "site": {
-        "column": 5,
-        "end": 636,
-        "line": 22,
+        "column": 2,
+        "end": 676,
+        "line": 23,
         "path": "target.go",
-        "start": 630,
+        "start": 670,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 574,
+        "end": 617,
         "kind": "function",
-        "line": 21,
+        "line": 22,
         "owner": "",
         "path": "target.go",
-        "start": 568,
+        "start": 611,
         "text": "Fields"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 172,
+          "column": 21,
+          "end": 189,
           "kind": "field",
           "line": 7,
           "owner": "Config",
           "path": "target.go",
-          "start": 168,
+          "start": 185,
           "text": "Lane"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 24,
-        "end": 209,
+        "column": 23,
+        "end": 225,
         "kind": "field",
         "line": 8,
         "owner": "Evidence",
         "path": "target.go",
-        "start": 205,
+        "start": 221,
         "text": "Lane"
       }
     },
@@ -3315,50 +3315,50 @@
       },
       "mode": "positive",
       "recording_lines": [
-        22
+        23
       ],
       "relation": "accesses_field",
       "role": "accesses_field",
       "site": {
-        "column": 5,
-        "end": 636,
-        "line": 22,
+        "column": 2,
+        "end": 676,
+        "line": 23,
         "path": "target.go",
-        "start": 630,
+        "start": 670,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 574,
+        "end": 617,
         "kind": "function",
-        "line": 21,
+        "line": 22,
         "owner": "",
         "path": "target.go",
-        "start": 568,
+        "start": 611,
         "text": "Fields"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 172,
+          "column": 21,
+          "end": 189,
           "kind": "field",
           "line": 7,
           "owner": "Config",
           "path": "target.go",
-          "start": 168,
+          "start": 185,
           "text": "Lane"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 24,
-        "end": 209,
+        "column": 23,
+        "end": 225,
         "kind": "field",
         "line": 8,
         "owner": "Evidence",
         "path": "target.go",
-        "start": 205,
+        "start": 221,
         "text": "Lane"
       }
     },
@@ -3372,50 +3372,50 @@
       "mode": "positive",
       "reason": "compiler knows field; syntactically ambiguous receiver tier may withhold only",
       "recording_lines": [
-        24
+        25
       ],
       "relation": "writes",
       "role": "writes",
       "site": {
-        "column": 9,
-        "end": 691,
-        "line": 24,
+        "column": 3,
+        "end": 722,
+        "line": 25,
         "path": "target.go",
-        "start": 685,
+        "start": 716,
         "text": "b.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 574,
+        "end": 617,
         "kind": "function",
-        "line": 21,
+        "line": 22,
         "owner": "",
         "path": "target.go",
-        "start": 568,
+        "start": 611,
         "text": "Fields"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 244,
+          "column": 21,
+          "end": 259,
           "kind": "field",
           "line": 9,
           "owner": "Budget",
           "path": "target.go",
-          "start": 240,
+          "start": 255,
           "text": "Lane"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 24,
-        "end": 209,
+        "column": 23,
+        "end": 225,
         "kind": "field",
         "line": 8,
         "owner": "Evidence",
         "path": "target.go",
-        "start": 205,
+        "start": 221,
         "text": "Lane"
       }
     },
@@ -3431,50 +3431,50 @@
       "mode": "positive",
       "reason": "compiler knows field; syntactically ambiguous receiver tier may withhold only",
       "recording_lines": [
-        24
+        25
       ],
       "relation": "accesses_field",
       "role": "accesses_field",
       "site": {
-        "column": 9,
-        "end": 691,
-        "line": 24,
+        "column": 3,
+        "end": 722,
+        "line": 25,
         "path": "target.go",
-        "start": 685,
+        "start": 716,
         "text": "b.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 574,
+        "end": 617,
         "kind": "function",
-        "line": 21,
+        "line": 22,
         "owner": "",
         "path": "target.go",
-        "start": 568,
+        "start": 611,
         "text": "Fields"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 244,
+          "column": 21,
+          "end": 259,
           "kind": "field",
           "line": 9,
           "owner": "Budget",
           "path": "target.go",
-          "start": 240,
+          "start": 255,
           "text": "Lane"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 24,
-        "end": 209,
+        "column": 23,
+        "end": 225,
         "kind": "field",
         "line": 8,
         "owner": "Evidence",
         "path": "target.go",
-        "start": 205,
+        "start": 221,
         "text": "Lane"
       }
     },
@@ -3488,50 +3488,50 @@
       "mode": "positive",
       "reason": "compiler knows field; syntactically ambiguous receiver tier may withhold only",
       "recording_lines": [
-        25
+        26
       ],
       "relation": "reads",
       "role": "reads",
       "site": {
-        "column": 13,
-        "end": 728,
-        "line": 25,
+        "column": 7,
+        "end": 753,
+        "line": 26,
         "path": "target.go",
-        "start": 722,
+        "start": 747,
         "text": "b.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 574,
+        "end": 617,
         "kind": "function",
-        "line": 21,
+        "line": 22,
         "owner": "",
         "path": "target.go",
-        "start": 568,
+        "start": 611,
         "text": "Fields"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 244,
+          "column": 21,
+          "end": 259,
           "kind": "field",
           "line": 9,
           "owner": "Budget",
           "path": "target.go",
-          "start": 240,
+          "start": 255,
           "text": "Lane"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 24,
-        "end": 209,
+        "column": 23,
+        "end": 225,
         "kind": "field",
         "line": 8,
         "owner": "Evidence",
         "path": "target.go",
-        "start": 205,
+        "start": 221,
         "text": "Lane"
       }
     },
@@ -3547,50 +3547,50 @@
       "mode": "positive",
       "reason": "compiler knows field; syntactically ambiguous receiver tier may withhold only",
       "recording_lines": [
-        25
+        26
       ],
       "relation": "accesses_field",
       "role": "accesses_field",
       "site": {
-        "column": 13,
-        "end": 728,
-        "line": 25,
+        "column": 7,
+        "end": 753,
+        "line": 26,
         "path": "target.go",
-        "start": 722,
+        "start": 747,
         "text": "b.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 574,
+        "end": 617,
         "kind": "function",
-        "line": 21,
+        "line": 22,
         "owner": "",
         "path": "target.go",
-        "start": 568,
+        "start": 611,
         "text": "Fields"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 244,
+          "column": 21,
+          "end": 259,
           "kind": "field",
           "line": 9,
           "owner": "Budget",
           "path": "target.go",
-          "start": 240,
+          "start": 255,
           "text": "Lane"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 24,
-        "end": 209,
+        "column": 23,
+        "end": 225,
         "kind": "field",
         "line": 8,
         "owner": "Evidence",
         "path": "target.go",
-        "start": 205,
+        "start": 221,
         "text": "Lane"
       }
     },
@@ -3603,50 +3603,50 @@
       "meta": {},
       "mode": "positive",
       "recording_lines": [
-        27
+        28
       ],
       "relation": "reads",
       "role": "reads",
       "site": {
-        "column": 12,
-        "end": 752,
-        "line": 27,
+        "column": 9,
+        "end": 771,
+        "line": 28,
         "path": "target.go",
-        "start": 746,
+        "start": 765,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 574,
+        "end": 617,
         "kind": "function",
-        "line": 21,
+        "line": 22,
         "owner": "",
         "path": "target.go",
-        "start": 568,
+        "start": 611,
         "text": "Fields"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 172,
+          "column": 21,
+          "end": 189,
           "kind": "field",
           "line": 7,
           "owner": "Config",
           "path": "target.go",
-          "start": 168,
+          "start": 185,
           "text": "Lane"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 24,
-        "end": 209,
+        "column": 23,
+        "end": 225,
         "kind": "field",
         "line": 8,
         "owner": "Evidence",
         "path": "target.go",
-        "start": 205,
+        "start": 221,
         "text": "Lane"
       }
     },
@@ -3661,50 +3661,50 @@
       },
       "mode": "positive",
       "recording_lines": [
-        27
+        28
       ],
       "relation": "accesses_field",
       "role": "accesses_field",
       "site": {
-        "column": 12,
-        "end": 752,
-        "line": 27,
+        "column": 9,
+        "end": 771,
+        "line": 28,
         "path": "target.go",
-        "start": 746,
+        "start": 765,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 574,
+        "end": 617,
         "kind": "function",
-        "line": 21,
+        "line": 22,
         "owner": "",
         "path": "target.go",
-        "start": 568,
+        "start": 611,
         "text": "Fields"
       },
       "targets": [
         {
-          "column": 22,
-          "end": 172,
+          "column": 21,
+          "end": 189,
           "kind": "field",
           "line": 7,
           "owner": "Config",
           "path": "target.go",
-          "start": 168,
+          "start": 185,
           "text": "Lane"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 24,
-        "end": 209,
+        "column": 23,
+        "end": 225,
         "kind": "field",
         "line": 8,
         "owner": "Evidence",
         "path": "target.go",
-        "start": 205,
+        "start": 221,
         "text": "Lane"
       }
     },
@@ -3716,50 +3716,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        15
+        16
       ],
       "relation": "member_of",
       "role": "member_of",
       "site": {
         "column": 7,
-        "end": 375,
-        "line": 15,
+        "end": 387,
+        "line": 16,
         "path": "target.go",
-        "start": 369,
+        "start": 381,
         "text": "Worker"
       },
       "slice": "core",
       "source": {
         "column": 15,
-        "end": 380,
+        "end": 392,
         "kind": "method",
-        "line": 15,
+        "line": 16,
         "owner": "Worker",
         "path": "target.go",
-        "start": 377,
+        "start": 389,
         "text": "Run"
       },
       "targets": [
         {
           "column": 6,
-          "end": 300,
+          "end": 314,
           "kind": "type",
           "line": 12,
           "owner": "",
           "path": "target.go",
-          "start": 294,
+          "start": 308,
           "text": "Worker"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 352,
+        "end": 364,
         "kind": "type",
         "line": 14,
         "owner": "",
         "path": "target.go",
-        "start": 347,
+        "start": 359,
         "text": "Other"
       }
     },
@@ -3771,50 +3771,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        16
+        17
       ],
       "relation": "member_of",
       "role": "member_of",
       "site": {
         "column": 7,
-        "end": 397,
-        "line": 16,
+        "end": 417,
+        "line": 17,
         "path": "target.go",
-        "start": 392,
+        "start": 412,
         "text": "Other"
       },
       "slice": "core",
       "source": {
         "column": 14,
-        "end": 402,
+        "end": 422,
         "kind": "method",
-        "line": 16,
+        "line": 17,
         "owner": "Other",
         "path": "target.go",
-        "start": 399,
+        "start": 419,
         "text": "Run"
       },
       "targets": [
         {
           "column": 6,
-          "end": 352,
+          "end": 364,
           "kind": "type",
           "line": 14,
           "owner": "",
           "path": "target.go",
-          "start": 347,
+          "start": 359,
           "text": "Other"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 300,
+        "end": 314,
         "kind": "type",
         "line": 12,
         "owner": "",
         "path": "target.go",
-        "start": 294,
+        "start": 308,
         "text": "Worker"
       }
     },
@@ -3826,63 +3826,63 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        20
+        21
       ],
       "relation": "calls",
       "role": "calls",
       "site": {
-        "column": 25,
-        "end": 560,
-        "line": 20,
+        "column": 31,
+        "end": 603,
+        "line": 21,
         "path": "target.go",
-        "start": 553,
+        "start": 596,
         "text": "w.Run()"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 540,
+        "end": 577,
         "kind": "function",
-        "line": 20,
+        "line": 21,
         "owner": "",
         "path": "target.go",
-        "start": 534,
+        "start": 571,
         "text": "Direct"
       },
       "targets": [
         {
           "column": 15,
-          "end": 380,
+          "end": 392,
           "kind": "method",
-          "line": 15,
+          "line": 16,
           "owner": "Worker",
           "path": "target.go",
-          "start": 377,
+          "start": 389,
           "text": "Run"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 14,
-        "end": 402,
+        "end": 422,
         "kind": "method",
-        "line": 16,
+        "line": 17,
         "owner": "Other",
         "path": "target.go",
-        "start": 399,
+        "start": 419,
         "text": "Run"
       }
     },
     {
       "allowed_static": [
         {
-          "column": 25,
-          "end": 284,
+          "column": 24,
+          "end": 298,
           "kind": "method",
           "line": 11,
           "owner": "Runner",
           "path": "target.go",
-          "start": 281,
+          "start": 295,
           "text": "Run"
         }
       ],
@@ -3894,39 +3894,39 @@
       "mode": "ambiguous",
       "reason": "interface declared method is not a unique concrete runtime target",
       "recording_lines": [
-        19
+        20
       ],
       "relation": "calls",
       "role": "calls",
       "site": {
-        "column": 27,
-        "end": 526,
-        "line": 19,
+        "column": 31,
+        "end": 563,
+        "line": 20,
         "path": "target.go",
-        "start": 519,
+        "start": 556,
         "text": "r.Run()"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 506,
+        "end": 539,
         "kind": "function",
-        "line": 19,
+        "line": 20,
         "owner": "",
         "path": "target.go",
-        "start": 498,
+        "start": 531,
         "text": "Dispatch"
       },
       "targets": [],
       "variant": "gp",
       "wrong_target": {
         "column": 15,
-        "end": 380,
+        "end": 392,
         "kind": "method",
-        "line": 15,
+        "line": 16,
         "owner": "Worker",
         "path": "target.go",
-        "start": 377,
+        "start": 389,
         "text": "Run"
       }
     },
@@ -3944,44 +3944,44 @@
       "role": "implements",
       "site": {
         "column": 6,
-        "end": 300,
+        "end": 314,
         "line": 12,
         "path": "target.go",
-        "start": 294,
+        "start": 308,
         "text": "Worker"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 300,
+        "end": 314,
         "kind": "type",
         "line": 12,
         "owner": "",
         "path": "target.go",
-        "start": 294,
+        "start": 308,
         "text": "Worker"
       },
       "targets": [
         {
           "column": 6,
-          "end": 268,
+          "end": 283,
           "kind": "interface",
           "line": 11,
           "owner": "",
           "path": "target.go",
-          "start": 262,
+          "start": 277,
           "text": "Runner"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 352,
+        "end": 364,
         "kind": "type",
         "line": 14,
         "owner": "",
         "path": "target.go",
-        "start": 347,
+        "start": 359,
         "text": "Other"
       }
     },
@@ -3998,45 +3998,45 @@
       "relation": "composes",
       "role": "composes",
       "site": {
-        "column": 23,
-        "end": 339,
+        "column": 22,
+        "end": 351,
         "line": 13,
         "path": "target.go",
-        "start": 333,
+        "start": 345,
         "text": "Worker"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 323,
+        "end": 336,
         "kind": "type",
         "line": 13,
         "owner": "",
         "path": "target.go",
-        "start": 316,
+        "start": 329,
         "text": "Wrapper"
       },
       "targets": [
         {
           "column": 6,
-          "end": 300,
+          "end": 314,
           "kind": "type",
           "line": 12,
           "owner": "",
           "path": "target.go",
-          "start": 294,
+          "start": 308,
           "text": "Worker"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 352,
+        "end": 364,
         "kind": "type",
         "line": 14,
         "owner": "",
         "path": "target.go",
-        "start": 347,
+        "start": 359,
         "text": "Other"
       }
     },
@@ -4048,50 +4048,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        17
+        18
       ],
       "relation": "typed_as",
       "role": "typed_as",
       "site": {
         "column": 14,
-        "end": 427,
-        "line": 17,
+        "end": 456,
+        "line": 18,
         "path": "target.go",
-        "start": 421,
+        "start": 450,
         "text": "Worker"
       },
       "slice": "core",
       "source": {
         "column": 12,
-        "end": 420,
+        "end": 449,
         "kind": "parameter",
-        "line": 17,
+        "line": 18,
         "owner": "Typed",
         "path": "target.go",
-        "start": 419,
+        "start": 448,
         "text": "w"
       },
       "targets": [
         {
           "column": 6,
-          "end": 300,
+          "end": 314,
           "kind": "type",
           "line": 12,
           "owner": "",
           "path": "target.go",
-          "start": 294,
+          "start": 308,
           "text": "Worker"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 352,
+        "end": 364,
         "kind": "type",
         "line": 14,
         "owner": "",
         "path": "target.go",
-        "start": 347,
+        "start": 359,
         "text": "Other"
       }
     },
@@ -4103,50 +4103,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        17
+        18
       ],
       "relation": "param_of",
       "role": "param_of",
       "site": {
         "column": 12,
-        "end": 420,
-        "line": 17,
+        "end": 449,
+        "line": 18,
         "path": "target.go",
-        "start": 419,
+        "start": 448,
         "text": "w"
       },
       "slice": "core",
       "source": {
         "column": 12,
-        "end": 420,
+        "end": 449,
         "kind": "parameter",
-        "line": 17,
+        "line": 18,
         "owner": "Typed",
         "path": "target.go",
-        "start": 419,
+        "start": 448,
         "text": "w"
       },
       "targets": [
         {
           "column": 6,
-          "end": 418,
+          "end": 447,
           "kind": "function",
-          "line": 17,
+          "line": 18,
           "owner": "",
           "path": "target.go",
-          "start": 413,
+          "start": 442,
           "text": "Typed"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 15,
-        "end": 380,
+        "end": 392,
         "kind": "method",
-        "line": 15,
+        "line": 16,
         "owner": "Worker",
         "path": "target.go",
-        "start": 377,
+        "start": 389,
         "text": "Run"
       }
     },
@@ -4158,50 +4158,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        17
+        18
       ],
       "relation": "returns",
       "role": "returns",
       "site": {
         "column": 22,
-        "end": 435,
-        "line": 17,
+        "end": 464,
+        "line": 18,
         "path": "target.go",
-        "start": 429,
+        "start": 458,
         "text": "Worker"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 418,
+        "end": 447,
         "kind": "function",
-        "line": 17,
+        "line": 18,
         "owner": "",
         "path": "target.go",
-        "start": 413,
+        "start": 442,
         "text": "Typed"
       },
       "targets": [
         {
           "column": 6,
-          "end": 300,
+          "end": 314,
           "kind": "type",
           "line": 12,
           "owner": "",
           "path": "target.go",
-          "start": 294,
+          "start": 308,
           "text": "Worker"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 352,
+        "end": 364,
         "kind": "type",
         "line": 14,
         "owner": "",
         "path": "target.go",
-        "start": 347,
+        "start": 359,
         "text": "Other"
       }
     },
@@ -4213,50 +4213,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        18
+        19
       ],
       "relation": "instantiates",
       "role": "instantiates",
       "site": {
-        "column": 34,
-        "end": 490,
-        "line": 18,
+        "column": 38,
+        "end": 523,
+        "line": 19,
         "path": "target.go",
-        "start": 482,
+        "start": 515,
         "text": "Worker{}"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 463,
+        "end": 492,
         "kind": "function",
-        "line": 18,
+        "line": 19,
         "owner": "",
         "path": "target.go",
-        "start": 454,
+        "start": 483,
         "text": "NewWorker"
       },
       "targets": [
         {
           "column": 6,
-          "end": 300,
+          "end": 314,
           "kind": "type",
           "line": 12,
           "owner": "",
           "path": "target.go",
-          "start": 294,
+          "start": 308,
           "text": "Worker"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 352,
+        "end": 364,
         "kind": "type",
         "line": 14,
         "owner": "",
         "path": "target.go",
-        "start": 347,
+        "start": 359,
         "text": "Other"
       }
     },
@@ -4268,27 +4268,27 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        32
+        33
       ],
       "relation": "spawns",
       "role": "spawns",
       "site": {
-        "column": 8,
-        "end": 891,
-        "line": 32,
+        "column": 5,
+        "end": 902,
+        "line": 33,
         "path": "target.go",
-        "start": 882,
-        "text": "Pair(a,a)"
+        "start": 892,
+        "text": "Pair(a, a)"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 771,
+        "end": 790,
         "kind": "function",
-        "line": 29,
+        "line": 30,
         "owner": "",
         "path": "target.go",
-        "start": 760,
+        "start": 779,
         "text": "Concurrency"
       },
       "targets": [
@@ -4306,12 +4306,12 @@
       "variant": "gp",
       "wrong_target": {
         "column": 6,
-        "end": 70,
+        "end": 78,
         "kind": "function",
         "line": 4,
         "owner": "",
         "path": "target.go",
-        "start": 61,
+        "start": 69,
         "text": "Alternate"
       }
     },
@@ -4793,12 +4793,12 @@
       "variant": "gp-ambiguous",
       "wrong_target": {
         "column": 6,
-        "end": 22,
+        "end": 23,
         "kind": "function",
-        "line": 2,
+        "line": 3,
         "owner": "",
         "path": "decoy/item/target.go",
-        "start": 18,
+        "start": 19,
         "text": "Pair"
       }
     },
@@ -5808,50 +5808,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        30
+        31
       ],
       "relation": "captures",
       "role": "captures",
       "site": {
-        "column": 33,
-        "end": 860,
-        "line": 30,
+        "column": 30,
+        "end": 876,
+        "line": 31,
         "path": "target.go",
-        "start": 859,
+        "start": 875,
         "text": "a"
       },
       "slice": "core",
       "source": {
-        "column": 10,
-        "end": 849,
+        "column": 7,
+        "end": 865,
         "kind": "closure",
-        "line": 30,
+        "line": 31,
         "owner": "Concurrency",
         "path": "target.go",
-        "start": 836,
+        "start": 852,
         "text": "func() string"
       },
       "targets": [
         {
           "column": 18,
-          "end": 773,
+          "end": 792,
           "kind": "parameter",
-          "line": 29,
+          "line": 30,
           "owner": "Concurrency",
           "path": "target.go",
-          "start": 772,
+          "start": 791,
           "text": "a"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 56,
-        "end": 811,
+        "end": 830,
         "kind": "parameter",
-        "line": 29,
+        "line": 30,
         "owner": "Concurrency",
         "path": "target.go",
-        "start": 810,
+        "start": 829,
         "text": "d"
       }
     },
@@ -5863,50 +5863,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        33
+        34
       ],
       "relation": "sends",
       "role": "sends",
       "site": {
-        "column": 5,
-        "end": 897,
-        "line": 33,
+        "column": 2,
+        "end": 905,
+        "line": 34,
         "path": "target.go",
-        "start": 896,
+        "start": 904,
         "text": "c"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 771,
+        "end": 790,
         "kind": "function",
-        "line": 29,
+        "line": 30,
         "owner": "",
         "path": "target.go",
-        "start": 760,
+        "start": 779,
         "text": "Concurrency"
       },
       "targets": [
         {
           "column": 28,
-          "end": 783,
+          "end": 802,
           "kind": "parameter",
-          "line": 29,
+          "line": 30,
           "owner": "Concurrency",
           "path": "target.go",
-          "start": 782,
+          "start": 801,
           "text": "c"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 56,
-        "end": 811,
+        "end": 830,
         "kind": "parameter",
-        "line": 29,
+        "line": 30,
         "owner": "Concurrency",
         "path": "target.go",
-        "start": 810,
+        "start": 829,
         "text": "d"
       }
     },
@@ -5918,50 +5918,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        34
+        35
       ],
       "relation": "recvs",
       "role": "recvs",
       "site": {
-        "column": 11,
-        "end": 914,
-        "line": 34,
+        "column": 8,
+        "end": 919,
+        "line": 35,
         "path": "target.go",
-        "start": 913,
+        "start": 918,
         "text": "c"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 771,
+        "end": 790,
         "kind": "function",
-        "line": 29,
+        "line": 30,
         "owner": "",
         "path": "target.go",
-        "start": 760,
+        "start": 779,
         "text": "Concurrency"
       },
       "targets": [
         {
           "column": 28,
-          "end": 783,
+          "end": 802,
           "kind": "parameter",
-          "line": 29,
+          "line": 30,
           "owner": "Concurrency",
           "path": "target.go",
-          "start": 782,
+          "start": 801,
           "text": "c"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 56,
-        "end": 811,
+        "end": 830,
         "kind": "parameter",
-        "line": 29,
+        "line": 30,
         "owner": "Concurrency",
         "path": "target.go",
-        "start": 810,
+        "start": 829,
         "text": "d"
       }
     },
@@ -5974,50 +5974,50 @@
       "mode": "positive",
       "reason": "static channel expression is local variable; neither parameter is a uniquely proved runtime channel",
       "recording_lines": [
-        37
+        40
       ],
       "relation": "sends",
       "role": "sends",
       "site": {
-        "column": 5,
-        "end": 973,
-        "line": 37,
+        "column": 2,
+        "end": 972,
+        "line": 40,
         "path": "target.go",
-        "start": 966,
+        "start": 965,
         "text": "channel"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 771,
+        "end": 790,
         "kind": "function",
-        "line": 29,
+        "line": 30,
         "owner": "",
         "path": "target.go",
-        "start": 760,
+        "start": 779,
         "text": "Concurrency"
       },
       "targets": [
         {
-          "column": 5,
-          "end": 926,
+          "column": 2,
+          "end": 928,
           "kind": "local",
-          "line": 35,
+          "line": 36,
           "owner": "Concurrency",
           "path": "target.go",
-          "start": 919,
+          "start": 921,
           "text": "channel"
         }
       ],
       "variant": "gp",
       "wrong_target": {
         "column": 28,
-        "end": 783,
+        "end": 802,
         "kind": "parameter",
-        "line": 29,
+        "line": 30,
         "owner": "Concurrency",
         "path": "target.go",
-        "start": 782,
+        "start": 801,
         "text": "c"
       }
     },
@@ -6345,27 +6345,27 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        3
+        5
       ],
       "relation": "executes_process",
       "role": "executes_process",
       "site": {
-        "column": 22,
-        "end": 80,
-        "line": 3,
+        "column": 37,
+        "end": 97,
+        "line": 5,
         "path": "extra.go",
-        "start": 54,
+        "start": 71,
         "text": "exec.Command(\"echo\", \"p2\")"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 45,
+        "end": 47,
         "kind": "function",
-        "line": 3,
+        "line": 5,
         "owner": "",
         "path": "extra.go",
-        "start": 38,
+        "start": 40,
         "text": "Process"
       },
       "targets": [
@@ -6389,27 +6389,27 @@
       "mode": "ambiguous",
       "reason": "ordinary user-defined function cannot certify process capability",
       "recording_lines": [
-        5
+        7
       ],
       "relation": "executes_process",
       "role": "executes_process",
       "site": {
-        "column": 21,
-        "end": 166,
-        "line": 5,
+        "column": 37,
+        "end": 200,
+        "line": 7,
         "path": "extra.go",
-        "start": 145,
+        "start": 179,
         "text": "Command(\"echo\", \"p2\")"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 136,
+        "end": 154,
         "kind": "function",
-        "line": 5,
+        "line": 7,
         "owner": "",
         "path": "extra.go",
-        "start": 130,
+        "start": 148,
         "text": "Shadow"
       },
       "targets": [],
@@ -6427,50 +6427,50 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        3
+        5
       ],
       "relation": "tests",
       "role": "tests",
       "site": {
         "column": 33,
-        "end": 73,
-        "line": 3,
+        "end": 75,
+        "line": 5,
         "path": "extra_test.go",
-        "start": 65,
+        "start": 67,
         "text": "Target()"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 48,
+        "end": 50,
         "kind": "function",
-        "line": 3,
+        "line": 5,
         "owner": "",
         "path": "extra_test.go",
-        "start": 38,
+        "start": 40,
         "text": "TestTarget"
       },
       "targets": [
         {
           "column": 6,
-          "end": 180,
+          "end": 214,
           "kind": "function",
-          "line": 6,
+          "line": 8,
           "owner": "",
           "path": "extra.go",
-          "start": 174,
+          "start": 208,
           "text": "Target"
         }
       ],
       "variant": "gp-extra",
       "wrong_target": {
         "column": 6,
-        "end": 201,
+        "end": 251,
         "kind": "function",
-        "line": 7,
+        "line": 9,
         "owner": "",
         "path": "extra.go",
-        "start": 191,
+        "start": 241,
         "text": "Distractor"
       }
     },
@@ -6576,39 +6576,39 @@
       "mode": "ambiguous",
       "reason": "MissingOwner is not a declared type; competing same-name fields cannot establish owner",
       "recording_lines": [
-        6
+        7
       ],
       "relation": "writes",
       "role": "writes",
       "site": {
-        "column": 5,
-        "end": 134,
-        "line": 6,
+        "column": 2,
+        "end": 130,
+        "line": 7,
         "path": "field.go",
-        "start": 128,
+        "start": 124,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 105,
+        "end": 104,
         "kind": "function",
-        "line": 5,
+        "line": 6,
         "owner": "",
         "path": "field.go",
-        "start": 98,
+        "start": 97,
         "text": "Unknown"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
-        "column": 22,
-        "end": 46,
+        "column": 21,
+        "end": 45,
         "kind": "field",
         "line": 3,
         "owner": "Config",
         "path": "field.go",
-        "start": 42,
+        "start": 41,
         "text": "Lane"
       }
     },
@@ -6624,39 +6624,39 @@
       "mode": "ambiguous",
       "reason": "MissingOwner is not a declared type; competing same-name fields cannot establish owner",
       "recording_lines": [
-        6
+        7
       ],
       "relation": "accesses_field",
       "role": "accesses_field",
       "site": {
-        "column": 5,
-        "end": 134,
-        "line": 6,
+        "column": 2,
+        "end": 130,
+        "line": 7,
         "path": "field.go",
-        "start": 128,
+        "start": 124,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 105,
+        "end": 104,
         "kind": "function",
-        "line": 5,
+        "line": 6,
         "owner": "",
         "path": "field.go",
-        "start": 98,
+        "start": 97,
         "text": "Unknown"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
-        "column": 22,
-        "end": 46,
+        "column": 21,
+        "end": 45,
         "kind": "field",
         "line": 3,
         "owner": "Config",
         "path": "field.go",
-        "start": 42,
+        "start": 41,
         "text": "Lane"
       }
     },
@@ -6670,39 +6670,39 @@
       "mode": "ambiguous",
       "reason": "MissingOwner is not a declared type; competing same-name fields cannot establish owner",
       "recording_lines": [
-        7
+        8
       ],
       "relation": "reads",
       "role": "reads",
       "site": {
-        "column": 9,
-        "end": 159,
-        "line": 7,
+        "column": 6,
+        "end": 152,
+        "line": 8,
         "path": "field.go",
-        "start": 153,
+        "start": 146,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 105,
+        "end": 104,
         "kind": "function",
-        "line": 5,
+        "line": 6,
         "owner": "",
         "path": "field.go",
-        "start": 98,
+        "start": 97,
         "text": "Unknown"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
-        "column": 22,
-        "end": 46,
+        "column": 21,
+        "end": 45,
         "kind": "field",
         "line": 3,
         "owner": "Config",
         "path": "field.go",
-        "start": 42,
+        "start": 41,
         "text": "Lane"
       }
     },
@@ -6718,39 +6718,39 @@
       "mode": "ambiguous",
       "reason": "MissingOwner is not a declared type; competing same-name fields cannot establish owner",
       "recording_lines": [
-        7
+        8
       ],
       "relation": "accesses_field",
       "role": "accesses_field",
       "site": {
-        "column": 9,
-        "end": 159,
-        "line": 7,
+        "column": 6,
+        "end": 152,
+        "line": 8,
         "path": "field.go",
-        "start": 153,
+        "start": 146,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 105,
+        "end": 104,
         "kind": "function",
-        "line": 5,
+        "line": 6,
         "owner": "",
         "path": "field.go",
-        "start": 98,
+        "start": 97,
         "text": "Unknown"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
-        "column": 22,
-        "end": 46,
+        "column": 21,
+        "end": 45,
         "kind": "field",
         "line": 3,
         "owner": "Config",
         "path": "field.go",
-        "start": 42,
+        "start": 41,
         "text": "Lane"
       }
     },
@@ -6763,39 +6763,39 @@
       "mode": "ambiguous",
       "reason": "unbound type in this package; no eligible foreign same-name declaration",
       "recording_lines": [
-        10
+        11
       ],
       "relation": "composes",
       "role": "composes",
       "site": {
-        "column": 22,
-        "end": 196,
-        "line": 10,
+        "column": 21,
+        "end": 188,
+        "line": 11,
         "path": "field.go",
-        "start": 184,
+        "start": 176,
         "text": "MissingOwner"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 174,
+        "end": 167,
         "kind": "type",
-        "line": 10,
+        "line": 11,
         "owner": "",
         "path": "field.go",
-        "start": 168,
+        "start": 161,
         "text": "Broken"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
         "column": 6,
-        "end": 46,
+        "end": 47,
         "kind": "type",
-        "line": 4,
+        "line": 5,
         "owner": "",
         "path": "real/item/target.go",
-        "start": 34,
+        "start": 35,
         "text": "MissingOwner"
       }
     },
@@ -6808,39 +6808,39 @@
       "mode": "ambiguous",
       "reason": "unbound type in this package; no eligible foreign same-name declaration",
       "recording_lines": [
-        11
+        13
       ],
       "relation": "returns",
       "role": "returns",
       "site": {
         "column": 22,
-        "end": 232,
-        "line": 11,
+        "end": 225,
+        "line": 13,
         "path": "field.go",
-        "start": 220,
+        "start": 213,
         "text": "MissingOwner"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 217,
+        "end": 210,
         "kind": "function",
-        "line": 11,
+        "line": 13,
         "owner": "",
         "path": "field.go",
-        "start": 204,
+        "start": 197,
         "text": "UnknownResult"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
         "column": 6,
-        "end": 46,
+        "end": 47,
         "kind": "type",
-        "line": 4,
+        "line": 5,
         "owner": "",
         "path": "real/item/target.go",
-        "start": 34,
+        "start": 35,
         "text": "MissingOwner"
       }
     },
@@ -6853,39 +6853,39 @@
       "mode": "ambiguous",
       "reason": "unbound type in this package; no eligible foreign same-name declaration",
       "recording_lines": [
-        12
+        14
       ],
       "relation": "typed_as",
       "role": "typed_as",
       "site": {
         "column": 20,
-        "end": 296,
-        "line": 12,
+        "end": 291,
+        "line": 14,
         "path": "field.go",
-        "start": 284,
+        "start": 279,
         "text": "MissingOwner"
       },
       "slice": "core",
       "source": {
         "column": 18,
-        "end": 283,
+        "end": 278,
         "kind": "parameter",
-        "line": 12,
+        "line": 14,
         "owner": "UnknownType",
         "path": "field.go",
-        "start": 282,
+        "start": 277,
         "text": "c"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
         "column": 6,
-        "end": 46,
+        "end": 47,
         "kind": "type",
-        "line": 4,
+        "line": 5,
         "owner": "",
         "path": "real/item/target.go",
-        "start": 34,
+        "start": 35,
         "text": "MissingOwner"
       }
     },
@@ -6898,39 +6898,39 @@
       "mode": "ambiguous",
       "reason": "unbound type in this package; no eligible foreign same-name declaration",
       "recording_lines": [
-        13
+        15
       ],
       "relation": "instantiates",
       "role": "instantiates",
       "site": {
-        "column": 27,
-        "end": 341,
-        "line": 13,
+        "column": 43,
+        "end": 355,
+        "line": 15,
         "path": "field.go",
-        "start": 327,
+        "start": 341,
         "text": "MissingOwner{}"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 318,
+        "end": 316,
         "kind": "function",
-        "line": 13,
+        "line": 15,
         "owner": "",
         "path": "field.go",
-        "start": 306,
+        "start": 304,
         "text": "UnknownValue"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
         "column": 6,
-        "end": 46,
+        "end": 47,
         "kind": "type",
-        "line": 4,
+        "line": 5,
         "owner": "",
         "path": "real/item/target.go",
-        "start": 34,
+        "start": 35,
         "text": "MissingOwner"
       }
     },
@@ -6943,39 +6943,39 @@
       "mode": "outside",
       "reason": "duplicate declarations invalidate exact owner election; lexical param owner deterministic but persisted identity ambiguous; no accuracy credit",
       "recording_lines": [
-        3
+        4
       ],
       "relation": "param_of",
       "role": "param_of",
       "site": {
         "column": 18,
-        "end": 65,
-        "line": 3,
+        "end": 66,
+        "line": 4,
         "path": "owner.go",
-        "start": 64,
+        "start": 65,
         "text": "x"
       },
       "slice": "core",
       "source": {
         "column": 18,
-        "end": 65,
+        "end": 66,
         "kind": "parameter",
-        "line": 3,
+        "line": 4,
         "owner": "BrokenOwner",
         "path": "owner.go",
-        "start": 64,
+        "start": 65,
         "text": "x"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
         "column": 6,
-        "end": 36,
+        "end": 37,
         "kind": "function",
-        "line": 2,
+        "line": 3,
         "owner": "",
         "path": "owner.go",
-        "start": 25,
+        "start": 26,
         "text": "BrokenOwner"
       }
     },
@@ -6987,39 +6987,39 @@
       "mandatory": true,
       "mode": "ambiguous",
       "recording_lines": [
-        15
+        17
       ],
       "relation": "references",
       "role": "references",
       "site": {
-        "column": 31,
-        "end": 459,
-        "line": 15,
+        "column": 43,
+        "end": 485,
+        "line": 17,
         "path": "field.go",
-        "start": 452,
+        "start": 478,
         "text": "Foreign"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 443,
+        "end": 457,
         "kind": "function",
-        "line": 15,
+        "line": 17,
         "owner": "",
         "path": "field.go",
-        "start": 427,
+        "start": 441,
         "text": "UnknownReference"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
         "column": 6,
-        "end": 90,
+        "end": 91,
         "kind": "function",
-        "line": 5,
+        "line": 7,
         "owner": "",
         "path": "real/item/target.go",
-        "start": 83,
+        "start": 84,
         "text": "Foreign"
       }
     },
@@ -7031,36 +7031,36 @@
       "mandatory": true,
       "mode": "ambiguous",
       "recording_lines": [
-        14
+        16
       ],
       "relation": "sends",
       "role": "sends",
       "site": {
         "column": 39,
-        "end": 391,
-        "line": 14,
+        "end": 405,
+        "line": 16,
         "path": "field.go",
-        "start": 382,
+        "start": 396,
         "text": "c.Channel"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 363,
+        "end": 377,
         "kind": "function",
-        "line": 14,
+        "line": 16,
         "owner": "",
         "path": "field.go",
-        "start": 349,
+        "start": 363,
         "text": "UnknownChannel"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
-        "column": 28,
+        "column": 27,
         "end": 63,
         "kind": "field",
-        "line": 4,
+        "line": 5,
         "owner": "MissingOwner",
         "path": "real/item/target.go",
         "start": 56,
@@ -7075,36 +7075,36 @@
       "mandatory": true,
       "mode": "ambiguous",
       "recording_lines": [
-        14
+        16
       ],
       "relation": "recvs",
       "role": "recvs",
       "site": {
         "column": 67,
-        "end": 419,
-        "line": 14,
+        "end": 433,
+        "line": 16,
         "path": "field.go",
-        "start": 410,
+        "start": 424,
         "text": "c.Channel"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 363,
+        "end": 377,
         "kind": "function",
-        "line": 14,
+        "line": 16,
         "owner": "",
         "path": "field.go",
-        "start": 349,
+        "start": 363,
         "text": "UnknownChannel"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
-        "column": 28,
+        "column": 27,
         "end": 63,
         "kind": "field",
-        "line": 4,
+        "line": 5,
         "owner": "MissingOwner",
         "path": "real/item/target.go",
         "start": 56,
@@ -7120,50 +7120,50 @@
       "mode": "positive",
       "reason": "true field channel use; checked full-name miss can leave unresolved rather than inventing target",
       "recording_lines": [
-        42
+        46
       ],
       "relation": "sends",
       "role": "sends",
       "site": {
-        "column": 5,
-        "end": 1089,
-        "line": 42,
+        "column": 2,
+        "end": 1085,
+        "line": 46,
         "path": "target.go",
-        "start": 1080,
+        "start": 1076,
         "text": "c.Channel"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 1046,
+        "end": 1045,
         "kind": "function",
-        "line": 41,
+        "line": 45,
         "owner": "",
         "path": "target.go",
-        "start": 1033,
+        "start": 1032,
         "text": "MemberChannel"
       },
       "targets": [
         {
-          "column": 25,
-          "end": 1013,
+          "column": 24,
+          "end": 1011,
           "kind": "field",
-          "line": 40,
+          "line": 43,
           "owner": "ChanOwner",
           "path": "target.go",
-          "start": 1006,
+          "start": 1004,
           "text": "Channel"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 22,
-        "end": 244,
+        "column": 21,
+        "end": 259,
         "kind": "field",
         "line": 9,
         "owner": "Budget",
         "path": "target.go",
-        "start": 240,
+        "start": 255,
         "text": "Lane"
       }
     },
@@ -7176,50 +7176,50 @@
       "mode": "positive",
       "reason": "true field channel use; checked full-name miss can leave unresolved rather than inventing target",
       "recording_lines": [
-        43
+        47
       ],
       "relation": "recvs",
       "role": "recvs",
       "site": {
-        "column": 11,
-        "end": 1118,
-        "line": 43,
+        "column": 8,
+        "end": 1111,
+        "line": 47,
         "path": "target.go",
-        "start": 1109,
+        "start": 1102,
         "text": "c.Channel"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 1046,
+        "end": 1045,
         "kind": "function",
-        "line": 41,
+        "line": 45,
         "owner": "",
         "path": "target.go",
-        "start": 1033,
+        "start": 1032,
         "text": "MemberChannel"
       },
       "targets": [
         {
-          "column": 25,
-          "end": 1013,
+          "column": 24,
+          "end": 1011,
           "kind": "field",
-          "line": 40,
+          "line": 43,
           "owner": "ChanOwner",
           "path": "target.go",
-          "start": 1006,
+          "start": 1004,
           "text": "Channel"
         }
       ],
       "variant": "gp",
       "wrong_target": {
-        "column": 22,
-        "end": 244,
+        "column": 21,
+        "end": 259,
         "kind": "field",
         "line": 9,
         "owner": "Budget",
         "path": "target.go",
-        "start": 240,
+        "start": 255,
         "text": "Lane"
       }
     },
@@ -7339,13 +7339,13 @@
       "family": "value-flow",
       "id": "caf219c7813a931dab48f8a1",
       "known_destination": {
-        "column": 36,
-        "end": 502,
+        "column": 39,
+        "end": 531,
         "kind": "local",
-        "line": 16,
+        "line": 18,
         "owner": "UnknownFlow",
         "path": "field.go",
-        "start": 497,
+        "start": 526,
         "text": "value"
       },
       "language": "go",
@@ -7353,39 +7353,39 @@
       "mode": "ambiguous",
       "reason": "source declaration unknown; local destination known",
       "recording_lines": [
-        16
+        18
       ],
       "relation": "value_flow",
       "role": "value_flow",
       "site": {
-        "column": 45,
-        "end": 512,
-        "line": 16,
+        "column": 48,
+        "end": 541,
+        "line": 18,
         "path": "field.go",
-        "start": 506,
+        "start": 535,
         "text": "c.Lane"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 478,
+        "end": 504,
         "kind": "function",
-        "line": 16,
+        "line": 18,
         "owner": "",
         "path": "field.go",
-        "start": 467,
+        "start": 493,
         "text": "UnknownFlow"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
-        "column": 22,
-        "end": 46,
+        "column": 21,
+        "end": 45,
         "kind": "field",
         "line": 3,
         "owner": "Config",
         "path": "field.go",
-        "start": 42,
+        "start": 41,
         "text": "Lane"
       }
     },
@@ -7949,39 +7949,39 @@
       "mode": "ambiguous",
       "reason": "no unique subject under dynamic function variable",
       "recording_lines": [
-        8
+        14
       ],
       "relation": "tests",
       "role": "tests",
       "site": {
-        "column": 5,
-        "end": 189,
-        "line": 8,
+        "column": 2,
+        "end": 188,
+        "line": 14,
         "path": "extra_test.go",
-        "start": 186,
+        "start": 185,
         "text": "f()"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 93,
+        "end": 95,
         "kind": "function",
-        "line": 5,
+        "line": 7,
         "owner": "",
         "path": "extra_test.go",
-        "start": 82,
+        "start": 84,
         "text": "TestUnknown"
       },
       "targets": [],
       "variant": "gp-extra",
       "wrong_target": {
         "column": 6,
-        "end": 180,
+        "end": 214,
         "kind": "function",
-        "line": 6,
+        "line": 8,
         "owner": "",
         "path": "extra.go",
-        "start": 174,
+        "start": 208,
         "text": "Target"
       }
     },
@@ -7993,27 +7993,27 @@
       "mandatory": true,
       "mode": "positive",
       "recording_lines": [
-        9
+        11
       ],
       "relation": "throws",
       "role": "throws",
       "site": {
         "column": 20,
-        "end": 232,
-        "line": 9,
+        "end": 294,
+        "line": 11,
         "path": "extra.go",
-        "start": 227,
+        "start": 289,
         "text": "error"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 224,
+        "end": 286,
         "kind": "function",
-        "line": 9,
+        "line": 11,
         "owner": "",
         "path": "extra.go",
-        "start": 213,
+        "start": 275,
         "text": "ThrowsError"
       },
       "targets": [
@@ -8026,12 +8026,12 @@
       "variant": "gp-extra",
       "wrong_target": {
         "column": 6,
-        "end": 180,
+        "end": 214,
         "kind": "function",
-        "line": 6,
+        "line": 8,
         "owner": "",
         "path": "extra.go",
-        "start": 174,
+        "start": 208,
         "text": "Target"
       }
     },
@@ -8044,27 +8044,27 @@
       "mode": "ambiguous",
       "reason": "non-error function return cannot establish a throws link",
       "recording_lines": [
-        10
+        12
       ],
       "relation": "throws",
       "role": "throws",
       "site": {
         "column": 16,
-        "end": 269,
-        "line": 10,
+        "end": 331,
+        "line": 12,
         "path": "extra.go",
-        "start": 263,
+        "start": 325,
         "text": "string"
       },
       "slice": "core",
       "source": {
         "column": 6,
-        "end": 260,
+        "end": 322,
         "kind": "function",
-        "line": 10,
+        "line": 12,
         "owner": "",
         "path": "extra.go",
-        "start": 253,
+        "start": 315,
         "text": "NoError"
       },
       "targets": [],
@@ -8083,39 +8083,39 @@
       "mandatory": true,
       "mode": "ambiguous",
       "recording_lines": [
-        17
+        19
       ],
       "relation": "captures",
       "role": "captures",
       "site": {
-        "column": 43,
-        "end": 575,
-        "line": 17,
+        "column": 57,
+        "end": 618,
+        "line": 19,
         "path": "field.go",
-        "start": 568,
+        "start": 611,
         "text": "Foreign"
       },
       "slice": "core",
       "source": {
-        "column": 30,
-        "end": 561,
+        "column": 44,
+        "end": 604,
         "kind": "closure",
-        "line": 17,
+        "line": 19,
         "owner": "UnknownCapture",
         "path": "field.go",
-        "start": 555,
+        "start": 598,
         "text": "func()"
       },
       "targets": [],
       "variant": "gp-ambiguous",
       "wrong_target": {
         "column": 6,
-        "end": 90,
+        "end": 91,
         "kind": "function",
-        "line": 5,
+        "line": 7,
         "owner": "",
         "path": "real/item/target.go",
-        "start": 83,
+        "start": 84,
         "text": "Foreign"
       }
     },

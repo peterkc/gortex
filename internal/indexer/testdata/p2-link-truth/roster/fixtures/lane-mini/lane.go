@@ -2,8 +2,8 @@ package p
 
 import "slices"
 
-type budgetEvidence struct { Lane string }
-type laneConfig struct { Lane string }
+type budgetEvidence struct{ Lane string }
+type laneConfig struct{ Lane string }
 
 func makeLanePlan(p policy, c laneConfig) bool {
 	for _, b := range p.Budgets {

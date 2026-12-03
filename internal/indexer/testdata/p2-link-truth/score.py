@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 
-PINS = {'README.md': '25b48a389a1448093795e8d782d792eece4261de36743fd046d1db392b5ce041', 'SHA256SUMS': '134f7b8c6df3138e1fb93faf3f51982ca0d8b8fb89d647b23e35e006eb6d768f', 'family-inventory.json': '7fd8bef4357af10b9c06a8b72fdc8521a217c4026f654d701d0c84dc73e150c4', 'labels-core.json': '2f2c8c5da368f2f4df9a607a89cfd65d009b47bf552fc80ea95628180b71766e', 'labels-ts-compiler.json': '457e93a18ea452b7462182eb8b38473957f363611e9fe6e076987bdf8ab6448d', 'manifest.json': '9b53099d706012b5f47bb2e5b56990478a485aa9decc3a48ac9c72feb80ef5c5', 'node-SHASUMS256.txt': '41f4c8ff7c0634558469d6f6c8744cecf417d3fd0aed5c57b3c2c571335a62dc', 'p0-authority.json': '85921b9d131c642d8066aa9d8bdb9ea2c629bc9f08e9185112162e944e6cab06', 'repeat-key-truth.json': '3fd0ce26ca1f31d9a405112fd833e08f696a7a66d59c3e1ca16a5d16f8ed5a0d', 'ts-toolchain.json': '4c2272fb9ff7ca19a791cb9126108ee070d7ba1a221a68f6d25006ca52f59813'}
+PINS = {'README.md': '1ca1f0c7ac3987c01fced78615c86a6b1d13b6d806a07322369a0a99cb671a51', 'SHA256SUMS': '66aa5e1e7934cc528f01624b140af858e3db04f3e279b6bc92273bacaa13d539', 'family-inventory.json': '7fd8bef4357af10b9c06a8b72fdc8521a217c4026f654d701d0c84dc73e150c4', 'labels-core.json': '07660b8293d3b2e2c8fdd38749610d0eb710b4ee1fb1cfcb39e27be6d97a8e49', 'labels-ts-compiler.json': '457e93a18ea452b7462182eb8b38473957f363611e9fe6e076987bdf8ab6448d', 'manifest.json': '842b7c9e7b7fb902f412e58939f6cb6113c7cbc746df10eeed650a3e010e207f', 'node-SHASUMS256.txt': '41f4c8ff7c0634558469d6f6c8744cecf417d3fd0aed5c57b3c2c571335a62dc', 'p0-authority.json': '85921b9d131c642d8066aa9d8bdb9ea2c629bc9f08e9185112162e944e6cab06', 'repeat-key-truth.json': '3fd0ce26ca1f31d9a405112fd833e08f696a7a66d59c3e1ca16a5d16f8ed5a0d', 'ts-toolchain.json': '4c2272fb9ff7ca19a791cb9126108ee070d7ba1a221a68f6d25006ca52f59813'}
 STAGES = ("manifest", "file_graph", "relations", "contracts", "derived", "search")
 GO_ROOTS = {"gp", "gp-extra", "lane-mini", "d131-valid", "d131-go-no-pending"}
 OUTSIDE = {
@@ -79,6 +79,43 @@ def valid_span(files: dict, d: dict) -> None:
                         for ch in (before, after)), f"partial identifier {d}")
 
 
+def fixture_files(root: Path, variant: str, spec: dict) -> dict:
+    fixture = root / "fixtures" / variant
+    paths = {p.relative_to(fixture).as_posix(): p
+             for p in fixture.rglob("*") if p.is_symlink() or not p.is_dir()}
+    expected = set(spec["files"])
+    if variant == "gp":
+        expected = (expected - {"flow.go"}) | {"flow.go.txt"}
+    require(set(paths) == expected, f"{variant} source inventory")
+    if variant == "gp":
+        paths["flow.go"] = paths.pop("flow.go.txt")
+    files = {}
+    require(digest(canonical(spec["files"])) == spec["manifest_sha256"],
+            f"{variant} manifest identity")
+    for name, path in paths.items():
+        require(path.is_file() and not path.is_symlink(), f"source type {path}")
+        data = path.read_bytes()
+        require(spec["files"][name] == {"bytes": len(data), "sha256": digest(data)},
+                f"{variant} source digest {name}")
+        files[name] = data
+    return files
+
+
+def materialize_fixtures(roster: Path, destination: Path) -> None:
+    manifest = read_json(roster / "manifest.json", PINS["manifest.json"])
+    inputs = {variant: fixture_files(roster, variant, spec)
+              for variant, spec in manifest["variants"].items()}
+    destination.mkdir()
+    for variant, files in inputs.items():
+        for name, data in files.items():
+            target = destination / variant / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write(data)
+            require(digest(target.read_bytes()) == digest(data),
+                    f"materialized fixture hash {variant}/{name}")
+
+
 def load_roster(root: Path, selection: str) -> tuple:
     manifest = read_json(root / "manifest.json", PINS["manifest.json"])
     variants = {
@@ -103,20 +140,7 @@ def load_roster(root: Path, selection: str) -> tuple:
             by_variant[label["variant"]].append(label)
     require(set(by_variant) == set(variants), "variant roster mismatch")
     for variant, v in variants.items():
-        root_files = root / "fixtures" / variant
-        entries = {p.relative_to(root_files).as_posix(): p
-                   for p in root_files.rglob("*") if not p.is_dir()}
-        require(set(entries) == set(v["files"]), f"{variant} source inventory")
-        files = {}
-        require(digest(canonical(v["files"])) == v["manifest_sha256"],
-                f"{variant} manifest identity")
-        for path, p in entries.items():
-            require(p.is_file() and not p.is_symlink(), f"source type {p}")
-            b = p.read_bytes()
-            expected = v["files"][path]
-            require(expected == {"bytes": len(b), "sha256": digest(b)},
-                    f"{variant} source digest {path}")
-            files[path] = b
+        files = fixture_files(root, variant, v)
         labels = by_variant[variant]
         for label in labels:
             for d in [label["site"], label["source"], *label["targets"],

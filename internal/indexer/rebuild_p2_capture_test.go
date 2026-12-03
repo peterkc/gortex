@@ -30,7 +30,7 @@ import (
 	"go.uber.org/zap"
 )
 
-const p2SourceManifestSHA = "9b53099d706012b5f47bb2e5b56990478a485aa9decc3a48ac9c72feb80ef5c5"
+const p2SourceManifestSHA = "842b7c9e7b7fb902f412e58939f6cb6113c7cbc746df10eeed650a3e010e207f"
 const p2ProductSelector = "^TestP2ProductCapture$"
 const p2ChildSelector = "^TestRebuildBuildChildEntry$"
 
@@ -66,11 +66,13 @@ type p2Stage struct {
 
 func TestP2ProductCapture(t *testing.T) {
 	roster, out := os.Getenv("P2_ROSTER"), os.Getenv("P2_PRODUCT_DIR")
+	fixtures := os.Getenv("P2_FIXTURES")
 	if roster == "" && out == "" {
 		t.Skip("reviewed fork evidence invocation only")
 	}
 	require.NotEmpty(t, roster)
 	require.NotEmpty(t, out)
+	require.NotEmpty(t, fixtures)
 	slice := os.Getenv("P2_SLICE")
 	require.Contains(t, []string{"core", "all"}, slice)
 	identity := map[string]string{}
@@ -100,7 +102,7 @@ func TestP2ProductCapture(t *testing.T) {
 			continue
 		}
 		t.Run(variant, func(t *testing.T) {
-			stages, cuts, raw, refusal := p2CaptureCheckout(t, filepath.Join(roster, "fixtures", variant), exe, variant, v)
+			stages, cuts, raw, refusal := p2CaptureCheckout(t, filepath.Join(fixtures, variant), exe, variant, v)
 			b, err := json.Marshal(struct {
 				Schema          string            `json:"schema"`
 				Variant         string            `json:"variant"`
