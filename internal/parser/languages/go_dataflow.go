@@ -61,20 +61,12 @@ func emitGoDataflow(ownerID string, ownerStartLine int, body *sitter.Node, param
 	if body == nil {
 		return
 	}
-	scope := newGoFlowScope()
-	for name := range paramsByName {
-		if name == "" || name == "_" {
-			continue
-		}
-		paramID := goParamNodeID(ownerID, name, 0)
-		scope.bindings[name] = []string{paramID}
-	}
 	walker := &goFlowWalker{
 		ownerID:        ownerID,
 		ownerStartLine: ownerStartLine,
 		filePath:       filePath,
 		src:            src,
-		scope:          scope,
+		scope:          newGoFlowScope(ownerID, paramsByName),
 		result:         result,
 		emittedLocals:  map[string]struct{}{},
 		imports:        imports,
@@ -121,10 +113,53 @@ func (w *goFlowWalker) bindLocal(name string, line int) string {
 // fresh local-binding ID anchored at the decl line.
 type goFlowScope struct {
 	bindings map[string][]string
+	params   map[string]string
+	locals   map[string][]goFlowLocalScope
 }
 
-func newGoFlowScope() *goFlowScope {
-	return &goFlowScope{bindings: map[string][]string{}}
+type goFlowLocalScope struct{ start, end uint32 }
+
+func newGoFlowScope(ownerID string, params map[string]string) *goFlowScope {
+	scope := &goFlowScope{bindings: map[string][]string{}, params: params}
+	for name := range params {
+		if name != "" && name != "_" {
+			scope.bindings[name] = []string{goParamNodeID(ownerID, name, 0)}
+		}
+	}
+	return scope
+}
+
+// A value-flow binding can change on assignment and outlive its block in
+// bindings. Indirect-call detection instead uses the declaration's scope.
+func (s *goFlowScope) declareLocal(name string, decl *sitter.Node) {
+	for parent := decl.Parent(); parent != nil; parent = parent.Parent() {
+		switch parent.Type() {
+		case "block", "if_statement", "for_statement", "expression_switch_statement", "type_switch_statement",
+			"expression_case", "type_case", "default_case", "communication_case":
+			if s.locals == nil {
+				s.locals = make(map[string][]goFlowLocalScope)
+			}
+			s.locals[name] = append(s.locals[name], goFlowLocalScope{decl.EndByte(), parent.EndByte()})
+			return
+		}
+	}
+}
+
+func (w *goFlowWalker) callsLocalBinding(call *sitter.Node) bool {
+	fn := call.ChildByFieldName("function")
+	if fn == nil || fn.Type() != "identifier" {
+		return false
+	}
+	name := fn.Content(w.src)
+	if _, ok := w.scope.params[name]; ok {
+		return true
+	}
+	for _, scope := range w.scope.locals[name] {
+		if pos := fn.StartByte(); scope.start <= pos && pos < scope.end {
+			return true
+		}
+	}
+	return false
 }
 
 // goFlowWalker carries the per-function state needed to emit
@@ -210,7 +245,7 @@ func (w *goFlowWalker) handleShortVarDecl(n *sitter.Node) {
 	if left == nil || right == nil {
 		return
 	}
-	w.bindAssignment(left, right, true, int(n.StartPoint().Row)+1)
+	w.bindAssignment(left, right, n, int(n.StartPoint().Row)+1)
 }
 
 func (w *goFlowWalker) handleAssignment(n *sitter.Node) {
@@ -219,7 +254,7 @@ func (w *goFlowWalker) handleAssignment(n *sitter.Node) {
 	if left == nil || right == nil {
 		return
 	}
-	w.bindAssignment(left, right, false, int(n.StartPoint().Row)+1)
+	w.bindAssignment(left, right, nil, int(n.StartPoint().Row)+1)
 }
 
 func (w *goFlowWalker) handleVarSpec(n *sitter.Node) {
@@ -235,19 +270,19 @@ func (w *goFlowWalker) handleVarSpec(n *sitter.Node) {
 		for i := 0; i < int(n.NamedChildCount()); i++ {
 			name := n.NamedChild(i)
 			if name != nil && name.Type() == "identifier" {
-				w.declareTarget(name, true, int(n.StartPoint().Row)+1)
+				w.declareTarget(name, n, int(n.StartPoint().Row)+1)
 			}
 		}
 		return
 	}
-	w.bindAssignment(nameNode, value, true, int(n.StartPoint().Row)+1)
+	w.bindAssignment(nameNode, value, n, int(n.StartPoint().Row)+1)
 }
 
 // bindAssignment is the shared LHS↔RHS handler for short_var,
 // var_spec, and ordinary assignment. `decl` distinguishes
 // short_var/var_spec (which introduce fresh locals) from `=`
 // (which targets an existing binding or a field).
-func (w *goFlowWalker) bindAssignment(left, right *sitter.Node, decl bool, line int) {
+func (w *goFlowWalker) bindAssignment(left, right, decl *sitter.Node, line int) {
 	leftItems := w.expressionList(left)
 	rightItems := w.expressionList(right)
 
@@ -293,12 +328,12 @@ func (w *goFlowWalker) bindAssignment(left, right *sitter.Node, decl bool, line 
 
 // declareTarget interprets a single LHS item (identifier or
 // selector). Returns the resulting binding ID and true on success.
-// For declarations (short_var / var_spec) it registers the new
-// local in scope; for plain assignments to identifiers it overwrites
-// the binding. Selector LHSes resolve to the field node when the
+// decl is the declaration node for a short_var or var_spec, nil for an
+// assignment. Both update the value-flow binding, but only declarations
+// introduce a lexical local. Selector LHSes resolve to the field node when the
 // receiver type is known and otherwise return the unresolved
 // `*.<field>` form so the resolver / writes pass can lift them.
-func (w *goFlowWalker) declareTarget(lhs *sitter.Node, decl bool, line int) (string, bool) {
+func (w *goFlowWalker) declareTarget(lhs, decl *sitter.Node, line int) (string, bool) {
 	if lhs == nil {
 		return "", false
 	}
@@ -307,6 +342,9 @@ func (w *goFlowWalker) declareTarget(lhs *sitter.Node, decl bool, line int) (str
 		name := lhs.Content(w.src)
 		if name == "" || name == "_" {
 			return "", false
+		}
+		if decl != nil {
+			w.scope.declareLocal(name, decl)
 		}
 		return w.bindLocal(name, line), true
 	case "selector_expression":
@@ -334,9 +372,6 @@ func (w *goFlowWalker) declareTarget(lhs *sitter.Node, decl bool, line int) (str
 			return "", false
 		}
 		return srcs[0], true
-	}
-	if !decl {
-		return "", false
 	}
 	return "", false
 }
@@ -416,6 +451,13 @@ func (w *goFlowWalker) handleRangeClause(n *sitter.Node) {
 	}
 	rhsSources := w.exprSources(right)
 	line := int(n.StartPoint().Row) + 1
+	declares := false
+	for i := 0; i < int(n.ChildCount()); i++ {
+		if n.Child(i).Type() == ":=" {
+			declares = true
+			break
+		}
+	}
 	leftItems := w.expressionList(left)
 	for _, lhs := range leftItems {
 		if lhs == nil || lhs.Type() != "identifier" {
@@ -424,6 +466,9 @@ func (w *goFlowWalker) handleRangeClause(n *sitter.Node) {
 		name := lhs.Content(w.src)
 		if name == "" || name == "_" {
 			continue
+		}
+		if declares {
+			w.scope.declareLocal(name, n)
 		}
 		id := w.bindLocal(name, line)
 		for _, src := range rhsSources {
@@ -443,6 +488,11 @@ func (w *goFlowWalker) handleCall(n *sitter.Node, lhsLocals []string) {
 		return
 	}
 	calleeText := w.calleeRef(n)
+	// A call through a variable names neither a known formal slot nor a
+	// known result source. Leaving a bare target would invite name fallback.
+	if calleeText != "" && w.callsLocalBinding(n) {
+		calleeText = ""
+	}
 	args := w.callArguments(n)
 	line := int(n.StartPoint().Row) + 1
 

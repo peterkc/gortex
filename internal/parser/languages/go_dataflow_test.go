@@ -303,3 +303,56 @@ func dumpEdges(edges []*graph.Edge) string {
 	}
 	return b.String()
 }
+
+func TestGoDataflow_IndirectCallLexicalScope(t *testing.T) {
+	const src = `package foo
+func Pair(int) func(int) int { return nil }
+func Source(x int) int { return x }
+func Driver(x int) {
+	{
+		Pair := Pair(x)
+		v := Pair(Source(x))
+		_ = v
+	}
+	w := Pair(x)
+	_ = w
+	for _, callee := range []func(int) int{Source} {
+		v := callee(x)
+		_ = v
+	}
+}
+`
+	fix := runGoExtract(t, src)
+	for _, tc := range []struct {
+		line int
+		args []string
+		ret  string
+	}{
+		{6, []string{"unresolved::Pair"}, "unresolved::Pair"},
+		{7, []string{"unresolved::Source"}, ""},
+		{10, []string{"unresolved::Pair"}, "unresolved::Pair"},
+		{13, nil, ""},
+	} {
+		var args []string
+		for _, e := range dataflowEdges(fix, graph.EdgeArgOf) {
+			if e.Line == tc.line && e.From == "pkg/foo.go::Driver#param:x" {
+				args = append(args, e.To)
+			}
+			if e.Line == tc.line && e.From == "unresolved::Source" {
+				t.Errorf("line %d: Source's result must not flow into indirect callee %s", tc.line, e.To)
+			}
+		}
+		if strings.Join(args, ", ") != strings.Join(tc.args, ", ") {
+			t.Errorf("line %d: arg_of targets %v, want %v", tc.line, args, tc.args)
+		}
+		var rets []any
+		for _, e := range dataflowEdges(fix, graph.EdgeReturnsTo) {
+			if e.Line == tc.line {
+				rets = append(rets, e.Meta["callee_target"])
+			}
+		}
+		if tc.ret == "" && len(rets) != 0 || tc.ret != "" && (len(rets) != 1 || rets[0] != tc.ret) {
+			t.Errorf("line %d: returns_to callee targets %v, want %q", tc.line, rets, tc.ret)
+		}
+	}
+}

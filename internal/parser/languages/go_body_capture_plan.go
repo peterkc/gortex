@@ -456,20 +456,12 @@ func emitGoPlannedDataflow(ownerID string, ownerStartLine int, plan *goBodyCaptu
 	if plan == nil {
 		return
 	}
-	scope := newGoFlowScope()
-	for name := range paramsByName {
-		if name == "" || name == "_" {
-			continue
-		}
-		paramID := goParamNodeID(ownerID, name, 0)
-		scope.bindings[name] = []string{paramID}
-	}
 	walker := &goFlowWalker{
 		ownerID:        ownerID,
 		ownerStartLine: ownerStartLine,
 		filePath:       filePath,
 		src:            src,
-		scope:          scope,
+		scope:          newGoFlowScope(ownerID, paramsByName),
 		result:         result,
 		emittedLocals:  map[string]struct{}{},
 		imports:        imports,

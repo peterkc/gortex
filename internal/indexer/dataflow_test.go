@@ -211,3 +211,105 @@ func dumpEdges(edges []*graph.Edge) string {
 	}
 	return b.String()
 }
+
+func TestMaterializeDataflowParams_ArgOfThroughGoBinding(t *testing.T) {
+	const src = `package main
+func Pair(x, y string) string { return x + y }
+func Alternate(x, y string) string { return y + x }
+func Flow(a, b string, unknown func(string, string) string, choose bool) {
+	_ = unknown(a, b)
+	f := Pair
+	_ = f(a, b)
+	g := Pair
+	if choose { g = Alternate }
+	_ = g(a, b)
+	go unknown(a, b)
+	_ = missing(a, b)
+	_ = Pair(a, b)
+}
+func Shadow(len func([]string) int, xs []string) int { return len(xs) }
+func Count(xs []string) int { return 0 }
+func LocalShadow(xs []string) int {
+	len := Count
+	return len(xs)
+}
+`
+	g := indexAll(t, src)
+	flow := findFuncID(t, g, "Flow")
+	pair := findFuncID(t, g, "Pair")
+	for _, tt := range []struct {
+		name string
+		line int
+		want []string
+	}{
+		{"parameter", 5, nil},
+		{"local", 7, nil},
+		{"reassigned local", 10, nil},
+		{"go statement", 11, nil},
+		{"unresolved direct", 12, []string{"unresolved::missing", "unresolved::missing"}},
+		{"direct", 13, []string{pair + "#param:x", pair + "#param:y"}},
+		{"builtin shadow parameter", 15, nil},
+		{"builtin shadow local", 19, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			edges := findEdges(g, graph.EdgeArgOf, func(e *graph.Edge) bool { return e.Line == tt.line })
+			var got []string
+			if len(tt.want) > 0 {
+				got = make([]string, len(tt.want))
+			}
+			require.Lenf(t, edges, len(got), "%s", dumpEdges(edges))
+			for _, e := range edges {
+				pos, ok := argPositionFromMeta(e.Meta)
+				require.True(t, ok)
+				require.GreaterOrEqual(t, pos, 0)
+				require.Less(t, pos, len(got))
+				require.Empty(t, got[pos], "duplicate position in %s", dumpEdges(edges))
+				if len(got) == 2 {
+					require.Equal(t, flow+"#param:"+[]string{"a", "b"}[pos], e.From)
+				}
+				got[pos] = e.To
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestMaterializeDataflowParams_ReturnsToWithoutGoCallee(t *testing.T) {
+	const src = `package main
+func Pair(x, y string) string { return x + y }
+func Flow(a, b string, unknown func(string, string) string) string {
+	r := unknown(a, b)
+	v := missing(a, b)
+	x := make([]string, 2)
+	s := Pair(a, b)
+	_, _ = v, x
+	return r + s
+}
+`
+	g := indexAll(t, src)
+	flow := findFuncID(t, g, "Flow")
+	pair := findFuncID(t, g, "Pair")
+	for _, tt := range []struct {
+		name string
+		line int
+		from string
+	}{
+		{"parameter", 4, ""},
+		{"missing (unchanged)", 5, flow},
+		{"make", 6, "builtin::go::make"},
+		{"direct", 7, pair},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			edges := findEdges(g, graph.EdgeReturnsTo, func(e *graph.Edge) bool { return e.Line == tt.line })
+			if tt.from == "" {
+				require.Empty(t, edges, "%s must not publish a callee result: %s", tt.name, dumpEdges(edges))
+				return
+			}
+			require.Len(t, edges, 1)
+			require.Equal(t, tt.from, edges[0].From)
+			if tt.name == "direct" {
+				require.Equal(t, flow+"#local:s@+5", edges[0].To)
+			}
+		})
+	}
+}
