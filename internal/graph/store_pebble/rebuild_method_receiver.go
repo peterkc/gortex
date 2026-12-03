@@ -50,7 +50,7 @@ func (b *BuildStore) RebuildGoMethodReceivers(ctx context.Context, receipts iter
 	}()
 	types := append(bytes.Clone(prefix), 't')
 	key := func(repo, dir, name string) []byte {
-		return keyStrings(bytes.Clone(types), repo, dir, name)
+		return keyStrings(bytes.Clone(types), repo, name)
 	}
 	haveTypes := false
 	if err := view.visit(ctx, []byte{familyNode}, func(_ *pebble.Snapshot, r row) error {
