@@ -268,7 +268,7 @@ jobs:
             [[ "$evpath" =~ ^$comp(/$comp)*$ ]] || { echo "::error::bad evidence inventory path: $evpath"; exit 1; }
             [[ "$(git ls-tree "$head" -- "$evpath" | cut -f1)" == "100644 blob "* ]] || { echo "::error::evidence inventory is not a regular file in H: $evpath"; exit 1; }
             git show "$head:$evpath" > "$RUNNER_TEMP/inventory"
-            invsha="$(sha256sum "$RUNNER_TEMP/inventory" | cut -d' ' -f1)"
+            invsha="$(sha256sum < "$RUNNER_TEMP/inventory" | cut -d' ' -f1)"
             paths=()
             while IFS= read -r p || [[ -n "$p" ]]; do
               p="${p%%#*}"; p="${p%"${p##*[![:space:]]}"}"; p="${p#"${p%%[![:space:]]*}"}"
@@ -538,8 +538,10 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/evidence-out"
           rm -rf "$out"
+          # Hash from stdin: sha256sum escapes its output when the file name
+          # holds a backslash, as Windows paths do.
           sha() {
-            if command -v sha256sum >/dev/null; then sha256sum -b -- "$1"; else shasum -a 256 -b -- "$1"; fi | cut -d' ' -f1
+            if command -v sha256sum >/dev/null; then sha256sum -b < "$1"; else shasum -a 256 -b < "$1"; fi | cut -d' ' -f1
           }
           mapfile -t want < <(jq -r '.[]' <<<"$INVENTORY" | tr -d '\r')
           declare -A listed=() folders=() have=()

@@ -208,8 +208,10 @@ def artifact_name(attempt: int, runner: str, group: int) -> str:
 # Thin outer layer: gh, files and the command line.
 
 def gh_bytes(path: str) -> bytes:
-    result = subprocess.run(["gh", "api", path], capture_output=True,
-                            check=False)
+    # Job logs hold terminal escape codes; gh refuses them without this flag.
+    result = subprocess.run(
+        ["gh", "api", "--allow-escape-sequences", path],
+        capture_output=True, check=False)
     if result.returncode != 0:
         raise VerifyError(f"gh api {path} failed: "
                           f"{result.stderr.decode(errors='replace').strip()}")
@@ -307,4 +309,8 @@ def main(argv: Sequence[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except VerifyError as err:
+        print(f"error, nothing verified: {err}", file=sys.stderr)
+        sys.exit(2)
