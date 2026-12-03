@@ -1,0 +1,5 @@
+# Evidence transport probe (gtx-gnbi), valid files, then a deliberate test failure: uploads; verifier refuses without --allow-failed-test.
+os ubuntu-24.04-arm
+race false
+evidence internal/ciprobe/inventory.txt
+pkg ./internal/ciprobe ^TestCIEvidenceProbe$
