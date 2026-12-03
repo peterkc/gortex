@@ -37,6 +37,8 @@ func (r *Owner) Handle() {}
 	require.NotNil(t, rawMethod)
 	require.NotNil(t, rawEdge)
 	require.Equal(t, rawMethod.StartLine, rawEdge.Line)
+	// The seal negatives need types but no repair even without the directory key.
+	ambiguousOtherDir := []string{"other/types.go", "other/second.go"}
 	for _, tc := range []struct {
 		name, change string
 		candidates   []string
@@ -83,12 +85,12 @@ func (r *Owner) Handle() {}
 		{name: "missing frontier", change: "missing frontier", active: true},
 		{name: "malformed frontier", change: "malformed frontier", active: true},
 		{name: "missing active outcome", change: "missing outcome", active: true},
-		{name: "conflicting active outcome", change: "conflict outcome", active: true, candidates: []string{"other/types.go"}},
+		{name: "conflicting active outcome", change: "conflict outcome", active: true, candidates: ambiguousOtherDir},
 		{name: "malformed outcome", change: "malformed outcome", active: true},
 		{name: "no pending with repair outcome", change: "unexpected outcome"},
-		{name: "missing repair row", change: "missing repair", active: true, candidates: []string{"other/types.go"}},
-		{name: "stale repair row", change: "stale repair", active: true, candidates: []string{"other/types.go"}},
-		{name: "malformed repair row", change: "malformed repair", active: true, candidates: []string{"other/types.go"}},
+		{name: "missing repair row", change: "missing repair", active: true, candidates: ambiguousOtherDir},
+		{name: "stale repair row", change: "stale repair", active: true, candidates: ambiguousOtherDir},
+		{name: "malformed repair row", change: "malformed repair", active: true, candidates: ambiguousOtherDir},
 		{name: "no pending with repair row", change: "unexpected repair"},
 		{name: "absent source", change: "absent source"},
 		{name: "wrong same ID field", change: "live kind"},
@@ -306,10 +308,9 @@ func (r *Owner) Handle() {}
 			case "missing repair":
 				del(repairKey)
 			case "stale repair":
-				bad := bytes.Clone(get(repairKey))
-				require.Len(t, bad, sha256.Size)
+				bad := sha256.Sum256(savedEdge)
 				bad[0] ^= 1
-				set(repairKey, bad)
+				set(repairKey, bad[:])
 			case "malformed repair":
 				set(repairKey, []byte{1})
 			case "unexpected repair":
@@ -363,6 +364,7 @@ func (r *Owner) Handle() {}
 				moved := edge
 				moved.To = "other/methods.go::Owner"
 				require.NoError(t, worker.ApplyLinkReindexes(ctx, []graph.EdgeReindex{{Edge: &moved, OldTo: edge.To}}))
+				require.Nil(t, get(receiptKey), "retargeting invalidates original receipt")
 				require.NoError(t, worker.ApplyLinkReindexes(ctx, []graph.EdgeReindex{{Edge: &edge, OldTo: moved.To}}))
 			}
 			if tc.change == "malformed receipt" || tc.change == "malformed winner" || tc.change == "malformed repair" {
