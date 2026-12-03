@@ -71,7 +71,12 @@ func p1StorageSource(t testing.TB, revision p1StorageRevision, path string) []by
 	case "a.go", "gone.go", p1HeldFile:
 		dir = fmt.Sprintf("v%d", revision)
 	}
-	raw, err := p1StorageInputs.ReadFile(p1StorageFixtureRoot + "/" + dir + "/" + path)
+	embeddedPath := path
+	if path == "go.mod" {
+		// The embed walker skips directories containing a nested go.mod.
+		embeddedPath = "go.mod.txt"
+	}
+	raw, err := p1StorageInputs.ReadFile(p1StorageFixtureRoot + "/" + dir + "/" + embeddedPath)
 	require.NoError(t, err)
 	return raw
 }
