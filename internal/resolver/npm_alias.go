@@ -92,13 +92,23 @@ func npmPackagePrefix(specifier string) string {
 
 // --- JSX/template renders-child import-binding resolution -----------------
 
+// jsxRelativeImportMiss retains the named binding when the Imports edges
+// settle (a missing export may collapse to the module-level file edge).
+const jsxRelativeImportMiss = "jsx_relative_import_miss"
+
 // resolveRendersChild binds an EdgeRendersChild (`<Button/>`) to the exact
 // component the caller file imported under that name. Import bindings are
 // ground truth — they pin the right component even when the name is ambiguous
 // repo-wide — so this runs ahead of the name/dir-proximity cascade, which only
 // takes over for a locally-defined component (no matching import).
 func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stats *ResolveStats) {
-	if importPath, exportName := r.importBindingTarget(e.FilePath, componentName); importPath != "" {
+	var importPath, exportName string
+	if saved, _ := e.Meta[jsxRelativeImportMiss].(string); saved != "" {
+		importPath, exportName = splitImportSpecSymbol(saved)
+	} else {
+		importPath, exportName = r.importBindingTarget(e.FilePath, componentName)
+	}
+	if importPath != "" {
 		if targetID := r.resolveImportedComponent(e.FilePath, importPath, exportName); targetID != "" {
 			e.To = targetID
 			e.Origin = graph.OriginASTResolved
@@ -107,12 +117,20 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 				e.Meta = map[string]any{}
 			}
 			e.Meta["resolution"] = "import_binding"
+			delete(e.Meta, jsxRelativeImportMiss)
+			return
+		}
+		if strings.HasPrefix(importPath, ".") {
+			// A relative binding is evidence against a same-named decoy.
+			if e.Meta == nil {
+				e.Meta = map[string]any{}
+			}
+			e.Meta[jsxRelativeImportMiss] = importPath + "::" + exportName
+			stats.Unresolved++
 			return
 		}
 	}
-	// Locally defined or unresolvable import: fall through to the existing
-	// name/dir-proximity cascade. A component is a function or a class, so the
-	// type-or-func resolver is the right fallback.
+	// Locally defined or non-relative import: retain the existing fallback.
 	r.resolveTypeOrFunc(e, componentName, stats)
 }
 
@@ -173,29 +191,13 @@ func importPathBasename(p string) string {
 	return p
 }
 
-// resolveImportedComponent resolves a relative import path to the component
-// node named `name` it exports, trying the JS/TS file-resolution candidates
-// (extension + index). Returns "" for a bare/aliased module (not a local file).
+// resolveImportedComponent resolves a relative import through the same file
+// candidates as JS/TS import resolution, then looks for its named component.
+// Bare/aliased module specifiers are outside this local-file lookup.
 func (r *Resolver) resolveImportedComponent(filePath, importPath, name string) string {
-	if !strings.HasPrefix(importPath, ".") {
-		return "" // bare / npm / path-aliased module — not a local component file
-	}
-	dir := ""
-	if i := strings.LastIndexByte(filePath, '/'); i >= 0 {
-		dir = filePath[:i]
-	}
-	base := joinRelativePath(dir, importPath)
-	if base == "" {
-		return ""
-	}
-	exts := []string{".tsx", ".ts", ".jsx", ".js"}
-	for _, ext := range exts {
-		if id := base + ext + "::" + name; r.cachedGetNode(id) != nil {
-			return id
-		}
-	}
-	for _, ext := range exts {
-		if id := base + "/index" + ext + "::" + name; r.cachedGetNode(id) != nil {
+	file := probeJSTSFile(r.cachedGetNode, expandJSTSSpecifier(nil, filePath, importPath))
+	if file != "" {
+		if id := file + "::" + name; r.cachedGetNode(id) != nil {
 			return id
 		}
 	}

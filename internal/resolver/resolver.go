@@ -3938,7 +3938,7 @@ func releaseResolverClone(clone *graph.Edge) {
 }
 
 // resolveEdge mutates e.To in place and returns the prior value
-// when a resolution actually happened (i.e. e.To != oldTo). The
+// when a resolution or a durable JSX import-miss annotation changed. The
 // caller decides whether to call graph.ReindexEdge immediately
 // (single-threaded ResolveFile) or to defer the reindex (parallel
 // ResolveAll). When nothing changed the returned bool is false.
@@ -4084,7 +4084,13 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 		// component even when the name is ambiguous repo-wide — and only
 		// falls through to the name / dir-proximity cascade when the
 		// component is locally defined (no matching import).
+		before, _ := e.Meta[jsxRelativeImportMiss].(string)
 		r.resolveRendersChild(e, target, stats)
+		// A missed import keeps the same target; persist its binding evidence
+		// for later passes even though no retargeting happened.
+		if after, _ := e.Meta[jsxRelativeImportMiss].(string); after != before {
+			return oldTo, true
+		}
 	default:
 		// For instantiates/references edges, try to resolve as a type first;
 		// for calls edges, resolve as a function (original behavior).
