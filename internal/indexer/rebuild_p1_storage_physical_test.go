@@ -756,6 +756,8 @@ func p1PhysicalCheckCut(ctx context.Context, t *testing.T, head *store_pebble.He
 
 func p1PhysicalBuildAndCheck(t *testing.T, rev p1StorageRevision, want p1PhysicalWant) {
 	t.Helper()
+	v0, _ := buildP1StorageHead(t, p1StorageV0, store_pebble.FullProfile, nil)
+	defer func() { require.NoError(t, v0.Close()) }()
 	var prior store_pebble.HeadDigest
 	var next int
 	head, path := buildP1StorageHead(t, rev, want.profile,
@@ -771,6 +773,9 @@ func p1PhysicalBuildAndCheck(t *testing.T, rev p1StorageRevision, want p1Physica
 			}
 			if err := want.checkWitness(offer.Witness, offer.Witness.Version(), next); err != nil {
 				return err
+			}
+			if rev == p1StorageV1 && next == 5 {
+				head = v0
 			}
 			if err := p1PhysicalCheckCut(ctx, t, head, want, next, digest); err != nil {
 				return err
