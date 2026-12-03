@@ -1,0 +1,6 @@
+# gortex-dev gtx-pwi0 head eee848f7: whole ./bench/load, ubuntu-24.04 race
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./bench/load
