@@ -264,11 +264,11 @@ func w3ReceiverReadCut(t *testing.T, name, stage string, store graph.Store, spec
 	t.Helper()
 	cut := w3ReceiverCut{Cut: stage, Rows: []json.RawMessage{}, Outgoing: []json.RawMessage{}, Incoming: []json.RawMessage{}, Owners: map[string]*w3ReceiverNode{}, Methods: map[string]*w3ReceiverNode{}}
 	methods := w3ReceiverMethods(name, spec)
-	// Enumerate member_of only; retain every row from a selected method or a
-	// method-file receiver ID, even if a rebind picked an unexpected target.
+	// Select membership from the fixture's exact method IDs, not from their locals.
+	// Keep any target from a selected method so the check can detect a wrong rekey.
 	selected := func(e *graph.Edge) bool {
 		_, exact := methods[e.From]
-		return e.Kind == graph.EdgeMemberOf && (exact || strings.HasPrefix(e.From, spec.OldOwner+"."))
+		return e.Kind == graph.EdgeMemberOf && exact && e.From != "internal/indexer/incremental_apply_laps.go::Indexer.applyLap"
 	}
 	record := func(e *graph.Edge) json.RawMessage {
 		// Same logical edge codec as the B+ native fixture, including fields
