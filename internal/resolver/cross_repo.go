@@ -1256,6 +1256,9 @@ func (cr *CrossRepoResolver) resolveEdge(e *graph.Edge, stats *CrossRepoStats, b
 	}
 
 	switch {
+	case e.Meta[graph.MetaGoBuiltinAlias] != nil:
+		// A lexical alias cannot acquire a callee outside its own package.
+		stats.Unresolved++
 	case strings.HasSuffix(e.FilePath, ".go") && strings.HasPrefix(target, "extern::"):
 		cr.resolveGoExtern(e, strings.TrimPrefix(target, "extern::"), stats)
 	case strings.HasPrefix(target, "import::"):
