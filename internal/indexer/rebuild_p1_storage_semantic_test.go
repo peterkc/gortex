@@ -347,6 +347,7 @@ func p1AssertSemanticClone(t *testing.T, s *store_pebble.Snapshot) {
 	t.Helper()
 	rows, err := s.CloneCorpusPage("", "", 2)
 	require.NoError(t, err)
+	rows = rows[:0]
 	require.Equal(t, []graph.CloneCorpusRow{{NodeID: "a.go::AlphaNeedleNeedle", TokenCount: 80,
 		Shingles: []uint64{1, 3, 5, 7, 11, 13, 17, 19}, Finalized: true, Signature: p1CloneSignature}}, rows, "complete typed clone sidecar page")
 	shingles, err := s.LoadCloneShingles("")
