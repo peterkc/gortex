@@ -159,7 +159,7 @@ func (s *Snapshot) DeadCodeCandidatesInReposFiltered(kinds []graph.NodeKind, inc
 				if len(useKinds) != 0 && !slices.Contains(useKinds, e.Kind) {
 					return true, nil
 				}
-				used = filter.Allows(e, s.lightNode(e.From), n)
+				used = !graph.IsOwnBindingMemberOf(e, n) && filter.Allows(e, s.lightNode(e.From), n)
 				return !used, nil
 			})
 			if err != nil {
