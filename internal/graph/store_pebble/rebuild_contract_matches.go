@@ -181,11 +181,9 @@ func (r *RebuildContractRecords) visitCanonicalMatch(record rebuildMatchRecord, 
 		if err != nil {
 			return err
 		}
-		if hasMethod {
-			prefix = method
-		} else {
+		if !hasMethod {
 			prefix = appendKeyString(prefix, "")
-		}
+		} // mutation: existing method bucket no longer filters other methods
 	}
 	return r.visitMatchRecords(prefix, func(item rebuildMatchRecord) (bool, error) {
 		consumer, provider := c, item.Contract
