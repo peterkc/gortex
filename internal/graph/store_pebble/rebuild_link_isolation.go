@@ -118,7 +118,7 @@ func (b *BuildStore) isolateRebuildLinks(ctx context.Context) error {
 			return err
 		}
 		if held {
-			return b.removeRebuildHeldLinks(ctx)
+			return nil // MUTANT: held receipts stay live through the tail
 		}
 	}
 	return nil
