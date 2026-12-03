@@ -1,0 +1,8 @@
+# FR-47 part 1 (held C# vs external-call synthesis), option C
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver ^TestRebuildExternalCallSynthesisNeverSeesHeldCSharp$
+pkg ./internal/indexer ^(TestRebuildExternalCallSynthesisRunsInTheIsolatedTail|TestRebuildRelationClosureWorkerOrder)$
