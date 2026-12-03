@@ -8,6 +8,7 @@ import (
 )
 
 // sameDirectoryFieldGraph has two Go types in src with a field Lane each, a
+// field Pair on two Go types after one with no language, a
 // Go field Only beside a rival in another directory, the same Lane shape in
 // TypeScript, and a Go method named Lane.
 func sameDirectoryFieldGraph() *graph.Graph {
@@ -17,6 +18,9 @@ func sameDirectoryFieldGraph() *graph.Graph {
 	}
 	g := graph.New()
 	g.AddBatch([]*graph.Node{
+		field("src/gen.go::Gen.Pair", "Pair", "src/gen.go", "", "Gen"),
+		field("src/evidence.go::Evidence.Pair", "Pair", "src/evidence.go", "go", "Evidence"),
+		field("src/config.go::Config.Pair", "Pair", "src/config.go", "go", "Config"),
 		{ID: "src/use.go::caller", Name: "caller", Kind: graph.KindFunction, FilePath: "src/use.go", Language: "go"},
 		{ID: "src/use.go::Config.method", Name: "method", Kind: graph.KindMethod, FilePath: "src/use.go", Language: "go",
 			Meta: map[string]any{"receiver": "Config"}},
@@ -50,6 +54,8 @@ func TestSameDirectoryFieldFallbackRefusesAnAmbiguousGoOwner(t *testing.T) {
 			kind: graph.EdgeReads, want: []string{"unresolved::*.Lane"}, unresolved: 1},
 		{name: "ambiguous write stays unresolved", from: "src/use.go::caller", to: "unresolved::*.Lane", file: "src/use.go",
 			kind: graph.EdgeWrites, want: []string{"unresolved::*.Lane"}, unresolved: 1},
+		{name: "a field with no language does not hide a Go pair", from: "src/use.go::caller", to: "unresolved::*.Pair", file: "src/use.go",
+			kind: graph.EdgeReads, want: []string{"unresolved::*.Pair"}, unresolved: 1},
 		{name: "unique same-directory field", from: "src/use.go::caller", to: "unresolved::*.Only", file: "src/use.go",
 			kind: graph.EdgeReads, want: []string{"src/config.go::Config.Only"}, confidence: 0.6, resolved: 1},
 		{name: "exact receiver", from: "src/use.go::caller", to: "unresolved::*.Lane", file: "src/use.go", receiver: "Config",

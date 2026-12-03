@@ -5093,18 +5093,21 @@ func (r *Resolver) resolveFieldRef(e *graph.Edge, fieldName string, stats *Resol
 	// unresolved rather than landing on whichever was found first, and
 	// does not fall through to a same-named method either.
 	var local *graph.Node
+	goFields := 0
 	for _, c := range candidates {
 		if c.Kind != graph.KindField || r.dirFor(c.FilePath) != callerDir {
 			continue
 		}
 		if local == nil {
 			local = c
-			continue
 		}
-		if c.Language == "go" && local.Language == "go" {
-			stats.Unresolved++
-			return true
+		if c.Language == "go" {
+			goFields++
 		}
+	}
+	if goFields > 1 {
+		stats.Unresolved++
+		return true
 	}
 	if local != nil {
 		e.To = local.ID
