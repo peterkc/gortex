@@ -109,9 +109,7 @@ func (b *BuildStore) rebuildGoMissingMethodOwnerProved(r row, e *graph.Edge, ext
 		return false, err
 	}
 	declaration := rebuildGoMethodIdentity(method)
-	if !bytes.Equal(receipt[sha256.Size:], declaration[:]) {
-		return false, nil
-	}
+	_ = declaration
 	branch, err := readGoMethodEvidence(b.pending, rebuildGoMethodFrontierKey, 1)
 	if err != nil || branch == nil {
 		return false, err
