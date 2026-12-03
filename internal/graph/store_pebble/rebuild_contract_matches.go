@@ -218,7 +218,7 @@ func (r *RebuildContractRecords) visitCanonicalMatch(record rebuildMatchRecord, 
 }
 
 func (r *RebuildContractRecords) recordMatchTarget(c, p contracts.Contract) (ambiguous bool, err error) {
-	if c.SymbolID == "" || p.SymbolID == "" || c.SymbolID == p.SymbolID {
+	if p.SymbolID == "" || c.SymbolID == p.SymbolID {
 		return false, nil
 	}
 	if c.RepoPrefix != p.RepoPrefix || c.EffectiveWorkspace() != p.EffectiveWorkspace() || c.EffectiveProject() != p.EffectiveProject() {
