@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zzet/gortex/internal/contracts"
+	"github.com/zzet/gortex/internal/fixtures"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/indexer/source"
@@ -351,7 +352,7 @@ func (idx *Indexer) captureRebuildContractFacts(ctx context.Context, graphPath, 
 	c := &contracts.FileFacts{Shapes: make(map[string]*contracts.Shape), Handlers: make(map[string]contracts.HandlerFacts)}
 	var fileID string
 	for _, node := range result.Nodes {
-		if node.Kind == graph.KindFile {
+		if node.Kind == graph.KindFile || (node.Kind == graph.KindFixture && node.ID == graphPath && node.FilePath == graphPath && fixtures.IsFixturePath(graphPath) && node.Meta["fixture"] == true) {
 			fileID = node.ID
 			break
 		}
