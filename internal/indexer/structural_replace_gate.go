@@ -44,8 +44,8 @@ func (g *structuralReplaceGate) end() {
 // StructuralReplaceState returns the indexer's replace sequence and, while a
 // file replacement is between its eviction and its re-add, a channel that is
 // closed once none is. A nil channel means no replacement is in flight. The
-// sequence changes at every begin and end, so a reader whose two observations
-// return the same sequence and a nil channel read no row inside a window.
+// sequence changes at every begin and end, so a reader that observed a nil
+// channel and then the same sequence again read no row inside a window.
 func (idx *Indexer) StructuralReplaceState() (uint64, <-chan struct{}) {
 	if idx == nil {
 		return 0, nil
@@ -53,9 +53,6 @@ func (idx *Indexer) StructuralReplaceState() (uint64, <-chan struct{}) {
 	g := &idx.structuralReplace
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.idle == nil {
-		return g.seq, nil
-	}
 	return g.seq, g.idle
 }
 
@@ -65,8 +62,8 @@ var structuralReplaceHook atomic.Pointer[func(writer string, graphPaths []string
 // replacement window, after the eviction and before the re-add, and returns
 // a function that removes it. Tests use it to hold a real window open.
 func SetStructuralReplaceHookForTest(hook func(writer string, graphPaths []string)) (restore func()) {
-	structuralReplaceHook.Store(&hook)
-	return func() { structuralReplaceHook.Store(nil) }
+	previous := structuralReplaceHook.Swap(&hook)
+	return func() { structuralReplaceHook.Store(previous) }
 }
 
 func inStructuralReplaceWindow(writer string, graphPaths []string) {

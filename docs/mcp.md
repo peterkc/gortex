@@ -523,12 +523,15 @@ it is intentionally absent from tool schemas. Text and declaration capability
 scopes do not select a publication tier.
 
 Re-indexing a file replaces its graph rows in two store steps, so for a few
-milliseconds a direct graph read sees that file with no symbols or edges. Reads
-that bind the file's pending projection or wait on the relation barrier avoid
-the gap. `safe_delete_symbol` with `dry_run:false` waits for an in-flight
-replacement up to its relation wait, and otherwise refuses with the retriable
-`file_view_pending` error (`reason:"reindex_in_flight"`); it never deletes on a
-reference count read inside the gap.
+milliseconds a direct graph read sees that file with no symbols or edges. MCP
+edits bind their pending projection, so reads of an edited file avoid the gap;
+other direct graph reads, such as reads of a file saved outside MCP, can see it.
+`safe_delete_symbol` with `dry_run:false` does not count references inside a
+file's gap: it waits for an in-flight file re-index up to its relation wait,
+and otherwise refuses with the retriable `file_view_pending` error
+(`reason:"reindex_in_flight"`). The refusal writes nothing, so a retry is safe.
+Re-indexing a whole repository (`index_repository`) is not covered: while it
+runs, a delete can count a reference in that repository as absent.
 
 Pending or failed answers carry a visible tier line in text/TOON/compact output;
 GCX preserves its `GCX1` header and places the line immediately after it. JSON

@@ -19,9 +19,11 @@ var errStructuralReplaceMoved = errors.New("a file replacement ran during the sa
 type structuralReplaceSnapshot map[*indexer.Indexer]uint64
 
 // unchanged reports whether no replacement began or ended since the snapshot.
+// The snapshot is taken with every indexer idle and begin advances the
+// sequence, so an equal sequence also means no replacement is in flight.
 func (snapshot structuralReplaceSnapshot) unchanged() bool {
 	for idx, seq := range snapshot {
-		if now, busy := idx.StructuralReplaceState(); now != seq || busy != nil {
+		if now, _ := idx.StructuralReplaceState(); now != seq {
 			return false
 		}
 	}
@@ -57,7 +59,8 @@ func (s *Server) structuralReplaceIndexers() []*indexer.Indexer {
 // in-flight replacement until the request's relation deadline, starts the
 // reads over when one began or ended during them, and refuses with a typed
 // retriable error when the deadline passes first. It never deletes on a read
-// that overlapped a replacement.
+// that overlapped a file replacement. A whole-repository re-index evicts
+// outside these windows and is not covered.
 func (s *Server) safeDeleteOutsideStructuralReplace(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	deadline := relationWaitDeadline(ctx, takeRequestFreshness(&req))
 	timer := time.NewTimer(time.Until(deadline))

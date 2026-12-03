@@ -1200,11 +1200,12 @@ func (idx *Indexer) commitStructuralIncrementalBatch(
 	stdlibCandidates := idx.captureStdlibCandidates(paths, view.outByNode)
 	// The eviction and the AddBatch below are two store transactions. Between
 	// their commits a reader of the live store sees these files with no nodes
-	// and no edges. MCP reads avoid that gap through the edited file's pending
-	// projection (mcp/projected_reads.go ensureProjected) or the relation
-	// barrier (mcp/relation_freshness.go awaitRelationFreshness); other readers
-	// can see it. The gate marks it for readers that must not act on such a
-	// read, such as safe_delete_symbol (structural_replace_gate.go).
+	// and no edges. Reads of a file an MCP edit changed avoid that gap through
+	// the edit's pending projection (mcp/projected_reads.go ensureProjected);
+	// an external save has a projection only if some read built one, so other
+	// direct graph reads can see the gap. The gate marks it for readers that
+	// must not act on such a read, such as safe_delete_symbol
+	// (structural_replace_gate.go).
 	endReplace := idx.structuralReplace.begin()
 	defer endReplace()
 	idx.evictFileIdentities(paths, legacyIDs, legacyPaths)
