@@ -64,6 +64,9 @@ func resolveReactHooksContext(g graph.Store, cands *frameworkPassCandidates) int
 			if e == nil || !graph.IsUnresolvedTarget(e.To) {
 				continue
 			}
+			if e.Kind == graph.EdgeRendersChild && e.Meta[jsxRelativeImportMiss] != nil {
+				continue
+			}
 			head := graph.UnresolvedName(e.To)
 			if i := strings.IndexByte(head, '.'); i >= 0 { // member expr `AuthContext.Provider`
 				head = head[:i]

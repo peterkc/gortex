@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/parser/languages"
 )
 
 // TestRendersChildImportBindsViaImport proves an EdgeRendersChild (`<Button/>`)
@@ -18,6 +19,7 @@ func TestRendersChildImportBindsViaImport(t *testing.T) {
 	g.AddNode(&graph.Node{ID: "src/app/App.tsx::App", Kind: graph.KindFunction, Name: "App", FilePath: "src/app/App.tsx"})
 	// The imported Button lives far from the caller; a same-named decoy sits in
 	// a sibling dir right next to the caller (where dir-proximity would land).
+	g.AddNode(&graph.Node{ID: "src/far/Button.tsx", Kind: graph.KindFile, Name: "Button.tsx", FilePath: "src/far/Button.tsx", Language: "typescript"})
 	g.AddNode(&graph.Node{ID: "src/far/Button.tsx::Button", Kind: graph.KindFunction, Name: "Button", FilePath: "src/far/Button.tsx"})
 	g.AddNode(&graph.Node{ID: "src/app/components/Button.tsx::Button", Kind: graph.KindFunction, Name: "Button", FilePath: "src/app/components/Button.tsx"})
 
@@ -46,6 +48,7 @@ func TestRendersChildImportNamedAndAliased(t *testing.T) {
 	g := graph.New()
 	g.AddNode(&graph.Node{ID: "src/ui/Card.tsx", Kind: graph.KindFile, Name: "Card.tsx", FilePath: "src/ui/Card.tsx", Language: "typescript"})
 	g.AddNode(&graph.Node{ID: "src/ui/Card.tsx::Card", Kind: graph.KindFunction, Name: "Card", FilePath: "src/ui/Card.tsx"})
+	g.AddNode(&graph.Node{ID: "src/widgets/Avatar.tsx", Kind: graph.KindFile, Name: "Avatar.tsx", FilePath: "src/widgets/Avatar.tsx", Language: "typescript"})
 	g.AddNode(&graph.Node{ID: "src/widgets/Avatar.tsx::Avatar", Kind: graph.KindFunction, Name: "Avatar", FilePath: "src/widgets/Avatar.tsx"})
 
 	// Named import: import { Avatar } from '../widgets/Avatar'
@@ -67,5 +70,124 @@ func TestRendersChildImportNamedAndAliased(t *testing.T) {
 	r.resolveEdge(aliased, &ResolveStats{})
 	if aliased.To != "src/widgets/Avatar.tsx::Avatar" {
 		t.Errorf("aliased import (<Ava/>): bound to %q, want src/widgets/Avatar.tsx::Avatar", aliased.To)
+	}
+}
+
+// Exercise the real extractor and the full resolver pass, including imports
+// that may already have been resolved by the time JSX is visited.
+func TestRendersChildImportSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, ext, real, other, spec string
+	}{
+		{"jsx", ".jsx", "real.jsx", "other.jsx", "./real.jsx"},
+		{"jsx reversed IDs", ".jsx", "a-real.jsx", "z-other.jsx", "./a-real.jsx"},
+		{"tsx", ".tsx", "real.tsx", "other.tsx", "./real.tsx"},
+		{"emitted js", ".tsx", "real.tsx", "other.tsx", "./real.js"},
+		{"emitted jsx", ".tsx", "real.tsx", "other.tsx", "./real.jsx"},
+		{"extensionless", ".jsx", "real.jsx", "other.jsx", "./real"},
+		{"index", ".jsx", "dir/index.jsx", "other.jsx", "./dir"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := "app" + tc.ext
+			g := buildGraphFromSources(t, map[string]string{
+				app: `import { Child } from '` + tc.spec + `';
+import { Child as OtherChild } from './` + tc.other + `';
+export function App() { return <Child />; }
+export function Alias() { return <OtherChild />; }
+function Local() { return <span/>; }
+export function LocalApp() { return <Local/>; }
+function helper() { return 1; }
+export function Call() { return helper(); }`,
+				tc.real:  `export function Child() { return <span>real</span>; }`,
+				tc.other: `export function Child() { return <span>other</span>; }`,
+			})
+			New(g).ResolveAll()
+			assertRenderedTarget(t, g, app+"::App", tc.real+"::Child", true)
+			assertRenderedTarget(t, g, app+"::Alias", tc.other+"::Child", true)
+			assertRenderedTarget(t, g, app+"::LocalApp", app+"::Local", false)
+			if got := callEdgeTo(g, app+"::Call", 8); got != app+"::helper" {
+				t.Errorf("ordinary call: got %q, want %q", got, app+"::helper")
+			}
+		})
+	}
+}
+
+func TestRendersChildEmittedModuleExtension(t *testing.T) {
+	for _, tc := range []struct{ spec, target string }{
+		{"./Button.mjs", "Button.mts"},
+		{"./Button.cjs", "Button.cts"},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			g := buildGraphFromSources(t, map[string]string{
+				"app.tsx":   `import { Button } from '` + tc.spec + `'; export function App() { return <Button/>; }`,
+				"decoy.tsx": `export function Button() { return <span/>; }`,
+			})
+			res, err := languages.NewTypeScriptExtractor().Extract(tc.target, []byte(`export function Button() { return null; }`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			loadExtract(t, g, res)
+			New(g).ResolveAll()
+			assertRenderedTarget(t, g, "app.tsx::App", tc.target+"::Button", true)
+		})
+	}
+}
+
+func TestRendersChildImportMiss(t *testing.T) {
+	for _, name := range []string{"Child", "ChildProvider"} {
+		for _, missingFile := range []bool{false, true} {
+			label := name + "/missing-export"
+			if missingFile {
+				label = name + "/missing-file"
+			}
+			t.Run(label, func(t *testing.T) {
+				files := map[string]string{
+					"app.jsx": `import { ` + name + ` } from './real.jsx';
+export function App() { return <` + name + `/>; }`,
+					"providers/decoy.jsx": `export function ` + name + `() { return <span/>; }`,
+				}
+				if !missingFile {
+					files["real.jsx"] = `export function Different() { return <span/>; }`
+				}
+				g := buildGraphFromSources(t, files)
+				New(g).ResolveAll()
+				assertRenderedTarget(t, g, "app.jsx::App", "unresolved::"+name, false)
+				// Imports have settled and the named edge may have collapsed into
+				// the module edge. A second resolve must retain the refusal.
+				New(g).ResolveAll()
+				ResolveReactHooksContext(g)
+				assertRenderedTarget(t, g, "app.jsx::App", "unresolved::"+name, false)
+			})
+		}
+	}
+}
+
+func TestRendersChildConventionWithoutImport(t *testing.T) {
+	g := buildGraphFromSources(t, map[string]string{
+		"app.jsx":             `export function App() { return <ChildProvider/>; }`,
+		"providers/decoy.jsx": `export function Child() { return <span/>; }`,
+	})
+	New(g).ResolveAll()
+	ResolveReactHooksContext(g)
+	assertRenderedTarget(t, g, "app.jsx::App", "providers/decoy.jsx::Child", false)
+}
+
+func assertRenderedTarget(t *testing.T, g graph.Store, from, want string, viaImport bool) {
+	t.Helper()
+	count := 0
+	for _, e := range g.GetOutEdges(from) {
+		if e.Kind != graph.EdgeRendersChild {
+			continue
+		}
+		count++
+		if e.To != want {
+			t.Errorf("%s renders %q, want %q", from, e.To, want)
+		}
+		if viaImport && (e.Meta["resolution"] != "import_binding" || e.Origin != graph.OriginASTResolved) {
+			t.Errorf("%s not bound by import: origin=%v meta=%v", from, e.Origin, e.Meta)
+		}
+	}
+	if count != 1 {
+		t.Errorf("%s has %d renders-child edges, want 1", from, count)
 	}
 }
