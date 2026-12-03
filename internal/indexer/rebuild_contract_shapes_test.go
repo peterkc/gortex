@@ -12,6 +12,7 @@ import (
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser"
 )
 
 func TestRebuildContractShapeBatchesRejectNilStream(t *testing.T) {
@@ -32,7 +33,7 @@ func TestRebuildContractShapeBatchesFromCheckedReceipts(t *testing.T) {
 	idx := newTestIndexer(nativeGraph)
 	idx.SetRootPath(root)
 	t.Cleanup(idx.Close)
-	src := []byte("package p\ntype Payload struct {\n ID int `json:\"id\"`\n Label string `json:\"label,omitempty\"`\n internal bool\n}\nfunc Handler() {}\ntype Sibling struct {\n Key string\n}\ntype Scalar string\n")
+	src := []byte("package p\ntype Payload struct {\n ID int `json:\"id\"`\n Label string `json:\"label,omitempty\"`\n internal bool\n}\nfunc Handler() {}\ntype Scalar string\ntype Alias = string\ntype Sibling struct\n{\n Key string\n}\ntype Items []struct{ Key string }\ntype AliasS = struct{ Key string }\n")
 	name := filepath.Join(root, path)
 	require.NoError(t, os.WriteFile(name, src, 0o600))
 	ext, ok := idx.registry.GetByLanguage("go")
@@ -65,7 +66,7 @@ func TestRebuildContractShapeBatchesFromCheckedReceipts(t *testing.T) {
 	require.NoError(t, b.AddParsedFile("", parsed))
 	view := b.RebuildView()
 	nativeGraph.AddBatch(parsed.Nodes, parsed.Edges)
-	var payload, handler, scalar, sibling string
+	var payload, handler, scalar, alias, sibling, items, aliasS string
 	for _, n := range parsed.Nodes {
 		switch {
 		case n.Kind == graph.KindType && n.Name == "Payload":
@@ -74,21 +75,54 @@ func TestRebuildContractShapeBatchesFromCheckedReceipts(t *testing.T) {
 			handler = n.ID
 		case n.Kind == graph.KindType && n.Name == "Scalar":
 			scalar = n.ID
+		case n.Kind == graph.KindType && n.Name == "Alias":
+			alias = n.ID
 		case n.Kind == graph.KindType && n.Name == "Sibling":
 			sibling = n.ID
+		case n.Kind == graph.KindType && n.Name == "Items":
+			items = n.ID
+		case n.Kind == graph.KindType && n.Name == "AliasS":
+			aliasS = n.ID
 		}
 	}
 	require.NotEmpty(t, payload)
 	require.NotEmpty(t, handler)
 	require.NotEmpty(t, scalar)
+	require.NotEmpty(t, alias)
 	require.NotEmpty(t, sibling)
-	// Keep Scalar last: native extractGoShape falls forward to the next
-	// opening brace when the selected declaration has no brace of its own.
-	scalarNode := nativeGraph.GetNode(scalar)
-	require.NotNil(t, scalarNode)
-	require.Nil(t, contracts.ExtractShape(path, src, scalarNode.StartLine, scalarNode.EndLine))
-	require.Contains(t, facts.Shapes, scalar)
-	require.Nil(t, facts.Shapes[scalar], "accepted no-shape declaration")
+	require.NotEmpty(t, items)
+	require.NotEmpty(t, aliasS)
+	wantSibling := &contracts.Shape{Kind: "struct", Fields: []contracts.ShapeField{
+		{Name: "Key", Type: "string", Required: true},
+	}}
+	require.Equal(t, wantSibling, facts.Shapes[sibling], "adjacent struct keeps its own fields")
+	for _, tc := range []struct {
+		name, id, message string
+		want              *contracts.Shape
+	}{
+		{"Scalar", scalar, "D137 Scalar must not borrow the adjacent struct's fields", nil},
+		{"Alias", alias, "D137 Alias must not borrow the adjacent struct's fields", nil},
+		{"Items", items, "D137 Items must not use the slice element's struct fields", nil},
+		{"AliasS", aliasS, "D137 AliasS must keep its literal struct shape", wantSibling},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := nativeGraph.GetNode(tc.id)
+			require.NotNil(t, node)
+			require.Equal(t, wantSibling, contracts.ExtractShape(path, src, node.StartLine, node.EndLine), "shared extractor must supply the discriminating shape")
+			require.Contains(t, facts.Shapes, tc.id)
+			require.Equal(t, tc.want, facts.Shapes[tc.id], tc.message)
+		})
+	}
+	if t.Failed() {
+		return
+	}
+	siblingNode := nativeGraph.GetNode(sibling)
+	require.NotNil(t, siblingNode)
+	shortSpan := *siblingNode
+	shortSpan.EndLine = shortSpan.StartLine
+	short, err := idx.captureRebuildContractFacts(ctx, path, "go", src, src, &parser.ExtractionResult{Nodes: []*graph.Node{&shortSpan}}, true)
+	require.NoError(t, err)
+	require.Equal(t, wantSibling, short.Shapes[sibling], "valid short-span struct still uses the brace fallback")
 	c := contracts.Contract{
 		ID: "http::POST::/payload", Type: contracts.ContractHTTP, Role: contracts.RoleProvider,
 		FilePath: path, SymbolID: handler, Line: 7,
@@ -97,7 +131,7 @@ func TestRebuildContractShapeBatchesFromCheckedReceipts(t *testing.T) {
 	registry := contracts.NewRegistry()
 	registry.Add(c)
 	idx.snapshotContractShapes(registry)
-	require.NotContains(t, nativeGraph.GetNode(scalar).Meta, "shape")
+	require.Equal(t, wantSibling, nativeGraph.GetNode(scalar).Meta["shape"], "native shape policy is unchanged")
 	want, ok := nativeGraph.GetNode(payload).Meta["shape"].(*contracts.Shape)
 	require.True(t, ok)
 	require.NotNil(t, want)
@@ -171,7 +205,7 @@ func TestRebuildContractShapeBatchesFromCheckedReceipts(t *testing.T) {
 	require.NotNil(t, ordinary)
 	require.NotContains(t, ordinary.Meta, "shape")
 
-	ids := []string{"missing.go::Unknown", handler, payload, scalar}
+	ids := []string{"missing.go::Unknown", handler, payload, scalar, alias, sibling, items, aliasS}
 	slices.Sort(ids)
 	shapeRows := reader.shapeBatches(ctx, view, references(ids...))
 	batches := func(yield func(store_pebble.RebuildContractBatch, error) bool) {
@@ -195,12 +229,26 @@ func TestRebuildContractShapeBatchesFromCheckedReceipts(t *testing.T) {
 	defer after.Close()
 	shapes, err := after.ContractShapesContext(ctx, ids)
 	require.NoError(t, err)
-	require.Equal(t, map[string]*contracts.Shape{payload: want}, shapes)
+	require.Equal(t, map[string]*contracts.Shape{payload: want, sibling: wantSibling, aliasS: wantSibling}, shapes)
+	for _, id := range []string{scalar, alias, items, aliasS} {
+		require.NotNil(t, after.GetNode(id), "ordinary declaration remains published")
+	}
 	require.Equal(t, ordinary, after.GetNode(payload))
 	require.Equal(t, ordinary, before.GetNode(payload))
 	full, err := after.FullNodesByIDsContext(ctx, []string{payload})
 	require.NoError(t, err)
 	require.Equal(t, want, full[payload].Meta["shape"])
+
+	checkpoint := filepath.Join(t.TempDir(), "head")
+	require.NoError(t, head.Checkpoint(checkpoint))
+	reopened, err := store_pebble.OpenHead(checkpoint, rebuildTestIncarnation, store_pebble.FullProfile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	reopenedSnapshot := reopened.OpenSnapshot()
+	defer reopenedSnapshot.Close()
+	reopenedShapes, err := reopenedSnapshot.ContractShapesContext(ctx, ids)
+	require.NoError(t, err)
+	require.Equal(t, shapes, reopenedShapes)
 
 	// Use the real receipt replay. After the first yielded shape the
 	// second type must reuse that already checked file receipt.
@@ -214,11 +262,7 @@ func TestRebuildContractShapeBatchesFromCheckedReceipts(t *testing.T) {
 			}
 		}
 	}
-	siblingNode := nativeGraph.GetNode(sibling)
-	require.Equal(t, map[string]*contracts.Shape{
-		payload: want,
-		sibling: contracts.ExtractShape(path, src, siblingNode.StartLine, siblingNode.EndLine),
-	}, got)
+	require.Equal(t, map[string]*contracts.Shape{payload: want, sibling: wantSibling}, got)
 	fresh := reader.shapeLookup(ctx, view)
 	_, err = fresh(payload)
 	require.ErrorIs(t, err, errParseEntryCorrupt)
