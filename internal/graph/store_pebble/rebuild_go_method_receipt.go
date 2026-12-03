@@ -129,7 +129,7 @@ func (b *BuildStore) rebuildGoMissingMethodOwnerProved(r row, e *graph.Edge, ext
 		return outcome == nil && repair == nil, nil
 	case rebuildGoMethodPending:
 		if outcome == nil {
-			return false, nil
+			return true, nil
 		}
 		switch outcome[0] {
 		case rebuildGoMethodNoTypes:
