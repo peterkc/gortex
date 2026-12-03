@@ -1,7 +1,6 @@
 package indexer
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,8 +15,8 @@ func TestRebuildP1StorageAdmission(t *testing.T) {
 		paths    []string
 		held     bool
 	}{
-		{"v0", p1StorageV0, []string{"a.go", "gone.go", "handler.go", "routes.go"}, false},
-		{"v1", p1StorageV1, []string{"a.go", "handler.go", "routes.go", "testdata/held.py"}, true},
+		{"v0", p1StorageV0, []string{"a.go", "control.ts", "gone.go", "handler.go", "routes.go"}, false},
+		{"v1", p1StorageV1, []string{"a.go", "control.ts", "handler.go", "routes.go", "testdata/held.py"}, true},
 	} {
 		for _, profile := range []store_pebble.Profile{store_pebble.FullProfile, store_pebble.DefaultProfile} {
 			t.Run(revision.name+"/"+string(profile), func(t *testing.T) {
@@ -63,12 +62,15 @@ func TestRebuildP1StorageAdmission(t *testing.T) {
 						require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{
 							{FilePath: "a.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-endpoint", Count: 1},
 						}, partial.Affected)
-						err := s.RequireRelationCoverageContext(ctx, []string{"go"}, []string{"handler.go"})
 						partial = nil
-						if errors.As(err, &partial) {
-							t.Fatalf("%s handler.go: unexpected held scopes %+v; languages %v", w.Stage, partial.Affected, partial.Languages)
-						}
-						require.NoError(t, err)
+						require.ErrorAs(t, s.RequireRelationCoverageContext(ctx, []string{"go"}, []string{"handler.go"}), &partial)
+						require.Equal(t, []string{"python"}, partial.Languages)
+						require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{
+							{FilePath: "handler.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
+						}, partial.Affected, "coarse chain")
+						// The Go link-chain seed cannot reach the independent web-language control.
+						require.NotNil(t, s.GetNode("control.ts::CoverageAnchor"))
+						require.NoError(t, s.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{"control.ts"}))
 					}
 					require.NoError(t, s.ReadError())
 				}

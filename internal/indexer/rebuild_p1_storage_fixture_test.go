@@ -52,9 +52,9 @@ var p1StorageStages = [...]store_pebble.Stage{
 
 func p1StorageAdmitted(revision p1StorageRevision) []string {
 	if revision == p1StorageV0 {
-		return []string{"a.go", "gone.go", "handler.go", "routes.go"}
+		return []string{"a.go", "control.ts", "gone.go", "handler.go", "routes.go"}
 	}
-	return []string{"a.go", "handler.go", "routes.go", p1HeldFile}
+	return []string{"a.go", "control.ts", "handler.go", "routes.go", p1HeldFile}
 }
 
 func p1StorageIncarnation(revision p1StorageRevision, profile store_pebble.Profile) string {
@@ -166,7 +166,7 @@ func buildP1StorageHead(t *testing.T, revision p1StorageRevision, profile store_
 	req := rebuildBuildRequest{
 		Root: root, Incarnation: p1StorageIncarnation(revision, profile),
 		ParseDir: t.TempDir(), ParseLimit: 1 << 20,
-		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"go": {1}, "python": {2}},
+		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"go": {1}, "python": {2}, "typescript": {3}},
 		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
 		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: profile, Stage: store_pebble.StageManifest},
 	}
@@ -175,8 +175,11 @@ func buildP1StorageHead(t *testing.T, revision p1StorageRevision, profile store_
 	keys := make(map[string]rebuildDigest, len(admitted))
 	for _, path := range admitted {
 		lang := "go"
-		if path == p1HeldFile {
+		switch path {
+		case p1HeldFile:
 			lang = "python"
+		case "control.ts":
+			lang = "typescript"
 		}
 		in, raw, err := readRebuildInput(ctx, src, path, lang, int64(req.Bounds.FileBytes))
 		require.NoError(t, err)
@@ -186,6 +189,18 @@ func buildP1StorageHead(t *testing.T, revision p1StorageRevision, profile store_
 		case "a.go", "gone.go":
 			payload := encodeRebuildTestParseFacts(t, p1StorageSeed(path, raw, revision))
 			require.NoError(t, store.write(key, payload))
+		case "control.ts":
+			// A checked, isolated web-language declaration. The Go chain
+			// token cannot reach this file; no native extractor is needed
+			// to supply the small deterministic control payload.
+			facts := store_pebble.ParseFacts{EffectiveLanguage: "typescript",
+				File: graph.FileMetaRow{FilePath: path, ContentHash: fmt.Sprintf("%x", blake3.Sum256(raw)), Size: len(raw), NodeCount: 2},
+				Nodes: []*graph.Node{
+					{ID: path, Name: path, Kind: graph.KindFile, FilePath: path, Language: "typescript"},
+					{ID: "control.ts::CoverageAnchor", Name: "CoverageAnchor", Kind: graph.KindFunction, FilePath: path, Language: "typescript", StartLine: 1, EndLine: 1},
+				},
+			}
+			require.NoError(t, store.write(key, encodeRebuildTestParseFacts(t, facts)))
 		default:
 			_, err := store.read(key)
 			require.ErrorIs(t, err, fs.ErrNotExist, "cold input %s", path)
