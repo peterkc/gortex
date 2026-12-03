@@ -36,12 +36,14 @@ name: fork-test
 #                   repeats may need more than 40 minutes.
 #   evidence <path> opt in to evidence upload (at most one). <path> is a file
 #                   tracked in H: the reviewed inventory, one relative path per
-#                   line ('#' comments). go test gets GORTEX_CI_EVIDENCE_DIR, an
-#                   empty folder (the variable is empty without this line). After
-#                   go test, each job compares the regular files in that folder
-#                   with the inventory. Any unlisted, missing or non-regular entry
-#                   fails the job before upload; the log then names only the
-#                   missing inventory paths and counts the rest. Otherwise it
+#                   line ('#' comments). The go test run gets
+#                   GORTEX_CI_EVIDENCE_DIR, an empty folder; the variable is
+#                   empty without this line, and for the go test -list call and
+#                   the failure rerun. After go test, each job compares the
+#                   entries in that folder with the inventory. Any unlisted file
+#                   or folder, missing file or non-regular entry fails the job
+#                   before upload; the log then names only the missing
+#                   inventory paths and counts the rest. Otherwise it
 #                   writes MANIFEST.json (run, attempt, job, runner, group, H, and
 #                   each file's path, size and sha256), prints it and its sha256,
 #                   and uploads MANIFEST.json and files/<path> as artifact
@@ -439,7 +441,8 @@ jobs:
           mapfile -t pkgs < <(jqr ".[$GROUP].pkgs[]")
           # go test passes when -run matches nothing, so count the selected
           # tests first and refuse an empty selection unless compile-only.
-          if ! listed="$(go test "${build[@]}" -list "${run:-.}" "${pkgs[@]}")"; then
+          # -list can run TestMain; keep evidence out of it.
+          if ! listed="$(GORTEX_CI_EVIDENCE_DIR='' go test "${build[@]}" -list "${run:-.}" "${pkgs[@]}")"; then
             echo "::error::group $GROUP: go test -list failed (no test runs for this group): ${pkgs[*]}"; exit 1
           fi
           n="$(grep -cE '^(Test|Example|Fuzz)' <<<"$listed" || true)"
@@ -452,7 +455,6 @@ jobs:
           echo "go test ${args[*]} ${pkgs[*]}"
           # -json for the failure summary; the text output is printed as it comes.
           json="$RUNNER_TEMP/go-test.json"
-          # After go test -list, which can run TestMain.
           if [[ -n "$GORTEX_CI_EVIDENCE_DIR" ]]; then
             rm -rf "$GORTEX_CI_EVIDENCE_DIR"
             mkdir -p "$GORTEX_CI_EVIDENCE_DIR"
@@ -531,7 +533,9 @@ jobs:
           JOB_NAME: test (${{ matrix.os }}, group ${{ matrix.group }})
           RUNNER_OS_LABEL: ${{ matrix.os }}
           GROUP: ${{ matrix.group }}
+        # verify.py finds this step's log section by its first line.
         run: |
+          # fork-test evidence: check and stage
           if (( BASH_VERSINFO[0] < 4 )); then
             exec "$(brew --prefix)/bin/bash" --noprofile --norc -e -o pipefail "$0"
           fi
@@ -576,10 +580,14 @@ jobs:
           rows=""
           for p in "${want[@]}"; do
             mkdir -p "$out/files/$(dirname "$p")"
-            cp -- "$p" "$out/files/$p"
+            cp -P -- "$p" "$out/files/$p"
             size="$(wc -c < "$out/files/$p" | tr -d ' \r')"
             rows+="$p"$'\t'"$size"$'\t'"$(sha "$out/files/$p")"$'\n'
           done
+          # The folder can change after the check; check the copy too.
+          if [[ -n "$(find "$out" -mindepth 1 ! -type f ! -type d -print -quit)" ]]; then
+            echo "::error::evidence refused: the staged copy holds a non-regular entry; nothing uploaded"; exit 1
+          fi
           filesjson="$(printf '%s' "$rows" | jq -cRn '[inputs | split("\t") | {path: .[0], size: (.[1] | tonumber), sha256: .[2]}]' | tr -d '\r')"
           jq -n --arg repo "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
             --arg job "$JOB_NAME" --arg runner "$RUNNER_OS_LABEL" --arg group "$GROUP" --arg head "$HEAD_UNDER_TEST" \
@@ -612,7 +620,9 @@ jobs:
         env:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        # verify.py finds this step's log section by its first line.
         run: |
+          # fork-test evidence: record the artifact
           echo "EVIDENCE_ARTIFACT_ID: $ARTIFACT_ID"
           echo "EVIDENCE_ARTIFACT_DIGEST: $ARTIFACT_DIGEST"
           echo "- evidence artifact \`$ARTIFACT_ID\`, digest \`$ARTIFACT_DIGEST\`" >> "$GITHUB_STEP_SUMMARY"

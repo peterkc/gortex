@@ -2,23 +2,31 @@
 """Verify fork-test evidence artifacts on the Mac (fork-only, peterkc/gortex).
 
 fork-test.yml uploads one artifact per test job when the package list has
-an evidence line. This script downloads each one and accepts it only when
-all of these hold:
+an evidence line. This script checks the latest attempt of one run and
+accepts an artifact only when all of these hold:
 
-- the zip's sha256 equals the API digest and the digest in the job log;
-- the artifact ID equals the one in the job log;
-- MANIFEST.json's sha256 equals the one in the job log;
-- the manifest names this repository, run, attempt, job, runner and group,
-  and the expected head under test, which the job log also names;
-- the manifest's inventory sha256 equals the local reviewed inventory's;
+- the run came from .github/workflows/fork-test.yml, that file's blob at
+  the run's commit is the reviewed blob given with --workflow-blob, and the
+  run's commit has exactly one parent, the head under test given with
+  --head;
+- the job and its go test step concluded success (or --allow-failed-test
+  is given, and the verdict then says so);
+- the job log's evidence and record steps print the artifact ID, the zip
+  digest, the MANIFEST.json sha256 and the head under test once each;
+- the zip's sha256 equals the API digest and the logged digest, and the
+  artifact ID equals the logged one;
+- MANIFEST.json's sha256 equals the logged one, and it names this
+  repository, run, attempt, job, runner, group, run commit and head under
+  test, and the local inventory's sha256;
 - the zip holds exactly MANIFEST.json and files/<path> for each inventory
   path, with the manifest's size and sha256.
 
-Anything else refuses that artifact. The script keeps the zip, the
-unmodified job log and a verify record per job, and exits 1 unless every
-test job of the attempt verified.
+The script keeps the zip, the unmodified job log and a verify record per
+run. Exit 0 when every test job verified, 1 when any job was refused, and
+2 when a gh call failed so that nothing could be verified.
 
-Usage: verify.py --run RUN_ID --head SHA --inventory FILE --out DIR
+Usage: verify.py --run RUN_ID --head SHA --workflow-blob SHA
+                 --inventory FILE --out DIR [--allow-failed-test]
 """
 
 import argparse
@@ -31,25 +39,45 @@ import re
 import subprocess
 import sys
 import zipfile
+import zlib
 from collections.abc import Mapping, Sequence
 
 REPO = "peterkc/gortex"
 SCHEMA = "fork-test-evidence/v1"
+WORKFLOW = ".github/workflows/fork-test.yml"
+CHECK_STEP = "# fork-test evidence: check and stage"
+RECORD_STEP = "# fork-test evidence: record the artifact"
+MAX_MANIFEST = 16 << 20
 JOB_RE = re.compile(
     r"^test \((?P<runner>[a-z0-9.-]+), group (?P<group>\d+)\)$")
-MARKER_RE = re.compile(
-    r"^\ufeff?\d{4}-\d\d-\d\dT[0-9:.]+Z (EVIDENCE_[A-Z_0-9]+): (\S+)\s*$")
-MARKER_VALUE = {
+TIMESTAMP_RE = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[0-9:.]+Z ")
+MARKER_RE = re.compile(r"^(EVIDENCE_[A-Z_0-9]+): (.*)$")
+CHECK_MARKERS = {
+    "EVIDENCE_HEAD_UNDER_TEST": re.compile(r"^[0-9a-f]{40}$"),
+    "EVIDENCE_MANIFEST_SHA256": re.compile(r"^[0-9a-f]{64}$"),
+}
+RECORD_MARKERS = {
     "EVIDENCE_ARTIFACT_ID": re.compile(r"^[1-9][0-9]*$"),
     "EVIDENCE_ARTIFACT_DIGEST": re.compile(r"^(sha256:)?[0-9a-f]{64}$"),
-    "EVIDENCE_MANIFEST_SHA256": re.compile(r"^[0-9a-f]{64}$"),
-    "EVIDENCE_HEAD_UNDER_TEST": re.compile(r"^[0-9a-f]{40}$"),
 }
 PATH_COMPONENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 class VerifyError(Exception):
     """An I/O step failed, so nothing can be verified."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class RunFacts:
+    """What the API says about the run and its commit."""
+
+    run_id: int
+    run_attempt: int
+    path: str
+    head_sha: str
+    parents: tuple[str, ...]
+    workflow_blob: str | None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -63,13 +91,14 @@ class Expected:
     runner: str
     group: int
     head: str
+    workflow_commit: str
     inventory: tuple[str, ...]
     inventory_sha256: str
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Markers:
-    """Values the job log printed, each exactly once."""
+    """Values the job's evidence and record steps printed."""
 
     artifact_id: int
     artifact_digest: str
@@ -85,11 +114,15 @@ def strip_digest(value: str) -> str:
     return value.removeprefix("sha256:")
 
 
-def parse_inventory(text: str) -> tuple[str, ...] | str:
+def parse_inventory(data: bytes) -> tuple[str, ...] | str:
     """Return the sorted inventory paths, or the reason it is invalid.
 
     Same rules as fork-test.yml's plan job.
     """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "the inventory is not UTF-8"
     paths = []
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -109,24 +142,99 @@ def parse_inventory(text: str) -> tuple[str, ...] | str:
     return tuple(sorted(paths))
 
 
-def parse_markers(log_text: str) -> Markers | str:
-    """Read the evidence markers from a raw job log, or say what is wrong."""
-    found: dict[str, list[str]] = {name: [] for name in MARKER_VALUE}
-    for line in log_text.splitlines():
+def check_run(run: RunFacts, head: str, workflow_blob: str) -> list[str]:
+    """Return the reasons the run itself cannot carry evidence for head."""
+    reasons = []
+    if run.path != WORKFLOW:
+        reasons.append(f"run came from {run.path!r}, not {WORKFLOW}")
+    if run.parents != (head,):
+        reasons.append("the run's commit is not a single-parent child of "
+                       "the head under test")
+    if run.workflow_blob != workflow_blob:
+        reasons.append(f"{WORKFLOW} at the run's commit is blob "
+                       f"{run.workflow_blob}, not the reviewed "
+                       f"{workflow_blob}")
+    return reasons
+
+
+def step_section(lines: Sequence[str], header: str) -> list[str]:
+    """Return the lines of the last step whose first script line is header.
+
+    Test output comes before these steps, so a forged header in it is not
+    the last one.
+    """
+    starts = [i for i, line in enumerate(lines)
+              if line == f"##[group]Run {header}"]
+    if not starts:
+        return []
+    section = []
+    for line in lines[starts[-1] + 1:]:
+        if line.startswith("##[group]Run ") or line == "Post job cleanup.":
+            break
+        section.append(line)
+    return section
+
+
+def read_markers(section: Sequence[str],
+                 patterns: Mapping[str, re.Pattern[str]]
+                 ) -> dict[str, str] | str:
+    found: dict[str, list[str]] = {name: [] for name in patterns}
+    for line in section:
         match = MARKER_RE.match(line)
         if match and match.group(1) in found:
-            found[match.group(1)].append(match.group(2))
-    for name, values in found.items():
-        if len(values) != 1:
-            return f"{name} appears {len(values)} times in the job log"
-        if not MARKER_VALUE[name].match(values[0]):
+            found[match.group(1)].append(match.group(2).strip())
+    values = {}
+    for name, got in found.items():
+        if len(got) != 1:
+            return f"{name} appears {len(got)} times in its step"
+        if not patterns[name].match(got[0]):
             return f"{name} has a malformed value"
+        values[name] = got[0]
+    return values
+
+
+def parse_markers(log_text: str) -> Markers | str:
+    """Read the evidence markers from a raw job log, or say what is wrong."""
+    lines = [TIMESTAMP_RE.sub("", line, count=1)
+             for line in log_text.splitlines()]
+    check = read_markers(step_section(lines, CHECK_STEP), CHECK_MARKERS)
+    if isinstance(check, str):
+        return check
+    record = read_markers(step_section(lines, RECORD_STEP), RECORD_MARKERS)
+    if isinstance(record, str):
+        return record
     return Markers(
-        artifact_id=int(found["EVIDENCE_ARTIFACT_ID"][0]),
-        artifact_digest=strip_digest(found["EVIDENCE_ARTIFACT_DIGEST"][0]),
-        manifest_sha256=found["EVIDENCE_MANIFEST_SHA256"][0],
-        head=found["EVIDENCE_HEAD_UNDER_TEST"][0],
+        artifact_id=int(record["EVIDENCE_ARTIFACT_ID"]),
+        artifact_digest=strip_digest(record["EVIDENCE_ARTIFACT_DIGEST"]),
+        manifest_sha256=check["EVIDENCE_MANIFEST_SHA256"],
+        head=check["EVIDENCE_HEAD_UNDER_TEST"],
     )
+
+
+def check_job(job: Mapping, artifacts: Sequence[Mapping], name: str,
+              markers: Markers | str, *,
+              allow_failed_test: bool) -> tuple[list[str], Mapping | None]:
+    """Return the job-level reasons to refuse and the artifact to read."""
+    reasons = []
+    steps = [s for s in job.get("steps", []) if s.get("name") == "go test"]
+    test_ok = len(steps) == 1 and steps[0].get("conclusion") == "success"
+    if not allow_failed_test:
+        if job.get("conclusion") != "success":
+            reasons.append(f"job concluded {job.get('conclusion')!r}")
+        if not test_ok:
+            reasons.append("the go test step did not succeed")
+    if isinstance(markers, str):
+        reasons.append(markers)
+    found = [a for a in artifacts if a.get("name") == name]
+    if len(found) != 1:
+        return [*reasons, f"{len(found)} artifacts named {name}"], None
+    artifact = found[0]
+    if artifact.get("expired"):
+        return [*reasons, "artifact expired"], None
+    if not isinstance(markers, str) and artifact.get("id") != \
+            markers.artifact_id:
+        reasons.append("artifact ID differs from the job log")
+    return reasons, artifact
 
 
 def check_manifest(manifest: Mapping[str, object],
@@ -141,6 +249,7 @@ def check_manifest(manifest: Mapping[str, object],
         "runner": expected.runner,
         "group": expected.group,
         "head_under_test": expected.head,
+        "workflow_commit": expected.workflow_commit,
         "inventory_sha256": expected.inventory_sha256,
     }
     reasons = [f"manifest {key} is {manifest.get(key)!r}, expected {value!r}"
@@ -166,39 +275,55 @@ def check_archive(zip_bytes: bytes, markers: Markers, api_digest: str,
     if markers.head != expected.head:
         reasons.append("job log names a different head under test")
     try:
-        archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
-        entries = [i for i in archive.infolist() if not i.is_dir()]
-        names = [i.filename for i in entries]
-        contents = {i.filename: archive.read(i) for i in entries}
-    except (zipfile.BadZipFile, OSError, EOFError) as err:
+        return reasons + read_archive(zip_bytes, markers, expected)
+    except (zipfile.BadZipFile, zlib.error, RuntimeError,
+            NotImplementedError, EOFError, OSError, ValueError) as err:
         return [*reasons, f"zip cannot be read: {err}"]
-    if len(set(names)) != len(names):
-        return [*reasons, "zip holds a name twice"]
+
+
+def read_archive(zip_bytes: bytes, markers: Markers,
+                 expected: Expected) -> list[str]:
+    archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    entries = {}
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        if info.filename in entries:
+            return ["zip holds a name twice"]
+        entries[info.filename] = info
     want_names = {"MANIFEST.json"} | {f"files/{p}" for p in expected.inventory}
-    if set(names) != want_names:
-        return [*reasons, "zip entries differ from MANIFEST.json plus the "
-                          "inventory files"]
-    manifest_bytes = contents["MANIFEST.json"]
+    if set(entries) != want_names:
+        return ["zip entries differ from MANIFEST.json plus the inventory "
+                "files"]
+    if entries["MANIFEST.json"].file_size > MAX_MANIFEST:
+        return ["MANIFEST.json is too large"]
+    manifest_bytes = archive.read(entries["MANIFEST.json"])
     if sha256(manifest_bytes) != markers.manifest_sha256:
-        return [*reasons, "MANIFEST.json sha256 differs from the job log"]
-    try:
-        manifest = json.loads(manifest_bytes)
-    except ValueError as err:
-        return [*reasons, f"MANIFEST.json is not JSON: {err}"]
+        return ["MANIFEST.json sha256 differs from the job log"]
+    manifest = json.loads(manifest_bytes)
     if not isinstance(manifest, dict):
-        return [*reasons, "MANIFEST.json is not an object"]
-    reasons += check_manifest(manifest, expected)
-    for entry in manifest.get("files", []):
-        if not isinstance(entry, dict):
+        return ["MANIFEST.json is not an object"]
+    reasons = check_manifest(manifest, expected)
+    if reasons:
+        return reasons
+    for entry in manifest["files"]:
+        info = entries[f"files/{entry['path']}"]
+        # Compare the declared size before reading the bytes.
+        if info.file_size != entry.get("size"):
+            reasons.append(f"size differs for {entry['path']}")
             continue
-        data = contents.get(f"files/{entry.get('path')}")
-        if data is None:
-            continue
-        if len(data) != entry.get("size"):
-            reasons.append(f"size differs for {entry.get('path')}")
-        if sha256(data) != entry.get("sha256"):
-            reasons.append(f"sha256 differs for {entry.get('path')}")
+        if sha256(archive.read(info)) != entry.get("sha256"):
+            reasons.append(f"sha256 differs for {entry['path']}")
     return reasons
+
+
+def verdict(records: Sequence[Mapping]) -> str:
+    """Name the run's verdict from its job records."""
+    if not records or any(r["verdict"] == "refused" for r in records):
+        return "refused"
+    if any(r["verdict"] != "verified" for r in records):
+        return "verified-with-failed-test"
+    return "verified"
 
 
 def artifact_name(attempt: int, runner: str, group: int) -> str:
@@ -222,39 +347,51 @@ def gh_json(path: str) -> dict:
     return json.loads(gh_bytes(path))
 
 
-def verify_job(job: Mapping, run: Mapping, artifacts: Sequence[Mapping],
-               head: str, inventory: tuple[str, ...], inventory_sha: str,
-               out: pathlib.Path) -> dict:
+def run_facts(run_id: int) -> RunFacts:
+    run = gh_json(f"repos/{REPO}/actions/runs/{run_id}")
+    sha = run["head_sha"]
+    if not SHA1_RE.match(sha):
+        raise VerifyError(f"run head_sha is malformed: {sha!r}")
+    commit = gh_json(f"repos/{REPO}/commits/{sha}")
+    workflow = gh_json(f"repos/{REPO}/contents/{WORKFLOW}?ref={sha}")
+    return RunFacts(
+        run_id=run["id"], run_attempt=run["run_attempt"], path=run["path"],
+        head_sha=sha,
+        parents=tuple(p["sha"] for p in commit["parents"]),
+        workflow_blob=workflow.get("sha"))
+
+
+def verify_job(job: Mapping, run: RunFacts, artifacts: Sequence[Mapping],
+               args: argparse.Namespace, inventory: tuple[str, ...],
+               inventory_sha: str) -> dict:
     match = JOB_RE.match(job["name"])
     assert match, job["name"]
     runner, group = match.group("runner"), int(match.group("group"))
-    expected = Expected(REPO, run["id"], run["run_attempt"], job["name"],
-                        runner, group, head, inventory, inventory_sha)
-    name = artifact_name(expected.run_attempt, runner, group)
-    record = {"job_id": job["id"], "job": job["name"], "artifact": name}
+    expected = Expected(REPO, run.run_id, run.run_attempt, job["name"],
+                        runner, group, args.head, run.head_sha, inventory,
+                        inventory_sha)
+    name = artifact_name(run.run_attempt, runner, group)
+    steps = [s for s in job.get("steps", []) if s.get("name") == "go test"]
+    record = {
+        "job_id": job["id"], "job": job["name"],
+        "job_run_attempt": job.get("run_attempt"),
+        "job_conclusion": job.get("conclusion"),
+        "go_test_conclusion": steps[0].get("conclusion") if steps else None,
+        "artifact": name,
+    }
     log_bytes = gh_bytes(f"repos/{REPO}/actions/jobs/{job['id']}/logs")
-    log_path = out / f"job-{job['id']}.raw.log"
+    log_path = args.out / f"job-{job['id']}.raw.log"
     log_path.write_bytes(log_bytes)
     record["raw_log"] = {"path": str(log_path), "size": len(log_bytes),
                          "sha256": sha256(log_bytes)}
     markers = parse_markers(log_bytes.decode("utf-8", errors="replace"))
-    found = [a for a in artifacts if a["name"] == name]
-    reasons = []
-    if isinstance(markers, str):
-        reasons.append(markers)
-    if len(found) != 1:
-        reasons.append(f"{len(found)} artifacts named {name}")
-    elif found[0].get("expired"):
-        reasons.append("artifact expired")
-    if reasons:
+    reasons, artifact = check_job(job, artifacts, name, markers,
+                                  allow_failed_test=args.allow_failed_test)
+    if artifact is None or isinstance(markers, str):
         return {**record, "verdict": "refused", "reasons": reasons}
-    artifact = found[0]
-    assert not isinstance(markers, str)
-    if artifact["id"] != markers.artifact_id:
-        reasons.append("artifact ID differs from the job log")
     zip_bytes = gh_bytes(f"repos/{REPO}/actions/artifacts/"
                          f"{artifact['id']}/zip")
-    zip_path = out / f"{name}.zip"
+    zip_path = args.out / f"{name}.zip"
     zip_path.write_bytes(zip_bytes)
     reasons += check_archive(zip_bytes, markers, artifact.get("digest") or "",
                              expected)
@@ -268,44 +405,61 @@ def verify_job(job: Mapping, run: Mapping, artifacts: Sequence[Mapping],
                 "sha256": sha256(zip_bytes)},
         "files": len(inventory),
     })
-    verdict = "refused" if reasons else "verified"
-    return {**record, "verdict": verdict, "reasons": reasons}
+    test_failed = record["job_conclusion"] != "success" or \
+        record["go_test_conclusion"] != "success"
+    if reasons:
+        job_verdict = "refused"
+    elif test_failed:
+        job_verdict = "verified-with-failed-test"
+    else:
+        job_verdict = "verified"
+    return {**record, "verdict": job_verdict, "reasons": reasons}
 
 
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--run", type=int, required=True)
     parser.add_argument("--head", required=True)
+    parser.add_argument("--workflow-blob", required=True)
     parser.add_argument("--inventory", type=pathlib.Path, required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True)
+    parser.add_argument("--allow-failed-test", action="store_true",
+                        help="accept evidence from a failed job or go test "
+                             "step; the verdict then names it")
     args = parser.parse_args(argv)
     inventory_bytes = args.inventory.read_bytes()
-    inventory = parse_inventory(inventory_bytes.decode("utf-8"))
+    inventory = parse_inventory(inventory_bytes)
     if isinstance(inventory, str):
         print(f"refused: {inventory}", file=sys.stderr)
         return 1
     args.out.mkdir(parents=True, exist_ok=True)
-    run = gh_json(f"repos/{REPO}/actions/runs/{args.run}")
-    attempt = run["run_attempt"]
+    run = run_facts(args.run)
+    run_reasons = check_run(run, args.head, args.workflow_blob)
     jobs = gh_json(f"repos/{REPO}/actions/runs/{args.run}/attempts/"
-                   f"{attempt}/jobs?per_page=100")["jobs"]
+                   f"{run.run_attempt}/jobs?per_page=100")["jobs"]
     artifacts = gh_json(f"repos/{REPO}/actions/runs/{args.run}/"
                         "artifacts?per_page=100")["artifacts"]
-    test_jobs = [j for j in jobs if JOB_RE.match(j["name"])]
-    records = [verify_job(j, run, artifacts, args.head, inventory,
-                          sha256(inventory_bytes), args.out)
-               for j in test_jobs]
-    ok = bool(records) and all(r["verdict"] == "verified" for r in records)
+    records = [] if run_reasons else [
+        verify_job(j, run, artifacts, args, inventory,
+                   sha256(inventory_bytes))
+        for j in jobs if JOB_RE.match(j["name"])]
     summary = {
-        "repository": REPO, "run_id": args.run, "run_attempt": attempt,
+        "repository": REPO, "run_id": args.run,
+        "latest_run_attempt": run.run_attempt, "run_path": run.path,
+        "run_commit": run.head_sha, "run_commit_parents": run.parents,
+        "workflow_blob": run.workflow_blob,
+        "reviewed_workflow_blob": args.workflow_blob,
         "head": args.head, "inventory": str(args.inventory),
         "inventory_sha256": sha256(inventory_bytes),
-        "verdict": "verified" if ok else "refused", "jobs": records,
+        "allow_failed_test": args.allow_failed_test,
+        "run_reasons": run_reasons,
+        "verdict": "refused" if run_reasons else verdict(records),
+        "jobs": records,
     }
-    record_path = args.out / f"verify-{args.run}-a{attempt}.json"
+    record_path = args.out / f"verify-{args.run}-a{run.run_attempt}.json"
     record_path.write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
-    return 0 if ok else 1
+    return 1 if summary["verdict"] == "refused" else 0
 
 
 if __name__ == "__main__":
