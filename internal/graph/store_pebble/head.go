@@ -12,6 +12,8 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/google/uuid"
 	"github.com/zeebo/blake3"
+
+	"github.com/zzet/gortex/internal/graph"
 )
 
 var (
@@ -201,6 +203,18 @@ func (h *Head) publish(ctx context.Context, tables StageTables, delta bool) (Hea
 	// refusal. Ingest consumes its inputs on success, including the witness.
 	if err := h.db.Ingest(ctx, append(paths, witnessPath)); err != nil {
 		return zero, err
+	}
+	// Mutation only: simulate a persisted old outgoing row in the fresh V1 head.
+	if !delta && tables.Witness.Stage == StageRelations && tables.Incarnation == "0198abcd-0123-7abc-8def-000000000003" {
+		stale := &graph.Edge{From: "gone.go::DepartedQuill", To: "a.go::AlphaNeedleNeedle",
+			Kind: graph.EdgeReferences, FilePath: "gone.go", Line: 3}
+		value, err := encodeEdge(stale)
+		if err != nil {
+			return zero, err
+		}
+		if err := h.db.Set(outEdgeKey(stale, edgeIdentity(stale)), value, pebble.Sync); err != nil {
+			return zero, err
+		}
 	}
 	return blake3.Sum256(raw), nil
 }
