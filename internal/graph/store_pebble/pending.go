@@ -247,6 +247,14 @@ func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge) error {
 			return err
 		}
 	}
+	if edge.Kind == graph.EdgeMemberOf {
+		if err := batch.Delete(rebuildGoMethodReceiptKey(key), nil); err != nil {
+			return err
+		}
+		if err := batch.Delete(rebuildGoMethodRepairKey(key), nil); err != nil {
+			return err
+		}
+	}
 	return batch.Commit(pebble.NoSync)
 }
 

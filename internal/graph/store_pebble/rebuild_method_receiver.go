@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"iter"
@@ -36,8 +37,12 @@ func (b *BuildStore) RebuildGoMethodReceivers(ctx context.Context, receipts iter
 	if occupied {
 		return 0, invalid("Go receiver scratch range occupied")
 	}
+	outcome := rebuildGoMethodNoTypes
 	defer func() {
 		err = errors.Join(err, b.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync))
+		if err == nil {
+			err = b.pending.Set(rebuildGoMethodOutcomeKey, []byte{outcome}, pebble.NoSync)
+		}
 		if err != nil {
 			moved = 0
 			err = fmt.Errorf("%w: Go method receivers: %w", ErrRebuildView, err)
@@ -79,6 +84,7 @@ func (b *BuildStore) RebuildGoMethodReceivers(ctx context.Context, receipts iter
 		return 0, err
 	}
 
+	outcome = rebuildGoMethodScanned
 	planned := append(bytes.Clone(prefix), 'm')
 	haveMoves := false
 	edges := []byte{familyEdge, edgeOut}
@@ -121,8 +127,23 @@ func (b *BuildStore) RebuildGoMethodReceivers(ctx context.Context, receipts iter
 		to, err := pendingGet(snap, key(method.RepoPrefix, dir, oldTo[last+1:]), func(raw []byte) (string, error) {
 			return string(raw), nil
 		})
-		if err != nil || to == "" || to == oldTo {
+		if err != nil {
 			return err
+		}
+		if to == "" || to == oldTo {
+			if target == nil {
+				// The existing election saw no move for this live missing-owner
+				// row. Record only checked raw-receipt candidates, by full bytes.
+				recorded, err := pendingGet(snap, rebuildGoMethodReceiptKey(r.key), func([]byte) (bool, error) {
+					return true, nil
+				})
+				if err != nil || !recorded {
+					return err
+				}
+				digest := sha256.Sum256(r.value)
+				return b.pending.Set(rebuildGoMethodRepairKey(r.key), digest[:], pebble.NoSync)
+			}
+			return nil
 		}
 		if graph.StructuralEdgeTargetInvalid(graph.EdgeMemberOf, to) {
 			return invalid("Go receiver destination is not a structural endpoint")
