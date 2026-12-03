@@ -25,6 +25,16 @@ func runRebuildPackageWorkspace(ctx context.Context, lease string, digest rebuil
 	if err != nil || manifest == nil {
 		return err
 	}
+	if manifest.Ecosystem == modules.WorkspaceNPM {
+		// Mutation only: use every nested package manifest as a workspace member.
+		manifest.Patterns, manifest.Exclude = nil, nil
+		for key := range ns.entries {
+			if dir := path.Dir(key); dir != "." && path.Base(key) == "package.json" {
+				manifest.Patterns = append(manifest.Patterns, dir)
+			}
+		}
+		sort.Strings(manifest.Patterns)
+	}
 	glob, err := newRebuildWorkspaceGlob(ctx, ns)
 	if err != nil {
 		return err
