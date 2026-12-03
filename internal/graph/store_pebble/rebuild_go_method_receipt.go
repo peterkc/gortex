@@ -51,7 +51,7 @@ func rebuildGoMethodIdentity(n *graph.Node) [sha256.Size]byte {
 func rebuildGoMethodReceiptMatches(file string, e *graph.Edge, n *graph.Node) bool {
 	if n == nil || n.Language != "go" || n.RepoPrefix != "" || !token.IsIdentifier(n.Name) ||
 		e.Kind != graph.EdgeMemberOf || e.CrossRepo || e.FilePath == "" || e.FilePath != pathkey.Normalize(file) ||
-		n.FilePath != e.FilePath || n.StartLine <= 0 || n.EndLine < n.StartLine || n.StartLine != e.Line {
+		n.StartLine <= 0 || n.EndLine < n.StartLine || n.StartLine != e.Line {
 		return false
 	}
 	receiver, ok := n.Meta["receiver"].(string)
