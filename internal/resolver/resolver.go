@@ -5257,7 +5257,14 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		// picks the first implementer alphabetically, which produced
 		// SmsNotifier.notify instead of the module-bound EmailNotifier
 		// on the NestJS DI fixture.
-		if bound := r.boundImplsFor(receiverType); len(bound) > 0 {
+		bound := r.boundImplsFor(receiverType)
+		if nestConstructorReceiver, _ := e.Meta["nest_constructor_receiver"].(bool); nestConstructorReceiver &&
+			languageFamily(langFromFilePath(e.FilePath)) == "web" &&
+			r.nestConstructorCallAmbiguous(e, receiverType, bound, rawCandidates) {
+			stats.Unresolved++
+			return
+		}
+		if len(bound) > 0 {
 			for _, c := range candidates {
 				if c.Kind != graph.KindMethod {
 					continue
@@ -5497,6 +5504,33 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		return
 	}
 	stats.Unresolved++
+}
+
+// nestConstructorCallAmbiguous runs after exact receiver matches and before
+// both DI and locality picks. A module binding is stronger than locality,
+// but bindings to different classes cannot prove which one a constructor gets.
+func (r *Resolver) nestConstructorCallAmbiguous(e *graph.Edge, receiverType string, bound map[string]struct{}, candidates []*graph.Node) bool {
+	if len(bound) != 0 {
+		return len(bound) > 1
+	}
+	methods := 0
+	for _, c := range candidates {
+		if c.Kind == graph.KindMethod {
+			methods++
+			if methods == 2 {
+				break
+			}
+		}
+	}
+	if methods < 2 {
+		return false // leave the existing lone-candidate behavior alone
+	}
+	for _, n := range r.cachedFindNodesByNameInRepoForEdge(receiverType, r.callerRepoPrefix(e), e) {
+		if n.Kind == graph.KindInterface || (n.Kind == graph.KindType && n.Meta["is_abstract"] == true) {
+			return true
+		}
+	}
+	return false
 }
 
 // receiverIsInterface returns true when the named receiver type

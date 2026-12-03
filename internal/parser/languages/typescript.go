@@ -2,6 +2,7 @@ package languages
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -457,6 +458,7 @@ func (e *TypeScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 		}
 	}
 
+	hasNestImport := slices.Contains(importPaths, "@nestjs/common")
 	for _, c := range calls {
 		callerID := findEnclosingFunc(funcRanges, c.line)
 		if callerID == "" {
@@ -553,6 +555,9 @@ func (e *TypeScriptExtractor) Extract(filePath string, src []byte) (*parser.Extr
 		}
 		if recvType, ok := tenv[c.receiver]; ok {
 			edge.Meta = map[string]any{"receiver_type": recvType}
+			if field, ok := strings.CutPrefix(c.receiver, "this."); ok && hasNestImport && nestConstructorProperty(c.expr, src, field, recvType) {
+				edge.Meta["nest_constructor_receiver"] = true
+			}
 		} else if strings.Contains(c.receiver, ".") || strings.Contains(c.receiver, "(") {
 			stampFactoryChainReceiver(edge, c.receiver, resolveChainType(c.receiver, tenv, result))
 		}
@@ -918,6 +923,9 @@ func (e *TypeScriptExtractor) emitClass(m parser.QueryResult, filePath, fileID s
 		meta["type_params"] = tp
 	}
 	meta["type_flavor"] = "class"
+	if def.Node != nil && def.Node.Type() == "abstract_class_declaration" {
+		meta["is_abstract"] = true
+	}
 	// Class component: a React-family base (Component / PureComponent) or
 	// a Web-Components base (HTMLElement / LitElement) makes this a
 	// component — heritage is the signal, so no JSX walk is needed.
@@ -1697,6 +1705,41 @@ func walkClassMembers(classNode *sitter.Node, src []byte, classID, filePath stri
 			dispatchClassField(n, src, classID, filePath, result, tenv, seenInject)
 		}
 	})
+}
+
+// nestConstructorProperty distinguishes implicit injection from a plain typed
+// field. Check the enclosing class, not the file-wide receiver type environment.
+func nestConstructorProperty(expr *sitter.Node, src []byte, field, receiverType string) bool {
+	class := findEnclosingClass(expr)
+	if class == nil {
+		return false
+	}
+	decorated := slices.ContainsFunc(classDecorators(class), func(dec *sitter.Node) bool {
+		name, _ := tsDecoratorNameAndArgs(dec, src)
+		return name == "Controller" || name == "Injectable"
+	})
+	body := class.ChildByFieldName("body")
+	if !decorated || body == nil {
+		return false
+	}
+	for i := 0; i < int(body.NamedChildCount()); i++ {
+		method := body.NamedChild(i)
+		name := method.ChildByFieldName("name")
+		if method.Type() != "method_definition" || name == nil || name.Content(src) != "constructor" {
+			continue
+		}
+		params := method.ChildByFieldName("parameters")
+		if params == nil {
+			continue
+		}
+		for j := 0; j < int(params.NamedChildCount()); j++ {
+			p := params.NamedChild(j)
+			if hasParameterPropertyModifier(p) && paramIdentifier(p, src) == field && paramTypeAnnotation(p, src) == receiverType {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // dispatchConstructorMembers handles both @Inject(TOKEN) decorators
