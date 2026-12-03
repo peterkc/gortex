@@ -141,7 +141,8 @@ func (b *BuildStore) RebuildGoMethodReceivers(ctx context.Context, receipts iter
 					return err
 				}
 				digest := sha256.Sum256(r.value)
-				return b.pending.Set(rebuildGoMethodRepairKey(r.key), digest[:], pebble.NoSync)
+				_ = digest
+				return nil
 			}
 			return nil
 		}
