@@ -76,7 +76,7 @@ func (b *BuildStore) RebuildGoMethodReceivers(ctx context.Context, receipts iter
 		}
 		id := n.ID
 		if seen {
-			id = ""
+			id = n.ID
 		}
 		haveTypes = true
 		return b.pending.Set(k, []byte(id), pebble.NoSync)
