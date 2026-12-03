@@ -57,6 +57,8 @@ func TestTypecheckCacheTrimmedExportsKeepLocalReplacementDeclarations(t *testing
 				"\nrequire example.com/scope/extra v0.0.0\nreplace example.com/scope/extra => "+filepath.ToSlash(replacement)+"\n")
 			writeFile(t, root, "api/api.go", strings.Replace(readFixture(t, root, "api/api.go"),
 				`"example.com/scope/impl"`, `"example.com/scope/extra"`, 1))
+			backdateFixture(t, root) // these writes precede the first listing too
+			backdateFixture(t, replacement)
 			// The layer below has a same-name declaration. Only a replacement
 			// whose listed source is actually inside this checkout may use it.
 			nodes := reader.nodes["impl/impl.go"]

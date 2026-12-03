@@ -1,10 +1,12 @@
 package goanalysis
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -31,7 +33,24 @@ func Sibling() int {
 	return x
 }
 `)
+	backdateFixture(t, root)
 	return root
+}
+
+// backdateFixture stamps every fixture file a minute back, as
+// retentionFixture does. recordManifest marks a manifest stale when a file's
+// mtime is at or after the listing's start, and on Windows file mtimes and
+// time.Now share one coarse clock tick: a fixture written just before the
+// first pass could make it stale and turn the next pass's hit into a miss.
+func backdateFixture(t testing.TB, root string) {
+	t.Helper()
+	old := time.Now().Add(-time.Minute)
+	require.NoError(t, filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		return os.Chtimes(path, old, old)
+	}))
 }
 
 // cachedPassMatchesFull runs the persistent provider's cached pass and a

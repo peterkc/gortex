@@ -53,6 +53,7 @@ func Sibling() string {
 	return other.Other()
 }
 `)
+	backdateFixture(t, root)
 	g := graph.New()
 	add := func(id string, kind graph.NodeKind, name, file string, start, end int) {
 		g.AddNode(&graph.Node{ID: id, Kind: kind, Name: name, FilePath: file, StartLine: start, EndLine: end, Language: "go"})
