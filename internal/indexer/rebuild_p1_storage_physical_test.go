@@ -212,7 +212,7 @@ func p1PhysicalScan(ctx context.Context, head *store_pebble.Head, dir string) (_
 		}
 		rows = append(rows, p1PhysicalRow{key, bytes.Clone(v)})
 	}
-	if err := errors.Join(ctx.Err(), it.Error()); err != nil {
+	if err := errors.Join(ctx.Err(), it.Error(), errors.New("injected terminal read failure")); err != nil {
 		return nil, nil, fmt.Errorf("physical iterator terminal: %w", err)
 	}
 	if !seenWitness {
