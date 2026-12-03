@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zeebo/blake3"
 
+	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
@@ -942,17 +943,18 @@ const p1PhysicalConfig = `{"Languages":null,"Exclude":null,"Include":null,"Worke
 	`mentBytes":10485760,"IndexData":false,"MaxDataBytes":67108864,"MaxImageBytes":0},"SkipUntrackedA` +
 	`ssets":false}`
 
+// Share version inputs, not the Product recipe or its serialization.
 func p1PhysicalExtractor(language string) [32]byte {
 	var base [32]byte
-	domain, version := "gortex/rebuild/contract-parse\x00", byte(2)
+	domain := "gortex/rebuild/contract-parse\x00"
 	prefix := []byte{'r', 4, 0}
 	switch language {
 	case "go":
-		base[0], domain, version = 1, "gortex/rebuild/contract-parse-receiver\x00", 6
+		base[0], domain = 1, "gortex/rebuild/contract-parse-receiver\x00"
 		prefix = append(prefix, base[:]...)
 		prefix = append(prefix, 0, 0) // no owners or Temporal aliases
 	case "typescript":
-		base[0], domain, version = 3, "gortex/rebuild/contract-parse-receiver\x00", 4
+		base[0], domain = 3, "gortex/rebuild/contract-parse-receiver\x00"
 		prefix = append(prefix, base[:]...)
 		prefix = append(prefix, 0) // no owners
 	case "python":
@@ -964,12 +966,15 @@ func p1PhysicalExtractor(language string) [32]byte {
 	}
 	ordinary := blake3.Sum256(prefix)
 	b := append([]byte(domain), ordinary[:]...)
-	b = append(b, 5) // portable contract parse-receipt format
+	b = append(b, store_pebble.ContractParseFactsFormat)
 	if language == "go" || language == "typescript" {
-		b = append(b, 8) // receiver-checked capture
+		b = binary.AppendUvarint(b, rebuildBuiltinReceiverCaptureVersion)
 	}
-	b = append(b, 4, 2, version, 0) // detached capture, post-extraction, language, no refinements
-	b = p1PhysicalStrings(b, "contract-extraction-v1", "contract-dependencies-v1", "contract-records-v1")
+	b = binary.AppendUvarint(b, rebuildContractCaptureVersion)
+	b = binary.AppendUvarint(b, postExtractionPolicyVersion)
+	b = binary.AppendUvarint(b, uint64(extractorVersions[language]))
+	b = append(b, 0) // no refinement versions
+	b = p1PhysicalStrings(b, contractExtractionPolicyVersion, contractDependencyInputVersion, contracts.RecordFingerprintVersion)
 	config := blake3.Sum256([]byte(`{"Settings":` + p1PhysicalConfig + `,"EventBus":null}`))
 	return blake3.Sum256(append(b, config[:]...))
 }
@@ -1181,9 +1186,10 @@ func p1PhysicalColdLabels(file string, source []byte) ([]p1PhysicalNode, []p1Phy
 	}
 	decl, imp, run := p1PhysicalStable(decls), p1PhysicalStable(imports), p1PhysicalStable(runtime)
 	set := p1PhysicalStable(semantic)
-	cfg := p1PhysicalSHA([]byte(`{"Settings":` + p1PhysicalConfig + `,"EventBus":null,"Extractor":"*languages.GoExtractor","Records":"contract-records-v1","ContractPolicy":"contract-extraction-v1","ExtractorVersion":6,"ExtractionPolicyVersion":2}`))
-	contractInput := fmt.Sprintf(`{"Version":"contract-dependencies-v1","Config":"%s","Language":"go","Source":"%s","Declarations":"%s","Imports":"%s","Runtime":"%s","Constants":"%s","SharedDeclarations":"%s","CrossFile":false}`,
-		cfg, p1PhysicalSHA(source), decl, imp, run, p1PhysicalSHA([]byte("null")), p1PhysicalStable(shared))
+	cfg := p1PhysicalSHA(fmt.Appendf(nil, `{"Settings":%s,"EventBus":null,"Extractor":"*languages.GoExtractor","Records":"%s","ContractPolicy":"%s","ExtractorVersion":%d,"ExtractionPolicyVersion":%d}`,
+		p1PhysicalConfig, contracts.RecordFingerprintVersion, contractExtractionPolicyVersion, extractorVersions["go"], postExtractionPolicyVersion))
+	contractInput := fmt.Sprintf(`{"Version":"%s","Config":"%s","Language":"go","Source":"%s","Declarations":"%s","Imports":"%s","Runtime":"%s","Constants":"%s","SharedDeclarations":"%s","CrossFile":false}`,
+		contractDependencyInputVersion, cfg, p1PhysicalSHA(source), decl, imp, run, p1PhysicalSHA([]byte("null")), p1PhysicalStable(shared))
 	anchor := map[string]any{
 		"source_semantic_fingerprint":          set,
 		"source_core_fingerprint":              set,
