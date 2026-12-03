@@ -93,8 +93,11 @@ func (b *BuildStore) rebuildGoMissingMethodOwnerProved(r row, e *graph.Edge, ext
 		return false, nil
 	}
 	receipt, err := readGoMethodEvidence(b.pending, rebuildGoMethodReceiptKey(r.key), 2*sha256.Size)
-	if err != nil || receipt == nil {
+	if err != nil {
 		return false, err
+	}
+	if receipt == nil {
+		return true, nil
 	}
 	edge := sha256.Sum256(r.value)
 	if !bytes.Equal(receipt[:sha256.Size], edge[:]) {
