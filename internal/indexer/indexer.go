@@ -192,8 +192,18 @@ type deferredPassAttempt struct {
 	enrich   bool
 }
 
+// w3ReceiverObservation is used only by the bounded missing-receiver evidence fixture.
+type w3ReceiverObservation struct {
+	walk   func(path, language string, size int64)
+	accept func(path, language string, data []byte)
+	cut    func(stage string, store graph.Store)
+	drain  func(int)
+}
+
 // Indexer walks a repository and populates the graph.
 type Indexer struct {
+	w3Receiver *w3ReceiverObservation
+
 	pendingColdManifests *coldManifestCensus
 	deferredAttempt      *deferredPassAttempt
 
@@ -3097,6 +3107,11 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 			zap.Int("count", len(skippedByContent)),
 			zap.Int64("total_bytes", skippedContentBytes))
 	}
+	if idx.w3Receiver != nil {
+		for _, file := range files {
+			idx.w3Receiver.walk(idx.relKey(file.path), file.lang, file.size)
+		}
+	}
 	idx.warnIfWalkAdmittedNothing(absRoot, len(files))
 	reporter.Report("walking files", len(files), len(files))
 	// Capture raw content identities while the parser already owns each source
@@ -3650,6 +3665,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 				}
 				sampleDrainWAL()
 				edgeRows := len(edges)
+				if idx.w3Receiver != nil {
+					idx.w3Receiver.drain(edgeRows)
+				}
 				drainPressure.afterEdgeBatch(edgeRows)
 			}
 			// Re-assert the builtin sentinels the edge drain just overwrote.
@@ -4287,6 +4305,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 						}
 					}
 
+					if idx.w3Receiver != nil && err == nil && !skipped {
+						idx.w3Receiver.accept(relPath, lang, src)
+					}
+
 					// Append coverage artifacts (todos / licenses /
 					// ownership) before applyRepoPrefix so they get the
 					// same multi-repo namespacing treatment as
@@ -4687,6 +4709,10 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		}
 	}
 
+	if idx.w3Receiver != nil {
+		idx.w3Receiver.cut("native-raw-live", idx.graph)
+	}
+
 	// Retain parse errors and record index metadata.
 	idx.parseErrorsMu.Lock()
 	idx.parseErrors = append([]IndexError(nil), errors...)
@@ -4723,6 +4749,9 @@ func (idx *Indexer) indexCtxRaw(ctx context.Context, root string) (result *Index
 		idx.populateCppIncludeDirs(true)
 		resolveStarted := time.Now()
 		resolveStats := idx.resolver.ResolveAll()
+		if idx.w3Receiver != nil {
+			idx.w3Receiver.cut("after-main", idx.graph)
+		}
 		idx.logResolvePass(resolveStats, time.Since(resolveStarted))
 		// Lift the dataflow placeholders exactly where the per-save path
 		// does (right after resolution, before the derived passes), so a
@@ -10221,6 +10250,9 @@ func (idx *Indexer) extractGoModContracts(reg *contracts.Registry) {
 		if err != nil {
 			return
 		}
+	}
+	if idx.w3Receiver != nil {
+		idx.w3Receiver.accept("go.mod", "manifest", goModSrc)
 	}
 	goModExtractor := &contracts.GoModExtractor{TrackedRepos: idx.trackedRepoModules}
 	goModFilePath := "go.mod"
