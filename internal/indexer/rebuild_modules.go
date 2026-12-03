@@ -179,8 +179,8 @@ func runRebuildModules(ctx context.Context, lease string, digest rebuildDigest, 
 			return err
 		}
 		manifest := &graph.Node{ID: key, Name: key, FilePath: key, Kind: graph.KindFile, Language: manifestLanguage(key)}
-		nodes, edges := modules.BuildGraphArtifacts(key, p.Specs)
-		if err := build.AddRebuildManifestArtifacts(ctx, append([]*graph.Node{manifest}, nodes...), edges); err != nil {
+		nodes, _ := modules.BuildGraphArtifacts(key, p.Specs)
+		if err := build.AddRebuildManifestArtifacts(ctx, append([]*graph.Node{manifest}, nodes...), nil); err != nil {
 			return err
 		}
 		if len(p.Specs) == 0 {
