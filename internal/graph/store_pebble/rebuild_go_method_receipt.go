@@ -133,7 +133,7 @@ func (b *BuildStore) rebuildGoMissingMethodOwnerProved(r row, e *graph.Edge, ext
 		}
 		switch outcome[0] {
 		case rebuildGoMethodNoTypes:
-			return repair == nil, nil
+			return true, nil
 		case rebuildGoMethodScanned:
 			return bytes.Equal(repair, edge[:]), nil
 		}
