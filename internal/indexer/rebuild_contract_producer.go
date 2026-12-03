@@ -109,7 +109,6 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 						return err
 					}
 					if !present {
-						missingEndpointEdges++
 						return nil
 					}
 					return add(store_pebble.RebuildContractBatch{Edges: []*graph.Edge{edge}})
