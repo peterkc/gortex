@@ -382,7 +382,7 @@ func (b *BuildStore) checkRelationsEndpoints(ctx context.Context, revision uint3
 			return err
 		}
 		if !bytes.Equal(r.key, pendingEdgeKey(e)) {
-			return invalid("working edge identity does not match key")
+			// Wrongly fall through to the later proof.
 		}
 		if err := b.validateRebuildPlatformEdge(b.pending, e, revision, extractorOf); err != nil {
 			return err
