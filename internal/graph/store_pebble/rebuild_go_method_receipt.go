@@ -55,7 +55,7 @@ func rebuildGoMethodReceiptMatches(file string, e *graph.Edge, n *graph.Node) bo
 		return false
 	}
 	receiver, ok := n.Meta["receiver"].(string)
-	return ok && token.IsIdentifier(receiver) && e.To == e.FilePath+"::"+receiver
+	return ok && e.To == e.FilePath+"::"+receiver
 }
 
 func (b *BuildStore) recordRebuildGoMethodReceipt(e *graph.Edge, n *graph.Node) error {
