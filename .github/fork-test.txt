@@ -1,0 +1,7 @@
+# gortex-dev gtx-qvku head 0d92bccb: whole ./internal/semantic/goanalysis; race applies on ubuntu-24.04 only
+os ubuntu-24.04
+os windows-latest
+race true
+timeout 40
+count 1
+pkg ./internal/semantic/goanalysis
