@@ -453,9 +453,11 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	parser.EachMatch(e.qAll, root, src, func(m parser.QueryResult) {
 		switch {
 
-		// Package: just a marker; not emitted as a graph node.
 		case m.Captures["pkg.name"] != nil:
-			// No-op (the package name is not currently surfaced as a node).
+			if fileNode.Meta == nil {
+				fileNode.Meta = map[string]any{}
+			}
+			fileNode.Meta[graph.MetaGoPackageName] = m.Captures["pkg.name"].Text
 
 		case m.Captures["func.def"] != nil:
 			root.WithScratch(func() {
@@ -905,6 +907,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	}
 
 	// --- Calls ---
+	builtinShadows := goBuiltinShadowAliases(src, calls)
 	for _, c := range calls {
 		callerID := findEnclosingFunc(funcRanges, c.line)
 		if callerID == "" {
@@ -1039,6 +1042,11 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				Meta: map[string]any{graph.MetaGoBareLookup: true},
 				From: callerID, To: target,
 				Kind: graph.EdgeCalls, FilePath: filePath, Line: c.line,
+			}
+			if c.callNode != nil {
+				if alias, shadowed := builtinShadows[c.callNode.StartByte()]; shadowed {
+					stampGoBuiltinShadow(edge, alias)
+				}
 			}
 			stampGoGenericInstantiation(edge, c)
 			applyGoGRPCRegisterMeta(edge, c, src, tenv)

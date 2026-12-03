@@ -33,6 +33,12 @@ func snapshotJSON(t *testing.T, overrides map[string]int, drop ...string) string
 // only their language, while a missing or behind global epoch restages every
 // real current language. An empty baseline remains fail-inert.
 func TestStaleLangsDetection(t *testing.T) {
+	t.Run("go_builtin_shadow_upgrade", func(t *testing.T) {
+		if got := ExtractorVersionStaleLangs(snapshotJSON(t, map[string]int{"go": 9})); !reflect.DeepEqual(got, []string{"go"}) {
+			t.Fatalf("previous Go extraction must restage only Go: %v", got)
+		}
+	})
+
 	t.Run("zero_initialized_go_declaration_upgrade", func(t *testing.T) {
 		if got := ExtractorVersionStaleLangs(snapshotJSON(t, map[string]int{"go": 3})); !reflect.DeepEqual(got, []string{"go"}) {
 			t.Fatalf("previous Go extraction must restage only Go: %v", got)
@@ -252,7 +258,8 @@ func TestStaleLangsDetection(t *testing.T) {
 				t.Errorf("extractor salt for %s = %q, want %q", path, got, want)
 			}
 		}
-		if got, want := merkleSaltFor("model.go"), policySalt+"|go@9"; got != want {
+		// Old snapshots did not record local bindings for builtin-name calls.
+		if got, want := merkleSaltFor("model.go"), policySalt+"|go@10"; got != want {
 			t.Errorf("Go extractor salt = %q, want %q", got, want)
 		}
 

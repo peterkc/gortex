@@ -1203,3 +1203,11 @@ func ConfidenceLabelFor(kind EdgeKind, confidence float64) string {
 // an edge only to a declaration that really is generic, which is the one
 // property a true instantiation guarantees and the impostors never have.
 const MetaGenericInstantiation = "generic_instantiation"
+
+const (
+	// MetaGoBuiltinAlias names the package lookup proved by a local short
+	// declaration that shadows a predeclared Go function.
+	MetaGoBuiltinAlias = "go_builtin_alias"
+	// MetaGoPackageName is the package clause on a Go file node.
+	MetaGoPackageName = "go_package_name"
+)
