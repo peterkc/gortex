@@ -1,0 +1,7 @@
+# gtx-ddo7 (gortex-dev): four shared-receipt tests, -count=10; race applies on ubuntu-24.04 only.
+os ubuntu-24.04
+os windows-latest
+race true
+timeout 40
+count 10
+pkg ./internal/mcp ^(TestSharedFileOwnReceiptsReachExactRelationsAtFourEditsPerSecond|TestSharedReceiptJudgeAcceptsMovedAnswersOnlyUnderOverlap|TestSharedReceiptOverlapBoundaries|TestSharedReceiptFloorRefusesRefusalOnlyPopulations)$
