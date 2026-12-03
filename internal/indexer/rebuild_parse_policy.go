@@ -66,7 +66,8 @@ func (idx *Indexer) installRebuildParsePolicy(policy rebuildParsePolicy) {
 // Bump this for a change to detached fact capture that does not change the
 // binary layout or the shared native contract extraction policy.
 // 2: capture empty local AST type lookups for checked handler replay.
-const rebuildContractCaptureVersion = 2
+// 3: keep Go contract shapes within their declaration.
+const rebuildContractCaptureVersion = 3
 
 // 1: replay the native cold streaming extractor before byte-only processing.
 const rebuildStreamingCaptureVersion = 1

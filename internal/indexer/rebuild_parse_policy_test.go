@@ -109,8 +109,8 @@ func TestRebuildContractRecipeVersions(t *testing.T) {
 	cFile := rebuildInput{Path: "x.c", Language: "c"}
 	goFile := rebuildInput{Path: "x.go", Language: "go"}
 	beforeHeader := idx.rebuildExtractorRecipe(base, header)
-	// Contract capture v2 records empty local AST type lookups.
-	require.Equal(t, "7765e758782d6a33203bfbfa774bf8d6ad6ee5077f85b88135c3749c6e5fb8b6", hex.EncodeToString(beforeHeader[:]))
+	// Contract capture v3 guards Go shape capture; the version keys all contract receipts.
+	require.Equal(t, "2f6bdb5bd11cf45ef69e284d98b15bc6f8707660616ef334c07fe5c5ac802dff", hex.EncodeToString(beforeHeader[:]))
 	require.NotEqual(t, beforeHeader, idx.rebuildExtractorRecipe(rebuildDigest{2}, header))
 	beforeC := idx.rebuildExtractorRecipe(base, cFile)
 	beforeGo := idx.rebuildExtractorRecipe(base, goFile)

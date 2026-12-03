@@ -383,17 +383,20 @@ func TestRebuildOlderCaptureVersionReceiptsAreStale(t *testing.T) {
 			require.Equal(t, currentKey, keyForVersions(rebuildBuiltinReceiverCaptureVersion, rebuildContractCaptureVersion),
 				"the old keys must use the current recipe layout")
 
-			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+1)
+			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+2)
 			for _, version := range tc.versions {
 				key := keyForVersions(version, rebuildContractCaptureVersion)
 				require.NoError(t, store.write(key, payload))
 				oldKeys = append(oldKeys, key)
 			}
-			// The old contract capture version must miss even when the
-			// receiver capture version already matches the current one.
-			key := keyForVersions(rebuildBuiltinReceiverCaptureVersion, 1)
-			require.NoError(t, store.write(key, payload))
-			oldKeys = append(oldKeys, key)
+			// Old contract capture versions must miss even when the receiver
+			// capture version matches. Version 2 can contain a borrowed Go shape.
+			for _, version := range []uint64{1, 2} {
+				key := keyForVersions(rebuildBuiltinReceiverCaptureVersion, version)
+				require.NotEqual(t, currentKey, key)
+				require.NoError(t, store.write(key, payload))
+				oldKeys = append(oldKeys, key)
+			}
 			bounds := rebuildTransformBounds{FileBytes: 1024, CaptureBytes: 1024}
 			fresh, reused, err := idx.loadRebuildFile(ctx, src, store, input, recipe, bounds)
 			require.NoError(t, err)
