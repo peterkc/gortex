@@ -5092,6 +5092,13 @@ func (r *Resolver) resolveFieldRef(e *graph.Edge, fieldName string, stats *Resol
 	// cannot choose between two Go fields of this name: the edge stays
 	// unresolved rather than landing on whichever was found first, and
 	// does not fall through to a same-named method either.
+	// For a Go caller, a field with no language is a Go-compatible
+	// candidate too (resolverCompatibleLanguages), so it counts.
+	source := r.nodeByID[e.From]
+	if source == nil && r.nodeByID == nil {
+		source = r.graph.GetNode(e.From)
+	}
+	goCaller := source != nil && source.Language == "go"
 	var local *graph.Node
 	goFields := 0
 	for _, c := range candidates {
@@ -5101,7 +5108,7 @@ func (r *Resolver) resolveFieldRef(e *graph.Edge, fieldName string, stats *Resol
 		if local == nil {
 			local = c
 		}
-		if c.Language == "go" {
+		if c.Language == "go" || (goCaller && c.Language == "") {
 			goFields++
 		}
 	}
