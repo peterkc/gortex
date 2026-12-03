@@ -1,0 +1,6 @@
+# lane.go:209 race-timeout DIAGNOSTIC overlay (fbd68056), amd64 race on; D26 deadline 600 s in overlay
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^TestRebuildLane209FieldTargets$
