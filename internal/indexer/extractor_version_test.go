@@ -281,7 +281,7 @@ func TestStaleLangsDetection(t *testing.T) {
 		}
 		for path, want := range map[string]string{
 			"model.js":  policySalt + "|javascript@2",
-			"model.go":  policySalt + "|go@6",
+			"model.go":  policySalt + "|go@9",
 			"model.py":  policySalt + "|python@2",
 			"model.pyi": policySalt + "|python@2",
 			"model.ts":  policySalt + "|typescript@4",

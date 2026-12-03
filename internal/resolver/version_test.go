@@ -22,7 +22,7 @@ import (
 // and say which in the commit message. A diff that changes this line and
 // nothing else in internal/resolver is the signal that something re-keyed
 // every cached generation by accident.
-const resolverVersionGolden = "resolver-9:05a87b5041f85fdf02af33416f83c18d"
+const resolverVersionGolden = "resolver-12:a85fdb8eba24f3d711800d241ccf7b7d"
 
 func TestResolverVersionIsPinned(t *testing.T) {
 	if got := Version(); got != resolverVersionGolden {
@@ -38,7 +38,7 @@ func TestResolverVersionIsStable(t *testing.T) {
 	if first != second {
 		t.Fatalf("two reads of the resolution contract disagree: %q then %q", first, second)
 	}
-	if !strings.HasPrefix(first, "resolver-9:") {
+	if !strings.HasPrefix(first, "resolver-12:") {
 		t.Fatalf("the version %q does not name the semantics version it was produced under", first)
 	}
 }

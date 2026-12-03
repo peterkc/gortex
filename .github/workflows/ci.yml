@@ -68,23 +68,30 @@ jobs:
           name: test-selection
           path: test-selection.json
 
-  test:
-    needs: plan
-    if: needs.plan.outputs.has_tests == 'true'
+  # One Go cache per OS (build and module caches together), saved only by
+  # pushes to main and manual runs on main. It compiles and links every test
+  # binary with the flags ci-test uses on that OS: race and coverage on
+  # Linux, the indexer race build on macOS, plain builds on Windows. No test
+  # function runs. Older main copies for the OS are deleted after the save.
+  # Each run first restores the newest cache for its OS, so only the first
+  # run after a cache loss builds cold.
+  warm:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    name: warm (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Whole selected packages retain the existing census, batching, failure
-    # evidence and platform behavior. Full mode includes all fifteen rows.
-    timeout-minutes: 45
+    # macOS gets 60 min: its serial cold build measured 52 min in probe run
+    # 46796725119. Builds run one package at a time there (see below), so a
+    # timeout means real slowness, not a runner short of memory.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 45 }}
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # setup-go keeps one build cache per OS, so the first test job to save
-      # it wins and the other partitions compile their packages again. Each
-      # partition keeps its own build cache instead, and the partitions on an
-      # OS share one module cache. Pushes to main and manual runs save them
-      # once per go.sum; pull requests only restore them.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -96,21 +103,94 @@ jobs:
           echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
           echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
           echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
-      # After a go.sum change, each cache starts from its newest entry.
-      - name: Restore the module cache
-        id: go-mod-cache
+      - name: Restore the Go caches
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ steps.go-paths.outputs.modules }}
-          key: go-mod-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
-          restore-keys: go-mod-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-
-      - name: Restore the partition's build cache
-        id: go-build-cache
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-
+      # On the macOS runner (3 CPU, 7 GB) parallel compiles of the largest
+      # test packages need more memory than it has, and the build pages for
+      # 40+ min (probe run 46796725119). macOS builds one package at a time.
+      - name: Build the test binaries
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          race=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
+          case "$OS" in
+            macos-latest) p=(-p 1) ;;
+            *) p=() ;;
+          esac
+          go build "${p[@]}" ./...
+          case "$OS" in
+            ubuntu-24.04) go test "${race[@]}" -cover -covermode=atomic -count=1 -run '^$' ./... ;;
+            macos-latest)
+              go test "${p[@]}" -count=1 -run '^$' ./...
+              go test "${p[@]}" "${race[@]}" -count=1 -run '^$' ./internal/indexer ;;
+            *) go test -count=1 -run '^$' ./... ;;
+          esac
+      - name: Save the Go caches
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+      - name: Delete older main caches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: ci-go-${{ matrix.os }}-
+          KEEP: ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # jq.exe on Windows writes CRLF; strip CR before the IDs reach gh.
+          gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$PREFIX" -L 100 --json id,key |
+            jq -r --arg keep "$KEEP" '.[] | select(.key != $keep) | .id' | tr -d '\r' |
+            while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY"; done
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.has_tests == 'true'
+    runs-on: ${{ matrix.os }}
+    # Whole selected packages retain the existing census, batching, failure
+    # evidence and platform behavior. Full mode includes all eighteen rows.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Test jobs only restore the one Go cache per OS that the warm job saves
+      # on main; no partition saves its own cache.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Locate the Go caches
+        id: go-paths
+        shell: bash
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      # After a go.sum change, the newest cache for the OS still restores.
+      - name: Restore the Go caches
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ steps.go-paths.outputs.build }}
-          key: go-build-${{ matrix.os }}-${{ matrix.partition }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
-          restore-keys: go-build-${{ matrix.os }}-${{ matrix.partition }}-${{ steps.go-paths.outputs.version }}-
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            ci-go-${{ matrix.os }}-${{ steps.go-paths.outputs.version }}-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: test-selection
@@ -122,22 +202,6 @@ jobs:
           TEST_RACE: ${{ matrix.os == 'ubuntu-24.04' }}
           TEST_WINDOWS: ${{ matrix.os == 'windows-latest' }}
         run: go run ./scripts/ci-test --selection test-selection.json
-      # Every partition on an OS offers the same module cache; the first save
-      # wins and the others only log that the key exists. Both caches are
-      # saved even when tests fail, so a partition that runs out of time on
-      # a cold build still leaves a warm cache for the next run.
-      - name: Save the module cache
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go-mod-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.go-paths.outputs.modules }}
-          key: ${{ steps.go-mod-cache.outputs.cache-primary-key }}
-      - name: Save the partition's build cache
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go-build-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.go-paths.outputs.build }}
-          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
       - name: Upload full-suite coverage
         if: matrix.os == 'ubuntu-24.04' && needs.plan.outputs.mode == 'full'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -258,12 +322,38 @@ jobs:
 
   lint:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # setup-go's own cache is off: its key is per OS and go.sum, so the
+      # first job on main to finish saves it (often a small one) and every
+      # later job hits that key and never saves. Lint got a 34 MB cache.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Locate the Go caches
+        id: go-paths
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+
+      # Read the Go caches the main-only warm job saves for ubuntu-24.04.
+      # Lint never saves them.
+      - name: Restore the Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: ci-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ci-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            ci-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-
 
       - name: Cgo aliasing flags
         run: sh scripts/check-cgo-flags.sh
@@ -271,11 +361,15 @@ jobs:
       - name: CI test layout
         run: go run ./scripts/ci-test --check-workflow .github/workflows/ci.yml
 
+      # No lint cache: a warm 1.3 MB one saved no measurable time, and the
+      # action's own cache keeps its first small save for 7 days. The Go
+      # caches above give the warm-run gain.
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: v2.14.0
           args: --timeout=10m
+          skip-cache: true
 
       # goreleaser used to run `go mod tidy` as a release before-hook, which
       # meant an untidy go.mod was silently rewritten inside the release

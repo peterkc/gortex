@@ -39,10 +39,13 @@ import (
 // types, constants and variables, methods and fields), and those are the
 // kinds the context-free ranks already classify.
 //
-// Only objects of the main module's own packages are mapped: a whole-module
-// load does not map vendored or other modules' declarations either (they go
-// through the externals attribution). Objects on the handle's own files, or
-// already mapped, are left alone.
+// Only objects of the main modules' own packages and of the replace targets
+// the build includes (nested) are mapped: a whole-module load loads those as
+// roots and maps them, but does not map vendored or other modules'
+// declarations either (they go through the externals attribution). On a
+// handle-rooted load a nested module's package is a dependency; mapping it
+// keeps the edge the whole-module load writes. Objects on the handle's own
+// files, or already mapped, are left alone.
 func mapCheckoutContextDeclarations(
 	pkgs []*packages.Package,
 	fset *token.FileSet,
@@ -50,21 +53,31 @@ func mapCheckoutContextDeclarations(
 	handleFiles map[string]struct{},
 	objToNode map[types.Object]string,
 	reader semantic.CheckoutDeclarationReader,
+	nested nestedBuildModules,
 ) int {
 	if reader == nil || fset == nil {
 		return 0
 	}
-	modulePath := ""
+	// Every main module: in workspace mode each go.work member is one.
+	mainModules := map[string]struct{}{}
 	for _, pkg := range pkgs {
 		if pkg == nil {
 			continue
 		}
-		if modulePath == "" && pkg.Module != nil && pkg.Module.Main {
-			modulePath = pkg.Module.Path
+		if pkg.Module != nil && pkg.Module.Main {
+			mainModules[pkg.Module.Path] = struct{}{}
 		}
 	}
-	if modulePath == "" {
+	if len(mainModules) == 0 {
 		return 0
+	}
+	owned := func(importPath string) bool {
+		for modulePath := range mainModules {
+			if mainModulePackage(importPath, modulePath) {
+				return true
+			}
+		}
+		return nested.ownsPackage(importPath)
 	}
 	type pendingDeclaration struct {
 		obj types.Object
@@ -98,14 +111,14 @@ func mapCheckoutContextDeclarations(
 			if _, mapped := objToNode[obj]; mapped {
 				continue
 			}
-			if !mainModulePackage(obj.Pkg().Path(), modulePath) || !contextDeclarationKind(obj) {
+			if !owned(obj.Pkg().Path()) || !contextDeclarationKind(obj) {
 				continue
 			}
 			pos := fset.Position(obj.Pos())
 			relPath := relativePath(pos.Filename, paths.absRoot)
 			if relPath == "" && !filepath.IsAbs(pos.Filename) {
 				if trimmedFiles == nil {
-					trimmedFiles = checkoutTrimmedDeclarationFiles(pkgs, paths.absRoot, modulePath)
+					trimmedFiles = checkoutTrimmedDeclarationFiles(pkgs, paths.absRoot, owned)
 				}
 				relPath = trimmedFiles[filepath.ToSlash(pos.Filename)]
 			}
@@ -157,7 +170,7 @@ func mapCheckoutContextDeclarations(
 // inside the checkout and in the existing declaration namespace are eligible.
 // A local replacement can qualify; an outside replacement, unknown //line
 // target or generated file cannot acquire a checkout path by its basename.
-func checkoutTrimmedDeclarationFiles(pkgs []*packages.Package, absRoot, modulePath string) map[string]string {
+func checkoutTrimmedDeclarationFiles(pkgs []*packages.Package, absRoot string, owned func(importPath string) bool) map[string]string {
 	files := make(map[string]string)
 	seen := make(map[*packages.Package]bool)
 	var visit func(*packages.Package)
@@ -169,7 +182,7 @@ func checkoutTrimmedDeclarationFiles(pkgs []*packages.Package, absRoot, modulePa
 		for _, dependency := range pkg.Imports {
 			visit(dependency)
 		}
-		if pkg.Dir == "" || !mainModulePackage(pkg.PkgPath, modulePath) {
+		if pkg.Dir == "" || !owned(pkg.PkgPath) {
 			return
 		}
 		prefix := pkg.PkgPath

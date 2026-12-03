@@ -593,7 +593,7 @@ func RunPartition(ctx context.Context, opts RunOptions) (report Report, err erro
 	if err != nil {
 		return report, err
 	}
-	j.cliPackage = module + "/cmd/gortex"
+	j.cliPackage = module + cliSuffix
 	defer func() {
 		report = Report{j.scratch, j.failures, j.flaky, j.durations}
 		err = errors.Join(err, j.report())
@@ -612,12 +612,18 @@ func RunPartition(ctx context.Context, opts RunOptions) (report Report, err erro
 		if part.Group == "rest" {
 			rest := []string{}
 			for _, pkg := range packages {
-				if !slices.ContainsFunc([]string{"indexer", "mcp", "store"}, func(group string) bool { return large[group] == pkg }) && (selected == nil || selected.has(pkg)) {
+				if pkg != j.cliPackage && !slices.ContainsFunc([]string{"indexer", "mcp", "store"}, func(group string) bool { return large[group] == pkg }) && (selected == nil || selected.has(pkg)) {
 					rest = append(rest, pkg)
 				}
 			}
 			if len(rest) > 0 {
 				if err := j.runRest(rest); err != nil {
+					return report, err
+				}
+			}
+		} else if part.Group == "cli" {
+			if slices.Contains(packages, j.cliPackage) && (selected == nil || selected.has(j.cliPackage)) {
+				if err := j.runRest([]string{j.cliPackage}); err != nil {
 					return report, err
 				}
 			}

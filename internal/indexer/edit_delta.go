@@ -1157,13 +1157,15 @@ func (b *SparseGenerationBuilder) runEditDelta(
 	// it. The Merkle baseline is the view below's; the counts are what the
 	// generation carries.
 	workspaceFP := ""
+	var providers providerOutputStamp
 	if r, ok := req.Base.(graph.RepoIndexStateReader); ok {
 		if prev, found, _ := r.GetRepoIndexState(req.RepoPrefix); found {
 			workspaceFP = prev.WorkspaceFP
+			providers.stored = prev.ExtractorVersions
 		}
 	}
 	if absRoot, err := filepath.Abs(req.RootPath); err == nil {
-		idx.persistRepoIndexState(handle, absRoot, workspaceFP, len(payload.Nodes), len(payload.Edges))
+		idx.persistRepoIndexState(handle, absRoot, workspaceFP, len(payload.Nodes), len(payload.Edges), providers)
 	}
 	lap("write_state")
 	// The store materializes a builtin sentinel lazily, per generation, for

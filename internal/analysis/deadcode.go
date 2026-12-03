@@ -179,6 +179,12 @@ func incomingUsageKinds(k graph.NodeKind) []graph.EdgeKind {
 	}
 }
 
+// countsAsUse reports whether the incoming edge e is a use of n: its kind is
+// in allowed, and it is not the member_of edge of one of n's own bindings.
+func countsAsUse(e *graph.Edge, n *graph.Node, allowed []graph.EdgeKind) bool {
+	return e != nil && slices.Contains(allowed, e.Kind) && !graph.IsOwnBindingMemberOf(e, n)
+}
+
 // isEntryPointNode reports whether n was stamped as a framework entry
 // point (Alembic / Next.js / ASP.NET) by the entrypoints detector.
 func isEntryPointNode(n *graph.Node) bool {
@@ -368,7 +374,7 @@ func FindDeadCode(g graph.Reader, processes *ProcessResult, excludePatterns []st
 			allowed := incomingUsageKinds(n.Kind)
 			inEdges := incomingByID[n.ID]
 			for _, e := range inEdges {
-				if slices.Contains(allowed, e.Kind) {
+				if countsAsUse(e, n, allowed) {
 					incomingCount++
 				}
 			}

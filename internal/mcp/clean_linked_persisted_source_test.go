@@ -41,6 +41,7 @@ type cleanLinkedSourceFixture struct {
 	ids       []store_sqlite.Checkout
 	close     func()
 	observed  map[string]any
+	prepare   func(context.Context) context.Context // optional, applied to the call's context
 }
 
 func newCleanLinkedSourceFixture(t *testing.T) *cleanLinkedSourceFixture {
@@ -226,6 +227,9 @@ func (f *cleanLinkedSourceFixture) call(t *testing.T, root string, requestID int
 	require.NotNil(t, f.srv.MCPServer().HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"gortex-load","version":"1"}}}`)))
 	f.srv.MCPServer().HandleMessage(ctx, []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
 	args := map[string]any{"operation": "source", "target": map[string]any{"symbol": "repo/main.go::" + f.symbol}, "output": map[string]any{"format": "json", "max_bytes": 0}}
+	if f.prepare != nil {
+		ctx = f.prepare(ctx)
+	}
 	result, err := externalVersionRegisteredCall(f.srv, ctx, requestID, "read", args)
 	require.NoError(t, err)
 	require.NotNil(t, result)

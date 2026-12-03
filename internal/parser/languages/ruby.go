@@ -1,6 +1,7 @@
 package languages
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -780,7 +781,7 @@ func emitRailsCallbackEdges(args *sitter.Node, src []byte, filePath string, line
 
 	// Resolve the actions this macro applies to.
 	var applyTo []string
-	for name := range methodIDs {
+	for _, name := range slices.Sorted(maps.Keys(methodIDs)) {
 		if hasOnly {
 			if _, ok := onlyFilter[name]; !ok {
 				continue

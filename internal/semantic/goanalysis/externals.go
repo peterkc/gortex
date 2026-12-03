@@ -2,12 +2,14 @@ package goanalysis
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/semantic"
 )
 
@@ -57,6 +59,9 @@ type externalsAttribution struct {
 	// pkgByPath before graph apply, so types.Object never crosses that boundary.
 	extByObj    map[types.Object]string
 	useByNodeID map[string]*externalUseIdentity
+	// fieldOwners maps each dependency package with a field use to its
+	// fields' owners (fieldOwnersOf). Projection-only, like extByObj.
+	fieldOwners map[*types.Package]map[*types.Var]string
 	provider    string
 
 	// repoPrefix is the owning repo's prefix, used to namespace stub
@@ -64,6 +69,12 @@ type externalsAttribution struct {
 	// — in that case stub IDs are emitted in the legacy un-prefixed
 	// form, which graph.IsStdlibStub / friends still recognise.
 	repoPrefix string
+
+	// repoRoot is the indexed repository's directory, canonical
+	// (pathkey.CanonicalPath), or "" for none; inRepoDirs caches
+	// inRepoModule per replacement directory.
+	repoRoot   string
+	inRepoDirs map[string]bool
 
 	// edgeCandidates is replaced for each loaded package by EnrichRepo. The
 	// SQLite backend fills it with predicate-shaped queries, so stub claiming
@@ -97,7 +108,9 @@ type externalsAttribution struct {
 // roots' Imports maps hold ID-only stubs with an empty PkgPath, so the walk
 // alone would leave every dependency unclassifiable. Roots overlay the index
 // entries — they carry the fuller (typed) package for their own path.
-func newExternalsAttribution(g graph.Store, roots []*packages.Package, provider, repoPrefix string, depIndex map[string]*packages.Package) *externalsAttribution {
+// repoRoot is the indexed repository's directory ("" in projection tests):
+// a module below it is the repository's own (inRepoModule).
+func newExternalsAttribution(g graph.Store, roots []*packages.Package, provider, repoPrefix, repoRoot string, depIndex map[string]*packages.Package) *externalsAttribution {
 	pkgByPath := make(map[string]*packages.Package, len(depIndex))
 	var visit func(p *packages.Package)
 	visit = func(p *packages.Package) {
@@ -122,8 +135,13 @@ func newExternalsAttribution(g graph.Store, roots []*packages.Package, provider,
 			pkgByPath[path] = pkg
 		}
 	}
+	if repoRoot != "" {
+		repoRoot = pathkey.CanonicalPath(repoRoot)
+	}
 	return &externalsAttribution{
 		g:            g,
+		repoRoot:     repoRoot,
+		inRepoDirs:   make(map[string]bool),
 		pkgByPath:    pkgByPath,
 		moduleByPath: make(map[string]string),
 		extByObj:     make(map[types.Object]string),
@@ -156,11 +174,11 @@ func (e *externalsAttribution) existingNodeIDs(pkgs []*packages.Package, objToNo
 				continue
 			}
 			pkg := e.pkgByPath[obj.Pkg().Path()]
-			moduleID := externalModuleNodeID(pkg)
+			moduleID := e.externalModuleNodeID(pkg)
 			if moduleID == "" || externalNodeKind(obj) == "" {
 				continue
 			}
-			nodeID := externalNodeID(obj.Pkg().Path(), obj)
+			nodeID := e.externalNodeID(obj.Pkg().Path(), obj)
 			if nodeID == "" {
 				continue
 			}
@@ -217,9 +235,10 @@ func (e *externalsAttribution) resolveSymbol(obj types.Object) string {
 	}
 	moduleID := e.ensureModuleNode(pkg)
 	if moduleID == "" {
-		// pkg belongs to the indexed repo (Main module). Caller should
-		// have routed obj through objToNode before falling back to
-		// externals — return "" so the caller drops the use.
+		// pkg belongs to the indexed repo: the main module or an in-repo
+		// replace target (inRepoModule). Caller should have routed obj
+		// through objToNode before falling back to externals — return ""
+		// so the caller drops the use.
 		return ""
 	}
 
@@ -227,13 +246,13 @@ func (e *externalsAttribution) resolveSymbol(obj types.Object) string {
 	if kind == "" {
 		return ""
 	}
-	nodeID := externalNodeID(importPath, obj)
+	nodeID := e.externalNodeID(importPath, obj)
 	if nodeID == "" {
 		return ""
 	}
 
 	if _, exists := e.knownNodeIDs[nodeID]; !exists {
-		e.pendingNodes = append(e.pendingNodes, buildExternalNode(nodeID, kind, importPath, moduleID, pkg, obj, e.provider))
+		e.pendingNodes = append(e.pendingNodes, buildExternalNode(nodeID, kind, importPath, moduleID, pkg, obj, e.externalOwner(obj), e.provider))
 		e.knownNodeIDs[nodeID] = struct{}{}
 		e.nodesAdded++
 	}
@@ -272,6 +291,7 @@ func (e *externalsAttribution) resolveSymbol(obj types.Object) string {
 func (e *externalsAttribution) releaseCompilerReferences() {
 	e.extByObj = nil
 	e.pkgByPath = nil
+	e.fieldOwners = nil
 }
 
 // projectedUse interns the compact, string-only facts needed by the graph
@@ -291,14 +311,20 @@ func (e *externalsAttribution) projectedUse(obj types.Object, nodeID string) *ex
 	return identity
 }
 
-func (e *externalsAttribution) claimAndUpgradeProjectedStub(callerID string, identity *externalUseIdentity, newTarget string, line int) *graph.Edge {
+// claimAndUpgradeProjectedStub upgrades the resolver stub the use at site
+// takes (goUseSites.pick, as for in-repo uses): the stub at the use's own line,
+// else one at no use's line that no other use took.
+func (e *externalsAttribution) claimAndUpgradeProjectedStub(identity *externalUseIdentity, site goUseSite, sites *goUseSites) *graph.Edge {
 	if identity == nil {
 		return nil
 	}
-	if edge := e.claimByExactTargets(callerID, identity.stubTargets, identity.kind, newTarget); edge != nil {
+	pick := func(target string) *graph.Edge {
+		return sites.pick(site, goUseBucketKey{from: site.from, to: target, kind: identity.kind})
+	}
+	if edge := e.claimByExactTargets(site.from, identity.stubTargets, identity.kind, site.to, pick); edge != nil {
 		return edge
 	}
-	if edge := e.claimByLineAndNameKind(callerID, identity.name, identity.kind, newTarget, line); edge != nil {
+	if edge := e.claimByLineAndNameKind(site.from, identity.name, identity.kind, site.to, site.line); edge != nil {
 		return edge
 	}
 	return nil
@@ -311,15 +337,22 @@ func (e *externalsAttribution) claimByExactStub(callerID string, importPath stri
 	if identity == nil {
 		return nil
 	}
-	return e.claimByExactTargets(callerID, identity.stubTargets, identity.kind, newTarget)
+	return e.claimByExactTargets(callerID, identity.stubTargets, identity.kind, newTarget, func(target string) *graph.Edge {
+		if edges := e.edgeCandidates.EndpointKindEdges(callerID, target, identity.kind); len(edges) > 0 {
+			return edges[0]
+		}
+		return nil
+	})
 }
 
-func (e *externalsAttribution) claimByExactTargets(callerID string, targets [3]string, kind graph.EdgeKind, newTarget string) *graph.Edge {
+// claimByExactTargets upgrades the stub pick chooses among the caller's edges
+// of kind to each resolver-shaped target, in target order.
+func (e *externalsAttribution) claimByExactTargets(callerID string, targets [3]string, kind graph.EdgeKind, newTarget string, pick func(target string) *graph.Edge) *graph.Edge {
 	if e.edgeCandidates == nil {
 		return nil
 	}
 	for _, target := range targets {
-		edge := e.edgeCandidates.EndpointKind(callerID, target, kind)
+		edge := pick(target)
 		if edge == nil {
 			continue
 		}
@@ -413,7 +446,8 @@ func stubTargetTrailingNameMatches(to, name string) bool {
 
 // ensureModuleNode finds (or creates) the KindModule node for pkg's owning
 // module. Returns the module node ID, or "" when pkg belongs to the
-// indexed repo's main module (no externalisation needed).
+// indexed repo: the main module or an in-repo replace target (inRepoModule);
+// no externalisation needed.
 //
 // The stdlib (pkg.Module == nil for stdlib) shares one synthetic
 // "module::go:stdlib" node so callers can group stdlib references under
@@ -458,7 +492,7 @@ func (e *externalsAttribution) ensureModuleNode(pkg *packages.Package) string {
 		return stdlibModuleID
 	}
 
-	if pkg.Module.Main {
+	if pkg.Module.Main || e.inRepoModule(pkg.Module) {
 		// The indexed repo itself — caller should treat this obj as
 		// internal and look it up in objToNode instead.
 		e.moduleByPath[importPath] = ""
@@ -498,14 +532,16 @@ func (e *externalsAttribution) ensureModuleNode(pkg *packages.Package) string {
 	return moduleID
 }
 
-func externalModuleNodeID(pkg *packages.Package) string {
+// externalModuleNodeID is the side-effect-free twin of ensureModuleNode for
+// the prefetch, which is why both check inRepoModule.
+func (e *externalsAttribution) externalModuleNodeID(pkg *packages.Package) string {
 	if pkg == nil {
 		return ""
 	}
 	if pkg.Module == nil {
 		return stdlibModuleID
 	}
-	if pkg.Module.Main {
+	if pkg.Module.Main || e.inRepoModule(pkg.Module) {
 		return ""
 	}
 	mod := pkg.Module
@@ -513,6 +549,27 @@ func externalModuleNodeID(pkg *packages.Package) string {
 		mod = mod.Replace
 	}
 	return goModuleNodeID(mod.Path, mod.Version)
+}
+
+// inRepoModule reports a module replaced by a directory that lies in the
+// indexed repository: a local replace target the repository holds. Its
+// objects are the repository's own, as the main module's are, so one without
+// a graph node gets no external node either. A replace target outside the
+// repository (`=> ../dep`), a versioned replace and a module that is not
+// replaced (its Dir is in the module cache, which may sit under the
+// repository) stay external. The containment check is the one
+// findNestedBuildModules uses; with no repoRoot, relativePath reports none.
+func (e *externalsAttribution) inRepoModule(mod *packages.Module) bool {
+	if mod.Replace == nil || mod.Replace.Version != "" || mod.Replace.Dir == "" {
+		return false
+	}
+	dir := mod.Replace.Dir
+	if in, ok := e.inRepoDirs[dir]; ok {
+		return in
+	}
+	in := relativePath(pathkey.CanonicalPath(dir), e.repoRoot) != ""
+	e.inRepoDirs[dir] = in
+	return in
 }
 
 // drainPendingAdds performs the final missing-node recheck immediately before
@@ -712,7 +769,7 @@ func externalUseIdentityFor(repoPrefix, importPath string, obj types.Object) *ex
 // buildExternalNode constructs a graph node for an external symbol. The
 // FilePath is a synthetic "external::go:<importPath>" string so byFile
 // lookups don't pollute real source-file buckets.
-func buildExternalNode(nodeID string, kind graph.NodeKind, importPath, moduleID string, pkg *packages.Package, obj types.Object, provider string) *graph.Node {
+func buildExternalNode(nodeID string, kind graph.NodeKind, importPath, moduleID string, pkg *packages.Package, obj types.Object, owner, provider string) *graph.Node {
 	moduleKind, version := classifyPackage(pkg)
 	meta := map[string]any{
 		"external":        true,
@@ -731,12 +788,10 @@ func buildExternalNode(nodeID string, kind graph.NodeKind, importPath, moduleID 
 	if typeStr := types.TypeString(obj.Type(), nil); typeStr != "" && typeStr != "invalid type" {
 		meta["semantic_type"] = typeStr
 	}
-	if recv := receiverTypeName(obj); recv != "" {
-		meta["receiver"] = recv
-	}
 	qualName := importPath + "." + obj.Name()
-	if recv := receiverTypeName(obj); recv != "" {
-		qualName = importPath + "." + recv + "." + obj.Name()
+	if owner != "" {
+		meta["receiver"] = owner
+		qualName = importPath + "." + owner + "." + obj.Name()
 	}
 	return &graph.Node{
 		ID:       nodeID,
@@ -810,19 +865,157 @@ func receiverTypeName(obj types.Object) string {
 }
 
 // externalNodeID returns the canonical ID for an external symbol node.
-// Methods are disambiguated by receiver type so `os.File.Write` and a
-// hypothetical `os.Foo.Write` would land on distinct nodes; pure
-// functions / vars / consts / types use the package-qualified short
-// name. Returns "" when name is empty.
-func externalNodeID(importPath string, obj types.Object) string {
+// Methods and fields are qualified by their owner (externalOwner), so
+// `os.File.Write`, `http.Request.Header` and `http.Response.Header` land
+// on distinct nodes, and a field never shares a node with a same-named
+// function, var, const or type; functions, vars, consts and types use the
+// package-qualified short name. Returns "" when name is empty.
+func (e *externalsAttribution) externalNodeID(importPath string, obj types.Object) string {
 	name := obj.Name()
 	if name == "" {
 		return ""
 	}
-	if recv := receiverTypeName(obj); recv != "" {
-		return "ext::go:" + importPath + "::" + recv + "." + name
+	if owner := e.externalOwner(obj); owner != "" {
+		return "ext::go:" + importPath + "::" + owner + "." + name
 	}
 	return "ext::go:" + importPath + "::" + name
+}
+
+// unownedFieldOwner stands in for the owner of a field whose struct has no
+// package-level name (a function-local type or a struct in a signature). It
+// is no identifier, so such a field never shares a node with a
+// package-level object; same-named fields of such structs share one.
+const unownedFieldOwner = "struct{}"
+
+// externalOwner returns what an external object's node ID is qualified by:
+// a method's receiver type, a field's owner (the dotted path from a
+// package-level type or var, or unownedFieldOwner), or "" for a
+// package-level object.
+func (e *externalsAttribution) externalOwner(obj types.Object) string {
+	if recv := receiverTypeName(obj); recv != "" {
+		return recv
+	}
+	field, ok := obj.(*types.Var)
+	if !ok || !field.IsField() || field.Pkg() == nil {
+		return ""
+	}
+	owners, ok := e.fieldOwners[field.Pkg()]
+	if !ok {
+		if e.fieldOwners == nil {
+			e.fieldOwners = map[*types.Package]map[*types.Var]string{}
+		}
+		owners = fieldOwnersOf(field.Pkg())
+		e.fieldOwners[field.Pkg()] = owners
+	}
+	// A field of an instantiated generic struct is its own object; its
+	// origin is the declared one.
+	if owner := owners[field.Origin()]; owner != "" {
+		return owner
+	}
+	return unownedFieldOwner
+}
+
+// fieldOwnersOf maps every field reachable from pkg's package scope to its
+// owner. A struct is reached by a package-level type name, defined or alias,
+// whose underlying type is the struct, and by a package var whose type,
+// after Unalias, is the struct; through pointer, slice, array and map value
+// types too (anonymousStruct), so `var V []struct{ Name string }` reaches
+// it. The owner of a struct's fields is the reaching name with the greatest
+// position at or before the struct's first field (export data keeps lines,
+// not columns, so a one-line `type T struct{ X int }` puts T and X at one
+// position): the `type T struct{` or
+// `var V struct{` that declares it, not a later `type Alpha T` or
+// `var Default T`. When no reaching name has such a position (positions are
+// missing), defined types win over aliases and aliases over vars, each in
+// name order. The fields of an anonymous struct reached from a field extend
+// that field's path ("T.Inner", "T.Items" for `Items []struct{ Name string }`),
+// unless a package-level name reaches that struct too: then that name owns it.
+func fieldOwnersOf(pkg *types.Package) map[*types.Var]string {
+	type candidate struct {
+		name string
+		pos  token.Pos
+		rank int // 0 defined type, 1 alias, 2 var
+	}
+	reached := map[*types.Struct][]candidate{}
+	var order []*types.Struct
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		var s *types.Struct
+		rank := 2
+		switch obj := scope.Lookup(name).(type) {
+		case *types.TypeName:
+			s, rank = anonymousStruct(obj.Type().Underlying()), 0
+			if obj.IsAlias() {
+				rank = 1
+			}
+		case *types.Var:
+			s = anonymousStruct(obj.Type())
+		}
+		if s == nil || s.NumFields() == 0 {
+			continue
+		}
+		if _, ok := reached[s]; !ok {
+			order = append(order, s)
+		}
+		reached[s] = append(reached[s], candidate{name, scope.Lookup(name).Pos(), rank})
+	}
+	owners := map[*types.Var]string{}
+	var walk func(owner string, s *types.Struct)
+	walk = func(owner string, s *types.Struct) {
+		for field := range s.Fields() {
+			if _, seen := owners[field]; seen {
+				continue
+			}
+			owners[field] = owner
+			// A struct that a package-level name reaches is walked under
+			// its own owner, even through an alias (`B Base` with
+			// `type Base = struct{ X int }`).
+			if nested := anonymousStruct(field.Type()); nested != nil && reached[nested] == nil {
+				walk(owner+"."+field.Name(), nested)
+			}
+		}
+	}
+	for _, s := range order {
+		cands, first := reached[s], s.Field(0).Pos()
+		best := -1
+		for i, c := range cands {
+			if first.IsValid() && c.pos.IsValid() && c.pos <= first && (best < 0 || c.pos > cands[best].pos) {
+				best = i
+			}
+		}
+		if best < 0 {
+			best = 0
+			for i, c := range cands {
+				if c.rank < cands[best].rank {
+					best = i
+				}
+			}
+		}
+		walk(cands[best].name, s)
+	}
+	return owners
+}
+
+// anonymousStruct returns the struct a type literal reaches through
+// pointer, slice, array and map value types, or nil when it reaches a named
+// type or no struct.
+func anonymousStruct(t types.Type) *types.Struct {
+	for {
+		switch u := types.Unalias(t).(type) {
+		case *types.Struct:
+			return u
+		case *types.Pointer:
+			t = u.Elem()
+		case *types.Slice:
+			t = u.Elem()
+		case *types.Array:
+			t = u.Elem()
+		case *types.Map:
+			t = u.Elem()
+		default:
+			return nil
+		}
+	}
 }
 
 // externalNodeKind classifies a types.Object into the matching graph
@@ -845,6 +1038,9 @@ func externalNodeKind(obj types.Object) graph.NodeKind {
 		}
 		return graph.KindType
 	case *types.Var:
+		if t.IsField() {
+			return graph.KindField
+		}
 		return graph.KindVariable
 	case *types.Const:
 		return graph.KindConstant

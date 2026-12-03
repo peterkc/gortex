@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,6 +400,18 @@ func TestGitWatcherTopologyRefreshDoesNotStartControlProbeBeforeStart(t *testing
 	}
 }
 
+// An atomic ref replacement (write a temp file, rename it over the ref) is
+// reported differently per OS. Linux inotify and macOS kqueue end the exact
+// file watch with Remove or Rename; the watcher invalidates it and the
+// debounced refresh registers the new file once more. Windows runners
+// (ReadDirectoryChangesW, CI run 46748711037) report the rename as
+// FILE_ACTION_REMOVED(.main-replacement) plus FILE_ACTION_MODIFIED(main): the
+// watcher gets a Write, and the parent-directory name filter behind the file
+// watch stays valid, so no re-registration is needed. The test asserts what
+// every OS guarantees: the replacement schedules a reconcile, the ref stays
+// registered, and a later in-place write is still delivered and reconciled.
+// It asserts the one re-registration only when the watcher received Remove or
+// Rename for the ref, and keeps the no-degradation checks.
 func TestGitWatcherAtomicRefReplacementDoesNotScheduleTopologyRetry(t *testing.T) {
 	watcher := newGitRefWatcherFixture(t)
 	watcher.topologyProbeInterval = time.Hour
@@ -415,6 +428,41 @@ func TestGitWatcherAtomicRefReplacementDoesNotScheduleTopologyRetry(t *testing.T
 		return err
 	}
 	watcher.refRemove = watcher.fsw.Remove
+	var reconciles atomic.Int64
+	watcher.reconcileTimerEntered = func() { reconciles.Add(1) }
+	// Each event the watcher receives for the active ref, with the number of
+	// reconciles entered before it.
+	type refEvent struct {
+		op         fsnotify.Op
+		reconciles int64
+	}
+	var eventsMu sync.Mutex
+	var activeEvents []refEvent
+	watcher.refEventObserved = func(event fsnotify.Event) {
+		if strings.HasSuffix(filepath.Clean(event.Name), activeRefSuffix) {
+			eventsMu.Lock()
+			activeEvents = append(activeEvents, refEvent{event.Op, reconciles.Load()})
+			eventsMu.Unlock()
+		}
+	}
+	events := func() []refEvent {
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		return slices.Clone(activeEvents)
+	}
+	refRemoved := func() bool {
+		return slices.ContainsFunc(events(), func(e refEvent) bool { return e.op.Has(fsnotify.Remove) || e.op.Has(fsnotify.Rename) })
+	}
+	waitFor := func(what string, done func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && !done() {
+			time.Sleep(time.Millisecond)
+		}
+		if !done() {
+			t.Fatalf("%s; active-ref events %v, registrations %d, reconciles %d", what, events(), activeAdds.Load(), reconciles.Load())
+		}
+	}
 	originalInventory := watcher.inventory
 	var inventoryCalls atomic.Int64
 	watcher.inventory = func(ctx context.Context, path string) (*gitstate.FamilyInventory, error) {
@@ -431,6 +479,8 @@ func TestGitWatcherAtomicRefReplacementDoesNotScheduleTopologyRetry(t *testing.T
 	activeRef := filepath.Join(watcher.commonDir, activeRefSuffix)
 	watcher.mu.Unlock()
 
+	// When the active ref is replaced atomically, then a reconcile runs and,
+	// where the watch ended with Remove or Rename, the ref is registered again.
 	replacement := filepath.Join(filepath.Dir(activeRef), ".main-replacement")
 	if err := os.WriteFile(replacement, []byte(strings.Repeat("1", 40)+"\n"), 0o644); err != nil {
 		t.Fatalf("write replacement ref: %v", err)
@@ -438,12 +488,33 @@ func TestGitWatcherAtomicRefReplacementDoesNotScheduleTopologyRetry(t *testing.T
 	if err := os.Rename(replacement, activeRef); err != nil {
 		t.Fatalf("atomically replace active ref: %v", err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && activeAdds.Load() < 2 {
-		time.Sleep(time.Millisecond)
+	waitFor("atomic replacement was not reconciled", func() bool {
+		return len(events()) > 0 && reconciles.Load() > 0 && (!refRemoved() || activeAdds.Load() >= 2)
+	})
+	watcher.mu.Lock()
+	_, registered := watcher.refPaths[activeRef]
+	watcher.mu.Unlock()
+	if !registered {
+		t.Fatal("active ref is no longer registered after atomic replacement")
 	}
-	if got := activeAdds.Load(); got != 2 {
-		t.Fatalf("active-ref registrations after atomic replacement = %d, want 2", got)
+
+	// When the active ref is then written in place, then the watcher still
+	// receives the write and reconciles after it, on every OS.
+	seen := len(events())
+	if err := os.WriteFile(activeRef, []byte(strings.Repeat("2", 40)+"\n"), 0o644); err != nil {
+		t.Fatalf("write active ref in place: %v", err)
+	}
+	waitFor("in-place write after atomic replacement was not delivered and reconciled", func() bool {
+		later := events()[seen:]
+		return slices.ContainsFunc(later, func(e refEvent) bool { return e.op.Has(fsnotify.Write) && reconciles.Load() > e.reconciles })
+	})
+
+	want := int64(1)
+	if refRemoved() {
+		want = 2
+	}
+	if got := activeAdds.Load(); got != want {
+		t.Fatalf("active-ref registrations = %d, want %d (active-ref events %v)", got, want, events())
 	}
 	if reason := watcher.topologyDegradedReason(); reason != "" {
 		t.Fatalf("normal atomic ref replacement entered topology degradation: %s", reason)

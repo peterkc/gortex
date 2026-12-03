@@ -136,14 +136,14 @@ func resolvedTempDir(t *testing.T) string {
 	return dir
 }
 
-func writeFile(t *testing.T, dir, rel, content string) {
+func writeFile(t testing.TB, dir, rel, content string) {
 	t.Helper()
 	full := filepath.Join(dir, rel)
 	require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
 	require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
 }
 
-func writeGoMod(t *testing.T, dir, module string) {
+func writeGoMod(t testing.TB, dir, module string) {
 	t.Helper()
 	writeFile(t, dir, "go.mod", "module "+module+"\n\ngo 1.21\n")
 }
@@ -1013,13 +1013,17 @@ func TestEnrichImplementsUsesOneInboundBatchWithoutKindScan(t *testing.T) {
 	pkg := types.NewPackage("example.com/repo", "repo")
 	interfaceObj := types.NewTypeName(token.NoPos, pkg, "Service", nil)
 	types.NewNamed(interfaceObj, types.NewInterfaceType(nil, nil).Complete(), nil)
+	// The concrete type is type-checked by the same load, so go/types verifies
+	// the pair; an unchecked source would stay heuristic.
+	concreteObj := types.NewTypeName(token.NoPos, types.NewPackage("example.com/other", "other"), "Implementation", nil)
+	types.NewNamed(concreteObj, types.NewStruct(nil, nil), nil)
 	provider := newTestProvider(t)
 
-	confirmed := provider.enrichImplements(store, map[types.Object]string{interfaceObj: interfaceID},
-		map[string]*graph.Node{interfaceID: {ID: interfaceID, Kind: graph.KindInterface}})
+	confirmed := provider.enrichImplements(store, map[types.Object]string{interfaceObj: interfaceID, concreteObj: concreteID},
+		map[string]*graph.Node{interfaceID: {ID: interfaceID, Kind: graph.KindInterface}, concreteID: {ID: concreteID, Kind: graph.KindType}})
 	assert.Equal(t, 1, confirmed)
 	assert.Equal(t, 1, store.inboundBatchCalls)
-	assert.Equal(t, 1, store.fullNodeBatches)
+	assert.Zero(t, store.fullNodeBatches, "the verified pair set decides; no source node fetch")
 	assert.Zero(t, store.edgeKindScans, "repo enrichment must not scan graph-wide implements edges")
 
 	var implementation *graph.Edge

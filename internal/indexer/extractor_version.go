@@ -1,15 +1,19 @@
 package indexer
 
 import (
+	"cmp"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"go.uber.org/zap"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/semantic"
 )
 
 const (
@@ -18,7 +22,53 @@ const (
 	// extractor, so it must never be returned as a language to re-stage.
 	postExtractionPolicySnapshotKey = "_post_extraction_policy"
 	postExtractionPolicyVersion     = 2
+
+	// providerOutputKeyPrefix starts a reserved extractor-version key,
+	// "_provider:<name>", that versions a semantic provider's output. A
+	// raise restages the files of the provider's languages, which drops the
+	// provider's old output before its next pass. Like every reserved key it
+	// is never itself a language to re-stage.
+	providerOutputKeyPrefix = "_provider:"
 )
+
+// isReservedVersionKey reports a snapshot key that names a policy or a
+// provider, not a language.
+func isReservedVersionKey(key string) bool {
+	return strings.HasPrefix(key, "_")
+}
+
+// providerOutputVersions holds this process's versioned providers, sorted by
+// name. The daemon sets it once at startup; while it is empty the snapshot
+// carries no provider key and nothing changes.
+var providerOutputVersions atomic.Pointer[[]semantic.ProviderOutputVersion]
+
+// SetProviderOutputVersions records the semantic providers whose output
+// carries a version (semantic.Manager.ProviderOutputVersions). Call it once,
+// before indexing starts: the extractor-version snapshot, the Merkle salts and
+// the checkout layer identities read it.
+func SetProviderOutputVersions(versions []semantic.ProviderOutputVersion) {
+	out := make([]semantic.ProviderOutputVersion, 0, len(versions))
+	for _, v := range versions {
+		v.Languages = slices.Clone(v.Languages)
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b semantic.ProviderOutputVersion) int { return cmp.Compare(a.Provider, b.Provider) })
+	providerOutputVersions.Store(&out)
+}
+
+// ProviderOutputVersions returns the versioned providers SetProviderOutputVersions
+// recorded, sorted by name; nil before any call.
+func ProviderOutputVersions() []semantic.ProviderOutputVersion {
+	if versions := providerOutputVersions.Load(); versions != nil {
+		return *versions
+	}
+	return nil
+}
+
+// providerOutputKey is a provider's reserved snapshot key.
+func providerOutputKey(provider string) string {
+	return providerOutputKeyPrefix + provider
+}
 
 // extractorVersions records the logic version of each language's
 // extractor. Bump a language's entry when its extraction logic changes
@@ -43,7 +93,7 @@ var extractorVersions = map[string]int{
 	"php":        2,                                      // class/interface inheritance now emits typed structural edges
 	"csharp":     24,                                     // receiverless calls bound by a local function / delegate parameter / local carry local_shadow (was: partial / conditionally-compiled properties carry their recorded ownership span)
 	"scala":      2,                                      // explicitly instantiated generic calls emit call edges
-	"go":         6,                                      // Go files do not enter TypeScript gRPC consumer detection
+	"go":         9,                                      // Go files do not enter TypeScript gRPC consumer detection, and grouped package-level vars and named results are nodes (merge of go@6 and go@8)
 	"python":     2,                                      // Python files do not enter TypeScript gRPC consumer detection
 	"cpp":        2,                                      // templated and namespace-qualified calls emit call edges
 	"swift":      2,                                      // generic calls and ordinary member calls emit call edges
@@ -126,19 +176,24 @@ func extractorVersionForLang(lang string) int {
 
 // merkleSaltFor returns the Merkle leaf salt for a repo-relative path. Every
 // mapped source language carries the global post-extraction policy epoch; a
-// bumped language additionally carries its extractor version. An unmapped
+// bumped language additionally carries its extractor version, and the output
+// version of each provider above version 1 that covers it. An unmapped
 // extension remains content-only and therefore has no salt.
 func merkleSaltFor(rel string) string {
 	lang := extractorSaltExtLang[strings.ToLower(filepath.Ext(rel))]
 	if lang == "" {
 		return ""
 	}
-	policySalt := postExtractionPolicySnapshotKey + "@" + strconv.Itoa(postExtractionPolicyVersion)
-	v := extractorVersionForLang(lang)
-	if v <= 1 {
-		return policySalt
+	salt := postExtractionPolicySnapshotKey + "@" + strconv.Itoa(postExtractionPolicyVersion)
+	if v := extractorVersionForLang(lang); v > 1 {
+		salt += "|" + lang + "@" + strconv.Itoa(v)
 	}
-	return policySalt + "|" + lang + "@" + strconv.Itoa(v)
+	for _, provider := range ProviderOutputVersions() {
+		if provider.Version > 1 && slices.Contains(provider.Languages, lang) {
+			salt += "|" + providerOutputKey(provider.Provider) + "@" + strconv.Itoa(provider.Version)
+		}
+	}
+	return salt
 }
 
 // ExtractorVersionStaleLangs reports which languages' extractors have been
@@ -171,8 +226,10 @@ func ExtractorVersionStaleLangs(storedJSON string) []string {
 //
 // The reserved post-extraction policy epoch is global: when current tracks it
 // and stored is missing or behind, every real current language is stale. A
-// language present in stored but absent from current is dropped because its
-// extension is no longer version-tracked.
+// reserved provider key (providerOutputKeyPrefix) that is missing or behind
+// makes that provider's languages stale. A language present in stored but
+// absent from current is dropped because its extension is no longer
+// version-tracked.
 func staleLangsBetween(stored, current map[string]int) []string {
 	// No baseline at all is "we do not know what produced this graph",
 	// not "everything is behind".
@@ -185,15 +242,19 @@ func staleLangsBetween(stored, current map[string]int) []string {
 		storedPolicy, found := stored[postExtractionPolicySnapshotKey]
 		if !found || storedPolicy < currentPolicy {
 			for lang := range current {
-				if lang != postExtractionPolicySnapshotKey {
+				if !isReservedVersionKey(lang) {
 					staleSet[lang] = struct{}{}
 				}
 			}
 		}
 	}
 
+	for _, lang := range providerOutputStaleLangsBetween(stored, current) {
+		staleSet[lang] = struct{}{}
+	}
+
 	for lang, cur := range current {
-		if lang == postExtractionPolicySnapshotKey {
+		if isReservedVersionKey(lang) {
 			continue
 		}
 		storedV, recorded := stored[lang]
@@ -216,6 +277,104 @@ func staleLangsBetween(stored, current map[string]int) []string {
 	}
 	sort.Strings(stale)
 	return stale
+}
+
+// providerOutputStaleLangsBetween returns the languages of every versioned
+// provider whose current key is ahead of stored; a missing stored key has the
+// baseline version 1. Callers handle an empty stored map (no baseline).
+func providerOutputStaleLangsBetween(stored, current map[string]int) []string {
+	var stale []string
+	for _, provider := range ProviderOutputVersions() {
+		key := providerOutputKey(provider.Provider)
+		storedV, recorded := stored[key]
+		if !recorded {
+			storedV = 1
+		}
+		if storedV >= current[key] {
+			continue
+		}
+		for _, lang := range provider.Languages {
+			if _, ok := current[lang]; ok && !slices.Contains(stale, lang) {
+				stale = append(stale, lang)
+			}
+		}
+	}
+	sort.Strings(stale)
+	return stale
+}
+
+// providerOutputStaleLangSet reads the repo's persisted versions and returns
+// the languages a provider output version raise made stale. Their files are
+// re-derived from source with their prior resolutions dropped
+// (forcedReparse): the extraction alone has not changed, so the inert check
+// would otherwise keep the provider's old output.
+func (idx *Indexer) providerOutputStaleLangSet() map[string]struct{} {
+	stored := idx.storedExtractorVersions()
+	if len(stored) == 0 {
+		return nil
+	}
+	langs := providerOutputStaleLangsBetween(stored, extractorVersionsSnapshot())
+	if len(langs) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(langs))
+	for _, lang := range langs {
+		set[lang] = struct{}{}
+	}
+	return set
+}
+
+// providerForcedFiles returns the staged files whose prior provider output
+// must be dropped (forcedReparse): those of a provider-stale language, and
+// every failure-ledger retry in a versioned provider's language. A file that
+// failed during a forced restage keeps its old rows and stored fingerprints,
+// and the version is re-stamped once the failure is ledgered, so its retry
+// would otherwise be inert and keep the provider's old output. The ledger
+// already persists that retry, so forcing it needs no new state. Limit: a
+// ledger row whose retry extracts without error stays in the ledger and is
+// forced on every pass; today only a silent-zero row does that, and no Go
+// file can produce one.
+func (idx *Indexer) providerForcedFiles(staged []string, staleLangs map[string]struct{}, failureRetries []string) []string {
+	var forced []string
+	for _, path := range staged {
+		if extractorLangStale(staleLangs, idx.relKey(path)) {
+			forced = append(forced, path)
+		}
+	}
+	if len(failureRetries) == 0 {
+		return forced
+	}
+	versioned := make(map[string]struct{})
+	for _, provider := range ProviderOutputVersions() {
+		for _, lang := range provider.Languages {
+			versioned[lang] = struct{}{}
+		}
+	}
+	for _, path := range failureRetries {
+		if extractorLangStale(versioned, idx.relKey(path)) {
+			forced = append(forced, path)
+		}
+	}
+	return forced
+}
+
+// storedExtractorVersions returns the repo's persisted extractor versions, or
+// nil when the backend has no durable index state, no row was recorded, or the
+// row cannot be decoded.
+func (idx *Indexer) storedExtractorVersions() map[string]int {
+	r, ok := graph.Store(idx.graph).(graph.RepoIndexStateReader)
+	if !ok {
+		return nil
+	}
+	st, found, err := r.GetRepoIndexState(idx.repoPrefix)
+	if err != nil || !found || strings.TrimSpace(st.ExtractorVersions) == "" {
+		return nil
+	}
+	var stored map[string]int
+	if json.Unmarshal([]byte(st.ExtractorVersions), &stored) != nil {
+		return nil
+	}
+	return stored
 }
 
 // extractorVersionStaleLangSet reads the repo's persisted extractor
@@ -261,8 +420,8 @@ func extractorLangStale(set map[string]struct{}, rel string) bool {
 }
 
 // extractorVersionsSnapshot returns the current per-language extractor versions
-// plus the reserved global post-extraction policy epoch for persistence in
-// repo_index_state.
+// plus the reserved global post-extraction policy epoch and provider output
+// versions for persistence in repo_index_state.
 func extractorVersionsSnapshot() map[string]int {
 	out := make(map[string]int, len(extractorSaltExtLang)+1)
 	seen := map[string]bool{}
@@ -274,5 +433,8 @@ func extractorVersionsSnapshot() map[string]int {
 		out[lang] = extractorVersionForLang(lang)
 	}
 	out[postExtractionPolicySnapshotKey] = postExtractionPolicyVersion
+	for _, provider := range ProviderOutputVersions() {
+		out[providerOutputKey(provider.Provider)] = provider.Version
+	}
 	return out
 }

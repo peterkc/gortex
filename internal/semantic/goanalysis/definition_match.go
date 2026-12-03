@@ -27,14 +27,21 @@ const (
 	goDefinitionType
 	goDefinitionInterface
 	goDefinitionGenericParam
+	// goDefinitionUnmapped marks a nested function literal's parameter,
+	// named result or local: the extractor gives nodes only to a function body's own
+	// literals, so these map to nothing.
+	goDefinitionUnmapped
 )
 
 // goDefinitionContext records syntax facts that go/types.Object does not
 // expose, notably whether a *types.Var is a receiver, parameter, result, or
 // local. owner is the graph-facing owner identity (for example Widget.Run).
+// literal marks a declaration inside a function literal, whose parameters,
+// named results and locals map only to a node on their own line.
 type goDefinitionContext struct {
-	role  goDefinitionRole
-	owner string
+	role    goDefinitionRole
+	owner   string
+	literal bool
 }
 
 // buildGoDefinitionContexts projects just enough AST parent information to
@@ -75,7 +82,7 @@ func markGoFuncDeclDefinitions(decl *ast.FuncDecl, contexts map[*ast.Ident]goDef
 	markGoFieldListDefinitions(decl.Type.TypeParams, goDefinitionGenericParam, callableOwner, contexts)
 	markGoFieldListDefinitions(decl.Type.Params, goDefinitionParam, callableOwner, contexts)
 	markGoFieldListDefinitions(decl.Type.Results, goDefinitionResult, callableOwner, contexts)
-	markGoLocalDefinitions(decl.Body, callableOwner, contexts)
+	markGoLocalDefinitions(decl.Body, callableOwner, false, contexts)
 }
 
 func markGoFieldListDefinitions(list *ast.FieldList, role goDefinitionRole, owner string, contexts map[*ast.Ident]goDefinitionContext) {
@@ -142,7 +149,8 @@ func markGoTypeSpecDefinitions(spec *ast.TypeSpec, contexts map[*ast.Ident]goDef
 	}
 }
 
-func markGoLocalDefinitions(body *ast.BlockStmt, owner string, contexts map[*ast.Ident]goDefinitionContext) {
+// inLiteral is true for a function literal's body.
+func markGoLocalDefinitions(body *ast.BlockStmt, owner string, inLiteral bool, contexts map[*ast.Ident]goDefinitionContext) {
 	if body == nil {
 		return
 	}
@@ -152,10 +160,18 @@ func markGoLocalDefinitions(body *ast.BlockStmt, owner string, contexts map[*ast
 			// A closure has its own parameters/results and lexical body. Its
 			// graph owner is line-based rather than a source identifier, so do
 			// not borrow the outer callable identity for owner matching.
-			markGoFieldListDefinitions(node.Type.TypeParams, goDefinitionGenericParam, "", contexts)
-			markGoFieldListDefinitions(node.Type.Params, goDefinitionParam, "", contexts)
-			markGoFieldListDefinitions(node.Type.Results, goDefinitionResult, "", contexts)
-			markGoLocalDefinitions(node.Body, "", contexts)
+			literal := make(map[*ast.Ident]goDefinitionContext)
+			markGoFieldListDefinitions(node.Type.TypeParams, goDefinitionGenericParam, "", literal)
+			markGoFieldListDefinitions(node.Type.Params, goDefinitionParam, "", literal)
+			markGoFieldListDefinitions(node.Type.Results, goDefinitionResult, "", literal)
+			markGoLocalDefinitions(node.Body, "", true, literal)
+			for ident, context := range literal {
+				context.literal = true
+				if inLiteral && (context.role == goDefinitionParam || context.role == goDefinitionResult || context.role == goDefinitionLocal) {
+					context.role = goDefinitionUnmapped
+				}
+				contexts[ident] = context
+			}
 			return false
 		case *ast.AssignStmt:
 			if node.Tok == token.DEFINE {
@@ -177,7 +193,9 @@ func markGoLocalDefinitions(body *ast.BlockStmt, owner string, contexts map[*ast
 			if decl, ok := node.Decl.(*ast.GenDecl); ok {
 				markGoGenDeclDefinitions(decl, false, owner, contexts)
 			}
-			return false
+			// Walk on: a function literal in `var g = func() {...}` is a
+			// literal like any other.
+			return true
 		}
 		return true
 	})
@@ -234,6 +252,10 @@ func matchRepoDefinitionNode(nodes []*graph.Node, position token.Position, ident
 		return nil
 	}
 	expectedOwner := goDefinitionExpectedOwner(obj, context)
+	// A literal's parameter, named result or local has a node only on its
+	// own line, under its closure. A nearby same-name binding is another
+	// variable, such as the enclosing function's.
+	exactLine := context.literal && (context.role == goDefinitionParam || context.role == goDefinitionResult || context.role == goDefinitionLocal)
 
 	candidates := make([]goDefinitionCandidate, 0, 2)
 	for _, node := range nodes {
@@ -257,6 +279,9 @@ func matchRepoDefinitionNode(nodes []*graph.Node, position token.Position, ident
 			}
 		}
 
+		if exactLine && node.StartLine != position.Line {
+			continue
+		}
 		endLine := node.EndLine
 		if endLine < node.StartLine {
 			endLine = node.StartLine
@@ -331,7 +356,10 @@ func goDefinitionKindRanks(obj types.Object, context goDefinitionContext) map[gr
 			ranks[graph.KindFunction] = 0
 		}
 	case *types.Const:
+		// A const in an iota block is a KindEnumMember node. It is
+		// compatible, but a plain constant node ranks first.
 		ranks[graph.KindConstant] = 0
+		ranks[graph.KindEnumMember] = 1
 	case *types.TypeName:
 		if context.role == goDefinitionGenericParam {
 			ranks[graph.KindGenericParam] = 0
@@ -355,16 +383,19 @@ func goDefinitionKindRanks(obj types.Object, context goDefinitionContext) map[gr
 		switch context.role {
 		case goDefinitionField:
 			ranks[graph.KindField] = 0
-		case goDefinitionParam:
+		case goDefinitionParam, goDefinitionReceiver, goDefinitionResult:
+			// A named receiver or result is a KindParam node of its
+			// function (Meta receiver=true or result=true), matched by owner
+			// like any parameter.
 			ranks[graph.KindParam] = 0
 		case goDefinitionLocal:
 			ranks[graph.KindLocal] = 0
 		case goDefinitionPackageVar:
 			ranks[graph.KindVariable] = 0
-		case goDefinitionReceiver, goDefinitionResult:
-			// Receivers and named results currently have no dedicated graph
-			// definition nodes. Mapping either to a nearby param/local would
-			// fabricate identity, so leave them unmapped.
+		case goDefinitionUnmapped:
+			// Nested literals' bindings have no graph definition node.
+			// Mapping one to a nearby param/local would fabricate
+			// identity, so leave it unmapped.
 			return ranks
 		default:
 			switch {
@@ -397,7 +428,7 @@ func goDefinitionExpectedOwner(obj types.Object, context goDefinitionContext) st
 		}
 	case *types.Var:
 		switch context.role {
-		case goDefinitionField, goDefinitionParam, goDefinitionLocal:
+		case goDefinitionField, goDefinitionParam, goDefinitionReceiver, goDefinitionResult, goDefinitionLocal:
 			return context.owner
 		}
 	case *types.TypeName:

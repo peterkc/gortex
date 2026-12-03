@@ -1,6 +1,7 @@
 package goanalysis
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
@@ -11,12 +12,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 	"golang.org/x/tools/go/packages"
@@ -168,6 +171,29 @@ func NewProvider(mode LoadMode, includeTest bool, logger *zap.Logger) *Provider 
 
 func (p *Provider) Name() string        { return "go-types" }
 func (p *Provider) Languages() []string { return []string{"go"} }
+
+// OutputVersion is the version of what the go-types pass writes. Raise it in
+// the same change that alters what the pass writes for an unchanged corpus: an
+// edge or node added, removed, retargeted or re-keyed, or given another kind,
+// line, origin, confidence or Meta. Version 2 covers the fixes that confirm
+// only verified implements edges, follow the default build in partial loads,
+// load nested modules of the main build, give external struct fields their own
+// node, and keep in-repo replace targets out of external nodes. Version 3
+// writes one edge per use line of a caller, target and kind. Version 4 links
+// reads of a method's named receiver to its receiver node. Version 5 maps a
+// function literal's parameter or local only to a node on its own line.
+// Version 6 maps iota-block constants to their enum-member nodes and named
+// results to their result nodes. After a raise,
+// the first warm reconcile of the whole repository re-parses every Go file
+// once, which drops the pass's old output before it runs again; a scoped
+// reconcile leaves that to the next whole-repository one
+// (indexer.SetProviderOutputVersions).
+const OutputVersion = 6
+
+// OutputVersion implements semantic.OutputVersioner.
+func (p *Provider) OutputVersion() int { return OutputVersion }
+
+var _ semantic.OutputVersioner = (*Provider)(nil)
 
 // Close drops the compact in-memory binding index. Full compiler programs are
 // local to an enrichment call and therefore require no provider-level cleanup.
@@ -325,6 +351,9 @@ type startupCompilerAdmission struct{}
 func (p *Provider) acquireHeavy(ctx context.Context, large bool) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if ctx.Value(startupCompilerAdmission{}) == p {
+		return func() {}, nil
 	}
 	preempt := committedPreempt(ctx)
 	if p.warm.startup.Load() > 0 {
@@ -705,6 +734,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		if checkoutScope.HandleRoots {
 			roots = planHandleRoots(absRoot, loadDir, repoPrefix, handleFiles, checkoutScope)
 			compiler.ScopeReason = roots.reason
+			if roots.full && roots.reason == semantic.CompilerScopeReasonNestedModule {
+				p.refreshNestedLineDirectives(loadDir, goManifestDigest(loadDir), roots.handleAbs)
+			}
 		} else {
 			compiler.ScopeReason = semantic.CompilerScopeReasonDisabled
 		}
@@ -715,14 +747,28 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		manifestDigest = goManifestDigest(loadDir)
 		// A package outside the handle's packages whose source carries a
 		// hand-written line directive may attribute positions to a handle
-		// file; the whole-module load scans it, so it joins the roots.
-		for _, dir := range p.lineDirectiveDirs(loadDir, manifestDigest, roots.handleAbs) {
+		// file; the whole-module load scans it, so it joins the roots. A
+		// package of a nested module the build includes cannot join them (a
+		// directory pattern does not name a replace target's package in
+		// module mode), so such a directive takes the whole-module load.
+		// A committed pass never plans handle roots: the working copy's
+		// manifests apply.
+		build := findNestedBuildModules(loadDir, nil, nil)
+		for _, dir := range p.lineDirectiveDirs(loadDir, manifestDigest, roots.handleAbs, build) {
+			if build.contains(loadDir, filepath.Join(loadDir, filepath.FromSlash(dir))) {
+				useHandleRoots = false
+				compiler.Scope = semantic.CompilerScopeFull
+				compiler.ScopeReason = semantic.CompilerScopeReasonNestedModule
+				break
+			}
 			before := len(roots.rootDirs)
 			roots.addDir(loadDir, dir)
 			if len(roots.rootDirs) != before {
 				compiler.ScopeReason = semantic.CompilerScopeReasonLineDirective
 			}
 		}
+	}
+	if useHandleRoots {
 		sort.Strings(roots.patterns)
 		if roots.empty() {
 			return p.finishEmptyCheckoutScope(g, absRoot, repoPrefix, handleFileList, compiler, start)
@@ -736,11 +782,15 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// skips classification per object (counted as missingPkgInfo) instead of
 	// mislabeling anything. A handle-rooted load obtains its index after the
 	// load instead (scopedDepIndex), from the paths the roots actually use.
+	var wholeModule []string
+	if !useHandleRoots {
+		wholeModule = wholeModulePatterns(ctx, loadDir, compiler, p.logger)
+	}
 	var depIndex map[string]*packages.Package
 	if !goTypesNeedDepsClosure() && !useHandleRoots {
 		depIndexStart := time.Now()
 		var depErr error
-		depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir)
+		depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir, wholeModule...)
 		if depErr != nil && p.logger != nil {
 			p.logger.Warn("go-types: dependency metadata index failed; external classification degraded for this pass",
 				zap.String("repo_prefix", repoPrefix),
@@ -872,7 +922,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// goes silent between the manager's "starting" line and the result.
 	loadStart := time.Now()
 	loadUsage := readProcessUsage()
-	patterns := []string{"./..."}
+	patterns := wholeModule
 	var parseFile func(*token.FileSet, string, []byte) (*ast.File, error)
 	if useHandleRoots {
 		patterns = roots.patterns
@@ -888,7 +938,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			zap.String("module_dir", loadDir),
 			zap.String("scope", compiler.Scope),
 			zap.String("scope_reason", compiler.ScopeReason),
-			zap.Int("root_patterns", len(patterns)))
+			zap.Int("root_patterns", len(patterns)),
+			zap.Int("nested_modules_loaded", compiler.NestedModulesLoaded),
+			zap.Int("nested_modules_skipped", compiler.NestedModulesSkipped))
 	}
 	// absRoot stays the relativization base for every graph path below; only
 	// the directory go/packages runs in follows the module.
@@ -941,12 +993,13 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			useHandleRoots = false
 			compiler.Scope = semantic.CompilerScopeFull
 			compiler.ScopeReason = semantic.CompilerScopeReasonScopedThenFull
-			program, err = p.loadCompilerProgram(ctx, loadDir, nil, "./...")
+			wholeModule = wholeModulePatterns(ctx, loadDir, compiler, p.logger)
+			program, err = p.loadCompilerProgram(ctx, loadDir, nil, wholeModule...)
 			compiler.Loads++
 			if err == nil && !goTypesNeedDepsClosure() {
 				depIndexStart := time.Now()
 				var depErr error
-				depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir)
+				depIndex, depErr = p.loadDepModuleIndex(ctx, loadDir, wholeModule...)
 				if depErr != nil && p.logger != nil {
 					p.logger.Warn("go-types: dependency metadata index failed; external classification degraded for this pass",
 						zap.String("repo_prefix", repoPrefix),
@@ -1099,6 +1152,14 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		Language: "go",
 		Compiler: compiler,
 	}
+	// Hard load errors leave those packages' files without compiler links;
+	// the edges of the packages that loaded still land below. pkgs holds only
+	// packages with type information (loadCompilerProgram), so a package that
+	// failed too early to have any is counted in neither number; test
+	// variants of a package count once.
+	if loadErrs.hard > 0 {
+		result.Degraded, result.DegradedReason = true, loadErrs.degradedReason(absRoot, loadDir, filepath.Separator)
+	}
 
 	// Keep compiler/heavy admission for the complete lifetime of pkgs, but hold
 	// the graph resolve mutex only for bounded store-dependent slices. CPU-only
@@ -1228,6 +1289,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	implementsPlanStart := time.Now()
 	interfaceIDs := implementationInterfaceIDs(objToNode, nodesByID)
 	missingPairs := missingImplementationPairs(objToNode, nodesByID)
+	verifiedPairs := implementationPairSet(missingPairs)
 	implementsPlanDur := time.Since(implementsPlanStart)
 
 	// A checkout pass's handle carries only the files its generation
@@ -1239,11 +1301,12 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// The reader is the layer below, not the handle, so no handle lock slice
 	// is taken for it; coverage stays the handle's own.
 	if checkoutPass && checkoutScope.Declarations != nil {
-		mapCheckoutContextDeclarations(pkgs, fset, passPaths, handleFiles, objToNode, checkoutScope.Declarations)
+		nested := findNestedBuildModules(loadDir, committedOverlay(ctx), committedEnv(ctx))
+		mapCheckoutContextDeclarations(pkgs, fset, passPaths, handleFiles, objToNode, checkoutScope.Declarations, nested)
 	}
 
 	refsStart := time.Now()
-	externals = newExternalsAttribution(g, pkgs, p.Name(), repoPrefix, depIndex)
+	externals = newExternalsAttribution(g, pkgs, p.Name(), repoPrefix, absRoot, depIndex)
 	// Prefetch only the externals a projected use can name: resolveGoUse
 	// drops a use outside a function of a file the projection indexes
 	// before it asks the externals attribution for anything.
@@ -1348,6 +1411,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 	// types.Object, AST, or packages.Package.
 	applyStart := time.Now()
 	lastApplyLog := applyStart
+	externalWrites := externalWritesOfStaleEdges(usePlan.packages)
 	for pkgIndex, resolvedUses := range usePlan.packages {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1363,6 +1427,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 				zap.Duration("elapsed", time.Since(applyStart)))
 		}
 
+		// One site record per package: a pair's uses can span chunks, and
+		// each chunk reads its candidates again (new pointers on SQLite).
+		useSites := newGoUseSites(resolvedUses)
 		const goUseApplyChunkSize = 512
 		for chunkStart := 0; chunkStart < len(resolvedUses); chunkStart += goUseApplyChunkSize {
 			if err := ctx.Err(); err != nil {
@@ -1374,6 +1441,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 			siteSet := make(map[graph.EdgeSite]struct{})
 			for _, use := range chunk {
 				endpointSet[graph.EdgeEndpoint{From: use.callerID, To: use.targetNodeID}] = struct{}{}
+				if use.staleExternalID != "" {
+					endpointSet[graph.EdgeEndpoint{From: use.callerID, To: use.staleExternalID}] = struct{}{}
+				}
 				if use.external == nil {
 					continue
 				}
@@ -1415,19 +1485,27 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 						zap.Duration("elapsed", lookupElapsed))
 				}
 				externals.edgeCandidates = &candidates
-				defer func() { externals.edgeCandidates = nil }()
+				useSites.bind(&candidates)
+				defer func() {
+					externals.edgeCandidates = nil
+					useSites.bind(nil)
+				}()
 
 				var confirmedEdges []*graph.Edge
 				var newEdges []*graph.Edge
+				var staleEdges []*graph.Edge
+				staleSeen := map[*graph.Edge]struct{}{}
 				for _, use := range chunk {
 					// External: claim a resolver-stub edge if one exists, else add
 					// a fresh edge. Internal: confirm or add as before.
 					if use.external != nil {
-						if upgraded := externals.claimAndUpgradeProjectedStub(use.callerID, use.external, use.targetNodeID, use.line); upgraded != nil {
+						if upgraded := externals.claimAndUpgradeProjectedStub(use.external, useSiteOf(use), useSites); upgraded != nil {
+							useSites.taken[siteOfEdge(upgraded)] = struct{}{}
+							useSites.added(upgraded)
 							result.EdgesConfirmed++
 							continue
 						}
-						existing := candidates.EndpointKind(use.callerID, use.targetNodeID, use.kind)
+						existing := useEdge(use, useSites)
 						if existing != nil {
 							if existing.Confidence < 1.0 {
 								semantic.ConfirmEdge(existing, p.Name())
@@ -1440,13 +1518,33 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 							edge := semantic.NewSemanticEdge(use.callerID, use.targetNodeID, use.kind,
 								use.graphPath, use.line, p.Name())
 							candidates.Add(edge)
+							useSites.added(edge)
 							newEdges = append(newEdges, edge)
 							result.EdgesAdded++
 						}
 						continue
 					}
 
-					existing := candidates.EndpointKind(use.callerID, use.targetNodeID, use.kind)
+					// Only the compiler's own endpoint is confirmed or added. A
+					// heuristic edge from the same caller to a different target is
+					// left as it is, at its lower tier: this pass does not remove or
+					// retarget it, so a min_tier query still tells the two apart.
+					// This provider's own edge to the external node an earlier
+					// pass gave the target is replaced by the in-repo edge.
+					// An external use of this pass may write that very edge only
+					// when inRepoModule cannot place the target's module in the
+					// repository (its directory does not resolve under the root);
+					// the check stays so a refute never removes an edge this pass
+					// writes.
+					if use.staleExternalID != "" && !externalWrites[goUseEdge{use.callerID, use.staleExternalID, use.kind}] {
+						for _, stale := range candidates.EndpointKindEdges(use.callerID, use.staleExternalID, use.kind) {
+							if _, dup := staleSeen[stale]; !dup && stale.Meta["semantic_source"] == p.Name() {
+								staleSeen[stale] = struct{}{}
+								staleEdges = append(staleEdges, stale)
+							}
+						}
+					}
+					existing := useEdge(use, useSites)
 					if existing != nil {
 						if existing.Confidence < 1.0 {
 							semantic.ConfirmEdge(existing, p.Name())
@@ -1458,6 +1556,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 							edge := semantic.NewSemanticEdge(use.callerID, use.targetNodeID, use.kind,
 								use.graphPath, use.line, p.Name())
 							candidates.Add(edge)
+							useSites.added(edge)
 							newEdges = append(newEdges, edge)
 							result.EdgesAdded++
 						}
@@ -1482,6 +1581,9 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 				confirmStart := time.Now()
 				persistConfirmedEdges(g, confirmedEdges)
 				applyConfirmDur += time.Since(confirmStart)
+				// Exact removal: another source's edge on the same caller,
+				// target and kind at another line stays.
+				result.EdgesRefuted += graph.RemoveEdgesExact(g, staleEdges)
 				return nil
 			}); err != nil {
 				return nil, err
@@ -1510,7 +1612,7 @@ func (p *Provider) enrichRepoContext(ctx context.Context, g graph.Store, repoPre
 		chunk := interfaceIDs[start:end]
 		var implementsConfirmed int
 		if err := resolveSlices.with(ctx, func() error {
-			implementsConfirmed = p.enrichImplementsByIDs(g, chunk)
+			implementsConfirmed = p.enrichImplementsByIDs(g, chunk, verifiedPairs)
 			return nil
 		}); err != nil {
 			return nil, err
@@ -1601,50 +1703,18 @@ func (p *Provider) EnrichFilesContext(ctx context.Context, g graph.Store, repoPr
 		return nil, err
 	}
 	defer release()
+	p.logger.Info("go-types: file binding admitted",
+		zap.String("stage", "binding"),
+		zap.Duration("admission_wait", time.Since(start)),
+	)
 
-	absRoot, err := filepath.Abs(repoRoot)
+	absRoot, sourceRoot, requestedFiles, patterns, fileLoadDir, err := fileCompilerInputs(repoPrefix, repoRoot, filePaths)
 	if err != nil {
-		return nil, fmt.Errorf("absolute path: %w", err)
+		return nil, err
 	}
-
-	prefix := normalizeRelPath(repoPrefix)
-	seen := make(map[string]struct{}, len(filePaths))
-	requestedFiles := make([]string, 0, len(filePaths))
-	for _, filePath := range filePaths {
-		graphPath := normalizeRelPath(filePath)
-		if graphPath == "" {
-			continue
-		}
-		if _, ok := seen[graphPath]; ok {
-			continue
-		}
-		seen[graphPath] = struct{}{}
-		requestedFiles = append(requestedFiles, graphPath)
-	}
-	sort.Strings(requestedFiles)
 	if len(requestedFiles) == 0 {
 		return &semantic.EnrichResult{Provider: p.Name(), Language: "go"}, nil
 	}
-
-	// Use canonical source paths for directory queries while keeping absRoot as
-	// the binding-index owner (callers may release that owner through a symlink).
-	sourceRoot := absRoot
-	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
-		sourceRoot = resolved
-	}
-	patterns := make([]string, 0, len(requestedFiles))
-	for _, graphPath := range requestedFiles {
-		relPath := graphPath
-		if prefix != "" {
-			relPath = strings.TrimPrefix(relPath, prefix+"/")
-		}
-		patterns = append(patterns, "file="+filepath.Join(sourceRoot, filepath.FromSlash(relPath)))
-	}
-	// The file= patterns are absolute, but Dir still selects the module whose
-	// build list resolves them: a repository whose module lives in a
-	// subdirectory resolves nothing from the root. absRoot remains the
-	// relativization base for graph paths.
-	fileLoadDir, _ := goLoadDir(absRoot)
 	pkgs, fset, err := p.loadPackagesContext(ctx, fileLoadDir, patterns...)
 	defer func() {
 		clearGoPackageCompilerRoots(pkgs)
@@ -2056,7 +2126,7 @@ func (p *Provider) loadPackages(dir string) ([]*packages.Package, *token.FileSet
 	return p.loadPackagesContext(context.Background(), dir, "./...")
 }
 
-// loadDepModuleIndex enumerates the repository's full import closure in
+// loadDepModuleIndex enumerates the whole-module load's import closure in
 // metadata-only mode (one `go list -deps`-class invocation — no compile, no
 // typecheck, no syntax) and returns every transitively imported package
 // indexed by import path, each carrying its Module classification. Under the
@@ -2065,7 +2135,7 @@ func (p *Provider) loadPackages(dir string) ([]*packages.Package, *token.FileSet
 // stdlib / module-cache / main exactly as the old full-closure load did.
 // Runs OFF the heavy admission gate: it is memory-light and its cost is the
 // `go list` walk the toolchain performs anyway.
-func (p *Provider) loadDepModuleIndex(ctx context.Context, dir string) (map[string]*packages.Package, error) {
+func (p *Provider) loadDepModuleIndex(ctx context.Context, dir string, patterns ...string) (map[string]*packages.Package, error) {
 	cfg := &packages.Config{
 		Context: ctx,
 		Mode: packages.NeedName |
@@ -2081,7 +2151,7 @@ func (p *Provider) loadDepModuleIndex(ctx context.Context, dir string) (map[stri
 	if load == nil {
 		load = packages.Load
 	}
-	roots, err := load(cfg, "./...")
+	roots, err := load(cfg, patterns...)
 	if err != nil {
 		return nil, err
 	}
@@ -2139,10 +2209,18 @@ type compilerProgram struct {
 }
 
 // loadFilePackages queries ordinary directories once. The Go driver
-// otherwise repeats a directory query for each file= pattern. Only uncovered
-// files use that driver's ad-hoc fallback, together in the original order so
-// its command-line-arguments package merging remains unchanged.
-func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...string) ([]*packages.Package, error), filePatterns []string) ([]*packages.Package, error) {
+// otherwise repeats a directory query for each file= pattern. A requested
+// file inside the load module whose directory yields no package is not part
+// of the module's default build: every file there is excluded by build
+// constraints, or the directory belongs to a nested module. It is skipped,
+// as the full-scope load skips it, instead of entering the driver's ad-hoc
+// command-line-arguments package, which merges unrelated files into one type
+// check. A file in a nested module (a directory below the load module with
+// its own go.mod) the main build includes loads in the same query, under the
+// main build list, as the full-scope load loads it; a file in any other
+// nested module is skipped. Only files outside the load module still use the
+// ad-hoc fallback, together in the original order.
+func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...string) ([]*packages.Package, error), filePatterns []string, logger *zap.Logger) ([]*packages.Package, error) {
 	if resolved, err := filepath.EvalSymlinks(cfg.Dir); err == nil {
 		cfg.Dir = resolved
 	}
@@ -2153,8 +2231,30 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 		requested[file] = true
 		directories[filepath.Dir(file)] = true
 	}
+	moduleDir := ""
+	if hasGoManifest(cfg.Dir) {
+		moduleDir = cfg.Dir
+	}
+	insideModule := func(path string) bool { return moduleDir != "" && relativePath(path, moduleDir) != "" }
+	// Read when the first nested module appears.
+	var buildModules nestedBuildModules
+	loadedModules, skippedModules := map[string]bool{}, map[string]bool{}
 	patterns := make([]string, 0, len(directories))
 	for directory := range directories {
+		if insideModule(directory) {
+			if root := nestedModuleRoot(moduleDir, directory, cfg.Overlay); root != "" {
+				if buildModules == nil {
+					buildModules = findNestedBuildModules(moduleDir, cfg.Overlay, cfg.Env)
+				}
+				if _, ok := buildModules[root]; ok {
+					loadedModules[root] = true
+					patterns = append(patterns, buildModules.patternFor(moduleDir, root, directory))
+				} else {
+					skippedModules[root] = true
+				}
+				continue
+			}
+		}
 		rel, err := filepath.Rel(cfg.Dir, directory)
 		if err != nil {
 			return nil, fmt.Errorf("relative package directory: %w", err)
@@ -2162,9 +2262,18 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 		patterns = append(patterns, "./"+filepath.ToSlash(rel))
 	}
 	sort.Strings(patterns)
-	roots, err := load(cfg, patterns...)
-	if err != nil {
-		return nil, err
+	if logger != nil && len(loadedModules)+len(skippedModules) > 0 {
+		logger.Info("go-types: partial load of nested-module files",
+			zap.String("module_dir", moduleDir),
+			zap.Int("nested_modules_loaded", len(loadedModules)),
+			zap.Int("nested_modules_skipped", len(skippedModules)))
+	}
+	var roots []*packages.Package
+	if len(patterns) > 0 {
+		var err error
+		if roots, err = load(cfg, patterns...); err != nil {
+			return nil, err
+		}
 	}
 	coveredDirs := make(map[string]bool, len(directories))
 	var pkgs []*packages.Package
@@ -2184,7 +2293,8 @@ func loadFilePackages(cfg *packages.Config, load func(*packages.Config, ...strin
 	for _, pattern := range filePatterns {
 		// A valid directory also covers excluded files and test files when
 		// Tests is false, matching the driver's file= ad-hoc rule.
-		if !coveredDirs[filepath.Dir(strings.TrimPrefix(pattern, "file="))] {
+		file := strings.TrimPrefix(pattern, "file=")
+		if !coveredDirs[filepath.Dir(file)] && !insideModule(file) {
 			fallback = append(fallback, pattern)
 		}
 	}
@@ -2216,6 +2326,15 @@ func (p *Provider) loadCompilerPackages(cfg *packages.Config, patterns ...string
 		p.logger.Info("go-types: package load uses native driver chunks",
 			zap.Int("driver_chunks", chunks), zap.Int("patterns", len(patterns)),
 			zap.Int("pattern_bytes", total), zap.String("module_dir", cfg.Dir))
+	}
+	if p.logger != nil {
+		p.logger.Debug("go-types: package driver dispatch",
+			zap.Uint("load_mode", uint(cfg.Mode)),
+			zap.Int("patterns", len(patterns)),
+			zap.Int("driver_chunks", chunks),
+			zap.Bool("file_fallback", len(patterns) > 0 && strings.HasPrefix(patterns[0], "file=")),
+			zap.String("module_dir", cfg.Dir),
+		)
 	}
 	load := p.packagesLoad
 	if load == nil {
@@ -2321,7 +2440,7 @@ func (p *Provider) loadCompilerProgram(ctx context.Context, dir string, parseFil
 	var pkgs []*packages.Package
 	var err error
 	if fileQueries {
-		pkgs, err = loadFilePackages(cfg, load, patterns)
+		pkgs, err = loadFilePackages(cfg, load, patterns, p.logger)
 	} else {
 		pkgs, err = load(cfg, patterns...)
 	}
@@ -2593,6 +2712,42 @@ type resolvedGoUse struct {
 	line         int
 	kind         graph.EdgeKind
 	external     *externalUseIdentity
+	// staleExternalID is the external node an earlier pass linked this
+	// internal use to, when the target's module now loads as a nested module
+	// of the build (see formerExternalID); "" otherwise.
+	staleExternalID string
+}
+
+// goUseEdge is the caller, target and kind of a use's edge.
+type goUseEdge struct {
+	from, to string
+	kind     graph.EdgeKind
+}
+
+// externalWritesOfStaleEdges returns the stale external edges (see
+// resolvedGoUse.staleExternalID) that an external use of the same pass
+// writes, so the apply keeps them. It is empty unless a use has a stale edge.
+func externalWritesOfStaleEdges(packages [][]resolvedGoUse) map[goUseEdge]bool {
+	written := map[goUseEdge]bool{}
+	for _, uses := range packages {
+		for _, use := range uses {
+			if use.staleExternalID != "" {
+				written[goUseEdge{use.callerID, use.staleExternalID, use.kind}] = false
+			}
+		}
+	}
+	if len(written) == 0 {
+		return written
+	}
+	for _, uses := range packages {
+		for _, use := range uses {
+			edge := goUseEdge{use.callerID, use.targetNodeID, use.kind}
+			if _, stale := written[edge]; stale && use.external != nil {
+				written[edge] = true
+			}
+		}
+	}
+	return written
 }
 
 // projectGoUsesAndReleaseCompilerState creates a stack boundary around the last
@@ -2725,11 +2880,11 @@ func fileHasLineDirective(file *ast.File) bool {
 }
 
 // sortResolvedGoUses puts a package's uses in source order. TypesInfo.Uses
-// is a map, and the apply keeps the first use of a caller/target/kind as the
-// edge (later uses of the same pair confirm it): without an order, which
-// line a new edge carries, and which resolver stub an external use claims,
-// changed from one pass to the next over identical source. The earliest use
-// wins now, in every pass and in a whole index alike.
+// is a map, and the apply writes or confirms one edge per use line of a
+// caller/target/kind (see useEdge). Without an order, which resolver stub an
+// external use claims, and which edge of the pair at no use's line a use
+// confirms, changed from one pass to the next over identical source. The
+// earlier use claims first now, in every pass and in a whole index alike.
 func sortResolvedGoUses(uses []resolvedGoUse) {
 	sort.Slice(uses, func(i, j int) bool {
 		a, b := uses[i], uses[j]
@@ -2747,6 +2902,175 @@ func sortResolvedGoUses(uses []resolvedGoUse) {
 		}
 		return a.kind < b.kind
 	})
+}
+
+// goUseSite is an edge's identity: caller, target, kind, file and line.
+type goUseSite struct {
+	from, to string
+	kind     graph.EdgeKind
+	file     string
+	line     int
+}
+
+func siteOfEdge(edge *graph.Edge) goUseSite {
+	return goUseSite{from: edge.From, to: edge.To, kind: edge.Kind, file: edge.FilePath, line: edge.Line}
+}
+
+// useSiteOf is a use's own site.
+func useSiteOf(use resolvedGoUse) goUseSite {
+	return goUseSite{from: use.callerID, to: use.targetNodeID, kind: use.kind, file: use.graphPath, line: use.line}
+}
+
+// goUseSites is one package's apply record of edge sites. taken holds the
+// site of every use and of every edge a use took, so that no use takes the
+// edge at another use's line. took maps a use site to the site of the edge it
+// took away from its own line, so a later use at the same site (B(B(1)))
+// gets that edge again instead of adding a second one. buckets indexes the
+// bound chunk's candidate edges once per caller, target and kind, so a pick
+// does not copy, scan and sort the whole bucket again for every use.
+type goUseSites struct {
+	taken      map[goUseSite]struct{}
+	took       map[goUseSite]goUseSite
+	candidates *graph.EdgeCandidateSet
+	buckets    map[goUseBucketKey]*goUseBucket
+}
+
+// goUseBucketKey names the edges of one caller, target and kind.
+type goUseBucketKey struct {
+	from, to string
+	kind     graph.EdgeKind
+}
+
+// goUseBucket holds one bucket's edges as EndpointKindEdges lists them,
+// stable-sorted by file and line, so edges at one file and line keep their
+// bucket order. An upgrade moves a stub edge to the use's target, so an edge
+// stays listed after it leaves; holds checks that it is still in the bucket.
+// next maps the target a pick judges sites with to the first sorted edge that
+// pick may still take: every edge before it was taken or left the bucket, and
+// neither is undone (an upgraded stub never returns to its stub target).
+type goUseBucket struct {
+	key    goUseBucketKey
+	sorted []*graph.Edge
+	next   map[string]int
+}
+
+func newGoUseSites(uses []resolvedGoUse) *goUseSites {
+	sites := &goUseSites{taken: make(map[goUseSite]struct{}, len(uses)), took: make(map[goUseSite]goUseSite)}
+	for _, use := range uses {
+		sites.taken[useSiteOf(use)] = struct{}{}
+	}
+	return sites
+}
+
+// bind starts a chunk: picks read candidates, indexing each bucket again on
+// its first read (a chunk reads new pointers on SQLite). nil releases them.
+func (s *goUseSites) bind(candidates *graph.EdgeCandidateSet) {
+	s.candidates, s.buckets = candidates, nil
+}
+
+// added records an edge just added to the bound candidates where
+// EndpointKindEdges lists it next: last in its bucket, so after the edges at
+// its file and line. A bucket not yet indexed reads it when it is indexed.
+func (s *goUseSites) added(edge *graph.Edge) {
+	b, ok := s.buckets[goUseBucketKey{from: edge.From, to: edge.To, kind: edge.Kind}]
+	if !ok {
+		return
+	}
+	// No cursor moves back. Every added edge's To is the target of the use
+	// that wrote or upgraded it: an in-repo node ID (objToNode) or an
+	// ext::go: ID (resolveSymbol), never a stub target (stdlib::, dep::,
+	// unresolved::extern::). The callers are the two new-edge sites and the
+	// upgraded-stub site in the apply loop; the implements pass adds to its
+	// own candidate set, never bound here. So an added edge joins only buckets
+	// that useEdge reads, where the judging target is the bucket target and
+	// the edge stands at its use's site, which is taken: the fallback walk
+	// never takes it. A stub bucket, judged with another target, gets none.
+	b.sorted = slices.Insert(b.sorted, b.search(edge.FilePath, edge.Line+1), edge)
+}
+
+func (s *goUseSites) bucket(key goUseBucketKey) *goUseBucket {
+	if b, ok := s.buckets[key]; ok {
+		return b
+	}
+	// Store bucket order differs between backends; file and line do not.
+	edges := s.candidates.EndpointKindEdges(key.from, key.to, key.kind)
+	slices.SortStableFunc(edges, func(a, b *graph.Edge) int {
+		return cmp.Or(cmp.Compare(a.FilePath, b.FilePath), cmp.Compare(a.Line, b.Line))
+	})
+	b := &goUseBucket{key: key, sorted: edges}
+	if s.buckets == nil {
+		s.buckets = make(map[goUseBucketKey]*goUseBucket)
+	}
+	s.buckets[key] = b
+	return b
+}
+
+// search returns the index of the first sorted edge at or after file and line.
+func (b *goUseBucket) search(file string, line int) int {
+	i, _ := slices.BinarySearchFunc(b.sorted, goUseSite{file: file, line: line}, func(edge *graph.Edge, at goUseSite) int {
+		return cmp.Or(cmp.Compare(edge.FilePath, at.file), cmp.Compare(edge.Line, at.line))
+	})
+	return i
+}
+
+// at returns the first edge still in the bucket at file and line that match
+// accepts, in bucket order.
+func (b *goUseBucket) at(file string, line int, match func(*graph.Edge) bool) *graph.Edge {
+	for i := b.search(file, line); i < len(b.sorted) && b.sorted[i].FilePath == file && b.sorted[i].Line == line; i++ {
+		if edge := b.sorted[i]; b.holds(edge) && match(edge) {
+			return edge
+		}
+	}
+	return nil
+}
+
+func (b *goUseBucket) holds(edge *graph.Edge) bool {
+	return edge.From == b.key.from && edge.To == b.key.to && edge.Kind == b.key.kind
+}
+
+// pick returns the edge of the bucket a use at site takes: the one at the
+// site's file and line, else the one an earlier use at this site took, else
+// the first by file and line whose site is not taken, which it takes. An
+// edge's site counts with the use's target, so a resolver stub a use upgrades
+// is judged where it will stand. nil: the use takes none.
+func (s *goUseSites) pick(site goUseSite, key goUseBucketKey) *graph.Edge {
+	b := s.bucket(key)
+	siteOf := func(edge *graph.Edge) goUseSite {
+		return goUseSite{from: edge.From, to: site.to, kind: edge.Kind, file: edge.FilePath, line: edge.Line}
+	}
+	if edge := b.at(site.file, site.line, func(*graph.Edge) bool { return true }); edge != nil {
+		return edge
+	}
+	if took, ok := s.took[site]; ok {
+		if edge := b.at(took.file, took.line, func(edge *graph.Edge) bool { return siteOf(edge) == took }); edge != nil {
+			return edge
+		}
+	}
+	if b.next == nil {
+		b.next = make(map[string]int)
+	}
+	for i := b.next[site.to]; i < len(b.sorted); i++ {
+		edge := b.sorted[i]
+		b.next[site.to] = i + 1
+		if !b.holds(edge) {
+			continue
+		}
+		if _, ok := s.taken[siteOf(edge)]; ok {
+			continue
+		}
+		s.taken[siteOf(edge)] = struct{}{}
+		s.took[site] = siteOf(edge)
+		return edge
+	}
+	return nil
+}
+
+// useEdge returns the existing edge a use confirms (goUseSites.pick over the
+// edges of its caller, target and kind). nil means the use adds its own edge,
+// at its line. One edge per use line follows the AST extractors, whose edges
+// are keyed by file and line too.
+func useEdge(use resolvedGoUse, sites *goUseSites) *graph.Edge {
+	return sites.pick(useSiteOf(use), goUseBucketKey{from: use.callerID, to: use.targetNodeID, kind: use.kind})
 }
 
 // packageMayContainGraphVisibleGoCaller retains packages with a graph-visible
@@ -2849,6 +3173,8 @@ func resolveGoUseWithPaths(
 		if use.external == nil {
 			return resolvedGoUse{}, false
 		}
+	} else {
+		use.staleExternalID = formerExternalID(externals, obj)
 	}
 	return use, true
 }
@@ -2891,8 +3217,12 @@ func implementationInterfaceIDs(objToNode map[types.Object]string, nodesByID map
 	return interfaceIDs
 }
 
-func (p *Provider) enrichImplementsByIDs(g graph.Store, interfaceIDs []string) int {
-	if len(interfaceIDs) == 0 {
+// enrichImplementsByIDs confirms the heuristic implements edges into the
+// loaded interfaces whose (concrete, interface) pair go/types verified. Any
+// other heuristic edge keeps its tier: a source the load did not type-check,
+// or one whose method set does not satisfy the interface, is not confirmed.
+func (p *Provider) enrichImplementsByIDs(g graph.Store, interfaceIDs []string, verified map[implementationPair]struct{}) int {
+	if len(interfaceIDs) == 0 || len(verified) == 0 {
 		return 0
 	}
 	// Fetch inbound edges for every loaded interface in one predicate-shaped
@@ -2900,26 +3230,15 @@ func (p *Provider) enrichImplementsByIDs(g graph.Store, interfaceIDs []string) i
 	// graph-wide EdgeImplements set once per repository.
 	inbound := g.GetInEdgesByNodeIDs(interfaceIDs)
 
-	var pending []*graph.Edge
-	fromIDs := make(map[string]struct{})
+	var confirmedEdges []*graph.Edge
 	for _, interfaceID := range interfaceIDs {
 		for _, edge := range inbound[interfaceID] {
 			if edge == nil || edge.Kind != graph.EdgeImplements || edge.Confidence >= 1.0 {
 				continue
 			}
-			pending = append(pending, edge)
-			fromIDs[edge.From] = struct{}{}
-		}
-	}
-	ids := make([]string, 0, len(fromIDs))
-	for id := range fromIDs {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	fromNodes := g.GetNodesByIDs(ids)
-	confirmedEdges := make([]*graph.Edge, 0, len(pending))
-	for _, edge := range pending {
-		if fromNode := fromNodes[edge.From]; fromNode != nil && fromNode.Language == "go" {
+			if _, ok := verified[implementationPair{from: edge.From, to: edge.To}]; !ok {
+				continue
+			}
 			semantic.ConfirmEdge(edge, p.Name())
 			confirmedEdges = append(confirmedEdges, edge)
 		}
@@ -2930,7 +3249,17 @@ func (p *Provider) enrichImplementsByIDs(g graph.Store, interfaceIDs []string) i
 }
 
 func (p *Provider) enrichImplements(g graph.Store, objToNode map[types.Object]string, nodesByID map[string]*graph.Node) int {
-	return p.enrichImplementsByIDs(g, implementationInterfaceIDs(objToNode, nodesByID))
+	return p.enrichImplementsByIDs(g, implementationInterfaceIDs(objToNode, nodesByID),
+		implementationPairSet(missingImplementationPairs(objToNode, nodesByID)))
+}
+
+// implementationPairSet indexes the go/types-verified implementation pairs.
+func implementationPairSet(pairs []implementationPair) map[implementationPair]struct{} {
+	set := make(map[implementationPair]struct{}, len(pairs))
+	for _, pair := range pairs {
+		set[pair] = struct{}{}
+	}
+	return set
 }
 
 func implementationMethodNames(typ, pointer types.Type) map[string]struct{} {
@@ -3126,6 +3455,24 @@ func inferEdgeKindFromObj(obj types.Object) graph.EdgeKind {
 	}
 }
 
+// nestedModuleRoot returns the nearest directory from dir up to, but not
+// including, moduleDir that carries a go.mod (in overlay, else on disk), or
+// "". A go.work alone does not start a module: "./..." and planHandleRoots
+// cross it too.
+func nestedModuleRoot(moduleDir, dir string, overlay map[string][]byte) string {
+	for dir != moduleDir && relativePath(dir, moduleDir) != "" {
+		if manifestExists(filepath.Join(dir, "go.mod"), overlay) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
 // relativePath converts an absolute file path to a repo-relative path.
 func relativePath(absPath, repoRoot string) string {
 	if repoRoot == "" || absPath == "" {
@@ -3190,24 +3537,48 @@ type loadErrorSummary struct {
 	hard   int
 	kinds  map[string]int
 	sample []string
+	// packages counts distinct package paths, so test variants count once;
+	// failed holds the distinct paths with a hard error, sorted, and first
+	// each one's first hard error as one line.
+	packages int
+	failed   []string
+	first    map[string]loadErrorLine
 }
 
-const loadErrorSampleSize = 5
+// loadErrorLine is one error as a single line. loadRelative marks a line that
+// starts with a position relative to the go list working directory.
+type loadErrorLine struct {
+	text         string
+	loadRelative bool
+}
+
+const (
+	loadErrorSampleSize = 5
+	loadErrorLineBytes  = 200
+)
 
 func classifyLoadErrors(pkgs []*packages.Package) loadErrorSummary {
-	out := loadErrorSummary{kinds: map[string]int{}}
+	out := loadErrorSummary{kinds: map[string]int{}, first: map[string]loadErrorLine{}}
 	var softSample []string
+	paths := map[string]bool{}
 	for _, pkg := range pkgs {
 		if pkg == nil {
 			continue
 		}
+		paths[pkg.PkgPath] = true
 		soft := make(map[string]int, len(pkg.TypeErrors))
+		softLines := make(map[string]bool, len(pkg.TypeErrors))
 		for _, terr := range pkg.TypeErrors {
 			if terr.Soft && terr.Fset != nil {
-				soft[terr.Fset.Position(terr.Pos).String()+"\x00"+terr.Msg]++
+				pos := terr.Fset.Position(terr.Pos)
+				soft[pos.String()+"\x00"+terr.Msg]++
+				softLines[fmt.Sprintf("%s:%d:%d: %s", filepath.Base(pos.Filename), pos.Line, pos.Column, terr.Msg)] = true
 			}
 		}
 		for _, e := range pkg.Errors {
+			if e.Kind == packages.ListError && listEchoesSoft(e.Msg, softLines) {
+				continue
+			}
 			if key := e.Pos + "\x00" + e.Msg; e.Kind == packages.TypeError && soft[key] > 0 {
 				soft[key]--
 				out.soft++
@@ -3221,12 +3592,95 @@ func classifyLoadErrors(pkgs []*packages.Package) loadErrorSummary {
 			if len(out.sample) < loadErrorSampleSize {
 				out.sample = append(out.sample, e.Pos+": "+e.Msg)
 			}
+			if _, ok := out.first[pkg.PkgPath]; !ok {
+				out.first[pkg.PkgPath] = firstLoadErrorLine(e, softLines)
+				out.failed = append(out.failed, pkg.PkgPath)
+			}
 		}
 	}
+	out.packages = len(paths)
+	sort.Strings(out.failed)
 	if out.hard == 0 {
 		out.sample = softSample
 	}
 	return out
+}
+
+// listEchoesSoft reports a list error that only repeats the package's soft
+// type errors: go list's compile output ("# <package>", then one
+// "<file>:<line>:<col>: <message>" line per error), each line naming a soft
+// type error's file, position and message.
+func listEchoesSoft(msg string, softLines map[string]bool) bool {
+	header, body, ok := strings.Cut(msg, "\n")
+	if !ok || !strings.HasPrefix(header, "# ") {
+		return false
+	}
+	for line := range strings.Lines(body) {
+		if !softEchoLine(line, softLines) {
+			return false
+		}
+	}
+	return true
+}
+
+func softEchoLine(line string, softLines map[string]bool) bool {
+	path, rest, ok := strings.Cut(strings.TrimSpace(line), ".go:")
+	return ok && softLines[filepath.Base(path)+".go:"+rest]
+}
+
+// firstLoadErrorLine is e as one line: for go list's compile output ("# " and
+// the compiler's lines) its first line that is not a soft type error's echo,
+// otherwise the first line of the message, after the position unless that is
+// empty or "-".
+func firstLoadErrorLine(e packages.Error, softLines map[string]bool) loadErrorLine {
+	if header, body, ok := strings.Cut(e.Msg, "\n"); ok && e.Kind == packages.ListError && strings.HasPrefix(header, "# ") {
+		for line := range strings.Lines(body) {
+			if !softEchoLine(line, softLines) {
+				return loadErrorLine{text: strings.TrimSpace(line), loadRelative: true}
+			}
+		}
+	}
+	text, _, _ := strings.Cut(e.Msg, "\n")
+	text = strings.TrimSpace(text)
+	if e.Pos == "" || e.Pos == "-" {
+		return loadErrorLine{text: text}
+	}
+	return loadErrorLine{text: e.Pos + ": " + text, loadRelative: e.Kind == packages.ListError && !filepath.IsAbs(e.Pos)}
+}
+
+// degradedReason is the EnrichResult reason for a load with hard errors: the
+// failed and loaded package counts, the first failed paths, and the first
+// listed package's first error. That line, root and loadDir use sep (the
+// caller passes filepath.Separator) and are read in slash form, so the
+// reason reads the same on every OS. In the line a go list position
+// relative to loadDir becomes relative to root, and root's own prefix is
+// removed wherever it appears; the line is cut at loadErrorLineBytes.
+func (s loadErrorSummary) degradedReason(root, loadDir string, sep rune) string {
+	paths, more := s.failed, ""
+	if len(paths) > loadErrorSampleSize {
+		paths, more = paths[:loadErrorSampleSize], ", ..."
+	}
+	slash := func(p string) string { return strings.ReplaceAll(p, string(sep), "/") }
+	root = slash(root)
+	first := s.first[s.failed[0]]
+	text := slash(first.text)
+	if first.loadRelative {
+		text = strings.TrimPrefix(text, "./")
+		// loadDir is root or a module directory below it (goLoadDir).
+		if rel, ok := strings.CutPrefix(slash(loadDir), root+"/"); ok {
+			text = rel + "/" + text
+		}
+	}
+	text = strings.ReplaceAll(text, root+"/", "")
+	if len(text) > loadErrorLineBytes {
+		cut := loadErrorLineBytes
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
+	return fmt.Sprintf("go/packages: %d of %d packages failed to load (%s%s): %s; compiler links in their files may be missing",
+		len(s.failed), s.packages, strings.Join(paths, ", "), more, text)
 }
 
 func loadErrorKind(kind packages.ErrorKind) string {

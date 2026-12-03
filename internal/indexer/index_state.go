@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -36,14 +37,14 @@ func (idx *Indexer) indexStateTarget(diskTarget graph.Store) graph.Store {
 // Backends without durable state (the in-memory graph) do not implement
 // RepoIndexStateWriter, so the write is skipped — exactly like the file-mtime
 // ledger.
-func (idx *Indexer) persistRepoIndexState(diskTarget graph.Store, rootAbs, workspaceFP string, nodes, edges int) {
+func (idx *Indexer) persistRepoIndexState(diskTarget graph.Store, rootAbs, workspaceFP string, nodes, edges int, providers providerOutputStamp) {
 	target := idx.indexStateTarget(diskTarget)
 	w, ok := target.(graph.RepoIndexStateWriter)
 	if !ok {
 		return
 	}
 	sha, dirty := idx.headAndDirty(rootAbs)
-	vers, _ := json.Marshal(extractorVersionsSnapshot())
+	vers, _ := json.Marshal(providers.extractorVersions())
 	st := graph.RepoIndexState{
 		RepoPrefix:        idx.repoPrefix,
 		IndexedSHA:        sha,
@@ -58,6 +59,39 @@ func (idx *Indexer) persistRepoIndexState(diskTarget graph.Store, rootAbs, works
 		idx.logger.Warn("persist repo index state failed",
 			zap.String("repo", idx.repoPrefix), zap.Error(err))
 	}
+}
+
+// providerOutputStamp says what a freshness write records for the reserved
+// provider output keys (providerOutputKeyPrefix). Only a full index and the
+// warm reconcile that ran the provider restage write the running versions
+// (current). Every other writer keeps the provider keys of stored, the
+// extractor_versions JSON of the row it replaces (none when there is no row),
+// so an early re-stamp cannot record a provider restage that never ran.
+type providerOutputStamp struct {
+	current bool
+	stored  string
+}
+
+// extractorVersions is the snapshot the write records.
+func (p providerOutputStamp) extractorVersions() map[string]int {
+	out := extractorVersionsSnapshot()
+	if p.current {
+		return out
+	}
+	for key := range out {
+		if strings.HasPrefix(key, providerOutputKeyPrefix) {
+			delete(out, key)
+		}
+	}
+	var stored map[string]int
+	if json.Unmarshal([]byte(p.stored), &stored) == nil {
+		for key, version := range stored {
+			if strings.HasPrefix(key, providerOutputKeyPrefix) {
+				out[key] = version
+			}
+		}
+	}
+	return out
 }
 
 // persistExtractorVersion advances one extraction-policy key without
@@ -107,15 +141,20 @@ func (idx *Indexer) persistExtractorVersion(lang string) {
 // last full index is preserved — the incremental reconcile diffs against
 // it but never rebuilds it. No-op on backends without durable index
 // state (the in-memory graph is not a RepoIndexStateWriter).
-func (idx *Indexer) reconcileRepoIndexState(ctx context.Context, rootAbs string) {
+// providerRestaged is true only for the warm reconcile that restaged the
+// provider-stale languages; every other caller keeps the stored provider
+// output versions (providerOutputStamp).
+func (idx *Indexer) reconcileRepoIndexState(ctx context.Context, rootAbs string, providerRestaged bool) {
 	prevFP := ""
+	providers := providerOutputStamp{current: providerRestaged}
 	if r, ok := graph.Store(idx.graph).(graph.RepoIndexStateReader); ok {
 		if prev, found, _ := r.GetRepoIndexState(idx.repoPrefix); found {
 			prevFP = prev.WorkspaceFP
+			providers.stored = prev.ExtractorVersions
 		}
 	}
 	nodes, edges := idx.repoNodeEdgeCount()
-	idx.persistRepoIndexState(nil, rootAbs, prevFP, nodes, edges)
+	idx.persistRepoIndexState(nil, rootAbs, prevFP, nodes, edges, providers)
 	// The per-commit / HEAD-move incremental path — git-watcher and poller
 	// both land here — reaches none of the other freshness call sites: it
 	// never drains a shadow and never runs the full pass that ends at the
