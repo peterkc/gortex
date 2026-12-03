@@ -58,18 +58,7 @@ func TestRebuildP1StorageAdmission(t *testing.T) {
 							break
 						}
 						require.Equal(t, []string{"python"}, w.Relations.DeferredLanguages)
-						var partial *store_pebble.ErrLinksNotAvailable
-						require.ErrorAs(t, s.RequireRelationCoverageContext(ctx, []string{"go"}, []string{"a.go"}), &partial)
-						require.Equal(t, []string{"python"}, partial.Languages)
-						require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{
-							{FilePath: "a.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-endpoint", Count: 1},
-						}, partial.Affected)
-						partial = nil
-						require.ErrorAs(t, s.RequireRelationCoverageContext(ctx, []string{"go"}, []string{"handler.go"}), &partial)
-						require.Equal(t, []string{"python"}, partial.Languages)
-						require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{
-							{FilePath: "handler.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
-						}, partial.Affected, "coarse chain")
+						requireP1StorageGoCoverage(t, s, w.Stage)
 						requireP1StorageTypeScriptCoverage(t, s, w.Stage)
 					}
 					require.NoError(t, s.ReadError())
@@ -105,4 +94,18 @@ func requireP1StorageTypeScriptCoverage(t *testing.T, s *store_pebble.Snapshot, 
 	require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{
 		{FilePath: "observer.ts", SupportedLanguage: "typescript", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
 	}, partial.Affected, "%s observer-channel scopes", stage)
+}
+
+// All Go scopes must be accounted for, including the registrar callable.
+func requireP1StorageGoCoverage(t *testing.T, s *store_pebble.Snapshot, stage store_pebble.Stage) {
+	t.Helper()
+	var partial *store_pebble.ErrLinksNotAvailable
+	err := s.RequireRelationCoverageContext(t.Context(), []string{"go"}, nil)
+	require.ErrorAs(t, err, &partial, "%s Go coverage", stage)
+	require.Equal(t, []string{"python"}, partial.Languages, "%s Go languages", stage)
+	require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{
+		{FilePath: "a.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-endpoint", Count: 1},
+		{FilePath: "handler.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
+		{FilePath: "routes.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-scope", Count: 1},
+	}, partial.Affected, "%s Go scopes: held endpoint and coarse chain", stage)
 }

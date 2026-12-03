@@ -322,15 +322,9 @@ func p1AssertSemanticRelations(t *testing.T, s *store_pebble.Snapshot, rev p1Sto
 		return
 	}
 	require.Empty(t, s.GetOutEdges(p1Gone), "no stale outgoing edge from removed callable")
-	var partial *store_pebble.ErrLinksNotAvailable
-	require.ErrorAs(t, s.RequireRelationCoverageContext(t.Context(), []string{"go"}, []string{"a.go"}), &partial)
-	require.Equal(t, []string{"python"}, partial.Languages)
-	require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: "a.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-endpoint", Count: 1}}, partial.Affected)
-	partial = nil
-	require.ErrorAs(t, s.RequireRelationCoverageContext(t.Context(), []string{"go"}, []string{"handler.go"}), &partial)
-	require.Equal(t, []string{"python"}, partial.Languages)
-	require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: "handler.go", SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-scope", Count: 1}}, partial.Affected, "coarse chain")
+	requireP1StorageGoCoverage(t, s, stage)
 	requireP1StorageTypeScriptCoverage(t, s, stage)
+	var partial *store_pebble.ErrLinksNotAvailable
 	require.ErrorAs(t, s.RequireRelationCoverageContext(t.Context(), []string{"python"}, []string{"testdata/held.py"}), &partial)
 	require.Equal(t, []string{"python"}, partial.Languages)
 	var restored []*graph.Edge
