@@ -44,7 +44,9 @@ func TestRebuildTemporalConstCollapseOrder(t *testing.T) {
 			forwardRows := orderedTemporalConstRows(forceTemporalConstSweep(order, aliases, maps.Clone(seed)))
 			backwardRows := orderedTemporalConstRows(forceTemporalConstSweep(backward, aliases, maps.Clone(seed)))
 			require.Len(t, backwardRows, tc.rows)
-			// The alphabetic traversal settles a different set at the cap.
+			// At the rebuild's cap of eight passes the alphabetic traversal
+			// settles a different set. Native converges since 63d6e544, so this
+			// is the rebuild's own capped result, not a native one.
 			require.NotEqual(t, forwardRows, backwardRows)
 			t.Logf("raw sorted sweep: %v; raw reverse sweep: %v", forwardRows, backwardRows)
 
@@ -140,8 +142,11 @@ func TestRebuildTemporalConstCandidateOrderAndLiterals(t *testing.T) {
 	}
 }
 
-// Pinned temporal_calls.go:1837–1851 with only map iteration forced. Keep
-// same-pass writes visible, so this witnesses the raw cap, not graph closure.
+// The rebuild's own capped expectation: the pre-#99 native collapse loop
+// (temporal_calls.go:1837–1851 at 9571a9be) with only map iteration forced.
+// Keep same-pass writes visible, so this witnesses the cap, not graph
+// closure. The rebuild stops at temporalConstPassLimit=8; native converges
+// since 63d6e544. The gap is scheduled for b2L.
 func forceTemporalConstSweep(names []string, aliasRef, out map[string]string) map[string]string {
 	for pass := 0; pass < 8; pass++ {
 		progressed := false

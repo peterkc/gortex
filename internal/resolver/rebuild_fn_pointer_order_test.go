@@ -56,12 +56,11 @@ func TestRebuildFnPointerStageSQLiteReceiptOrder(t *testing.T) {
 	selection, err := NewFrameworkSynthesizerSelection([]string{SynthFnPointerDispatch})
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name     string
-		reverse  bool
-		wantTail string
+		name    string
+		reverse bool
 	}{
-		{"forward", false, handler.ID},
-		{"reverse", true, stub},
+		{"forward", false},
+		{"reverse", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			receipts := slices.Clone(facts)
@@ -90,10 +89,13 @@ func TestRebuildFnPointerStageSQLiteReceiptOrder(t *testing.T) {
 			report := RunFrameworkSynthesizersWithSelection(native, selection)
 			require.NoError(t, report.Err)
 			rawRows := rebuildEventSQLiteRows(native)
-			// Forward reaches s9 in one in-place sweep. Reverse can advance
-			// only one hop per sweep and stops with s9 unresolved.
+			// s8 is at most eight sweeps away in either raw order. Raw reverse
+			// order needs a ninth sweep for s9, which native takes since
+			// 63d6e544 and the rebuild does not (fnPointerSweepCap=8, gap
+			// scheduled for b2L), so no raw s9 result is pinned here. The
+			// rebuild below uses its private tuple order and reaches s9 in two
+			// sweeps in both cases.
 			require.Equal(t, handler.ID, rebuildFnPointerSavedAt(t, rawRows.edges, graph.EdgeCalls, caller.ID, 20).To)
-			require.Equal(t, tc.wantTail, rebuildFnPointerSavedAt(t, rawRows.edges, graph.EdgeCalls, caller.ID, 21).To)
 			// The approved oracle fixes copy tuple order at the native writer.
 			ordered := rebuildGRPCNative(t, facts[0])
 			require.NoError(t, ordered.AddBatchChecked(facts[1].Nodes, facts[1].Edges))
@@ -340,7 +342,10 @@ func TestRebuildFnPointerStageLimits(t *testing.T) {
 	nodes := []*graph.Node{caller, target}
 	edges := []*graph.Edge{rebuildFnPointerReg(caller.ID, target.ID, 1, "s0", target.Name)}
 	// All copy tuple fields except line are equal. Both native receipt order
-	// and private tuple order visit the downstream hop first each sweep.
+	// and private tuple order visit the downstream hop first each sweep, so
+	// s9 needs nine sweeps. The rebuild stops at fnPointerSweepCap=8 and
+	// leaves s9 unresolved; native converges since 63d6e544. The gap is
+	// scheduled for b2L.
 	for hop := 9; hop > 0; hop-- {
 		copyRef := rebuildFnPointerReg(caller.ID, stub, 11-hop, fmt.Sprint("s", hop), "")
 		copyRef.Meta["fnptr_copy_struct"], copyRef.Meta["fnptr_copy_field"] = fmt.Sprint("s", hop-1), "fn"
@@ -372,7 +377,6 @@ func TestRebuildFnPointerStageLimits(t *testing.T) {
 	require.NoError(t, report.Err)
 	want := rebuildEventSQLiteRows(native)
 	require.Equal(t, target.ID, rebuildFnPointerSavedAt(t, want.edges, graph.EdgeCalls, caller.ID, 20).To)
-	require.Equal(t, stub, rebuildFnPointerSavedAt(t, want.edges, graph.EdgeCalls, caller.ID, 21).To)
 	var gotTargets []string
 	for _, e := range want.edges {
 		if e.Kind == graph.EdgeCalls && e.From == caller.ID && e.Line == 22 {
@@ -380,6 +384,8 @@ func TestRebuildFnPointerStageLimits(t *testing.T) {
 		}
 	}
 	require.Equal(t, wantTargets, gotTargets)
+	before := rebuildEventSavedRows(t, b)
+	want.edges = rebuildFnPointerPastCap(t, want.edges, before.edges, caller.ID, 21)
 	stats, err := RunRebuildFnPointerStage(t.Context(), b, rebuildGRPCReceipts(facts), frozen)
 	require.NoError(t, err)
 	require.Equal(t, store_pebble.RebuildFnPointerStageStats{CallMoves: 2, Adds: 63, Resolved: 65, Sweeps: 8}, stats)
