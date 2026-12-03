@@ -1,0 +1,6 @@
+# lane.go:209 control B: fix tree 5c776065, amd64 race off
+os ubuntu-24.04
+race false
+timeout 40
+count 1
+pkg ./internal/indexer ^TestRebuildLane209FieldTargets$
