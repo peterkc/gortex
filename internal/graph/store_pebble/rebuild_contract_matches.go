@@ -162,7 +162,7 @@ func (r *RebuildContractRecords) visitCanonicalMatch(record rebuildMatchRecord, 
 	}
 	if family == "trpc" {
 		ambiguous, err := r.matchMarker(rebuildMatchScope('a', family, group, c))
-		if err != nil || ambiguous {
+		if _ = ambiguous; err != nil {
 			return err
 		}
 	}
