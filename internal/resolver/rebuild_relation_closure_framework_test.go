@@ -949,3 +949,58 @@ func TestRebuildFrameworkClosureTemporalObserverRegistration(t *testing.T) {
 		})
 	}
 }
+
+// This diagnostic isolates the held-endpoint edge from Python imports,
+// same-name declarations, and framework passes. Suppression is test-only.
+func TestRebuildP1HandlerScopeChainDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ref      bool
+		suppress bool
+		want     string
+	}{
+		{name: "held endpoint", ref: true, want: "python"},
+		{name: "only chain token suppressed", ref: true, suppress: true},
+		{name: "no held endpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selection, err := NewFrameworkSynthesizerSelection(nil)
+			require.NoError(t, err)
+			rules := RebuildRelationClosureRules(selection, nil)
+			owner := closureFrameworkNode("a.go", "AlphaNeedleNeedle", "go", graph.KindFunction)
+			held := closureFrameworkNode("testdata/held.py", "partial", "python", graph.KindFunction)
+			handler := closureFrameworkNode("handler.go", "Serve", "go", graph.KindFunction)
+			ref := &graph.Edge{From: owner.ID, To: held.ID, Kind: graph.EdgeReferences, FilePath: owner.FilePath, Line: 5}
+			var edges []*graph.Edge
+			if tc.ref {
+				edges = append(edges, ref)
+			}
+			seen := false
+			edge := rules.Edge
+			rules.Edge = func(e *graph.Edge, source, target *graph.Node, held bool, emit store_pebble.RebuildRelationClosureEmit, seed store_pebble.RebuildRelationClosureSeed) error {
+				return edge(e, source, target, held, func(kind store_pebble.RebuildRelationClosure, token string) error {
+					if held && e.From == ref.From && e.To == ref.To && e.Kind == ref.Kind &&
+						kind == store_pebble.RebuildRelationPass && token == "link-chain:language:go" {
+						seen = true
+						if tc.suppress {
+							return nil
+						}
+					}
+					return emit(kind, token)
+				}, seed)
+			}
+			snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(owner, edges...), closureFrameworkFacts(held), closureFrameworkFacts(handler))
+			require.Equal(t, tc.ref, seen, "held attribution on the Go reference must emit the Go chain token")
+			requireFrameworkClosure(t, snap, handler, tc.want)
+			if tc.ref {
+				var partial *store_pebble.ErrLinksNotAvailable
+				require.ErrorAs(t, snap.RequireRelationCoverageContext(t.Context(), []string{"go"}, []string{owner.FilePath}), &partial)
+				require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{
+					FilePath: owner.FilePath, SupportedLanguage: "go", DeferredLanguage: "python", Cause: "held-endpoint", Count: 1,
+				}}, partial.Affected)
+			} else {
+				requireFrameworkClosure(t, snap, owner, "")
+			}
+		})
+	}
+}
