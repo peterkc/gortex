@@ -93,7 +93,7 @@ func (s *Snapshot) DeadCodeCandidates(kinds []graph.NodeKind, allowed map[graph.
 			} else {
 				n = s.countEdgeKinds("in kind", id, useKinds)
 			}
-			if n == 0 {
+			if n == 0 || s.ownBindingUsesOnly(kind, id, n, useKinds) {
 				if candidate := s.GetNode(id); candidate != nil {
 					out = append(out, candidate)
 				}
@@ -102,6 +102,29 @@ func (s *Snapshot) DeadCodeCandidates(kinds []graph.NodeKind, allowed map[graph.
 		})
 	}
 	return out
+}
+
+// ownBindingUsesOnly reports whether all n counted incoming edges of id are
+// member_of edges from its own bindings (graph.IsOwnBindingMemberOf), which
+// are no use for dead-code analysis. The counters still include those edges.
+func (s *Snapshot) ownBindingUsesOnly(kind graph.NodeKind, id string, n int, useKinds []graph.EdgeKind) bool {
+	if len(useKinds) != 0 && !slices.Contains(useKinds, graph.EdgeMemberOf) {
+		return false
+	}
+	if s.count("in kind", id, string(graph.EdgeMemberOf)) != n {
+		return false
+	}
+	target := &graph.Node{ID: id, Kind: kind}
+	own := 0
+	err := s.visitKindEdges(context.Background(), id, graph.DirectionBackward, []graph.EdgeKind{graph.EdgeMemberOf}, func(e *graph.Edge) (bool, error) {
+		if !graph.IsOwnBindingMemberOf(e, target) {
+			return false, nil
+		}
+		own++
+		return true, nil
+	})
+	s.retain(err)
+	return err == nil && own == n
 }
 
 func (s *Snapshot) ExtractCandidates(kinds []graph.EdgeKind, minLines, minCallers, minFanOut int, pathPrefix string) []graph.ExtractCandidateRow {

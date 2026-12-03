@@ -125,7 +125,7 @@ func (s *Snapshot) DeadCodeCandidatesInScopeFiltered(kinds []graph.NodeKind, inc
 						return false, err
 					}
 				}
-				used = filter.Allows(e, from, n)
+				used = !graph.IsOwnBindingMemberOf(e, n) && filter.Allows(e, from, n)
 				return !used, nil
 			}
 			var err error

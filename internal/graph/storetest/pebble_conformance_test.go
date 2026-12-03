@@ -414,6 +414,18 @@ func (s *publishedPrefixStore) DeadCodeCandidatesInReposFiltered(kinds []graph.N
 	return s.checkpoint().DeadCodeCandidatesInReposFiltered(kinds, incoming, repos, filter)
 }
 
+func (s *publishedPrefixStore) NodesByKindInScope(kind graph.NodeKind, repos []string, scope graph.NodeScope) iter.Seq[*graph.Node] {
+	return s.checkpoint().NodesByKindInScope(kind, repos, scope)
+}
+
+func (s *publishedPrefixStore) DeadCodeCandidatesInScope(kinds []graph.NodeKind, incoming map[graph.NodeKind][]graph.EdgeKind, repos []string, scope graph.NodeScope, exclude graph.DeadCodeCandidateExclusions) []*graph.Node {
+	return s.checkpoint().DeadCodeCandidatesInScope(kinds, incoming, repos, scope, exclude)
+}
+
+func (s *publishedPrefixStore) DeadCodeCandidatesInScopeFiltered(kinds []graph.NodeKind, incoming map[graph.NodeKind][]graph.EdgeKind, repos []string, scope graph.NodeScope, filter graph.OutlineEdgeFilter, exclude graph.DeadCodeCandidateExclusions) ([]*graph.Node, error) {
+	return s.checkpoint().DeadCodeCandidatesInScopeFiltered(kinds, incoming, repos, scope, filter, exclude)
+}
+
 func (s *publishedPrefixStore) IfaceImplementsRowsInRepos(repos []string) []graph.IfaceImplementsRow {
 	return s.checkpoint().IfaceImplementsRowsInRepos(repos)
 }
