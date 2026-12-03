@@ -32,9 +32,8 @@ const dataflowRewriteBatchSize = 2048
 //     enclosing caller's function ID) against the resolved
 //     EdgeCalls edge from the same caller at the same line,
 //     and rewrites From to the resolved callee. Falls back to
-//     leaving the placeholder in place when no matching call
-//     edge can be found (rare; usually means the call resolver
-//     declined to lift the call edge too).
+//     using the unresolved callee spelling when no matching call
+//     edge can be found. The original caller is retained in Meta.
 //
 // Both rewrite paths use graph.RemoveEdge + graph.AddEdge so the
 // shard buckets / inverted indexes stay consistent with the new
@@ -106,7 +105,7 @@ func (idx *Indexer) materializeDataflowParamsForFile(graphPath string, fileEdges
 	}
 	for _, e := range fileEdges {
 		if e != nil && (e.Kind == graph.EdgeArgOf || e.Kind == graph.EdgeReturnsTo) && e.From != "" {
-			fromSet[e.From] = struct{}{}
+			collectDataflowSources(fromSet, e)
 		}
 	}
 	if len(fromSet) == 0 {
@@ -133,6 +132,19 @@ func (idx *Indexer) materializeDataflowParamsForFile(graphPath string, fileEdges
 		}
 	}
 	rewriteDataflowBatch(g, dataflowEdges)
+}
+
+// collectDataflowSources also probes the source and owner of a return row
+// already materialized from its extraction-time caller placeholder.
+func collectDataflowSources(fromSet map[string]struct{}, e *graph.Edge) {
+	fromSet[e.From] = struct{}{}
+	if e.Kind == graph.EdgeReturnsTo {
+		for _, key := range []string{"returns_to_caller", "callee_target"} {
+			if id, ok := e.Meta[key].(string); ok && id != "" {
+				fromSet[id] = struct{}{}
+			}
+		}
+	}
 }
 
 // argOfRewriteTarget reports whether an arg_of edge is a rewrite
@@ -228,12 +240,12 @@ func rewriteDataflowBatchLegs(g graph.Store, edges []*graph.Edge, legs *refFactL
 	// A bounded input batch can contain duplicate pointers when a synthetic
 	// source is shared. Stage each stored identity once so ordered delete/insert
 	// semantics stay deterministic.
-	seen := make(map[*graph.Edge]struct{}, len(edges))
+	seen := make(map[graph.EdgeIdentity]struct{}, len(edges))
 	for _, edge := range argEdges {
-		if _, duplicate := seen[edge]; duplicate {
+		if _, duplicate := seen[graph.EdgeIdentityFor(edge)]; duplicate {
 			continue
 		}
-		seen[edge] = struct{}{}
+		seen[graph.EdgeIdentityFor(edge)] = struct{}{}
 		calleeID, pos, _ := argOfRewriteTarget(edge)
 		paramID := paramIdx[calleeID][pos]
 		if paramID == "" || paramID == edge.To {
@@ -249,11 +261,14 @@ func rewriteDataflowBatchLegs(g graph.Store, edges []*graph.Edge, legs *refFactL
 	}
 	for _, pending := range returns {
 		edge := pending.edge
-		if _, duplicate := seen[edge]; duplicate {
+		if _, duplicate := seen[graph.EdgeIdentityFor(edge)]; duplicate {
 			continue
 		}
-		seen[edge] = struct{}{}
+		seen[graph.EdgeIdentityFor(edge)] = struct{}{}
 		resolvedCallee := callIdx.resolve(pending.callerID, pending.callLine, pending.calleeText)
+		if resolvedCallee == "" && edge.Meta["returns_to_caller"] != nil {
+			resolvedCallee = pending.calleeText
+		}
 		if resolvedCallee == "" || resolvedCallee == edge.From {
 			continue
 		}
@@ -348,7 +363,11 @@ func returnsToRewriteTarget(e *graph.Edge) (callerID string, callLine int, calle
 		callLine = e.Line
 	}
 	calleeText, _ = e.Meta["callee_target"].(string)
-	return e.From, callLine, calleeText, e.From != ""
+	callerID, _ = e.Meta["returns_to_caller"].(string)
+	if callerID == "" {
+		callerID = e.From
+	}
+	return callerID, callLine, calleeText, callerID != ""
 }
 
 type dataflowCallTargets struct {

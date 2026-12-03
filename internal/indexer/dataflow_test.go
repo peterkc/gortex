@@ -295,7 +295,7 @@ func Flow(a, b string, unknown func(string, string) string) string {
 		from string
 	}{
 		{"parameter", 4, ""},
-		{"missing (unchanged)", 5, flow},
+		{"missing", 5, "unresolved::missing"},
 		{"make", 6, "builtin::go::make"},
 		{"direct", 7, pair},
 	} {
@@ -310,6 +310,81 @@ func Flow(a, b string, unknown func(string, string) string) string {
 			if tt.name == "direct" {
 				require.Equal(t, flow+"#local:s@+5", edges[0].To)
 			}
+		})
+	}
+}
+
+func TestReturnsToUnresolvedSource(t *testing.T) {
+	for _, route := range []string{"memory", "shadow", "direct"} {
+		t.Run(route, func(t *testing.T) {
+			if route == "direct" {
+				t.Setenv("GORTEX_SHADOW_MAX_FILES", "0")
+			}
+			var g graph.Store = graph.New()
+			if route != "memory" {
+				g = newFTSStore(t)
+			}
+			dir := t.TempDir()
+			caller := filepath.Join(dir, "caller.go")
+			callee := filepath.Join(dir, "callee.go")
+			const src = `package p
+func Pair(a, b int) int { return a + b }
+func Flow(ext any, a int) {
+	r := ext.Unknown(a)
+	v := Missing(a)
+	x := make([]int, 0)
+	s := Pair(a, a)
+	_, _, _, _ = r, v, x, s
+}
+`
+			writeFile(t, caller, src)
+			idx := newTestIndexer(g)
+			defer idx.Close()
+			_, err := idx.Index(dir)
+			require.NoError(t, err)
+			flow := findFuncID(t, g, "Flow")
+			pair := findFuncID(t, g, "Pair")
+			check := func(t *testing.T, missingSource string) {
+				for _, want := range []struct {
+					line          int
+					local, source string
+				}{
+					{4, "r", "unresolved::*.Unknown"},
+					{5, "v", missingSource},
+					{6, "x", "builtin::go::make"},
+					{7, "s", pair},
+				} {
+					rows := findEdges(g, graph.EdgeReturnsTo, func(e *graph.Edge) bool { return e.FilePath == "caller.go" && e.Line == want.line })
+					if len(rows) != 1 {
+						t.Errorf("line %d: want exactly one return row, got %s", want.line, dumpEdges(rows))
+						continue
+					}
+					if rows[0].From != want.source || !strings.HasPrefix(rows[0].To, flow+"#local:"+want.local+"@") {
+						t.Errorf("line %d: want %s -> %s#local:%s, got %s", want.line, want.source, flow, want.local, dumpEdges(rows))
+					}
+					if strings.HasPrefix(want.source, "unresolved::") && rows[0].Meta["returns_to_caller"] != flow {
+						t.Errorf("line %d: caller metadata: %v, want %s", want.line, rows[0].Meta["returns_to_caller"], flow)
+					}
+				}
+			}
+			t.Run("cold", func(t *testing.T) { check(t, "unresolved::Missing") })
+			t.Run("save", func(t *testing.T) {
+				bumpMtime(t, caller, src+"\n// save\n")
+				require.NoError(t, idx.IndexFile(caller))
+				check(t, "unresolved::Missing")
+			})
+			t.Run("add", func(t *testing.T) {
+				writeFile(t, callee, "package p\nfunc Missing(a int) int { return a }\n")
+				_, err := idx.IncrementalReindexPaths(dir, []string{callee})
+				require.NoError(t, err)
+				check(t, findFuncID(t, g, "Missing"))
+			})
+			t.Run("remove", func(t *testing.T) {
+				require.NoError(t, os.Remove(callee))
+				_, err := idx.IncrementalReindexPaths(dir, []string{callee})
+				require.NoError(t, err)
+				check(t, "unresolved::Missing")
+			})
 		})
 	}
 }

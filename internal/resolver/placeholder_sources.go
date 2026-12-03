@@ -312,3 +312,60 @@ func RepointPlaceholderSourcesInBatch(edges []*graph.Edge, resolved []graph.Edge
 	}
 	return moved
 }
+
+// reconcilePendingReturnsTo follows the exact call site when a previously
+// unresolved callee binds during an incremental resolve. The whole-index
+// materializer joins fresh caller placeholders after resolution; these rows
+// already carry the callee placeholder as their source.
+func reconcilePendingReturnsTo(g graph.Store, reindexes []graph.EdgeReindex) {
+	var sites []graph.EdgeSite
+	for _, ri := range reindexes {
+		e := ri.Edge
+		if e == nil || e.Kind != graph.EdgeCalls || !strings.HasSuffix(e.FilePath, ".go") ||
+			!graph.IsUnresolvedTarget(ri.OldTo) || graph.IsUnresolvedTarget(e.To) {
+			continue
+		}
+		sites = append(sites, graph.EdgeSite{From: ri.OldTo, Line: e.Line, Kind: graph.EdgeReturnsTo})
+	}
+	if len(sites) == 0 {
+		return
+	}
+	candidates := graph.LookupEdgeCandidates(g, nil, sites)
+	var batch []graph.EdgeReindex
+	seen := make(map[graph.EdgeIdentity]struct{})
+	for _, ri := range reindexes {
+		call := ri.Edge
+		if call == nil || call.Kind != graph.EdgeCalls || !strings.HasSuffix(call.FilePath, ".go") ||
+			!graph.IsUnresolvedTarget(ri.OldTo) || graph.IsUnresolvedTarget(call.To) {
+			continue
+		}
+		// Keep the same name join as the whole-index materializer.
+		name := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ri.OldTo, "unresolved::"), "extern::"), "*.")
+		target := call.To
+		if i := strings.LastIndex(target, "::"); i >= 0 {
+			target = target[i+2:]
+		}
+		if i := strings.LastIndex(target, "."); i >= 0 {
+			target = target[i+1:]
+		}
+		if name != target {
+			continue
+		}
+		for _, edge := range candidates.Site(ri.OldTo, call.Line, graph.EdgeReturnsTo) {
+			if edge.FilePath != call.FilePath || edge.Meta["returns_to_caller"] != call.From || edge.From != ri.OldTo {
+				continue
+			}
+			id := graph.EdgeIdentityFor(edge)
+			if _, duplicate := seen[id]; duplicate {
+				continue
+			}
+			seen[id] = struct{}{}
+			edge.From = call.To
+			batch = append(batch, graph.EdgeReindex{Edge: edge, OldFrom: id.From, OldTo: id.To,
+				RefreshIdentity: true, OldFilePath: id.FilePath, OldLine: id.Line})
+		}
+	}
+	if len(batch) != 0 {
+		g.ReindexEdges(batch)
+	}
+}

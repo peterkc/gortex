@@ -3459,6 +3459,9 @@ func (r *Resolver) applyIncrementalReindexesLocked(
 		}
 		legs.lap("placeholder_reconcile")
 	}
+	// Run after the cross-package guard, which may put a call back on
+	// its unresolved target. Only final call bindings can move a result.
+	defer reconcilePendingReturnsTo(r.graph, reindexBatch)
 	// Cross-package name-match guard — same contract as in ResolveAll.
 	if len(jobs) == 0 {
 		return

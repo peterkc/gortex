@@ -391,7 +391,9 @@ const (
 	// with From = enclosing-caller ID and Meta["returns_to_call"] +
 	// Meta["call_line"] as a placeholder; a follow-up indexer pass
 	// rewrites From to the resolved callee ID by joining against the
-	// EdgeCalls edge from the same caller+line.
+	// EdgeCalls edge from the same caller+line, or to the unresolved
+	// callee spelling when the join fails. Meta["returns_to_caller"]
+	// retains the caller across those source rewrites.
 	EdgeReturnsTo EdgeKind = "returns_to"
 	// Infrastructure-graph edges. Materialised by the K8s
 	// manifest, Kustomize, and Dockerfile extractors.

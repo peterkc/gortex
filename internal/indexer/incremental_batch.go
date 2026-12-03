@@ -1690,6 +1690,14 @@ func dataflowSourcesFollowingReferences(
 			restate = append(restate, edge)
 			continue
 		}
+		if edge.Kind == graph.EdgeReturnsTo && edge.Meta["returns_to_caller"] != nil {
+			if callee, ok := edge.Meta["callee_target"].(string); ok && callee != "" {
+				parked := *edge
+				parked.From = callee
+				restate = append(restate, &parked)
+			}
+			continue
+		}
 		if !graph.PlaceholderSourceKind(edge.Kind) {
 			continue
 		}
@@ -1957,7 +1965,7 @@ func (idx *Indexer) materializeDataflowParamsForStages(stages []*incrementalBatc
 		}
 		for _, edge := range stage.result.Edges {
 			if edge != nil && (edge.Kind == graph.EdgeArgOf || edge.Kind == graph.EdgeReturnsTo) && edge.From != "" {
-				fromSet[edge.From] = struct{}{}
+				collectDataflowSources(fromSet, edge)
 			}
 		}
 	}
@@ -2021,6 +2029,26 @@ func (idx *Indexer) materializeDataflowParamsForFiles(graphPaths []string) {
 		var edges []*graph.Edge
 		outgoing := idx.graph.GetOutEdgesByNodeIDs(froms)
 		legs.lap("out_edges")
+		// Return rows can have a source outside the recording file (either a
+		// callee or its unresolved spelling). Discover those by recording file,
+		// not just by the caller's own outgoing adjacency.
+		if reader, ok := graph.RecordedEdgesOf(idx.graph); ok {
+			for _, edge := range reader.RecordedEdgesAt(paths) {
+				if edge != nil && edge.Kind == graph.EdgeReturnsTo {
+					edges = append(edges, edge)
+				}
+			}
+		} else {
+			for _, rows := range idx.graph.GetInEdgesByNodeIDs(froms) {
+				for _, edge := range rows {
+					if edge != nil && edge.Kind == graph.EdgeReturnsTo {
+						if _, changedFile := fileSet[edge.FilePath]; changedFile {
+							edges = append(edges, edge)
+						}
+					}
+				}
+			}
+		}
 		for _, rows := range outgoing {
 			for _, edge := range rows {
 				if edge == nil || (edge.Kind != graph.EdgeArgOf && edge.Kind != graph.EdgeReturnsTo) {

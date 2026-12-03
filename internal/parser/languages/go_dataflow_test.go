@@ -157,6 +157,9 @@ func Driver() {
 		if e.Meta["callee_target"] != "unresolved::Source" {
 			t.Errorf("callee_target = %v, want unresolved::Source", e.Meta["callee_target"])
 		}
+		if e.Meta["returns_to_caller"] != driver {
+			t.Errorf("returns_to_caller = %v, want %s", e.Meta["returns_to_caller"], driver)
+		}
 		if e.Meta["returns_to_call"] != true {
 			t.Errorf("returns_to_call meta missing; got: %v", e.Meta)
 		}

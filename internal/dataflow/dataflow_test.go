@@ -224,3 +224,40 @@ func TestParsePattern_Path(t *testing.T) {
 		t.Error("internal path should not match cmd/ prefix")
 	}
 }
+
+func TestEngine_FlowBetween_UnresolvedTerminal(t *testing.T) {
+	const source = "reports.go::decodeNumbers#param:value"
+	const unrelated = "reports.go::loadInputsChecked#local:err@+9"
+	const other = "lane.go::readLaneConfig#local:err@+9"
+	for _, unresolved := range []string{"unresolved::*.Decode", "repo::unresolved::*.Decode", "repo/unresolved::*.Decode"} {
+		t.Run(unresolved, func(t *testing.T) {
+			g := newGraphWithNodes(source, unrelated, other, "local", "callee#param:x", "result")
+			addEdge(g, graph.EdgeArgOf, source, unresolved)
+			addEdge(g, graph.EdgeReturnsTo, unresolved, unrelated)
+			addEdge(g, graph.EdgeReturnsTo, unresolved, other)
+			addEdge(g, graph.EdgeValueFlow, source, "local")
+			addEdge(g, graph.EdgeArgOf, "local", "callee#param:x")
+			addEdge(g, graph.EdgeReturnsTo, "callee#param:x", "result")
+			e := New(g)
+			if paths := e.FlowBetween(source, unresolved, 2, 0); len(paths) != 1 || paths[0].Length() != 1 || paths[0].IDs[1] != unresolved {
+				t.Errorf("unknown callee must remain a visible terminal: %+v", paths)
+			}
+			for _, sink := range []string{unrelated, other} {
+				if paths := e.FlowBetween(source, sink, 2, 0); len(paths) != 0 {
+					t.Errorf("false cross-caller flow through an unresolved callee: %+v", paths)
+				}
+				if paths := e.FlowBetween(unresolved, sink, 2, 0); len(paths) != 0 {
+					t.Errorf("unresolved source must not expand: %+v", paths)
+				}
+			}
+			for _, want := range []struct {
+				sink string
+				hops int
+			}{{"local", 1}, {"callee#param:x", 2}, {"result", 3}} {
+				if paths := e.FlowBetween(source, want.sink, 3, 0); len(paths) != 1 || paths[0].Length() != want.hops {
+					t.Errorf("resolved path to %s: %+v", want.sink, paths)
+				}
+			}
+		})
+	}
+}

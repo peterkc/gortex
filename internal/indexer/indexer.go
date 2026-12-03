@@ -2745,6 +2745,9 @@ func (idx *Indexer) applyRepoPrefix(nodes []*graph.Node, edges []*graph.Edge) {
 	}
 	for _, e := range edges {
 		e.From = intern.String(prefix + e.From)
+		if e.Kind == graph.EdgeReturnsTo && e.Meta["returns_to_caller"] != nil {
+			e.Meta["returns_to_caller"] = e.From
+		}
 		if strings.HasPrefix(e.To, unresolvedMarker) {
 			// Unresolved targets carry no prefix, but many edges name
 			// the same unresolved symbol — still worth interning.

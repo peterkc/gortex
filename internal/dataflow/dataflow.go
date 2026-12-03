@@ -163,7 +163,9 @@ func (e *Engine) FlowBetweenWithTier(sourceID, sinkID string, maxDepth, maxPaths
 		if len(paths) >= maxPaths {
 			return
 		}
-		if depth >= maxDepth {
+		// Unresolved spellings can be shared by unrelated call sites. They
+		// are visible terminal endpoints, never intermediates in a flow.
+		if depth >= maxDepth || graph.IsUnresolvedTarget(nodeID) || strings.Contains(nodeID, "/"+graph.UnresolvedMarker) {
 			return
 		}
 		out := e.g.GetOutEdges(nodeID)

@@ -539,10 +539,11 @@ func (w *goFlowWalker) handleCall(n *sitter.Node, lhsLocals []string) {
 				Line:     line,
 				Origin:   graph.OriginASTInferred,
 				Meta: map[string]any{
-					"returns_to_call": true,
-					"call_line":       line,
-					"return_position": i,
-					"callee_target":   calleeText,
+					"returns_to_call":   true,
+					"returns_to_caller": w.ownerID,
+					"call_line":         line,
+					"return_position":   i,
+					"callee_target":     calleeText,
 				},
 			}
 			w.result.Edges = append(w.result.Edges, edge)

@@ -54,7 +54,7 @@ edge {"from":"parity.go::UserCtrl.Create#param:ctx","to":"parity.go::UserCtrl.Cr
 edge {"from":"parity.go::UserCtrl.Create#param:ctx","to":"unresolved::Context","kind":"typed_as","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:req","to":"parity.go::UserCtrl.Create","kind":"param_of","file_path":"parity.go","line":29,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:req","to":"unresolved::CreateReq","kind":"typed_as","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":null}
-edge {"from":"parity.go::entry","to":"parity.go::entry#local:ch@+3","kind":"returns_to","file_path":"parity.go","line":38,"origin":"ast_inferred","confidence":0,"meta":{"call_line":38,"callee_target":"unresolved::make","return_position":0,"returns_to_call":true}}
+edge {"from":"parity.go::entry","to":"parity.go::entry#local:ch@+3","kind":"returns_to","file_path":"parity.go","line":38,"origin":"ast_inferred","confidence":0,"meta":{"call_line":38,"callee_target":"unresolved::make","return_position":0,"returns_to_call":true,"returns_to_caller":"parity.go::entry"}}
 edge {"from":"parity.go::entry","to":"unresolved::*.NewServer","kind":"calls","file_path":"parity.go","line":42,"confidence":0,"meta":{"return_usage":"argument"}}
 edge {"from":"parity.go::entry","to":"unresolved::Box","kind":"references","file_path":"parity.go","line":37,"origin":"ast_resolved","confidence":0,"meta":{"ref_context":"generic_arg"}}
 edge {"from":"parity.go::entry","to":"unresolved::Item","kind":"references","file_path":"parity.go","line":37,"origin":"ast_resolved","confidence":0,"meta":{"ref_context":"generic_arg"}}
