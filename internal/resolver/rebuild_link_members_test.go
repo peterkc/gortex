@@ -124,6 +124,79 @@ func TestRebuildMemberNativeRows(t *testing.T) {
 	}
 }
 
+func TestRebuildGoFieldReadAmbiguity(t *testing.T) {
+	const goFile, tsFile = "src/use.go", "src/use.ts"
+	const reads, writes = graph.EdgeReads, graph.EdgeWrites
+	field := func(id, name, file, lang, receiver string) *graph.Node {
+		return &graph.Node{ID: id, Name: name, Kind: graph.KindField,
+			FilePath: file, Language: lang, RepoPrefix: "repo", Meta: map[string]any{"receiver": receiver}}
+	}
+	nodes := []*graph.Node{
+		{ID: "go-caller", Name: "caller", Kind: graph.KindFunction, FilePath: goFile, Language: "go", RepoPrefix: "repo"},
+		{ID: "go-method", Name: "method", Kind: graph.KindMethod, FilePath: goFile, Language: "go", RepoPrefix: "repo", Meta: map[string]any{"receiver": "Config"}},
+		{ID: "ts-caller", Name: "caller", Kind: graph.KindFunction, FilePath: tsFile, Language: "typescript", RepoPrefix: "repo"},
+		field("a-wrong", "Lane", "src/evidence.go", "go", "Evidence"),
+		field("z-config", "Lane", "src/config.go", "go", "Config"),
+		field("only-go", "Only", "src/config.go", "go", "Config"),
+		field("a-ts", "Lane", "src/evidence.ts", "typescript", "Evidence"),
+		field("z-ts", "Lane", "src/config.ts", "typescript", "Config"),
+	}
+	cases := []struct {
+		label, caller, file, name, receiver, want string
+		kind                                      graph.EdgeKind
+		confidence                                float64
+	}{
+		{"ambiguous-go-read", "go-caller", goFile, "Lane", "", "unresolved::*.Lane", reads, 0.42},
+		{"known-receiver", "go-caller", goFile, "Lane", "Config", "z-config", reads, 0.95},
+		{"ambiguous-go-read-unmatched-receiver", "go-caller", goFile, "Lane", "Missing", "unresolved::*.Lane", reads, 0.42},
+		{"method-receiver-tier", "go-method", goFile, "Lane", "", "z-config", reads, 0.85},
+		{"unique-field", "go-caller", goFile, "Only", "", "only-go", reads, 0.6},
+		{"non-go-read", "ts-caller", tsFile, "Lane", "", "a-ts", reads, 0.6},
+		{"ambiguous-go-write", "go-caller", goFile, "Lane", "", "unresolved::*.Lane", writes, 0.42},
+	}
+	var edges []*graph.Edge
+	for i, tc := range cases {
+		e := &graph.Edge{From: tc.caller, To: "unresolved::*." + tc.name, Kind: tc.kind, FilePath: tc.file,
+			Line: i + 1, Confidence: 0.42, Origin: graph.OriginASTInferred, Meta: map[string]any{"payload": "kept"}}
+		if tc.receiver != "" {
+			e.Meta["receiver_type"] = tc.receiver
+		}
+		setEdgeTerminal(e, terminalReasonNoDefinition)
+		edges = append(edges, e)
+	}
+	for _, mode := range []string{"scalar", "batched"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, build, opts := frontierFixture(t, 0)
+			build.AddBatch(nodes, edges)
+			before := rebuildFnPointerSaved(t, build)
+			require.NoError(t, runRebuildLinkFrontier(ctx, build, opts, nil, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
+				reduce := reduceRebuildMainPage
+				if mode == "scalar" {
+					reduce = rebuildMemberTestMoves
+				}
+				moves, err := reduce(ctx, f, page)
+				if err != nil {
+					return err
+				}
+				return build.ApplyLinkReindexes(ctx, moves)
+			}))
+			got := rebuildFnPointerSaved(t, build)
+			require.Len(t, got, len(cases))
+			for i, tc := range cases {
+				t.Run(tc.label, func(t *testing.T) {
+					want := cloneFrameworkEdge(rebuildFnPointerSavedAt(t, before, tc.kind, tc.caller, i+1))
+					want.To, want.Confidence = tc.want, tc.confidence
+					if !graph.IsUnresolvedTarget(tc.want) {
+						clearEdgeTerminal(want)
+					}
+					require.Equal(t, want, rebuildFnPointerSavedAt(t, got, tc.kind, tc.caller, i+1))
+				})
+			}
+			checkFrontierScratch(t, opts.ScratchParent)
+		})
+	}
+}
+
 func TestRebuildWebMemberCallSettlement(t *testing.T) {
 	for _, site := range []struct{ file, lang, prefix string }{
 		{"src/caller.js", "javascript", "repo::builtin::js::"},
