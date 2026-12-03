@@ -148,7 +148,7 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 			if err != nil {
 				return err
 			}
-			if old != nil {
+			if old != nil && e.Kind != graph.EdgeReferences {
 				continue
 			}
 			var custody rebuildEdgeCustody
