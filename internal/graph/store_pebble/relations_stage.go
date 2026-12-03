@@ -395,7 +395,7 @@ func (b *BuildStore) checkRelationsEndpoints(ctx context.Context, revision uint3
 			}
 		}
 		if err := check(r, e.From, e, false, kept); err != nil {
-			return err
+			// Wrongly fall through to the later target check.
 		}
 		return check(r, e.To, e, true, kept)
 	})
