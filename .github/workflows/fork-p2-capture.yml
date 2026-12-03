@@ -1,0 +1,248 @@
+name: fork-p2-capture
+
+# Fork-only (peterkc/gortex), not for upstream. Push probe/p2/<name> = a head H
+# plus ONE commit that adds only this workflow and .github/fork-p2.txt. Each
+# job checks out that top commit and runs H's
+# internal/indexer/testdata/p2-link-truth/fork-job.sh unchanged on Linux, with
+# the run identity from the GitHub run context. The plan job checks that the
+# top commit changes nothing but these two files.
+#
+# .github/fork-p2.txt, one directive per line ('#' starts a comment):
+#   slice core           required, exactly once. Only core is accepted; the
+#                        all slice (Node and TypeScript download) needs its own
+#                        review first.
+#   recipe-sha256 <hex>  required, exactly once: the sha256 of H's fork-job.sh
+#                        from the bundle pins. The plan job refuses a mismatch.
+#   os <runner>          ubuntu-24.04 or ubuntu-24.04-arm; repeatable, each
+#                        once; default ubuntu-24.04.
+#
+# Evidence: after the recipe, pass or fail, each job checks P2_OUTPUT. It
+# refuses, and uploads nothing, on a missing folder, a non-regular entry
+# (link, device, pipe), a name with a component that starts with '.', a
+# name with a tab or newline, more
+# than 1000 files or more than 64 MiB in total. Nothing is truncated.
+# Otherwise it writes MANIFEST.json (repository, run, attempt, job, runner, H,
+# H's tree, top commit, ref, slice, recipe sha256, recipe outcome, and each
+# file's path, size and sha256), prints it between markers with its sha256,
+# and uploads MANIFEST.json and files/<path> as artifact
+# p2-evidence-a<attempt>-<runner> for 3 days, then prints the artifact ID and
+# zip digest. Caches: jobs only restore the Go caches that fork-test.yml's
+# warm job saves on main (race off); they never save.
+on:
+  push:
+    branches: ['probe/p2/**']
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.parse.outputs.head }}
+      tree: ${{ steps.parse.outputs.tree }}
+      slice: ${{ steps.parse.outputs.slice }}
+      recipe: ${{ steps.parse.outputs.recipe }}
+      os: ${{ steps.parse.outputs.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check the top commit and read the settings
+        id: parse
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "::error::checkout is not the pushed commit"; exit 1; }
+          read -r -a parents <<<"$(git rev-list --parents -n1 HEAD)"
+          (( ${#parents[@]} == 2 )) || { echo "::error::the top commit must have exactly one parent"; exit 1; }
+          head="${parents[1]}"
+          changed="$(git diff --name-only --no-renames "$head" HEAD | sort)"
+          want="$(printf '%s\n' .github/fork-p2.txt .github/workflows/fork-p2-capture.yml)"
+          [[ "$changed" == "$want" ]] || { echo "::error::the top commit must change exactly .github/fork-p2.txt and .github/workflows/fork-p2-capture.yml"; exit 1; }
+          slice="" recipe="" nslice=0 nrecipe=0 oses=()
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%%#*}"
+            read -r key value extra <<<"$line" || true
+            [[ -z "${key:-}" ]] && continue
+            [[ -z "${extra:-}" && -n "${value:-}" ]] || { echo "::error::bad line: $line"; exit 1; }
+            case "$key" in
+              slice) nslice=$((nslice + 1)); slice="$value" ;;
+              recipe-sha256) nrecipe=$((nrecipe + 1)); recipe="$value" ;;
+              os)
+                case "$value" in
+                  ubuntu-24.04|ubuntu-24.04-arm) ;;
+                  *) echo "::error::unsupported os: $value"; exit 1 ;;
+                esac
+                for o in "${oses[@]}"; do [[ "$o" != "$value" ]] || { echo "::error::os listed twice: $value"; exit 1; }; done
+                oses+=("$value") ;;
+              *) echo "::error::unknown directive: $key"; exit 1 ;;
+            esac
+          done < .github/fork-p2.txt
+          (( nslice == 1 )) && [[ "$slice" == core ]] || { echo "::error::need exactly one line: slice core"; exit 1; }
+          (( nrecipe == 1 )) && [[ "$recipe" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::need exactly one recipe-sha256 line with 64 lowercase hex digits"; exit 1; }
+          (( ${#oses[@]} > 0 )) || oses=(ubuntu-24.04)
+          recipe_path=internal/indexer/testdata/p2-link-truth/fork-job.sh
+          [[ "$(git ls-tree "$head" -- "$recipe_path" | cut -f1)" == "100644 blob "* ]] || { echo "::error::$recipe_path is not a regular file in H"; exit 1; }
+          got="$(git show "$head:$recipe_path" | sha256sum | cut -d' ' -f1)"
+          [[ "$got" == "$recipe" ]] || { echo "::error::recipe sha256 in H is $got, not the pinned $recipe"; exit 1; }
+          tree="$(git rev-parse "$head^{tree}")"
+          os_json="$(printf '%s\n' "${oses[@]}" | jq -cR . | jq -cs .)"
+          {
+            echo "head=$head"
+            echo "tree=$tree"
+            echo "slice=$slice"
+            echo "recipe=$recipe"
+            echo "os=$os_json"
+          } >> "$GITHUB_OUTPUT"
+          echo "H \`$head\`, tree \`$tree\`, slice \`$slice\`, recipe \`$recipe\`, runners \`$os_json\`." >> "$GITHUB_STEP_SUMMARY"
+
+  capture:
+    needs: plan
+    name: capture (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Locate the Go caches
+        id: go-paths
+        shell: bash
+        run: |
+          {
+            echo "build=$(go env GOCACHE)"
+            echo "modules=$(go env GOMODCACHE)"
+            echo "version=$(go env GOVERSION)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.modules }}
+          key: fork-test-go-${{ matrix.os }}-race-false-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            fork-test-go-${{ matrix.os }}-race-false-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            fork-test-go-${{ matrix.os }}-race-false-${{ steps.go-paths.outputs.version }}-
+
+      - name: Run fork-job.sh
+        id: recipe
+        shell: bash
+        env:
+          P2_SLICE: ${{ needs.plan.outputs.slice }}
+          P2_REPOSITORY: ${{ github.repository }}
+          P2_RUN: ${{ github.run_id }}
+          P2_ATTEMPT: ${{ github.run_attempt }}
+          P2_JOB: capture (${{ matrix.os }})
+          P2_H: ${{ needs.plan.outputs.head }}
+          P2_TREE: ${{ needs.plan.outputs.tree }}
+          P2_EXECUTION: ${{ github.sha }}
+          P2_RECIPE_SHA: ${{ needs.plan.outputs.recipe }}
+          P2_OUTPUT: ${{ runner.temp }}/p2-output
+        run: |
+          # fork-p2: run the recipe
+          set -euo pipefail
+          [[ ! -e "$P2_OUTPUT" ]] || { echo "::error::P2_OUTPUT already exists"; exit 1; }
+          echo "P2 identity: repository=$P2_REPOSITORY run=$P2_RUN attempt=$P2_ATTEMPT job=$P2_JOB H=$P2_H tree=$P2_TREE execution=$P2_EXECUTION recipe=$P2_RECIPE_SHA slice=$P2_SLICE"
+          bash internal/indexer/testdata/p2-link-truth/fork-job.sh
+
+      # Runs after a failed recipe too: evidence of a failure is evidence.
+      - name: Check and stage the evidence
+        id: evidence
+        if: always() && steps.recipe.outcome != 'skipped'
+        shell: bash
+        env:
+          P2_OUTPUT: ${{ runner.temp }}/p2-output
+          RECIPE_OUTCOME: ${{ steps.recipe.outcome }}
+          HEAD_UNDER_TEST: ${{ needs.plan.outputs.head }}
+          TREE_UNDER_TEST: ${{ needs.plan.outputs.tree }}
+          SLICE: ${{ needs.plan.outputs.slice }}
+          RECIPE_SHA256: ${{ needs.plan.outputs.recipe }}
+          JOB_NAME: capture (${{ matrix.os }})
+          RUNNER_LABEL: ${{ matrix.os }}
+        run: |
+          # fork-p2 evidence: check and stage
+          set -euo pipefail
+          export LC_ALL=C
+          max_files=1000 max_bytes=67108864
+          out="$RUNNER_TEMP/p2-evidence"
+          rm -rf "$out"
+          if [[ ! -d "$P2_OUTPUT" || -L "$P2_OUTPUT" ]]; then
+            echo "::error::evidence refused: P2_OUTPUT is missing or not a folder; nothing uploaded"; exit 1
+          fi
+          cd "$P2_OUTPUT"
+          # find -P (the default) does not follow links: a link is non-regular.
+          nonreg="$(find . -mindepth 1 ! -type f ! -type d -print0 | tr -cd '\0' | wc -c)"
+          hidden="$(find . -mindepth 1 -name '.*' -print0 | tr -cd '\0' | wc -c)"
+          badname="$(find . -mindepth 1 -name $'*[\t\n]*' -print0 | tr -cd '\0' | wc -c)"
+          mapfile -d '' -t files < <(find . -mindepth 1 -type f -print0 | sort -z)
+          total=0
+          for f in "${files[@]}"; do total=$((total + $(stat -c %s -- "$f"))); done
+          echo "P2 output: ${#files[@]} file(s), $total byte(s); limits $max_files files, $max_bytes bytes"
+          if (( nonreg > 0 || hidden > 0 || badname > 0 || ${#files[@]} == 0 || ${#files[@]} > max_files || total > max_bytes )); then
+            echo "::error::evidence refused: $nonreg non-regular entr(y/ies), $hidden hidden name(s), $badname name(s) with a tab or newline, ${#files[@]} file(s), $total byte(s); nothing uploaded"
+            exit 1
+          fi
+          rows=""
+          for f in "${files[@]}"; do
+            p="${f#./}"
+            mkdir -p "$out/files/$(dirname "$p")"
+            cp -P -- "$p" "$out/files/$p"
+            rows+="$p"$'\t'"$(stat -c %s -- "$out/files/$p")"$'\t'"$(sha256sum -b < "$out/files/$p" | cut -d' ' -f1)"$'\n'
+          done
+          # The folder can change after the check; check the copy too.
+          if [[ -n "$(find "$out" -mindepth 1 ! -type f ! -type d -print -quit)" ]]; then
+            echo "::error::evidence refused: the staged copy holds a non-regular entry; nothing uploaded"; exit 1
+          fi
+          filesjson="$(printf '%s' "$rows" | jq -cRn '[inputs | split("\t") | {path: .[0], size: (.[1] | tonumber), sha256: .[2]}]')"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg job "$JOB_NAME" --arg runner "$RUNNER_LABEL" --arg head "$HEAD_UNDER_TEST" --arg tree "$TREE_UNDER_TEST" \
+            --arg commit "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg slice "$SLICE" --arg recipe "$RECIPE_SHA256" \
+            --arg outcome "$RECIPE_OUTCOME" --argjson files "$filesjson" \
+            '{schema: "fork-p2-evidence/v1", repository: $repo, run_id: ($run | tonumber),
+              run_attempt: ($attempt | tonumber), job: $job, runner: $runner,
+              head_under_test: $head, tree_under_test: $tree, workflow_commit: $commit, ref: $ref,
+              slice: $slice, recipe_sha256: $recipe, recipe_outcome: $outcome, files: $files}' > "$out/MANIFEST.json"
+          echo "P2_EVIDENCE_MANIFEST_BEGIN"
+          cat "$out/MANIFEST.json"
+          echo "P2_EVIDENCE_MANIFEST_END"
+          echo "P2_EVIDENCE_MANIFEST_SHA256: $(sha256sum -b < "$out/MANIFEST.json" | cut -d' ' -f1)"
+
+      - name: Upload the evidence
+        id: upload
+        if: always() && steps.evidence.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: p2-evidence-a${{ github.run_attempt }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/p2-evidence
+          if-no-files-found: error
+          retention-days: 3
+          include-hidden-files: false
+
+      - name: Record the evidence artifact
+        if: always() && steps.upload.outcome == 'success'
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          # fork-p2 evidence: record the artifact
+          echo "P2_EVIDENCE_ARTIFACT_ID: $ARTIFACT_ID"
+          echo "P2_EVIDENCE_ARTIFACT_DIGEST: $ARTIFACT_DIGEST"
+          echo "- evidence artifact \`$ARTIFACT_ID\`, digest \`$ARTIFACT_DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
