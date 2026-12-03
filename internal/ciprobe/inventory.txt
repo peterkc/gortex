@@ -1,0 +1,3 @@
+# Fork-only evidence transport probe: files TestCIEvidenceProbe writes.
+small.txt
+sub/big.bin
