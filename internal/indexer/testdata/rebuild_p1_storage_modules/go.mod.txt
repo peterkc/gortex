@@ -1,0 +1,5 @@
+module example.org/p1storage
+
+require example.org/p1-leaf v1.2.3
+
+exclude example.org/p1-excluded v0.1.0
