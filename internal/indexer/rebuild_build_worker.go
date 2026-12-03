@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/zzet/gortex/internal/config"
@@ -59,6 +60,8 @@ func runRebuildBuildProcess(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, append(append([]string(nil), args...), lease)...)
+	// Disposable race diagnostic: dump child stacks before WaitDelay kills it.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGQUIT) }
 	platform.ConfigureBackgroundCommand(cmd)
 	acks, err := cmd.StdinPipe()
 	if err != nil {

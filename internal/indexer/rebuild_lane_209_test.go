@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -98,8 +99,28 @@ type budget struct { Lane []string }
 			exe, err := os.Executable()
 			require.NoError(t, err)
 			headDir := filepath.Join(t.TempDir(), "head")
-			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			deadline := 60 * time.Second
+			if tc.name == "D26" {
+				deadline = 600 * time.Second // Disposable diagnostic only; do not land.
+			}
+			diagnosticStart := time.Now()
+			ctx, cancel := context.WithTimeout(t.Context(), deadline)
 			defer cancel()
+			dumpDone := make(chan struct{})
+			stopDump := context.AfterFunc(ctx, func() {
+				defer close(dumpDone)
+				if ctx.Err() == context.DeadlineExceeded {
+					buf := make([]byte, 32<<10)
+					n := runtime.Stack(buf, true)
+					t.Logf("lane209 owner goroutines on deadline at %s: bytes=%d capped=%t\n%s", time.Since(diagnosticStart), n, n == len(buf), buf[:n])
+				}
+			})
+			defer func() {
+				// Join a deadline dump before the test and its logger end.
+				if ctx.Err() == context.DeadlineExceeded || !stopDump() {
+					<-dumpDone
+				}
+			}()
 			var staged, published []*graph.Edge
 			var stages []store_pebble.Stage
 			collect := func(s *store_pebble.Snapshot) []*graph.Edge {
@@ -152,6 +173,7 @@ type budget struct { Lane []string }
 				err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe,
 					[]string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, t.TempDir(), headDir,
 					func(ctx context.Context, offer store_pebble.StageTables) error {
+						t.Logf("lane209 offer %s at %s", offer.Witness.Stage, time.Since(diagnosticStart))
 						stages = append(stages, offer.Witness.Stage)
 						if _, err := h.PublishStage(ctx, offer); err != nil {
 							return err
@@ -159,8 +181,10 @@ type budget struct { Lane []string }
 						if offer.Witness.Stage == store_pebble.StageRelations {
 							staged = collect(h.OpenSnapshot())
 						}
+						t.Logf("lane209 callback complete %s at %s", offer.Witness.Stage, time.Since(diagnosticStart))
 						return nil
 					})
+				t.Logf("lane209 worker returned at %s", time.Since(diagnosticStart))
 				require.NoError(t, err)
 			}()
 			wantStages := store_pebble.CoreStages()
