@@ -78,6 +78,12 @@ import "net/http"
 func Register(m *http.ServeMux) {
  m.HandleFunc("POST /items", Serve)
 }
+func PostItems() {
+ http.Post("http://example.test/items", "application/json", nil)
+}
+func PostPartial() {
+ http.Post("http://example.test/partial", "application/json", nil)
+}
 `},
 			}
 			store := rebuildParseStore{dir: t.TempDir(), limit: 16 << 20}
@@ -92,6 +98,36 @@ func Register(m *http.ServeMux) {
 				require.True(t, ok)
 				parsed, facts, err := idx.extractPreparedRebuildFileWithContractFacts(ctx, src.file, ext, raw, raw)
 				require.NoError(t, err)
+				if src.file == "deferred.py" {
+					// Give the otherwise unbound deferred provider a real
+					// parsed symbol. Its schema still makes it a D83 omission.
+					var handler string
+					for _, n := range parsed.Nodes {
+						if n.Kind == graph.KindFunction && n.Name == "partial" {
+							handler = n.ID
+						}
+					}
+					require.NotEmpty(t, handler, "fixture must have a real omitted provider symbol")
+					bind := func(c *contracts.Contract) bool {
+						if c.ID != partial || c.Role != contracts.RoleProvider {
+							return false
+						}
+						c.SymbolID = handler
+						return true
+					}
+					bound := 0
+					for i := range facts.Records {
+						if bind(&facts.Records[i]) {
+							bound++
+						}
+					}
+					for i := range facts.Questions {
+						if bind(&facts.Questions[i].Record) {
+							bound++
+						}
+					}
+					require.Equal(t, 1, bound)
+				}
 				input := rebuildInput{Path: src.file, Language: src.language, Size: int64(len(raw))}
 				wire, err := store_pebble.EncodeContractParseFacts(parsed, facts)
 				require.NoError(t, err)
@@ -198,7 +234,7 @@ func Register(m *http.ServeMux) {
 			require.Positive(t, stats.SpillRuns)
 			require.Positive(t, stats.SpillBytes)
 			t.Logf("source spill: threshold=%d records=%d runs=%d bytes=%d peakBatch=%d", spillAt, stats.Records, stats.SpillRuns, stats.SpillBytes, stats.PeakBatchBytes)
-			require.EqualValues(t, 1, tables.Witness.Contracts.OmittedRecords)
+			require.EqualValues(t, 2, tables.Witness.Contracts.OmittedRecords) // Omitted winner and its consumer sibling.
 			_, err = head.PublishStage(ctx, tables)
 			require.NoError(t, err)
 			snap := head.OpenSnapshot()
@@ -218,6 +254,10 @@ func Register(m *http.ServeMux) {
 			}
 			require.Equal(t, wantIDs, actual)
 			require.Nil(t, snap.GetNode(partial))
+			require.ElementsMatch(t, []*graph.Edge{{From: "routes.go::PostItems", To: "handler.go::Serve",
+				Kind: graph.EdgeMatches, FilePath: "routes.go", Line: 7,
+				Origin: graph.OriginASTResolved, Confidence: 1, ConfidenceLabel: "EXTRACTED"}},
+				rebuildTestMatches(snap), "a match cannot use a record whose canonical contract node was omitted")
 			shapeRows, err := snap.ContractShapesContext(ctx, []string{typeID, "deferred.py::Payload"})
 			require.NoError(t, err)
 			require.Equal(t, map[string]*contracts.Shape{typeID: wantShape, "deferred.py::Payload": wantDeferredShape}, shapeRows)

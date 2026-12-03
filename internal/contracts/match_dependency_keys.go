@@ -32,3 +32,19 @@ func MatchDependencyKeys(record Contract) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// CanonicalMatchCohort describes the canonical part of Match using its own
+// normalization. Detail is the method for RPC and the router for tRPC.
+// An empty group means that only the exact-ID pass can match the record.
+func CanonicalMatchCohort(record Contract) (family, group, detail string) {
+	switch {
+	case isRPCFamily(record):
+		group, detail = rpcServiceMethod(record)
+		return "rpc", group, detail
+	case record.Type == ContractTRPC:
+		detail, group = trpcRouterProcedure(record)
+		return "trpc", group, detail
+	default:
+		return "", "", ""
+	}
+}
