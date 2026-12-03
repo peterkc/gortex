@@ -153,7 +153,7 @@ func (b *BuildStore) RebuildGoMethodReceivers(ctx context.Context, receipts iter
 		}
 		haveMoves = true
 		return b.pending.Set(append(bytes.Clone(planned), r.key...), []byte(to), pebble.NoSync)
-	}); err != nil || !haveMoves {
+	}); err != nil || haveMoves {
 		return 0, err
 	}
 
