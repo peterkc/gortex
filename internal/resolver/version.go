@@ -52,7 +52,8 @@ import (
 // A Go field read or write whose only evidence is a same-directory match among
 // two or more same-named fields stays unresolved.
 // JSX renders_child binds the exact relative import and withholds a missed binding.
-const ResolutionSemanticsVersion = 13
+// A JSX tag that names a parameter or local value stays unresolved.
+const ResolutionSemanticsVersion = 14
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

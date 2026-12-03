@@ -717,6 +717,15 @@ const (
 // edge-returning surface drops these unless the caller opts in.
 const MetaSpeculative = "speculative"
 
+// MetaJSXLocalBinding marks a renders_child edge whose tag names a function
+// parameter or local variable, not a component definition the resolver can bind.
+const MetaJSXLocalBinding = "jsx_local_binding"
+
+// HasJSXLocalBinding reports whether a render target is a lexical value.
+func (e *Edge) HasJSXLocalBinding() bool {
+	return e.Kind == EdgeRendersChild && e.Meta[MetaJSXLocalBinding] == true
+}
+
 // DI-container binding contract (full shape documented in
 // internal/parser/languages/di_container.go): container extractors emit
 // EdgeProvides with these Meta keys; the resolver's provides-index and

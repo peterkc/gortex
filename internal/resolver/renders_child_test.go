@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 )
 
@@ -170,6 +171,106 @@ func TestRendersChildConventionWithoutImport(t *testing.T) {
 	New(g).ResolveAll()
 	ResolveReactHooksContext(g)
 	assertRenderedTarget(t, g, "app.jsx::App", "providers/decoy.jsx::Child", false)
+}
+
+func TestRendersChildLocalBinding(t *testing.T) {
+	for _, ext := range []string{".jsx", ".tsx"} {
+		for _, decoyFirst := range []bool{true, false} {
+			first, second := "a"+ext, "z"+ext
+			if !decoyFirst {
+				first, second = second, first
+			}
+			t.Run(first, func(t *testing.T) {
+				app := "app" + ext
+				g := buildGraphFromSources(t, map[string]string{
+					app: `function Foo() { return <span/>; }
+export function Plain(Component) { return <Component/>; }
+export function Shorthand({ Component }) { return <Component></Component>; }
+export function Renamed({ as: Component }) { return <Component/>; }
+export function Default(Component = Foo) { return <Component/>; }
+export function NestedDefault({ Component = Foo }) { return <Component/>; }
+export function Local() { const Component = Foo; return <Component/>; }
+export function Block(ok) { if (ok) { let Component = Foo; return <Component/>; } return null; }
+export const Arrow = Component => <Component/>;
+`,
+				})
+				var extParser parser.Extractor = languages.NewJavaScriptExtractor()
+				if ext == ".tsx" {
+					extParser = languages.NewTypeScriptExtractor()
+				}
+				for _, path := range []string{first, second} {
+					res, err := extParser.Extract(path, []byte(`export function Component() { return <span/>; }`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					loadExtract(t, g, res)
+				}
+				New(g).ResolveAll()
+				for _, owner := range []string{"Plain", "Shorthand", "Renamed", "Default", "NestedDefault", "Local", "Block", "Arrow"} {
+					assertRenderedTarget(t, g, app+"::"+owner, "unresolved::Component", false)
+				}
+			})
+		}
+	}
+}
+
+func TestRendersChildLocalBindingControls(t *testing.T) {
+	for _, ext := range []string{".jsx", ".tsx"} {
+		t.Run(ext, func(t *testing.T) {
+			app, local, imported := "app"+ext, "local"+ext, "component"+ext
+			g := buildGraphFromSources(t, map[string]string{
+				imported: `export function Component() { return <span/>; }`,
+				app: `import { Component } from './` + imported + `';
+export function Shadow(Component) { return <Component/>; }
+export function Imported() { return <Component/>; }
+export function PropertyKey({ Component: Other }) { return <Component/>; }
+export function DefaultValue(Other = Component) { return <Component/>; }
+export function SiblingBlock(ok) { if (ok) { const Component = () => null; } return <Component/>; }
+`,
+				local: `function ModuleComponent() { return <span/>; }
+export function Module() { return <div><ModuleComponent/></div>; }
+export function Member(ModuleComponent) { return <ModuleComponent.Part/>; }
+`,
+			})
+			New(g).ResolveAll()
+			assertRenderedTarget(t, g, app+"::Shadow", "unresolved::Component", false)
+			for _, owner := range []string{"Imported", "PropertyKey", "DefaultValue", "SiblingBlock"} {
+				assertRenderedTarget(t, g, app+"::"+owner, imported+"::Component", true)
+			}
+			assertRenderedTarget(t, g, local+"::Module", local+"::ModuleComponent", false)
+			assertRenderedTarget(t, g, local+"::Member", "unresolved::ModuleComponent.Part", false)
+			for _, e := range g.GetOutEdges(local + "::Member") {
+				if e.Kind == graph.EdgeRendersChild && e.Meta[graph.MetaJSXLocalBinding] != nil {
+					t.Errorf("member tag was marked as a bare local binding: %v", e.Meta)
+				}
+			}
+		})
+	}
+}
+
+func TestRendersChildLocalBindingSecondaryPasses(t *testing.T) {
+	t.Run("react", func(t *testing.T) {
+		g := buildGraphFromSources(t, map[string]string{
+			"app.jsx": `export function Dynamic(ChildProvider) { return <ChildProvider/>; }
+export function Static() { return <ChildProvider/>; }`,
+			"providers/child.jsx": `export function Child() { return <span/>; }`,
+		})
+		New(g).ResolveAll()
+		assertRenderedTarget(t, g, "app.jsx::Dynamic", "unresolved::ChildProvider", false)
+		assertRenderedTarget(t, g, "app.jsx::Static", "unresolved::ChildProvider", false)
+		ResolveReactHooksContext(g)
+		assertRenderedTarget(t, g, "app.jsx::Dynamic", "unresolved::ChildProvider", false)
+		assertRenderedTarget(t, g, "app.jsx::Static", "providers/child.jsx::Child", false)
+	})
+	t.Run("cross-repo", func(t *testing.T) {
+		g := buildGraphFromSources(t, map[string]string{
+			"app.jsx":       `export function Dynamic(Component) { return <Component/>; }`,
+			"component.jsx": `export function Component() { return <span/>; }`,
+		})
+		// CrossRepoResolver also tries same-repo candidates on still-unresolved edges.
+		NewCrossRepo(g).ResolveAll()
+		assertRenderedTarget(t, g, "app.jsx::Dynamic", "unresolved::Component", false)
+	})
 }
 
 func assertRenderedTarget(t *testing.T, g graph.Store, from, want string, viaImport bool) {

@@ -198,10 +198,7 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 	// to be re-added and deliberately do not need a store lookup.
 	targetIDSet := make(map[string]struct{})
 	for _, e := range edges {
-		if e == nil || !graph.IsUnresolvedTarget(e.To) {
-			continue
-		}
-		name := reuseIdentifier(graph.UnresolvedName(e.To))
+		name := reuseIdentifier(e)
 		if name == "" {
 			continue
 		}
@@ -223,10 +220,7 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 	}
 	reused := 0
 	for _, e := range edges {
-		if e == nil || !graph.IsUnresolvedTarget(e.To) {
-			continue
-		}
-		name := reuseIdentifier(graph.UnresolvedName(e.To))
+		name := reuseIdentifier(e)
 		if name == "" {
 			continue // import/pyrel/grpc targets are owned by global passes
 		}
@@ -460,7 +454,12 @@ func edgeReceiverType(e *graph.Edge) string {
 // reuseIdentifier mirrors resolver.identifierFromTarget for the reuse key:
 // it extracts the bare referenced name and returns "" for targets a dedicated
 // global pass owns (import/pyrel/grpc), so those are never reused here.
-func reuseIdentifier(target string) string {
+func reuseIdentifier(e *graph.Edge) string {
+	// A tag that now names a local value cannot reuse a prior static target.
+	if e == nil || !graph.IsUnresolvedTarget(e.To) || e.HasJSXLocalBinding() {
+		return ""
+	}
+	target := graph.UnresolvedName(e.To)
 	switch {
 	case strings.HasPrefix(target, "*."):
 		return strings.TrimPrefix(target, "*.")

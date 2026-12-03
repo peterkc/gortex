@@ -30,46 +30,101 @@ func emitJSXRenderEdges(parentID string, body *sitter.Node, src []byte, filePath
 	if body == nil || parentID == "" {
 		return
 	}
-	seen := make(map[string]int) // child name → first line
+	seen := make(map[string]struct{})
 	walkAST(body, func(n *sitter.Node) bool {
-		if n == nil {
-			return true
-		}
+		var opening *sitter.Node
 		switch n.Type() {
 		case "jsx_element":
-			opening := n.NamedChild(0)
-			if opening != nil && opening.Type() == "jsx_opening_element" {
-				if name := jsxElementName(opening, src); name != "" {
-					if _, dup := seen[name]; !dup {
-						seen[name] = int(n.StartPoint().Row) + 1
-					}
-				}
+			opening = n.NamedChild(0)
+			if opening == nil || opening.Type() != "jsx_opening_element" {
+				return true
 			}
 		case "jsx_self_closing_element":
-			if name := jsxElementName(n, src); name != "" {
-				if _, dup := seen[name]; !dup {
-					seen[name] = int(n.StartPoint().Row) + 1
-				}
-			}
+			opening = n
+		default:
+			return true
 		}
-		return true
-	})
-	for name, line := range seen {
+		name := jsxElementName(opening, src)
 		if !isJSXComponentName(name) {
-			continue
+			return true
+		}
+		if _, dup := seen[name]; dup {
+			return true
+		}
+		seen[name] = struct{}{}
+		meta := map[string]any{"child_name": name}
+		if !strings.Contains(name, ".") && jsxBindsLocally(opening, name, src) {
+			meta[graph.MetaJSXLocalBinding] = true
 		}
 		result.Edges = append(result.Edges, &graph.Edge{
 			From:     parentID,
 			To:       "unresolved::" + name,
 			Kind:     graph.EdgeRendersChild,
 			FilePath: filePath,
-			Line:     line,
+			Line:     int(n.StartPoint().Row) + 1,
 			Origin:   graph.OriginASTInferred,
-			Meta: map[string]any{
-				"child_name": name,
-			},
+			Meta:     meta,
 		})
+		return true
+	})
+}
+
+// jsxBindsLocally looks at the tag's enclosing scopes, not all declarations
+// in the render body. A declaration in a sibling block or function cannot
+// shadow a module binding here.
+func jsxBindsLocally(tag *sitter.Node, name string, src []byte) bool {
+	for scope := tag.Parent(); scope != nil; scope = scope.Parent() {
+		switch scope.Type() {
+		case "program":
+			return false
+		case "function_declaration", "function_expression", "function", "arrow_function",
+			"method_definition", "generator_function_declaration", "generator_function":
+			if jsxPatternBinds(scope.ChildByFieldName("parameters"), name, src) ||
+				jsxPatternBinds(scope.ChildByFieldName("parameter"), name, src) {
+				return true
+			}
+		case "statement_block":
+			for i := 0; i < int(scope.NamedChildCount()); i++ {
+				decl := scope.NamedChild(i)
+				if decl.Type() != "lexical_declaration" {
+					continue
+				}
+				for j := 0; j < int(decl.NamedChildCount()); j++ {
+					if jsxPatternBinds(decl.NamedChild(j), name, src) {
+						return true
+					}
+				}
+			}
+		}
 	}
+	return false
+}
+
+// jsxPatternBinds follows only binding positions. Property keys, type
+// annotations and default-value expressions are uses, not declarations.
+func jsxPatternBinds(pattern *sitter.Node, name string, src []byte) bool {
+	if pattern == nil {
+		return false
+	}
+	switch pattern.Type() {
+	case "identifier", "shorthand_property_identifier_pattern":
+		return pattern.Content(src) == name
+	case "assignment_pattern", "object_assignment_pattern":
+		return jsxPatternBinds(pattern.ChildByFieldName("left"), name, src)
+	case "pair_pattern":
+		return jsxPatternBinds(pattern.ChildByFieldName("value"), name, src)
+	case "required_parameter", "optional_parameter":
+		return jsxPatternBinds(pattern.ChildByFieldName("pattern"), name, src)
+	case "variable_declarator":
+		return jsxPatternBinds(pattern.ChildByFieldName("name"), name, src)
+	case "formal_parameters", "object_pattern", "array_pattern", "rest_pattern":
+		for i := 0; i < int(pattern.NamedChildCount()); i++ {
+			if jsxPatternBinds(pattern.NamedChild(i), name, src) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // jsxElementName returns the bare or qualified element name from a

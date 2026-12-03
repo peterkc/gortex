@@ -64,7 +64,7 @@ func resolveReactHooksContext(g graph.Store, cands *frameworkPassCandidates) int
 			if e == nil || !graph.IsUnresolvedTarget(e.To) {
 				continue
 			}
-			if e.Kind == graph.EdgeRendersChild && e.Meta[jsxRelativeImportMiss] != nil {
+			if e.Kind == graph.EdgeRendersChild && (e.Meta[jsxRelativeImportMiss] != nil || e.HasJSXLocalBinding()) {
 				continue
 			}
 			head := graph.UnresolvedName(e.To)

@@ -3950,9 +3950,10 @@ func releaseResolverClone(clone *graph.Edge) {
 // original's receiver evidence bypasses every receiver-gated guard (a
 // List<int> site's clone bound a `this List<string>` extension the guarded
 // calls edge itself refuses). The tests layer follows its calls edge; the
-// resolver never binds it.
+// resolver never binds it. A JSX tag that names a parameter or local
+// variable also has no statically known target.
 func resolutionExempt(e *graph.Edge) bool {
-	return e != nil && e.Kind == graph.EdgeTests
+	return e != nil && (e.Kind == graph.EdgeTests || e.HasJSXLocalBinding())
 }
 
 func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string, changed bool) {

@@ -78,3 +78,61 @@ export function Free() { return <span/>; }`)
 		})
 	}
 }
+
+func TestRendersChildLocalBindingAcrossRoutes(t *testing.T) {
+	const dynamic = `export function Wrapper(Component) { return <Component/>; }`
+	const static = `export function Wrapper() { return <Component/>; }`
+	for _, route := range []string{"memory", "sqlite-shadow", "sqlite-direct"} {
+		t.Run(route, func(t *testing.T) {
+			dir := t.TempDir()
+			appPath := filepath.Join(dir, "app.jsx")
+			writeFile(t, appPath, dynamic)
+			writeFile(t, filepath.Join(dir, "component.jsx"), `export function Component() { return <span/>; }`)
+			var g graph.Store = graph.New()
+			if route != "memory" {
+				if route == "sqlite-direct" {
+					t.Setenv("GORTEX_SHADOW_MAX_FILES", "0")
+				} else {
+					t.Setenv("GORTEX_SHADOW_MAX_FILES", "1000000")
+				}
+				g = newFTSStore(t)
+			}
+			reg := parser.NewRegistry()
+			languages.RegisterAll(reg)
+			cfg := config.Default().Index
+			cfg.Workers = 2
+			cfg.SkipUntrackedAssets = false
+			idx := New(g, reg, cfg, zap.NewNop())
+			t.Cleanup(idx.Close)
+			_, err := idx.Index(dir)
+			require.NoError(t, err)
+			check := func(stage, want string) {
+				t.Helper()
+				var targets []string
+				for _, e := range g.GetOutEdges("app.jsx::Wrapper") {
+					if e.Kind == graph.EdgeRendersChild {
+						targets = append(targets, e.To)
+					}
+				}
+				assert.Equal(t, []string{want}, targets, stage)
+			}
+			check("cold", "unresolved::Component")
+			writeFile(t, appPath, static)
+			require.NoError(t, idx.IndexFile(appPath))
+			check("removed parameter", "component.jsx::Component")
+			writeFile(t, appPath, dynamic)
+			require.NoError(t, idx.IndexFile(appPath))
+			check("restored parameter", "unresolved::Component")
+			for _, tc := range []struct{ source, want string }{
+				{static, "component.jsx::Component"},
+				{dynamic, "unresolved::Component"},
+			} {
+				writeFile(t, appPath, tc.source)
+				result, err := idx.IncrementalReindexPaths(dir, []string{appPath})
+				require.NoError(t, err)
+				require.Empty(t, result.FailedFiles)
+				check("batch: "+tc.source, tc.want)
+			}
+		})
+	}
+}

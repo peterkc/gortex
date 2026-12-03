@@ -247,7 +247,15 @@ func TestStaleLangsDetection(t *testing.T) {
 			snapshotJSON(t, map[string]int{"javascript": 1, "typescript": 1})); !reflect.DeepEqual(got, []string{"javascript", "typescript"}) {
 			t.Errorf("snapshot stored before import_alias = %v, want [javascript typescript]", got)
 		}
-		for path, want := range map[string]string{"model.js": policySalt + "|javascript@2", "model.ts": policySalt + "|typescript@3"} {
+		// Unchanged JSX/TSX files must re-extract once to carry local tag bindings.
+		if got := ExtractorVersionStaleLangs(
+			snapshotJSON(t, map[string]int{"javascript": 2, "typescript": 3})); !reflect.DeepEqual(got, []string{"javascript", "typescript"}) {
+			t.Errorf("snapshot stored before JSX binding evidence = %v, want [javascript typescript]", got)
+		}
+		for path, want := range map[string]string{
+			"model.js": policySalt + "|javascript@3", "model.jsx": policySalt + "|javascript@3",
+			"model.ts": policySalt + "|typescript@4", "model.tsx": policySalt + "|typescript@4",
+		} {
 			if got := merkleSaltFor(path); got != want {
 				t.Errorf("extractor salt for %s = %q, want %q", path, got, want)
 			}

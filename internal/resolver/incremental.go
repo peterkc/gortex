@@ -32,7 +32,8 @@ func (r *Resolver) SetIncrementalSkip(priorUnresolved []*graph.Edge) {
 	skip := make(map[string]struct{}, len(priorUnresolved))
 	terminalOverflow := false
 	for _, e := range priorUnresolved {
-		if e != nil {
+		// If an edit removes the local binding, the same tag name can now resolve.
+		if e != nil && !e.HasJSXLocalBinding() {
 			skip[r.edgeShape(e)] = struct{}{}
 			if !terminalOverflow && edgeTerminalFlag(e) && e.FilePath != "" && e.Line > 0 {
 				if r.incrementalTerminals == nil {

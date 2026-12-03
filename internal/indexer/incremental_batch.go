@@ -1046,10 +1046,7 @@ func applyResolvedOutEdgesFromView(
 	reused := 0
 	var retargeted []graph.EdgeReindex
 	for _, edge := range edges {
-		if edge == nil || !graph.IsUnresolvedTarget(edge.To) {
-			continue
-		}
-		name := reuseIdentifier(graph.UnresolvedName(edge.To))
+		name := reuseIdentifier(edge)
 		if name == "" {
 			continue
 		}
