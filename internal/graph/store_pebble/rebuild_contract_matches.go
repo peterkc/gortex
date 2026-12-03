@@ -22,7 +22,7 @@ func rebuildMatchScratch(tag byte, fields ...string) []byte {
 }
 
 func rebuildMatchScope(tag byte, family, group string, c contracts.Contract, tail ...string) []byte {
-	return keyStrings(rebuildMatchScratch(tag, family, c.RepoPrefix, c.EffectiveWorkspace(), c.EffectiveProject(), group), tail...)
+	return keyStrings(rebuildMatchScratch(tag, family, c.RepoPrefix, c.EffectiveProject(), group), tail...)
 }
 
 func rebuildMatchRecordKey(c contracts.Contract) []byte {
