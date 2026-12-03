@@ -201,7 +201,7 @@ func (r *RebuildContractRecords) visitCanonicalMatch(record rebuildMatchRecord, 
 				return true, nil // Native would not emit this pair.
 			}
 			if (c.Role == contracts.RoleConsumer && detail == "") || (c.Role == contracts.RoleProvider && item.detail == "") {
-				if err := r.countMatchExclusion('c', consumer, &stats.ServiceConsumers); err != nil {
+				if _, err := r.recordMatchTarget(consumer, provider); err != nil {
 					return false, err
 				}
 			}
