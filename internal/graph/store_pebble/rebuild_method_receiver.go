@@ -41,7 +41,7 @@ func (b *BuildStore) RebuildGoMethodReceivers(ctx context.Context, receipts iter
 	defer func() {
 		err = errors.Join(err, b.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync))
 		if err == nil {
-			err = b.pending.Set(rebuildGoMethodOutcomeKey, []byte{outcome}, pebble.NoSync)
+			_ = outcome
 		}
 		if err != nil {
 			moved = 0
