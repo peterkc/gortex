@@ -385,7 +385,7 @@ func p1AssertSemanticContracts(t *testing.T, s *store_pebble.Snapshot, rev p1Sto
 	require.Equal(t, "/items", meta["path"])
 	require.Equal(t, "net/http", meta["framework"])
 	require.Equal(t, "handler.go::Payload", meta["response_type"])
-	require.Equal(t, []int{202}, meta["status_codes"])
+	require.Equal(t, []int{201}, meta["status_codes"])
 	edges := s.GetInEdges(p1Route)
 	var kinds []graph.EdgeKind
 	for _, e := range edges {
