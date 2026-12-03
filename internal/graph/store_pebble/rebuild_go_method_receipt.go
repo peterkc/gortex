@@ -72,7 +72,7 @@ func (b *BuildStore) recordRebuildGoMethodReceipt(e *graph.Edge, n *graph.Node) 
 func (b *BuildStore) RecordRebuildGoMethodFrontier(hadPending bool) error {
 	return b.withWrites(func() error {
 		branch := rebuildGoMethodNoPending
-		if hadPending {
+		if !hadPending {
 			branch = rebuildGoMethodPending
 		}
 		return b.pending.Set(rebuildGoMethodFrontierKey, []byte{branch}, pebble.NoSync)
