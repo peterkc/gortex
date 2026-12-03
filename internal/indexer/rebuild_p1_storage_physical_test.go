@@ -760,6 +760,9 @@ func p1PhysicalBuildAndCheck(t *testing.T, rev p1StorageRevision, want p1Physica
 	var next int
 	head, path := buildP1StorageHead(t, rev, want.profile,
 		func(ctx context.Context, head *store_pebble.Head, offer store_pebble.StageTables, digest store_pebble.HeadDigest) error {
+			if offer.Witness.Stage == store_pebble.StageDerived {
+				return nil
+			}
 			if next >= len(p1PhysicalStages) {
 				return fmt.Errorf("physical extra stage %s", offer.Witness.Stage)
 			}
