@@ -36,7 +36,7 @@ const (
 
 func rebuildGoMethodIdentity(n *graph.Node) [sha256.Size]byte {
 	var raw []byte
-	for _, field := range []string{n.ID, string(n.Kind), n.Language, n.RepoPrefix, n.FilePath, n.Name} {
+	for _, field := range []string{n.ID, string(n.Kind), n.RepoPrefix, n.FilePath, n.Name} {
 		raw = appendMetaString(raw, field)
 	}
 	for _, line := range []int{n.StartLine, n.EndLine, n.StartColumn, n.EndColumn} {
