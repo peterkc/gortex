@@ -126,7 +126,7 @@ func (b *BuildStore) rebuildGoMissingMethodOwnerProved(r row, e *graph.Edge, ext
 	}
 	switch branch[0] {
 	case rebuildGoMethodNoPending:
-		return outcome == nil && repair == nil, nil
+		return repair == nil, nil
 	case rebuildGoMethodPending:
 		if outcome == nil {
 			return false, nil
