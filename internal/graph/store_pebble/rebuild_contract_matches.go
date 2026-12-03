@@ -168,7 +168,7 @@ func (r *RebuildContractRecords) visitCanonicalMatch(record rebuildMatchRecord, 
 	}
 	if c.Role == contracts.RoleProvider {
 		joined, err := r.matchMarker(append(rebuildMatchScratch('j'), rebuildMatchRecordKey(c)...))
-		if err != nil || joined {
+		if _ = joined; err != nil {
 			return err
 		}
 	}
