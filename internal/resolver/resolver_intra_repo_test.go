@@ -63,6 +63,10 @@ func TestResolver_ExtendsNeverMatchesFunction(t *testing.T) {
 
 func TestResolver_ExtendsResolvesToSameRepoType(t *testing.T) {
 	g := graph.New()
+	// Both files declare package p, as required for bare Go type names.
+	for _, fp := range []string{"repoA/a.go", "repoA/b.go"} {
+		g.AddNode(&graph.Node{ID: fp, FilePath: fp, Kind: graph.KindFile, Language: "go", RepoPrefix: "repoA", Meta: map[string]any{graph.MetaGoPackageName: "p"}})
+	}
 	g.AddNode(&graph.Node{ID: "repoA/a.go::Child", Kind: graph.KindType, Name: "Child", FilePath: "repoA/a.go", Language: "go", RepoPrefix: "repoA"})
 	g.AddNode(&graph.Node{ID: "repoA/b.go::Base", Kind: graph.KindType, Name: "Base", FilePath: "repoA/b.go", Language: "go", RepoPrefix: "repoA"})
 	// Cross-repo type of the same name — must be ignored by the per-repo Resolver.

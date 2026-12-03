@@ -696,6 +696,7 @@ func TestResolveAll_ReturnsAndTypedAsResolveToType(t *testing.T) {
 	retEdge := &graph.Edge{
 		From: "pkg/ocaml/ocaml.go::GetLanguage", To: "unresolved::Language",
 		Kind: graph.EdgeReturns, FilePath: "pkg/ocaml/ocaml.go", Line: 10,
+		Meta: map[string]any{graph.MetaGoTypeQualifier: "tsitter"}, // *tsitter.Language is qualified.
 	}
 	g.AddEdge(retEdge)
 
@@ -703,6 +704,7 @@ func TestResolveAll_ReturnsAndTypedAsResolveToType(t *testing.T) {
 	typedAsEdge := &graph.Edge{
 		From: "pkg/ocaml/ocaml.go::Run#param:lang", To: "unresolved::Language",
 		Kind: graph.EdgeTypedAs, FilePath: "pkg/ocaml/ocaml.go", Line: 20,
+		Meta: map[string]any{graph.MetaGoTypeQualifier: "tsitter"}, // *tsitter.Language is qualified.
 	}
 	g.AddEdge(typedAsEdge)
 

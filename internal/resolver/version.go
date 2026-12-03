@@ -52,7 +52,8 @@ import (
 // A Go field read or write whose only evidence is a same-directory match among
 // two or more same-named fields stays unresolved.
 // Go builtin-name calls respect local lexical bindings before attribution.
-const ResolutionSemanticsVersion = 13
+// Bare Go type and capture names bind only within the declaring package.
+const ResolutionSemanticsVersion = 14
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

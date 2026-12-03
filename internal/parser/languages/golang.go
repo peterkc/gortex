@@ -1172,6 +1172,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		result.Edges = append(result.Edges, &graph.Edge{
 			From: callerID, To: "unresolved::" + r.typeName,
 			Kind: r.kind, FilePath: filePath, Line: r.line,
+			Meta: goTypeQualifierMeta(r.pkg),
 		})
 	}
 
@@ -1184,6 +1185,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		result.Edges = append(result.Edges, &graph.Edge{
 			From: callerID, To: "unresolved::" + r.typeName,
 			Kind: r.kind, FilePath: filePath, Line: r.line,
+			Meta: goTypeQualifierMeta(r.pkg),
 		})
 	}
 
@@ -1712,11 +1714,12 @@ func (e *GoExtractor) emitTypeDecl(m parser.QueryResult, filePath, fileID string
 		for _, embed := range extractEmbeddedInterfaceTypes(body.Node, src) {
 			result.Edges = append(result.Edges, &graph.Edge{
 				From:     id,
-				To:       "unresolved::" + embed,
+				To:       "unresolved::" + canonicalizeGoTypeRef(embed),
 				Kind:     graph.EdgeComposes,
 				FilePath: filePath,
 				Line:     def.StartLine + 1,
 				Origin:   graph.OriginASTInferred,
+				Meta:     goTypeQualifierMeta(goTypeQualifier(embed)),
 			})
 		}
 	}
@@ -1734,6 +1737,7 @@ func (e *GoExtractor) emitTypeDecl(m parser.QueryResult, filePath, fileID string
 					FilePath: filePath,
 					Line:     def.StartLine + 1,
 					Origin:   graph.OriginASTInferred,
+					Meta:     goTypeQualifierMeta(goTypeQualifier(body.Text)),
 				})
 			}
 		}
@@ -1836,6 +1840,7 @@ func emitGoStructFields(structNode *sitter.Node, src []byte, ownerID, ownerName,
 						FilePath: filePath,
 						Line:     int(typeNode.StartPoint().Row) + 1,
 						Origin:   graph.OriginASTInferred,
+						Meta:     goTypeQualifierMeta(goTypeQualifier(fieldType)),
 					})
 				}
 			}
@@ -1982,6 +1987,12 @@ func (e *GoExtractor) emitImport(m parser.QueryResult, filePath, fileID string, 
 	rawAlias := ""
 	if a, ok := m.Captures["import.alias"]; ok {
 		rawAlias = strings.TrimSpace(a.Text)
+	}
+	if alias := m.Captures["import.spec"].Node.ChildByFieldName("name"); alias != nil && alias.Type() == "dot" && fileNode != nil {
+		if fileNode.Meta == nil {
+			fileNode.Meta = map[string]any{}
+		}
+		fileNode.Meta[graph.MetaGoDotImport] = true
 	}
 	displayName := rawAlias
 	mapAlias := rawAlias
@@ -2800,7 +2811,7 @@ func extractInterfaceMethods(ifaceNode *sitter.Node, src []byte) []string {
 }
 
 // extractEmbeddedInterfaceTypes walks the children of an
-// interface_type node and returns the canonicalised names of
+// interface_type node and returns the written names of
 // embedded interface references. The Go grammar wraps embedded
 // interfaces and type-set elements inside `type_elem` nodes; older
 // grammar versions (and gofmt edge cases) sometimes inline the bare
@@ -2815,7 +2826,7 @@ func extractEmbeddedInterfaceTypes(ifaceNode *sitter.Node, src []byte) []string 
 		}
 		switch n.Type() {
 		case "type_identifier", "qualified_type", "generic_type":
-			if t := canonicalizeGoTypeRef(n.Content(src)); t != "" {
+			if t := n.Content(src); canonicalizeGoTypeRef(t) != "" {
 				out = append(out, t)
 			}
 		}

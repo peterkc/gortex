@@ -265,6 +265,7 @@ func emitGoParamList(ownerID string, list *sitter.Node, src []byte, filePath str
 					FilePath: filePath,
 					Line:     int(c.StartPoint().Row) + 1,
 					Origin:   graph.OriginASTInferred,
+					Meta:     goTypeQualifierMeta(goTypeQualifier(typeNode.Content(src))),
 				})
 			}
 		}
@@ -399,14 +400,18 @@ func emitGoReturnEdges(ownerID string, resultCap *parser.CapturedNode, src []byt
 		return
 	}
 	types := splitGoReturnTypes(resultCap.Node, src)
-	for i, t := range types {
-		t = canonicalizeGoTypeRef(t)
+	for i, written := range types {
+		t := canonicalizeGoTypeRef(written)
 		if t == "" {
 			continue
 		}
 		target := "unresolved::" + t
 		if t == "error" {
 			target = "external::error"
+		}
+		meta := map[string]any{"position": i}
+		if q := goTypeQualifier(written); q != "" {
+			meta[graph.MetaGoTypeQualifier] = q
 		}
 		result.Edges = append(result.Edges, &graph.Edge{
 			From:     ownerID,
@@ -415,9 +420,7 @@ func emitGoReturnEdges(ownerID string, resultCap *parser.CapturedNode, src []byt
 			FilePath: filePath,
 			Line:     line,
 			Origin:   graph.OriginASTInferred,
-			Meta: map[string]any{
-				"position": i,
-			},
+			Meta:     meta,
 		})
 	}
 }
@@ -945,6 +948,38 @@ func canonicalizeGoTypeRef(t string) string {
 		t = t[:i]
 	}
 	return strings.TrimSpace(t)
+}
+
+// goTypeQualifier retains the qualifier of the outer named type; the
+// existing canonical target deliberately stays unchanged. Generic argument
+// types are handled separately by the type-use pass.
+func goTypeQualifier(written string) string {
+	t := strings.TrimSpace(written)
+	for {
+		if strings.HasPrefix(t, "*") {
+			t = strings.TrimSpace(t[1:])
+		} else if strings.HasPrefix(t, "[") {
+			end := strings.Index(t, "]")
+			if end < 0 {
+				return ""
+			}
+			t = strings.TrimSpace(t[end+1:])
+		} else {
+			break
+		}
+	}
+	t, _, _ = strings.Cut(t, "[")
+	if q, _, ok := strings.Cut(t, "."); ok {
+		return strings.TrimSpace(q)
+	}
+	return ""
+}
+
+func goTypeQualifierMeta(qualifier string) map[string]any {
+	if qualifier == "" {
+		return nil
+	}
+	return map[string]any{graph.MetaGoTypeQualifier: qualifier}
 }
 
 // goParamNodeID is the canonical ID convention for a Go parameter

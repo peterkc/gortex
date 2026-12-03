@@ -61,6 +61,10 @@ func emitGoTypeArgReferences(work goTailWork, src []byte, filePath, fileID strin
 			return
 		}
 		seen[key] = true
+		meta := map[string]any{"ref_context": "generic_arg"}
+		if q := goTypeQualifier(name); q != "" {
+			meta[graph.MetaGoTypeQualifier] = q
+		}
 		result.Edges = append(result.Edges, &graph.Edge{
 			From:     ownerID,
 			To:       "unresolved::" + t,
@@ -75,7 +79,7 @@ func emitGoTypeArgReferences(work goTailWork, src []byte, filePath, fileID strin
 			// EdgeReturns edges, so ast_resolved keeps the cross-package
 			// name-match guard from dropping them as name-only guesses.
 			Origin: graph.OriginASTResolved,
-			Meta:   map[string]any{"ref_context": "generic_arg"},
+			Meta:   meta,
 		})
 	}
 

@@ -4621,6 +4621,9 @@ func (r *Resolver) resolveFunctionCall(e *graph.Edge, funcName string, stats *Re
 	}
 	callerRepo := r.callerRepoPrefix(e)
 	candidates := withoutReExportForwarders(r.cachedFindNodesByNameInRepoForEdge(funcName, callerRepo, e))
+	if e.Kind == graph.EdgeCaptures {
+		candidates = r.goBareTypeScope(e, funcName, candidates)
+	}
 	if len(candidates) == 0 {
 		// No same-repo candidate. A genuine cross-repo callee is left
 		// unresolved here for CrossRepoResolver — which alone carries the
@@ -4916,6 +4919,7 @@ func (r *Resolver) resolveTypeOrFunc(e *graph.Edge, name string, stats *ResolveS
 	if !aliased {
 		candidates = r.cachedFindNodesByNameInRepoForEdge(name, callerRepo, e)
 	}
+	candidates = r.goBareTypeScope(e, name, candidates)
 	if len(candidates) == 0 {
 		stats.Unresolved++
 		return
@@ -4987,6 +4991,7 @@ func (r *Resolver) resolveTypeRef(e *graph.Edge, name string, stats *ResolveStat
 	if !aliased {
 		candidates = r.cachedFindNodesByNameInRepoForEdge(name, callerRepo, e)
 	}
+	candidates = r.goBareTypeScope(e, name, candidates)
 	if len(candidates) == 0 {
 		stats.Unresolved++
 		return

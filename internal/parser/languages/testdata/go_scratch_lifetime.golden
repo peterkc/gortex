@@ -29,7 +29,7 @@ edge {"from":"parity.go","to":"unresolved::import::go.temporal.io/sdk/workflow",
 edge {"from":"parity.go","to":"unresolved::string","kind":"references","file_path":"parity.go","line":23,"confidence":0,"meta":null}
 edge {"from":"parity.go","to":"unresolved::uint","kind":"references","file_path":"parity.go","line":12,"confidence":0,"meta":null}
 edge {"from":"parity.go::Box.Value","to":"parity.go::Box","kind":"member_of","file_path":"parity.go","line":19,"confidence":0,"meta":null}
-edge {"from":"parity.go::CreateReq","to":"unresolved::Meta","kind":"composes","file_path":"parity.go","line":22,"origin":"ast_inferred","confidence":0,"meta":null}
+edge {"from":"parity.go::CreateReq","to":"unresolved::Meta","kind":"composes","file_path":"parity.go","line":22,"origin":"ast_inferred","confidence":0,"meta":{"go_type_qualifier":"g"}}
 edge {"from":"parity.go::CreateReq.Meta","to":"parity.go::CreateReq","kind":"member_of","file_path":"parity.go","line":22,"confidence":0,"meta":null}
 edge {"from":"parity.go::CreateReq.Name","to":"parity.go::CreateReq","kind":"member_of","file_path":"parity.go","line":23,"confidence":0,"meta":null}
 edge {"from":"parity.go::Customer","to":"db::orm::custom_buyers","kind":"models_table","file_path":"parity.go","line":11,"origin":"ast_resolved","confidence":0,"meta":{"binding":"gorm-tag","derivation":"override","orm":"gorm","table_name":"custom_buyers"}}
@@ -43,7 +43,7 @@ edge {"from":"parity.go::Register","to":"unresolved::new","kind":"calls","file_p
 edge {"from":"parity.go::Register#closure@+2","to":"parity.go::Register","kind":"member_of","file_path":"parity.go","line":50,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::Register#closure@+2#param:g","to":"parity.go::Register#closure@+2","kind":"param_of","file_path":"parity.go","line":50,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::Register#param:s","to":"parity.go::Register","kind":"param_of","file_path":"parity.go","line":49,"origin":"ast_resolved","confidence":0,"meta":null}
-edge {"from":"parity.go::Register#param:s","to":"unresolved::Server","kind":"typed_as","file_path":"parity.go","line":49,"origin":"ast_inferred","confidence":0,"meta":null}
+edge {"from":"parity.go::Register#param:s","to":"unresolved::Server","kind":"typed_as","file_path":"parity.go","line":49,"origin":"ast_inferred","confidence":0,"meta":{"go_type_qualifier":"ghttp"}}
 edge {"from":"parity.go::UserCtrl.Create","to":"external::error","kind":"returns","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":{"position":1}}
 edge {"from":"parity.go::UserCtrl.Create","to":"external::error","kind":"throws","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create","to":"parity.go::UserCtrl","kind":"member_of","file_path":"parity.go","line":29,"confidence":0,"meta":null}
@@ -51,7 +51,7 @@ edge {"from":"parity.go::UserCtrl.Create","to":"unresolved::CreateRes","kind":"r
 edge {"from":"parity.go::UserCtrl.Create","to":"unresolved::error","kind":"references","file_path":"parity.go","line":29,"confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:c","to":"parity.go::UserCtrl.Create","kind":"member_of","file_path":"parity.go","line":29,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:ctx","to":"parity.go::UserCtrl.Create","kind":"param_of","file_path":"parity.go","line":29,"origin":"ast_resolved","confidence":0,"meta":null}
-edge {"from":"parity.go::UserCtrl.Create#param:ctx","to":"unresolved::Context","kind":"typed_as","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":null}
+edge {"from":"parity.go::UserCtrl.Create#param:ctx","to":"unresolved::Context","kind":"typed_as","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":{"go_type_qualifier":"context"}}
 edge {"from":"parity.go::UserCtrl.Create#param:req","to":"parity.go::UserCtrl.Create","kind":"param_of","file_path":"parity.go","line":29,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::UserCtrl.Create#param:req","to":"unresolved::CreateReq","kind":"typed_as","file_path":"parity.go","line":29,"origin":"ast_inferred","confidence":0,"meta":null}
 edge {"from":"parity.go::entry","to":"parity.go::entry#local:ch@+3","kind":"returns_to","file_path":"parity.go","line":38,"origin":"ast_inferred","confidence":0,"meta":{"call_line":38,"callee_target":"unresolved::make","return_position":0,"returns_to_call":true}}
@@ -83,10 +83,10 @@ edge {"from":"parity.go::entry#local:callback@+4","to":"parity.go::entry","kind"
 edge {"from":"parity.go::entry#local:ch@+3","to":"parity.go::entry","kind":"member_of","file_path":"parity.go","line":38,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::entry#local:values@+2","to":"parity.go::entry","kind":"member_of","file_path":"parity.go","line":37,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::entry#param:conn","to":"parity.go::entry","kind":"param_of","file_path":"parity.go","line":36,"origin":"ast_resolved","confidence":0,"meta":null}
-edge {"from":"parity.go::entry#param:conn","to":"unresolved::ClientConn","kind":"typed_as","file_path":"parity.go","line":36,"origin":"ast_inferred","confidence":0,"meta":null}
+edge {"from":"parity.go::entry#param:conn","to":"unresolved::ClientConn","kind":"typed_as","file_path":"parity.go","line":36,"origin":"ast_inferred","confidence":0,"meta":{"go_type_qualifier":"grpc"}}
 edge {"from":"parity.go::entry#param:ctx","to":"parity.go::entry","kind":"param_of","file_path":"parity.go","line":36,"origin":"ast_resolved","confidence":0,"meta":null}
 edge {"from":"parity.go::entry#param:ctx","to":"unresolved::*.GetUser","kind":"arg_of","file_path":"parity.go","line":43,"origin":"ast_inferred","confidence":0,"meta":{"arg_position":0}}
-edge {"from":"parity.go::entry#param:ctx","to":"unresolved::Context","kind":"typed_as","file_path":"parity.go","line":36,"origin":"ast_inferred","confidence":0,"meta":null}
+edge {"from":"parity.go::entry#param:ctx","to":"unresolved::Context","kind":"typed_as","file_path":"parity.go","line":36,"origin":"ast_inferred","confidence":0,"meta":{"go_type_qualifier":"context"}}
 edge {"from":"parity.go::entry#param:ctx","to":"unresolved::extern::go.temporal.io/sdk/workflow::ExecuteActivity","kind":"arg_of","file_path":"parity.go","line":41,"origin":"ast_inferred","confidence":0,"meta":{"arg_position":0}}
 edge {"from":"parity.go::handler","to":"unresolved::int","kind":"references","file_path":"parity.go","line":33,"confidence":0,"meta":null}
 edge {"from":"parity.go::handler","to":"unresolved::int","kind":"returns","file_path":"parity.go","line":33,"origin":"ast_inferred","confidence":0,"meta":{"position":0}}

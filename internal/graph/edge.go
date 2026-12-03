@@ -1206,4 +1206,8 @@ const (
 	MetaGoBuiltinAlias = "go_builtin_alias"
 	// MetaGoPackageName is the package clause on a Go file node.
 	MetaGoPackageName = "go_package_name"
+	// MetaGoTypeQualifier preserves the written package identifier of a Go type use.
+	MetaGoTypeQualifier = "go_type_qualifier"
+	// MetaGoDotImport records a file-scope dot import, which introduces bare names.
+	MetaGoDotImport = "go_dot_import"
 )
