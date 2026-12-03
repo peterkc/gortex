@@ -951,8 +951,8 @@ func TestResolveMethodCall_AmbiguousUntypedStaysUnresolved(t *testing.T) {
 }
 
 // TestResolveMethodCall_InterfaceDispatchFanOut verifies that when the
-// receiver type names a graph interface AND multiple reachable methods
-// of that name exist, the edge is annotated as interface dispatch.
+// Go receiver names an interface with multiple matching methods, the edge
+// stays unresolved because the source does not prove a concrete callee.
 func TestResolveMethodCall_InterfaceDispatchFanOut(t *testing.T) {
 	g := graph.New()
 
@@ -991,7 +991,54 @@ func TestResolveMethodCall_InterfaceDispatchFanOut(t *testing.T) {
 	r := New(g)
 	stats := r.ResolveAll()
 
+	assert.Equal(t, 0, stats.Resolved)
+	assert.Equal(t, 1, stats.Unresolved)
+	assert.Equal(t, "unresolved::*.Notify", callEdge.To)
+}
+
+// TestResolveMethodCall_InterfaceDispatchFanOutNonGo verifies that when the
+// receiver type names a TypeScript interface and multiple reachable methods
+// exist, the legacy interface dispatch annotation is preserved.
+func TestResolveMethodCall_InterfaceDispatchFanOutNonGo(t *testing.T) {
+	g := graph.New()
+
+	g.AddNode(&graph.Node{ID: "pkg/main.ts", Kind: graph.KindFile, FilePath: "pkg/main.ts", Language: "ts"})
+	g.AddNode(&graph.Node{ID: "pkg/main.ts::Caller", Kind: graph.KindFunction, Name: "Caller", FilePath: "pkg/main.ts", Language: "ts"})
+
+	// Interface "Notifier" with method "Notify".
+	g.AddNode(&graph.Node{
+		ID: "pkg/notifier.ts::Notifier", Kind: graph.KindInterface, Name: "Notifier",
+		FilePath: "pkg/notifier.ts", Language: "ts",
+	})
+
+	// Two implementations of Notify in the same package as the caller.
+	g.AddNode(&graph.Node{
+		ID: "pkg/email.ts::EmailNotifier.Notify", Kind: graph.KindMethod, Name: "Notify",
+		FilePath: "pkg/email.ts", Language: "ts",
+		Meta: map[string]any{"receiver": "EmailNotifier"},
+	})
+	g.AddNode(&graph.Node{
+		ID: "pkg/sms.ts::SMSNotifier.Notify", Kind: graph.KindMethod, Name: "Notify",
+		FilePath: "pkg/sms.ts", Language: "ts",
+		Meta: map[string]any{"receiver": "SMSNotifier"},
+	})
+
+	// Receiver type is the interface itself — ambiguous dispatch.
+	callEdge := &graph.Edge{
+		From:     "pkg/main.ts::Caller",
+		To:       "unresolved::*.Notify",
+		Kind:     graph.EdgeCalls,
+		FilePath: "pkg/main.ts",
+		Line:     10,
+		Meta:     map[string]any{"receiver_type": "Notifier"},
+	}
+	g.AddEdge(callEdge)
+
+	r := New(g)
+	stats := r.ResolveAll()
+
 	assert.Equal(t, 1, stats.Resolved)
+	assert.Equal(t, "pkg/email.ts::EmailNotifier.Notify", callEdge.To)
 	require.NotNil(t, callEdge.Meta)
 	assert.Equal(t, "interface", callEdge.Meta["dispatch"],
 		"edge should be marked as interface dispatch when receiver is an interface and multiple impls exist")
