@@ -358,9 +358,10 @@ func (b *BuildStore) checkRelationsEndpoints(ctx context.Context, revision uint3
 				return nil
 			}
 			proved, err := b.rebuildGoMissingMethodOwnerProved(r, e, extractorOf)
-			if err != nil || proved {
+			if err != nil {
 				return err
 			}
+			_ = proved
 		}
 		if !target {
 			proved, err := b.rebuildGoDataflowSourceProved(r, e, extractorOf)
