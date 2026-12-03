@@ -34,6 +34,21 @@ name: fork-test
 #                   timing margins or flakiness. Not allowed with compile-only.
 #                   The timeout line covers all n repeats, so raise it when n
 #                   repeats may need more than 40 minutes.
+#   evidence <path> opt in to evidence upload (at most one). <path> is a file
+#                   tracked in H: the reviewed inventory, one relative path per
+#                   line ('#' comments). go test gets GORTEX_CI_EVIDENCE_DIR, an
+#                   empty folder (the variable is empty without this line). After
+#                   go test, each job compares the regular files in that folder
+#                   with the inventory. Any unlisted, missing or non-regular entry
+#                   fails the job before upload; the log then names only the
+#                   missing inventory paths and counts the rest. Otherwise it
+#                   writes MANIFEST.json (run, attempt, job, runner, group, H, and
+#                   each file's path, size and sha256), prints it and its sha256,
+#                   and uploads MANIFEST.json and files/<path> as artifact
+#                   evidence-a<attempt>-<runner>-g<group> for 3 days, then prints
+#                   the artifact ID and zip digest. Needs exactly one group, and
+#                   is not allowed with compile-only. The failure rerun runs
+#                   with the variable empty.
 # Packages that share a filter form a group. Each group runs in its own job
 # per runner, all in parallel, so a fast group reports without waiting for a
 # slow one: one go test -list call and one go test call per job. Without
@@ -145,6 +160,10 @@ jobs:
       count: ${{ steps.parse.outputs.count }}
       job_timeout: ${{ steps.parse.outputs.job_timeout }}
       matrix: ${{ steps.parse.outputs.matrix }}
+      evidence: ${{ steps.parse.outputs.evidence }}
+      inventory: ${{ steps.parse.outputs.inventory }}
+      inventory_path: ${{ steps.parse.outputs.inventory_path }}
+      inventory_sha256: ${{ steps.parse.outputs.inventory_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,7 +188,7 @@ jobs:
             echo "::error::.github/fork-test.txt is missing or not a regular file"; exit 1
           fi
           declare -A seen=()
-          pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false timeout=40 ntimeout=0 count=1 ncount=0
+          pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false timeout=40 ntimeout=0 count=1 ncount=0 evpath="" nevidence=0
           while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%%#*}"
             read -r key value extra rest <<<"$line" || true
@@ -206,6 +225,8 @@ jobs:
                   echo "::error::count must be a whole number from 1 to 50"; exit 1
                 fi
                 ncount=$((ncount + 1)); count="$value" ;;
+              evidence)
+                nevidence=$((nevidence + 1)); evpath="$value" ;;
               *) echo "::error::unknown directive: $key"; exit 1 ;;
             esac
           done < .github/fork-test.txt
@@ -213,6 +234,7 @@ jobs:
           (( nrun <= 1 )) || { echo "::error::more than one run line"; exit 1; }
           (( ntimeout <= 1 )) || { echo "::error::more than one timeout line"; exit 1; }
           (( ncount <= 1 )) || { echo "::error::more than one count line"; exit 1; }
+          (( nevidence <= 1 )) || { echo "::error::more than one evidence line"; exit 1; }
           if [[ "$compile" == true && "$count" != 1 ]]; then
             echo "::error::compile-only true cannot be combined with a count line"; exit 1
           fi
@@ -237,6 +259,39 @@ jobs:
           if [[ "$compile" != true ]] && jq -e 'all(.[]; .run == "^$")' <<<"$groups" >/dev/null; then
             echo "::error::every group's filter is ^\$, so no test runs; use compile-only true for a compile check"; exit 1
           fi
+          # Evidence: read the inventory from H, never from the top commit.
+          evidence=false inventory='[]' invsha=""
+          if (( nevidence == 1 )); then
+            [[ "$compile" != true ]] || { echo "::error::evidence cannot be combined with compile-only true"; exit 1; }
+            [[ "$(jq length <<<"$groups")" -eq 1 ]] || { echo "::error::evidence needs exactly one group"; exit 1; }
+            comp='[A-Za-z0-9_][A-Za-z0-9_.-]*'
+            [[ "$evpath" =~ ^$comp(/$comp)*$ ]] || { echo "::error::bad evidence inventory path: $evpath"; exit 1; }
+            [[ "$(git ls-tree "$head" -- "$evpath" | cut -f1)" == "100644 blob "* ]] || { echo "::error::evidence inventory is not a regular file in H: $evpath"; exit 1; }
+            git show "$head:$evpath" > "$RUNNER_TEMP/inventory"
+            invsha="$(sha256sum "$RUNNER_TEMP/inventory" | cut -d' ' -f1)"
+            paths=()
+            while IFS= read -r p || [[ -n "$p" ]]; do
+              p="${p%%#*}"; p="${p%"${p##*[![:space:]]}"}"; p="${p#"${p%%[![:space:]]*}"}"
+              [[ -z "$p" ]] && continue
+              [[ "$p" =~ ^$comp(/$comp)*$ ]] || { echo "::error::bad inventory path: $p"; exit 1; }
+              paths+=("$p")
+            done < "$RUNNER_TEMP/inventory"
+            (( ${#paths[@]} > 0 && ${#paths[@]} <= 1000 )) || { echo "::error::the inventory must list 1 to 1000 paths"; exit 1; }
+            dup="$(printf '%s\n' "${paths[@]}" | LC_ALL=C sort | uniq -d | head -1)"
+            [[ -z "$dup" ]] || { echo "::error::inventory path listed twice: $dup"; exit 1; }
+            # A listed file may not also be a folder of another listed file.
+            declare -A inv=()
+            for p in "${paths[@]}"; do inv[$p]=1; done
+            for p in "${paths[@]}"; do
+              d="$(dirname "$p")"
+              while [[ "$d" != . ]]; do
+                [[ -z "${inv[$d]:-}" ]] || { echo "::error::inventory path is both a file and a folder: $d"; exit 1; }
+                d="$(dirname "$d")"
+              done
+            done
+            inventory="$(printf '%s\n' "${paths[@]}" | LC_ALL=C sort | jq -cRn '[inputs]')"
+            evidence=true
+          fi
           matrix="$(jq -cn --argjson os "$os_json" --argjson g "$groups" \
             '{include: [$os[] as $o | range($g | length) as $i | {os: $o, group: $i}]}')"
           {
@@ -249,12 +304,16 @@ jobs:
             echo "count=$count"
             echo "job_timeout=$((timeout + 5))"
             echo "matrix=$matrix"
+            echo "evidence=$evidence"
+            echo "inventory=$inventory"
+            echo "inventory_path=$evpath"
+            echo "inventory_sha256=$invsha"
           } >> "$GITHUB_OUTPUT"
           echo "Head under test (H): $head"
           {
             echo "### fork-test for H = \`$head\`"
             echo
-            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on ubuntu-24.04: \`$race\`. Compile-only: \`$compile\`. Test timeout: \`${timeout}m\`. Count: \`$count\`."
+            echo "Branch \`${GITHUB_REF_NAME}\`. Runners: \`$os_json\`. Race on ubuntu-24.04: \`$race\`. Compile-only: \`$compile\`. Test timeout: \`${timeout}m\`. Count: \`$count\`. Evidence: \`${evpath:-off}\`."
             echo
             jq -r '.[] | "- Run filter `\(if .run == "" then "(all tests)" else .run end)`: `\(.pkgs | join(" "))`"' <<<"$groups"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -355,6 +414,8 @@ jobs:
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
           TEST_TIMEOUT: ${{ needs.plan.outputs.timeout }}
           TEST_COUNT: ${{ needs.plan.outputs.count }}
+          # Empty unless the list has an evidence line.
+          GORTEX_CI_EVIDENCE_DIR: ${{ needs.plan.outputs.evidence == 'true' && format('{0}/evidence', runner.temp) || '' }}
           # Keep test temp files on the checkout's drive, as internal/citest
           # does: on Windows the default temp is on C: and the checkout on D:.
           TMP: ${{ runner.temp }}
@@ -391,6 +452,11 @@ jobs:
           echo "go test ${args[*]} ${pkgs[*]}"
           # -json for the failure summary; the text output is printed as it comes.
           json="$RUNNER_TEMP/go-test.json"
+          # After go test -list, which can run TestMain.
+          if [[ -n "$GORTEX_CI_EVIDENCE_DIR" ]]; then
+            rm -rf "$GORTEX_CI_EVIDENCE_DIR"
+            mkdir -p "$GORTEX_CI_EVIDENCE_DIR"
+          fi
           set +e
           go test -json "${args[@]}" "${pkgs[@]}" | tee "$json" |
             jq --unbuffered -rj 'select(.Action == "output" or .Action == "build-output") | .Output'
@@ -438,7 +504,7 @@ jobs:
           for dir in $(printf '%s\n' "${!tops[@]}" | sort | head -3); do
             names="$(tr '|' '\n' <<<"${tops[$dir]}" | sort -u | head -20 | paste -sd'|' -)"
             rjson="$RUNNER_TEMP/rerun.json"
-            go test -json "${build[@]}" -count=1 -timeout=5m -run "^($names)\$" "$dir" > "$rjson" 2> "$RUNNER_TEMP/rerun.err" || true
+            GORTEX_CI_EVIDENCE_DIR='' go test -json "${build[@]}" -count=1 -timeout=5m -run "^($names)\$" "$dir" > "$rjson" 2> "$RUNNER_TEMP/rerun.err" || true
             for t in $(tr '|' ' ' <<<"$names"); do
               if tr -d '\r' < "$rjson" | jq -e --arg t "$t" 'select(.Action == "pass" and .Test == $t)' >/dev/null 2>&1; then
                 verdict="passed on one rerun: flaky"
@@ -450,3 +516,101 @@ jobs:
             done
           done
           exit "$status"
+
+      # Runs after a failed go test too: evidence of a failure is evidence.
+      - name: Check and stage the evidence
+        id: evidence
+        if: always() && needs.plan.outputs.evidence == 'true'
+        shell: bash
+        env:
+          GORTEX_CI_EVIDENCE_DIR: ${{ format('{0}/evidence', runner.temp) }}
+          INVENTORY: ${{ needs.plan.outputs.inventory }}
+          INVENTORY_PATH: ${{ needs.plan.outputs.inventory_path }}
+          INVENTORY_SHA256: ${{ needs.plan.outputs.inventory_sha256 }}
+          HEAD_UNDER_TEST: ${{ needs.plan.outputs.head }}
+          JOB_NAME: test (${{ matrix.os }}, group ${{ matrix.group }})
+          RUNNER_OS_LABEL: ${{ matrix.os }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          if (( BASH_VERSINFO[0] < 4 )); then
+            exec "$(brew --prefix)/bin/bash" --noprofile --norc -e -o pipefail "$0"
+          fi
+          set -euo pipefail
+          out="$RUNNER_TEMP/evidence-out"
+          rm -rf "$out"
+          sha() {
+            if command -v sha256sum >/dev/null; then sha256sum -b -- "$1"; else shasum -a 256 -b -- "$1"; fi | cut -d' ' -f1
+          }
+          mapfile -t want < <(jq -r '.[]' <<<"$INVENTORY" | tr -d '\r')
+          declare -A listed=() folders=() have=()
+          for p in "${want[@]}"; do
+            listed[$p]=1
+            d="$(dirname "$p")"
+            while [[ "$d" != . ]]; do folders[$d]=1; d="$(dirname "$d")"; done
+          done
+          if [[ ! -d "$GORTEX_CI_EVIDENCE_DIR" || -L "$GORTEX_CI_EVIDENCE_DIR" ]]; then
+            echo "::error::evidence refused: the evidence folder is missing; nothing uploaded"; exit 1
+          fi
+          cd "$GORTEX_CI_EVIDENCE_DIR"
+          # find -P (the default) does not follow links: a link is non-regular.
+          mapfile -d '' -t files < <(find . -mindepth 1 -type f -print0)
+          mapfile -d '' -t dirs < <(find . -mindepth 1 -type d -print0)
+          nonreg="$(find . -mindepth 1 ! -type f ! -type d -print0 | tr -cd '\0' | wc -c | tr -d ' ')"
+          unlisted=0 badfolders=0 missing=()
+          for f in "${files[@]}"; do
+            f="${f#./}"; have[$f]=1
+            [[ -n "${listed[$f]:-}" ]] || unlisted=$((unlisted + 1))
+          done
+          for d in "${dirs[@]}"; do
+            [[ -n "${folders[${d#./}]:-}" ]] || badfolders=$((badfolders + 1))
+          done
+          for p in "${want[@]}"; do [[ -n "${have[$p]:-}" ]] || missing+=("$p"); done
+          if (( unlisted + badfolders + nonreg + ${#missing[@]} > 0 )); then
+            # Name only inventory paths; never print an unlisted name or data.
+            for p in "${missing[@]:0:50}"; do echo "missing: $p"; done
+            echo "::error::evidence refused: $unlisted unlisted file(s), $badfolders unlisted folder(s), $nonreg non-regular entr(y/ies), ${#missing[@]} missing file(s); nothing uploaded"
+            exit 1
+          fi
+          rows=""
+          for p in "${want[@]}"; do
+            mkdir -p "$out/files/$(dirname "$p")"
+            cp -- "$p" "$out/files/$p"
+            size="$(wc -c < "$out/files/$p" | tr -d ' \r')"
+            rows+="$p"$'\t'"$size"$'\t'"$(sha "$out/files/$p")"$'\n'
+          done
+          filesjson="$(printf '%s' "$rows" | jq -cRn '[inputs | split("\t") | {path: .[0], size: (.[1] | tonumber), sha256: .[2]}]' | tr -d '\r')"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg job "$JOB_NAME" --arg runner "$RUNNER_OS_LABEL" --arg group "$GROUP" --arg head "$HEAD_UNDER_TEST" \
+            --arg commit "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg inv "$INVENTORY_PATH" --arg invsha "$INVENTORY_SHA256" \
+            --argjson files "$filesjson" \
+            '{schema: "fork-test-evidence/v1", repository: $repo, run_id: ($run | tonumber),
+              run_attempt: ($attempt | tonumber), job: $job, runner: $runner, group: ($group | tonumber),
+              head_under_test: $head, workflow_commit: $commit, ref: $ref,
+              inventory_path: $inv, inventory_sha256: $invsha, files: $files}' | tr -d '\r' > "$out/MANIFEST.json"
+          echo "EVIDENCE_MANIFEST_BEGIN"
+          cat "$out/MANIFEST.json"
+          echo "EVIDENCE_MANIFEST_END"
+          echo "EVIDENCE_HEAD_UNDER_TEST: $HEAD_UNDER_TEST"
+          echo "EVIDENCE_MANIFEST_SHA256: $(sha "$out/MANIFEST.json")"
+
+      - name: Upload the evidence
+        id: upload
+        if: always() && steps.evidence.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: evidence-a${{ github.run_attempt }}-${{ matrix.os }}-g${{ matrix.group }}
+          path: ${{ runner.temp }}/evidence-out
+          if-no-files-found: error
+          retention-days: 3
+          include-hidden-files: false
+
+      - name: Record the evidence artifact
+        if: always() && steps.upload.outcome == 'success'
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          echo "EVIDENCE_ARTIFACT_ID: $ARTIFACT_ID"
+          echo "EVIDENCE_ARTIFACT_DIGEST: $ARTIFACT_DIGEST"
+          echo "- evidence artifact \`$ARTIFACT_ID\`, digest \`$ARTIFACT_DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
