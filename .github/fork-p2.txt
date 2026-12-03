@@ -1,0 +1,5 @@
+# P2 core capture: storage packet agentmsg_e793aab0, wrapper agentmsg_d10a2ce1.
+slice core
+recipe-sha256 e8ff997eae266440b0082da0a3130e6551af002d6bfb80f1aa4536be4b754485
+os ubuntu-24.04
+os ubuntu-24.04-arm
