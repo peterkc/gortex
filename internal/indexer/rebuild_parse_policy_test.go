@@ -109,8 +109,8 @@ func TestRebuildContractRecipeVersions(t *testing.T) {
 	cFile := rebuildInput{Path: "x.c", Language: "c"}
 	goFile := rebuildInput{Path: "x.go", Language: "go"}
 	beforeHeader := idx.rebuildExtractorRecipe(base, header)
-	// Contract capture v3 guards Go shape capture; the version keys all contract receipts.
-	require.Equal(t, "2f6bdb5bd11cf45ef69e284d98b15bc6f8707660616ef334c07fe5c5ac802dff", hex.EncodeToString(beforeHeader[:]))
+	// Contract capture v4 guards fixture anchor capture; the version keys all contract receipts.
+	require.Equal(t, "8d28db4b52f98ae87f1b818c5ac7153879115787ab7062bbf890d3bf633ef02d", hex.EncodeToString(beforeHeader[:]))
 	require.NotEqual(t, beforeHeader, idx.rebuildExtractorRecipe(rebuildDigest{2}, header))
 	beforeC := idx.rebuildExtractorRecipe(base, cFile)
 	beforeGo := idx.rebuildExtractorRecipe(base, goFile)
