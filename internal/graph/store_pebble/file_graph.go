@@ -244,7 +244,7 @@ func (b *BuildStore) PrepareFileGraph(ctx context.Context, dir string, manifest 
 		if _, _, err := readCloneShinglePayload(r.value, true); err != nil {
 			return err
 		}
-		return gold.add(bytes.Clone(r.key), bytes.Clone(r.value))
+		return nil
 	}); err != nil {
 		return StageTables{}, err
 	}
