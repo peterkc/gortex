@@ -1,0 +1,7 @@
+# gortex-dev gtx-pwi0 head eee848f7: -count=20 ^TestEditProbeRestart; race applies on ubuntu-24.04 only
+os ubuntu-24.04
+os windows-latest
+race true
+timeout 40
+count 20
+pkg ./bench/load ^TestEditProbeRestart
