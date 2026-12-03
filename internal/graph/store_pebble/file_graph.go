@@ -119,7 +119,7 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 			if err := b.writeNode(projectRebuildReceiptNode(n)); err != nil {
 				return err
 			}
-			if !deferred && repo == "" && f.EffectiveLanguage == "go" && n != nil && n.Kind == graph.KindMethod {
+			if !deferred && repo == "" && f.EffectiveLanguage == "go" && n != nil {
 				if goMethods == nil {
 					goMethods = make(map[string]*graph.Node)
 				}
