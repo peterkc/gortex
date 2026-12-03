@@ -1,0 +1,75 @@
+{
+  "expected_source_order_winner_for_a": {
+    "parent_call": {
+      "column": 5,
+      "end": 191,
+      "line": 10,
+      "path": "flow.go",
+      "start": 182,
+      "text": "Pair(a,a)"
+    },
+    "slot": 0
+  },
+  "key_limitation": "from + relation + target + recording file + line, no slot or call column",
+  "line": 10,
+  "offers": [
+    {
+      "parent_call": {
+        "column": 5,
+        "end": 191,
+        "line": 10,
+        "path": "flow.go",
+        "start": 182,
+        "text": "Pair(a,a)"
+      },
+      "slot": 0,
+      "source": "a"
+    },
+    {
+      "parent_call": {
+        "column": 5,
+        "end": 191,
+        "line": 10,
+        "path": "flow.go",
+        "start": 182,
+        "text": "Pair(a,a)"
+      },
+      "slot": 1,
+      "source": "a"
+    },
+    {
+      "parent_call": {
+        "column": 16,
+        "end": 202,
+        "line": 10,
+        "path": "flow.go",
+        "start": 193,
+        "text": "Pair(a,b)"
+      },
+      "slot": 0,
+      "source": "a"
+    },
+    {
+      "parent_call": {
+        "column": 16,
+        "end": 202,
+        "line": 10,
+        "path": "flow.go",
+        "start": 193,
+        "text": "Pair(a,b)"
+      },
+      "slot": 1,
+      "source": "b"
+    }
+  ],
+  "raw_order_requirement": "compare actual accepted offer order independently; only observed first winner can prove first-wins; no source-order assumption without receipt",
+  "recording_file": "flow.go",
+  "relation": "arg_of",
+  "schema": "p2-first-offer/v1",
+  "source_sha256": "624b8ee412edc78b17f02b863d1b8d7a435f7eb36c442b61ce08a16008550051",
+  "source_variant": "gp",
+  "status": "independent source order known; raw offer order unmeasured; no Product proof",
+  "wrong_winner_control": {
+    "slot": 1
+  }
+}

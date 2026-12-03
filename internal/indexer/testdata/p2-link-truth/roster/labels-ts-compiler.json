@@ -1,0 +1,1011 @@
+{
+  "base": "2210e449d095719c06d7bfe31daf02e1c0afc79b",
+  "base_tree": "0af21cae1438c86f0694325a7255aaa12eec71f7",
+  "count": 20,
+  "labels": [
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "import-directory",
+      "id": "1968f5dd2115d7cb7cf5e29f",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        1
+      ],
+      "relation": "imports",
+      "role": "imports",
+      "site": {
+        "column": 31,
+        "end": 43,
+        "line": 1,
+        "path": "consumer.ts",
+        "start": 30,
+        "text": "'./real/item'"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "consumer.ts"
+      },
+      "targets": [
+        {
+          "kind": "file",
+          "path": "real/item.ts"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "kind": "file",
+        "path": "decoy/item.ts"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "import-directory",
+      "id": "6a36c81f50878d74d3abee88",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        2
+      ],
+      "relation": "imports",
+      "role": "imports",
+      "site": {
+        "column": 27,
+        "end": 84,
+        "line": 2,
+        "path": "consumer.ts",
+        "start": 71,
+        "text": "'./real/item'"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "consumer.ts"
+      },
+      "targets": [
+        {
+          "kind": "file",
+          "path": "real/item.ts"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "kind": "file",
+        "path": "decoy/item.ts"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "import-directory",
+      "id": "14c40c76044f8be2947bf06f",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        3
+      ],
+      "relation": "imports",
+      "role": "imports",
+      "site": {
+        "column": 31,
+        "end": 130,
+        "line": 3,
+        "path": "consumer.ts",
+        "start": 116,
+        "text": "'./decoy/item'"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "consumer.ts"
+      },
+      "targets": [
+        {
+          "kind": "file",
+          "path": "decoy/item.ts"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "kind": "file",
+        "path": "real/item.ts"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "re-export",
+      "id": "a82971fcf466b894dec01587",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        1
+      ],
+      "relation": "re_exports",
+      "role": "re_exports",
+      "site": {
+        "column": 33,
+        "end": 45,
+        "line": 1,
+        "path": "barrel.ts",
+        "start": 32,
+        "text": "'./real/item'"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "barrel.ts"
+      },
+      "targets": [
+        {
+          "kind": "file",
+          "path": "real/item.ts"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "kind": "file",
+        "path": "decoy/item.ts"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "ordinary-call",
+      "id": "62972f3816db87d5d73daf74",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        6
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 5,
+        "end": 208,
+        "line": 6,
+        "path": "consumer.ts",
+        "start": 201,
+        "text": "w.run()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 151,
+        "kind": "function",
+        "line": 4,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 148,
+        "text": "use"
+      },
+      "targets": [
+        {
+          "column": 5,
+          "end": 108,
+          "kind": "method",
+          "line": 4,
+          "owner": "Worker",
+          "path": "real/item.ts",
+          "start": 105,
+          "text": "run"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 50,
+        "kind": "method",
+        "line": 3,
+        "owner": "Worker",
+        "path": "decoy/item.ts",
+        "start": 47,
+        "text": "run"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "instantiation",
+      "id": "5938a3c485774be87020b0a7",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        5
+      ],
+      "relation": "instantiates",
+      "role": "instantiates",
+      "site": {
+        "column": 22,
+        "end": 195,
+        "line": 5,
+        "path": "consumer.ts",
+        "start": 184,
+        "text": "new Local()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 151,
+        "kind": "function",
+        "line": 4,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 148,
+        "text": "use"
+      },
+      "targets": [
+        {
+          "column": 14,
+          "end": 60,
+          "kind": "type",
+          "line": 2,
+          "owner": "",
+          "path": "real/item.ts",
+          "start": 54,
+          "text": "Worker"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 14,
+        "end": 19,
+        "kind": "type",
+        "line": 1,
+        "owner": "",
+        "path": "decoy/item.ts",
+        "start": 13,
+        "text": "Worker"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "field-write",
+      "id": "1b3bf34ecc3c25a069ecf7e3",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {},
+      "mode": "positive",
+      "recording_lines": [
+        7
+      ],
+      "relation": "writes",
+      "role": "writes",
+      "site": {
+        "column": 5,
+        "end": 221,
+        "line": 7,
+        "path": "consumer.ts",
+        "start": 214,
+        "text": "w.value"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 151,
+        "kind": "function",
+        "line": 4,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 148,
+        "text": "use"
+      },
+      "targets": [
+        {
+          "column": 5,
+          "end": 90,
+          "kind": "field",
+          "line": 3,
+          "owner": "Worker",
+          "path": "real/item.ts",
+          "start": 85,
+          "text": "value"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 31,
+        "kind": "field",
+        "line": 2,
+        "owner": "Worker",
+        "path": "decoy/item.ts",
+        "start": 26,
+        "text": "value"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "field-capability",
+      "id": "5e38f5a841f763af610c31b1",
+      "language": "ts",
+      "mandatory": false,
+      "meta": {
+        "access": "write"
+      },
+      "mode": "outside",
+      "reason": "TS class properties historically KindVariable (node.go:35–44), capability writer only KindField. Source role still independently labeled, no capability accuracy claim.",
+      "recording_lines": [
+        7
+      ],
+      "relation": "accesses_field",
+      "role": "accesses_field",
+      "site": {
+        "column": 5,
+        "end": 221,
+        "line": 7,
+        "path": "consumer.ts",
+        "start": 214,
+        "text": "w.value"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 151,
+        "kind": "function",
+        "line": 4,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 148,
+        "text": "use"
+      },
+      "targets": [],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 31,
+        "kind": "field",
+        "line": 2,
+        "owner": "Worker",
+        "path": "decoy/item.ts",
+        "start": 26,
+        "text": "value"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "field-read",
+      "id": "f5e91f9c863b7b4aca80bb12",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {},
+      "mode": "positive",
+      "recording_lines": [
+        8
+      ],
+      "relation": "reads",
+      "role": "reads",
+      "site": {
+        "column": 19,
+        "end": 260,
+        "line": 8,
+        "path": "consumer.ts",
+        "start": 253,
+        "text": "w.value"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 151,
+        "kind": "function",
+        "line": 4,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 148,
+        "text": "use"
+      },
+      "targets": [
+        {
+          "column": 5,
+          "end": 90,
+          "kind": "field",
+          "line": 3,
+          "owner": "Worker",
+          "path": "real/item.ts",
+          "start": 85,
+          "text": "value"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 31,
+        "kind": "field",
+        "line": 2,
+        "owner": "Worker",
+        "path": "decoy/item.ts",
+        "start": 26,
+        "text": "value"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "field-capability",
+      "id": "d6d6f851d8dc47dc3a9a59c8",
+      "language": "ts",
+      "mandatory": false,
+      "meta": {
+        "access": "read"
+      },
+      "mode": "outside",
+      "reason": "TS class properties historically KindVariable (node.go:35–44), capability writer only KindField. Source role still independently labeled, no capability accuracy claim.",
+      "recording_lines": [
+        8
+      ],
+      "relation": "accesses_field",
+      "role": "accesses_field",
+      "site": {
+        "column": 19,
+        "end": 260,
+        "line": 8,
+        "path": "consumer.ts",
+        "start": 253,
+        "text": "w.value"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 151,
+        "kind": "function",
+        "line": 4,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 148,
+        "text": "use"
+      },
+      "targets": [],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 31,
+        "kind": "field",
+        "line": 2,
+        "owner": "Worker",
+        "path": "decoy/item.ts",
+        "start": 26,
+        "text": "value"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "data-type",
+      "id": "dafea8160cf9be162b4f325b",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        5
+      ],
+      "relation": "typed_as",
+      "role": "typed_as",
+      "site": {
+        "column": 14,
+        "end": 181,
+        "line": 5,
+        "path": "consumer.ts",
+        "start": 176,
+        "text": "Local"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 11,
+        "end": 174,
+        "kind": "local",
+        "line": 5,
+        "owner": "use",
+        "path": "consumer.ts",
+        "start": 173,
+        "text": "w"
+      },
+      "targets": [
+        {
+          "column": 14,
+          "end": 60,
+          "kind": "type",
+          "line": 2,
+          "owner": "",
+          "path": "real/item.ts",
+          "start": 54,
+          "text": "Worker"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 14,
+        "end": 19,
+        "kind": "type",
+        "line": 1,
+        "owner": "",
+        "path": "decoy/item.ts",
+        "start": 13,
+        "text": "Worker"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "result-type",
+      "id": "820d18e635951da60f92eed3",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        4
+      ],
+      "relation": "returns",
+      "role": "returns",
+      "site": {
+        "column": 24,
+        "end": 160,
+        "line": 4,
+        "path": "consumer.ts",
+        "start": 155,
+        "text": "Local"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 151,
+        "kind": "function",
+        "line": 4,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 148,
+        "text": "use"
+      },
+      "targets": [
+        {
+          "column": 14,
+          "end": 60,
+          "kind": "type",
+          "line": 2,
+          "owner": "",
+          "path": "real/item.ts",
+          "start": 54,
+          "text": "Worker"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 14,
+        "end": 19,
+        "kind": "type",
+        "line": 1,
+        "owner": "",
+        "path": "decoy/item.ts",
+        "start": 13,
+        "text": "Worker"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "ordinary-call",
+      "id": "bf44286286b2acc95353d049",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "ambiguous",
+      "reason": "union receiver of two implementations; no one exact runtime target",
+      "recording_lines": [
+        11
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 45,
+        "end": 329,
+        "line": 11,
+        "path": "consumer.ts",
+        "start": 322,
+        "text": "w.run()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 301,
+        "kind": "function",
+        "line": 11,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 294,
+        "text": "dynamic"
+      },
+      "targets": [],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 50,
+        "kind": "method",
+        "line": 3,
+        "owner": "Worker",
+        "path": "decoy/item.ts",
+        "start": 47,
+        "text": "run"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending+pristine-intrinsics",
+      "family": "web-platform",
+      "id": "def4f3348c4aec8a12b57095",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {
+        "link_status": "platform"
+      },
+      "mode": "positive",
+      "recording_lines": [
+        12
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 49,
+        "end": 392,
+        "line": 12,
+        "path": "consumer.ts",
+        "start": 381,
+        "text": "xs.slice(0)"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 357,
+        "kind": "function",
+        "line": 12,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 349,
+        "text": "platform"
+      },
+      "targets": [
+        {
+          "kind": "method",
+          "name": "slice",
+          "package": "Array"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 13,
+        "end": 413,
+        "kind": "method",
+        "line": 13,
+        "owner": "Box",
+        "path": "consumer.ts",
+        "start": 408,
+        "text": "slice"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "web-platform",
+      "id": "872624ea377ec30ea12302ff",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {
+        "forbid_link_status": "platform"
+      },
+      "mode": "positive",
+      "recording_lines": [
+        14
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 41,
+        "end": 499,
+        "line": 14,
+        "path": "consumer.ts",
+        "start": 489,
+        "text": "b.slice(0)"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 471,
+        "kind": "function",
+        "line": 14,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 465,
+        "text": "shadow"
+      },
+      "targets": [
+        {
+          "column": 13,
+          "end": 413,
+          "kind": "method",
+          "line": 13,
+          "owner": "Box",
+          "path": "consumer.ts",
+          "start": 408,
+          "text": "slice"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "kind": "method",
+        "name": "slice",
+        "package": "Array"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "ordinary-call",
+      "id": "b474201225e3bc853cefd482",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        16
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 36,
+        "end": 577,
+        "line": 16,
+        "path": "consumer.ts",
+        "start": 570,
+        "text": "w.run()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 556,
+        "kind": "function",
+        "line": 16,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 551,
+        "text": "local"
+      },
+      "targets": [
+        {
+          "column": 16,
+          "end": 521,
+          "kind": "method",
+          "line": 15,
+          "owner": "Worker",
+          "path": "consumer.ts",
+          "start": 518,
+          "text": "run"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 108,
+        "kind": "method",
+        "line": 4,
+        "owner": "Worker",
+        "path": "real/item.ts",
+        "start": 105,
+        "text": "run"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "extends",
+      "id": "9e2199d667ac434b4476cf39",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        17
+      ],
+      "relation": "extends",
+      "role": "extends",
+      "site": {
+        "column": 27,
+        "end": 612,
+        "line": 17,
+        "path": "consumer.ts",
+        "start": 607,
+        "text": "Local"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 14,
+        "end": 598,
+        "kind": "type",
+        "line": 17,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 594,
+        "text": "More"
+      },
+      "targets": [
+        {
+          "column": 14,
+          "end": 60,
+          "kind": "type",
+          "line": 2,
+          "owner": "",
+          "path": "real/item.ts",
+          "start": 54,
+          "text": "Worker"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 14,
+        "end": 19,
+        "kind": "type",
+        "line": 1,
+        "owner": "",
+        "path": "decoy/item.ts",
+        "start": 13,
+        "text": "Worker"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "implements",
+      "id": "d1abec68d9d43dd17348cd00",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        17
+      ],
+      "relation": "implements",
+      "role": "implements",
+      "site": {
+        "column": 44,
+        "end": 630,
+        "line": 17,
+        "path": "consumer.ts",
+        "start": 624,
+        "text": "Runner"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 14,
+        "end": 598,
+        "kind": "type",
+        "line": 17,
+        "owner": "",
+        "path": "consumer.ts",
+        "start": 594,
+        "text": "More"
+      },
+      "targets": [
+        {
+          "column": 18,
+          "end": 23,
+          "kind": "interface",
+          "line": 1,
+          "owner": "",
+          "path": "real/item.ts",
+          "start": 17,
+          "text": "Runner"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 14,
+        "end": 19,
+        "kind": "type",
+        "line": 1,
+        "owner": "",
+        "path": "decoy/item.ts",
+        "start": 13,
+        "text": "Worker"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "override",
+      "id": "aefc4ac2175b1c9960979155",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        18
+      ],
+      "relation": "overrides",
+      "role": "overrides",
+      "site": {
+        "column": 14,
+        "end": 649,
+        "line": 18,
+        "path": "consumer.ts",
+        "start": 646,
+        "text": "run"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 14,
+        "end": 649,
+        "kind": "method",
+        "line": 18,
+        "owner": "More",
+        "path": "consumer.ts",
+        "start": 646,
+        "text": "run"
+      },
+      "targets": [
+        {
+          "column": 5,
+          "end": 108,
+          "kind": "method",
+          "line": 4,
+          "owner": "Worker",
+          "path": "real/item.ts",
+          "start": 105,
+          "text": "run"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 50,
+        "kind": "method",
+        "line": 3,
+        "owner": "Worker",
+        "path": "decoy/item.ts",
+        "start": 47,
+        "text": "run"
+      }
+    },
+    {
+      "basis": "ts-compiler-ci-pending",
+      "family": "ordinary-call",
+      "id": "f767df42d9476fc0c3cb3c89",
+      "language": "ts",
+      "mandatory": true,
+      "mode": "positive",
+      "recording_lines": [
+        18
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 28,
+        "end": 671,
+        "line": 18,
+        "path": "consumer.ts",
+        "start": 660,
+        "text": "super.run()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 14,
+        "end": 649,
+        "kind": "method",
+        "line": 18,
+        "owner": "More",
+        "path": "consumer.ts",
+        "start": 646,
+        "text": "run"
+      },
+      "targets": [
+        {
+          "column": 5,
+          "end": 108,
+          "kind": "method",
+          "line": 4,
+          "owner": "Worker",
+          "path": "real/item.ts",
+          "start": 105,
+          "text": "run"
+        }
+      ],
+      "variant": "ts",
+      "wrong_target": {
+        "column": 5,
+        "end": 50,
+        "kind": "method",
+        "line": 3,
+        "owner": "Worker",
+        "path": "decoy/item.ts",
+        "start": 47,
+        "text": "run"
+      }
+    }
+  ],
+  "schema": "p2-link-labels/v2",
+  "slice": "ts-compiler"
+}

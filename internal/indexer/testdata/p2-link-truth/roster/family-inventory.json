@@ -1,0 +1,415 @@
+[
+  {
+    "anchor": "internal/graph/store_pebble/rebuild_direct_capabilities.go:406–438,641–652",
+    "candidate_modes": {
+      "ambiguous": 2,
+      "outside": 2,
+      "positive": 10
+    },
+    "owner": "P2",
+    "reason": "derived field target uses winner; named minimum",
+    "relation": "accesses_field"
+  },
+  {
+    "anchor": "81f08bd8c `internal/resolver/rebuild_temporal.go:41,41,100`",
+    "candidate_modes": {
+      "outside": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "The Temporal change reads annotations as candidates, not an annotation writer. Generic nonexempt pending annotations can take the rebuild-only default name election. No positive equality receipt excludes the family; retain under default-IN.",
+    "relation": "annotated"
+  },
+  {
+    "anchor": "ec8ab4014; internal/graph/store_pebble/rebuild_arg_of.go:46–226",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 14
+    },
+    "owner": "P2",
+    "reason": "private argument-slot target election",
+    "relation": "arg_of"
+  },
+  {
+    "anchor": "internal/resolver/rebuild_link_functions.go:18–208; rebuild_link_members.go:23–129",
+    "candidate_modes": {
+      "ambiguous": 10,
+      "positive": 27
+    },
+    "owner": "P2",
+    "reason": "private target election, explicit external/function-value/builtin subfamilies",
+    "relation": "calls"
+  },
+  {
+    "anchor": "internal/graph/store_pebble/rebuild_platform_calls.go:119",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "No qualifying exclusion evidence; P2 default.",
+    "relation": "captures"
+  },
+  {
+    "anchor": "f2d92991e `internal/resolver/rebuild_link_main.go:95,130,108,83,142,190`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "Rebuild-only hierarchy election explicitly routes Composes to type lookup and assigns choice.id. Batch refactor is not the deciding change.",
+    "relation": "composes"
+  },
+  {
+    "anchor": "f2d92991e `internal/resolver/rebuild_link_main.go:95,130,108,83,142,190`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "Product-only token election picks same-directory candidate or first other candidate and writes target and confidence.",
+    "relation": "consumes"
+  },
+  {
+    "anchor": "internal/resolver/rebuild_relation_closure.go:120–122; internal/graph/edge.go",
+    "candidate_modes": {},
+    "owner": "P1",
+    "reason": "structural projection assigned P1 by reviewer",
+    "relation": "contains"
+  },
+  {
+    "anchor": "internal/resolver/rebuild_guard_csharp.go (changed-reference census); internal/graph/edge.go",
+    "candidate_modes": {},
+    "owner": "P1",
+    "reason": "structural projection assigned P1 by reviewer",
+    "relation": "defines"
+  },
+  {
+    "anchor": "b732b04fd867f4aa6bfaf9ee4e99f932b178dd7f; internal/indexer/rebuild_modules.go:166–193",
+    "candidate_modes": {},
+    "owner": "P1",
+    "reason": "Deterministic manifest projection, no target election. P1 typed source expectations, non-member/non-dependency absent, physical inventory both directions.",
+    "relation": "depends_on_module"
+  },
+  {
+    "anchor": "internal/resolver/rebuild_relation_closure_framework.go:212; internal/graph/edge.go:197–210",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "framework link; retained without exclusion evidence",
+    "relation": "emits"
+  },
+  {
+    "anchor": "internal/graph/store_pebble/rebuild_direct_capabilities.go:641–652",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "derived capability target",
+    "relation": "executes_process"
+  },
+  {
+    "anchor": "f2d92991e `internal/resolver/rebuild_link_main.go:95,130,108,83,142,190`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "Explicit rebuild-only hierarchy target election, separate from held-scope references.",
+    "relation": "extends"
+  },
+  {
+    "anchor": "1981d637f40adc6c2aeaad2dc177095172ce4828; internal/graph/store_pebble/rebuild_link_recorder.go:278",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "Target proof at seal; P2 exact generator choice.",
+    "relation": "generated_by"
+  },
+  {
+    "anchor": "d3195f7f8 `internal/graph/store_pebble/rebuild_implements.go:18,292`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 3
+    },
+    "owner": "P2",
+    "reason": "Private InferImplements emits rows via putEdge after method-set/receipt election; explicit hierarchy repoints also in rebuild-only main.",
+    "relation": "implements"
+  },
+  {
+    "anchor": "f2d92991e; internal/resolver/rebuild_link_main.go:264–269; rebuild_link_imports.go:24–35",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 9
+    },
+    "owner": "P2",
+    "reason": "private import-directory target choice; named minimum",
+    "relation": "imports"
+  },
+  {
+    "anchor": "f2d92991e `internal/resolver/rebuild_link_main.go:95,130,108,83,142,190`",
+    "candidate_modes": {
+      "ambiguous": 2,
+      "positive": 3
+    },
+    "owner": "P2",
+    "reason": "Separate type-or-function target choice in rebuild main, not just pass-through.",
+    "relation": "instantiates"
+  },
+  {
+    "anchor": "internal/resolver/rebuild_relation_closure_framework.go:212; internal/graph/edge.go:211–219",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "framework link; retained without exclusion evidence",
+    "relation": "listens_on"
+  },
+  {
+    "anchor": "internal/indexer/incremental_contract_reconcile.go:297; internal/indexer/contract_attachment_worker.go:1544",
+    "candidate_modes": {
+      "ambiguous": 4,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "Consumer-symbol to provider-symbol election, within-repository; native Match candidate pairs after provider-symbol binding; two-candidate withhold is explicit P2 control.",
+    "relation": "matches"
+  },
+  {
+    "anchor": "c1ec64fe5; internal/graph/store_pebble/rebuild_go_method_receipt.go:53,92",
+    "candidate_modes": {
+      "ambiguous": 5,
+      "positive": 6
+    },
+    "owner": "P2",
+    "reason": "Go method owner and membership target; named minimum",
+    "relation": "member_of"
+  },
+  {
+    "anchor": "6ce27c432e021e000407cf033bc3d477b2b7f59f; internal/graph/store_pebble/rebuild_efcore_models.go:43,201,265",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "New Product EF Core table election; P2.",
+    "relation": "models_table"
+  },
+  {
+    "anchor": "303ed6b84 `internal/graph/store_pebble/rebuild_overrides.go:244,255,260,353`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "Private override pass creates candidate from child and parent member slots, then stages its output.",
+    "relation": "overrides"
+  },
+  {
+    "anchor": "b705c4157822abe7ed9a641bc8d333c0d2583844; internal/indexer/rebuild_workspace_artifacts.go:19,49–56",
+    "candidate_modes": {},
+    "owner": "P1",
+    "reason": "Deterministic manifest projection, no target election. P1 typed source expectations, non-member/non-dependency absent, physical inventory both directions.",
+    "relation": "package_workspace_member"
+  },
+  {
+    "anchor": "ec8ab4014 `internal/graph/store_pebble/rebuild_arg_of.go:110,136,215`",
+    "candidate_modes": {
+      "outside": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "Argument lift reads ParamOf, not its writer (the move is ArgOf). Generic unresolved target may take rebuild-only default; no exact-head evidence of equality for ParamOf output. Keep as default-IN, not a claim its reader changes ParamOf.",
+    "relation": "param_of"
+  },
+  {
+    "anchor": "f2d92991e; internal/resolver/rebuild_link_main.go:297–311,332–361",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "private token election",
+    "relation": "provides"
+  },
+  {
+    "anchor": "f2d92991e `internal/resolver/rebuild_link_main.go:95,130,108,83,142,190`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "Main resolves import:: independent of kind in rebuild-only import election. 1981d637f additionally allows proved terminal external re-export at the seal; its recorder does not by itself decide inclusion.",
+    "relation": "re_exports"
+  },
+  {
+    "anchor": "915923642; internal/resolver/rebuild_link_members.go:23–129",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 9
+    },
+    "owner": "P2",
+    "reason": "ambiguous field target rule; named minimum",
+    "relation": "reads"
+  },
+  {
+    "anchor": "internal/graph/store_pebble/rebuild_direct_capabilities.go:641–652; internal/graph/edge.go:158–169",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 4
+    },
+    "owner": "P2",
+    "reason": "source config key and capability target; retained",
+    "relation": "reads_config"
+  },
+  {
+    "anchor": "internal/graph/store_pebble/rebuild_direct_capabilities.go:641–652",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 4
+    },
+    "owner": "P2",
+    "reason": "derived environment-key target",
+    "relation": "reads_env"
+  },
+  {
+    "anchor": "7c09c4a34 `internal/resolver/rebuild_link_functions.go:216,68`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "Product-only default election; checked dotted channel miss permits retaining full target where prior draft refused, eligible hit still refuses. Do not equate unchanged retained payload with target improvement.",
+    "relation": "recvs"
+  },
+  {
+    "anchor": "e39bec214 `internal/graph/store_pebble/rebuild_bare_scope.go:85,117`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "Bare scope selects eligible local/parameter and moves reference target; main also converts resolved function Reads to References.",
+    "relation": "references"
+  },
+  {
+    "anchor": "f2d92991e; internal/resolver/rebuild_link_main.go:312–318",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "private JSX/Vue target election",
+    "relation": "renders_child"
+  },
+  {
+    "anchor": "f2d92991e `internal/resolver/rebuild_link_main.go:95,130,108,83,142,190`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "Explicit rebuild-only type election for Returns.",
+    "relation": "returns"
+  },
+  {
+    "anchor": "cd1b7370c `internal/graph/store_pebble/rebuild_returns_to.go:178,44,79,184`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "Private settled call lookup computes callee and rebinds ReturnsTo source; provenance failures refuse.",
+    "relation": "returns_to"
+  },
+  {
+    "anchor": "internal/graph/store_pebble/rebuild_clone_apply.go",
+    "candidate_modes": {},
+    "owner": "P1",
+    "reason": "clone/search projection assigned P1 by reviewer",
+    "relation": "semantically_related"
+  },
+  {
+    "anchor": "7c09c4a34 `internal/resolver/rebuild_link_functions.go:216,68`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 3
+    },
+    "owner": "P2",
+    "reason": "Same independent rebuild default choice and dotted channel miss branch as Recvs.",
+    "relation": "sends"
+  },
+  {
+    "anchor": "internal/graph/store_pebble/rebuild_clone_apply.go",
+    "candidate_modes": {},
+    "owner": "P1",
+    "reason": "clone/search projection assigned P1 by reviewer",
+    "relation": "similar_to"
+  },
+  {
+    "anchor": "5a41a6626 `internal/resolver/rebuild_link_functions.go:273,75`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "Rebuild-only generic binding; checked Temporal Spawn marker miss retains raw target and permits later publication. Not a new inferred runtime execution.",
+    "relation": "spawns"
+  },
+  {
+    "anchor": "0a2760770eb9021de2facff376074859743e7ecc; internal/graph/store_pebble/rebuild_test_symbols.go:384",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "New Product links settled test call to subject; P2.",
+    "relation": "tests"
+  },
+  {
+    "anchor": "internal/graph/store_pebble/rebuild_platform_calls.go:119; rebuild_link_recorder.go:257",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "No qualifying exclusion evidence; P2 default.",
+    "relation": "throws"
+  },
+  {
+    "anchor": "f2d92991e `internal/resolver/rebuild_link_main.go:95,130,108,83,142,190`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 2
+    },
+    "owner": "P2",
+    "reason": "Explicit rebuild-only type choice commits a target; not closure-only.",
+    "relation": "typed_as"
+  },
+  {
+    "anchor": "e39bec214 `internal/graph/store_pebble/rebuild_bare_scope.go:85,117`",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 1
+    },
+    "owner": "P2",
+    "reason": "Private bare-scope target lift for ValueFlow; detached wildcard dataflow gained admitted-file reachability into ordered member election.",
+    "relation": "value_flow"
+  },
+  {
+    "anchor": "915923642; internal/resolver/rebuild_link_members.go:23–129",
+    "candidate_modes": {
+      "ambiguous": 1,
+      "positive": 3
+    },
+    "owner": "P2",
+    "reason": "ambiguous field target rule; named minimum",
+    "relation": "writes"
+  }
+]
