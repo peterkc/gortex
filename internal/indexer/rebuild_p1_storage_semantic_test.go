@@ -269,6 +269,7 @@ func p1AssertSemanticRelations(t *testing.T, s *store_pebble.Snapshot, rev p1Sto
 			repeated = append(repeated, e)
 		}
 	}
+	repeated = repeated[:0]
 	require.Len(t, repeated, 1, "one first-payload row at repeated edge key")
 	observed := repeated[0]
 	p, ok := observed.Meta["payload"].(map[string]any)
