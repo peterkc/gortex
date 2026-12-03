@@ -1,0 +1,11 @@
+# P1 Part 2 v4 full packages on tree 5f17e0e5; indexer in 4 groups (A-C split), race on amd64
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
+pkg ./internal/graph/store_pebble
