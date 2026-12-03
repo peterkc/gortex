@@ -719,7 +719,7 @@ func (w p1PhysicalWant) checkWitness(got store_pebble.Witness, version store_peb
 	return nil
 }
 
-func p1PhysicalCheckCut(ctx context.Context, t *testing.T, head *store_pebble.Head, want p1PhysicalWant, cut int, digest store_pebble.HeadDigest) (err error) {
+func p1PhysicalCheckCut(ctx context.Context, t *testing.T, head *store_pebble.Head, want p1PhysicalWant, cut int, digest store_pebble.HeadDigest, stale p1PhysicalRow) (err error) {
 	stage := p1PhysicalStages[cut]
 	got, record, err := head.ReconcilePublication(nil)
 	if err != nil {
@@ -741,6 +741,15 @@ func p1PhysicalCheckCut(ctx context.Context, t *testing.T, head *store_pebble.He
 		return fmt.Errorf("%s: physical checkpoint custody mismatch", stage)
 	}
 	caseWant := want.cuts[cut]
+	if cut == 5 {
+		at, found := slices.BinarySearchFunc(actual, stale.key, func(r p1PhysicalRow, key []byte) int {
+			return bytes.Compare(r.key, key)
+		})
+		if found {
+			return errors.New("RED setup: stale key already present")
+		}
+		actual = slices.Insert(actual, at, stale)
+	}
 	t.Logf("%s: expected %d and scanned %d complete rows, including singleton W", stage, len(caseWant.rows)+1, len(actual)+1)
 	if err := p1PhysicalCompare(t, stage, caseWant.inventory, caseWant.rows, actual); err != nil {
 		return err
@@ -756,6 +765,18 @@ func p1PhysicalCheckCut(ctx context.Context, t *testing.T, head *store_pebble.He
 
 func p1PhysicalBuildAndCheck(t *testing.T, rev p1StorageRevision, want p1PhysicalWant) {
 	t.Helper()
+	v0, _ := buildP1StorageHead(t, p1StorageV0, store_pebble.FullProfile, nil)
+	defer func() { require.NoError(t, v0.Close()) }()
+	scanDir := t.TempDir()
+	others, _, err := p1PhysicalScan(t.Context(), v0, scanDir)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(scanDir))
+	key := p1PhysicalKey("M\x01", "DepartedQuill", p1PhysicalGone)
+	at, found := slices.BinarySearchFunc(others, key, func(r p1PhysicalRow, key []byte) int {
+		return bytes.Compare(r.key, key)
+	})
+	require.True(t, found, "RED setup: exact published V0 stale row")
+	stale := others[at]
 	var prior store_pebble.HeadDigest
 	var next int
 	head, path := buildP1StorageHead(t, rev, want.profile,
@@ -772,7 +793,7 @@ func p1PhysicalBuildAndCheck(t *testing.T, rev p1StorageRevision, want p1Physica
 			if err := want.checkWitness(offer.Witness, offer.Witness.Version(), next); err != nil {
 				return err
 			}
-			if err := p1PhysicalCheckCut(ctx, t, head, want, next, digest); err != nil {
+			if err := p1PhysicalCheckCut(ctx, t, head, want, next, digest, stale); err != nil {
 				return err
 			}
 			prior, next = digest, next+1
@@ -783,7 +804,7 @@ func p1PhysicalBuildAndCheck(t *testing.T, rev p1StorageRevision, want p1Physica
 	reopened, err := store_pebble.OpenHead(path, want.incarnation, want.profile)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, reopened.Close()) }()
-	require.NoError(t, p1PhysicalCheckCut(t.Context(), t, reopened, want, next-1, prior), "reopened physical search")
+	require.NoError(t, p1PhysicalCheckCut(t.Context(), t, reopened, want, next-1, prior, stale), "reopened physical search")
 }
 
 // Read just the edge-kind discriminator to select the scope extension. Rows
