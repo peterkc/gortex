@@ -241,8 +241,9 @@ type sharedReceiptCallers struct {
 
 // sharedReceiptWindow is when one other edit can move main.go under a read:
 // from its edit_file request, because the disk write and its projection
-// precede ticket admission (tools_fileops.go:1062, :1077), until its ticket's
-// last tier. A zero settled means it never settled.
+// precede ticket admission (tools_fileops.go:1062, :1077), until about its
+// ticket's last tier (DerivedAt, slightly before retirement). A zero settled
+// means it never settled.
 type sharedReceiptWindow struct{ from, settled time.Time }
 
 type sharedReceiptVerdict int
@@ -423,6 +424,9 @@ func (f *sharedReceiptFixture) observe(offer *sharedReceiptOffer) {
 		err = sharedReceiptOwnImpact(impact, want)
 	}
 	offer.impactErr = err
+	if err != nil {
+		f.captureFailure(ctx, offer, err)
+	}
 	offer.finished = time.Now()
 }
 
