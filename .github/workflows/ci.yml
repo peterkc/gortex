@@ -322,10 +322,8 @@ jobs:
 
   lint:
     runs-on: ubuntu-24.04
-    # actions: write lets the main run delete its older lint caches.
     permissions:
       contents: read
-      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -357,26 +355,15 @@ jobs:
             ci-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
             ci-go-ubuntu-24.04-${{ steps.go-paths.outputs.version }}-
 
-      # golangci-lint-action's own cache key stays fixed for 7 days, and a
-      # hit on it never saves, so its first small save was reused unchanged.
-      # Main saves the lint cache under a new key on every run instead; every
-      # ref restores the newest one. Stale entries are safe: golangci-lint
-      # keys its results by file content.
-      - name: Restore the lint cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/golangci-lint
-          key: ci-lint-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
-          restore-keys: |
-            ci-lint-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
-            ci-lint-${{ steps.go-paths.outputs.version }}-
-
       - name: Cgo aliasing flags
         run: sh scripts/check-cgo-flags.sh
 
       - name: CI test layout
         run: go run ./scripts/ci-test --check-workflow .github/workflows/ci.yml
 
+      # No lint cache: a warm 1.3 MB one saved no measurable time, and the
+      # action's own cache keeps its first small save for 7 days. The Go
+      # caches above give the warm-run gain.
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
@@ -398,24 +385,6 @@ jobs:
             echo "FATAL: go.mod/go.sum are not tidy — run \`go mod tidy\` and commit the result" >&2
             exit 1
           fi
-
-      - name: Save the lint cache
-        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/golangci-lint
-          key: ci-lint-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
-
-      - name: Delete older main lint caches
-        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEEP: ci-lint-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key ci-lint- -L 100 --json id,key |
-            jq -r --arg keep "$KEEP" '.[] | select(.key != $keep) | .id' |
-            while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY"; done
 
   build-onnx:
     runs-on: ubuntu-24.04
