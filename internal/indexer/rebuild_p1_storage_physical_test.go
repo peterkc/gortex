@@ -741,6 +741,26 @@ func p1PhysicalCheckCut(ctx context.Context, t *testing.T, head *store_pebble.He
 		return fmt.Errorf("%s: physical checkpoint custody mismatch", stage)
 	}
 	caseWant := want.cuts[cut]
+	if cut == 2 {
+		_, edges, _ := p1PhysicalSeeded(false, true, true)
+		elected := edges[0]
+		key := elected.directed("E\x01", p1PhysicalAlpha)
+		at, found := slices.BinarySearchFunc(actual, key, func(r p1PhysicalRow, key []byte) int {
+			return bytes.Compare(r.key, key)
+		})
+		if !found {
+			return errors.New("RED setup: elected outgoing row not present")
+		}
+		wire := actual[at].value
+		oldLen := binary.AppendUvarint(nil, uint64(len(elected.meta)))
+		pos := len(wire) - len(oldLen) - len(elected.meta)
+		bad, wrong := []byte("\x07integer\x04\x0e"), []byte("\x07integer\x02\x01"+"7")
+		if pos < 0 || !bytes.Equal(wire[pos:pos+len(oldLen)], oldLen) || !bytes.Equal(wire[pos+len(oldLen):], elected.meta) || bytes.Count(elected.meta, bad) != 1 {
+			return errors.New("RED setup: expected typed integer frame not present")
+		}
+		frame := bytes.Replace(wire[pos+len(oldLen):], bad, wrong, 1)
+		actual[at].value = append(binary.AppendUvarint(bytes.Clone(wire[:pos]), uint64(len(frame))), frame...)
+	}
 	t.Logf("%s: expected %d and scanned %d complete rows, including singleton W", stage, len(caseWant.rows)+1, len(actual)+1)
 	if err := p1PhysicalCompare(t, stage, caseWant.inventory, caseWant.rows, actual); err != nil {
 		return err
