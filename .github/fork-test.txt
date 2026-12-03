@@ -1,0 +1,7 @@
+# P1 Part 2 v4 GREEN on tree 5f17e0e5, option C
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^TestRebuildP1StoragePhysical(Modules)?$
