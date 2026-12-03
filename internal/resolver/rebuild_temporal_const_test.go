@@ -24,7 +24,7 @@ func TestRebuildTemporalConstCollapseOrder(t *testing.T) {
 		rows      int
 	}{
 		{name: "referent-first", passes: 1, rows: 10},
-		{name: "dependent-first", reverse: true, wideNames: true, passes: 8, rows: 9},
+		{name: "dependent-first", reverse: true, wideNames: true, passes: 9, rows: 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			facts, aliases := temporalConstChain(tc.reverse)
@@ -41,28 +41,30 @@ func TestRebuildTemporalConstCollapseOrder(t *testing.T) {
 				require.Len(t, saved[name], 1)
 				require.Equal(t, aliases[name], saved[name][0].Meta["const_ref"])
 			}
-			forwardRows := orderedTemporalConstRows(forceTemporalConstSweep(order, aliases, maps.Clone(seed)))
-			backwardRows := orderedTemporalConstRows(forceTemporalConstSweep(backward, aliases, maps.Clone(seed)))
-			require.Len(t, backwardRows, tc.rows)
-			// At the rebuild's cap of eight passes the alphabetic traversal
-			// settles a different set. Native converges since 63d6e544, so this
-			// is the rebuild's own capped result, not a native one.
-			require.NotEqual(t, forwardRows, backwardRows)
-			t.Logf("raw sorted sweep: %v; raw reverse sweep: %v", forwardRows, backwardRows)
+			// Every chain name reaches the literal in either order: the
+			// collapse runs to its fixpoint, as native does since 63d6e544.
+			// Dependent-first order needs one pass per alias.
+			want := map[string]string{"Terminal": "workflow"}
+			for _, name := range order {
+				want[name] = "workflow"
+			}
+			wantRows := orderedTemporalConstRows(want)
+			require.Len(t, wantRows, tc.rows)
+			require.Equal(t, wantRows, orderedTemporalConstRows(buildConstDerefMap(native, order)))
 
 			names := append(slices.Clone(backward), "Terminal", "A01", "")
 			minScratchBytes := uint64(1)
 			if tc.wideNames {
 				minScratchBytes = 1 << 20
 				// More than 1 MiB of real name-set rows, without adding any
-				// candidate or resolving any alias outside the raw witness.
+				// candidate or resolving any alias outside the chain.
 				wide := strings.Repeat("n", 20<<10)
 				for i := range 52 {
 					names = append(names, fmt.Sprintf("absent-%02d-%s", i, wide))
 				}
 			}
 			got, stats := readRebuildTemporalConst(t, view, names, names)
-			require.Equal(t, backwardRows, got)
+			require.Equal(t, wantRows, got)
 			require.Equal(t, len(names)-2, stats.Names)
 			require.Zero(t, stats.DiscoveryPasses)
 			require.Equal(t, tc.passes, stats.CollapsePasses)
@@ -96,8 +98,12 @@ func TestRebuildTemporalConstDiscoveryCap(t *testing.T) {
 }
 
 func TestRebuildTemporalConstCandidateOrderAndLiterals(t *testing.T) {
-	// The smaller ID sorts last in the T4 transport's repo order. Native
-	// last-wins slots must use the complete exact-name candidate identity.
+	// The smaller ID sorts last in the T4 transport's repo order. The native
+	// Java slot is last-wins and must use the complete exact-name candidate
+	// identity. Aliases follow the ambiguity rule (#101): two targets with
+	// different values (ChooseAlias), an alias of a name whose own values
+	// conflict (AliasAfterConflict), and an own value that differs from the
+	// target's (OwnLiteral) each drop the name.
 	facts := []temporalConstFact{
 		{id: "a", repo: "z", name: "ChooseAlias", kind: graph.KindMethod, ref: "Left"},
 		{id: "z", repo: "a", name: "ChooseAlias", kind: graph.KindFunction, ref: "Right"},
@@ -128,11 +134,10 @@ func TestRebuildTemporalConstCandidateOrderAndLiterals(t *testing.T) {
 			view, native := temporalConstFixture(t, facts)
 			rawReverse := buildConstDerefMap(temporalConstNativeOrder{Store: native, descending: true}, seeds)
 			locked := buildConstDerefMap(temporalConstNativeOrder{Store: native}, seeds)
-			require.Equal(t, "left", rawReverse["ChooseAlias"])
+			require.NotContains(t, rawReverse, "ChooseAlias")
 			require.Equal(t, "left-java", rawReverse["ChooseJava"])
 			require.Equal(t, map[string]string{
-				"ChooseAlias": "right", "ChooseJava": "right-java", "Left": "left", "Right": "right",
-				"AliasAfterConflict": "left", "OwnLiteral": "own", "Agree": "same",
+				"ChooseJava": "right-java", "Left": "left", "Right": "right", "Agree": "same",
 			}, locked)
 			got, stats := readRebuildTemporalConst(t, view, seeds, queries)
 			require.Equal(t, orderedTemporalConstRows(locked), got)
@@ -142,29 +147,38 @@ func TestRebuildTemporalConstCandidateOrderAndLiterals(t *testing.T) {
 	}
 }
 
-// The rebuild's own capped expectation: the pre-#99 native collapse loop
-// (temporal_calls.go:1837–1851 at 9571a9be) with only map iteration forced.
-// Keep same-pass writes visible, so this witnesses the cap, not graph
-// closure. The rebuild stops at temporalConstPassLimit=8; native converges
-// since 63d6e544. The gap is scheduled for b2L.
-func forceTemporalConstSweep(names []string, aliasRef, out map[string]string) map[string]string {
-	for pass := 0; pass < 8; pass++ {
-		progressed := false
-		for _, name := range names {
-			ref := aliasRef[name]
-			if _, has := out[name]; has {
-				continue
-			}
-			if v, ok := out[ref]; ok && v != "" {
-				out[name] = v
-				progressed = true
-			}
-		}
-		if !progressed {
-			break
-		}
+// A name with two aliases is dropped when the second target's value arrives
+// late. The value behind B is nine aliases away and every name is a seed, so
+// in this order it reaches B in the ninth collapse pass and drops N in the
+// tenth. A collapse capped at eight passes would keep N = "x" from A.
+func TestRebuildTemporalConstLateConflictingAlias(t *testing.T) {
+	facts := []temporalConstFact{
+		{id: "n1", name: "N", kind: graph.KindConstant, ref: "A"},
+		{id: "n2", name: "N", kind: graph.KindConstant, ref: "B"},
+		{id: "a", name: "A", kind: graph.KindConstant, sidecar: "x"},
+		{id: "b", name: "B", kind: graph.KindConstant, ref: "H1"},
+		{id: "y", name: "Y", kind: graph.KindConstant, sidecar: "y"},
 	}
-	return out
+	seeds := []string{"N", "B"}
+	want := map[string]string{"A": "x", "B": "y", "Y": "y"}
+	for hop := 1; hop <= 8; hop++ {
+		name, ref := fmt.Sprintf("H%d", hop), fmt.Sprintf("H%d", hop+1)
+		if hop == 8 {
+			ref = "Y"
+		}
+		facts = append(facts, temporalConstFact{id: strings.ToLower(name), name: name, kind: graph.KindConstant, ref: ref})
+		seeds = append(seeds, name)
+		want[name] = "y"
+	}
+	seeds = append(seeds, "Y", "A")
+	view, native := temporalConstFixture(t, facts)
+	wantRows := orderedTemporalConstRows(want)
+	require.Equal(t, wantRows, orderedTemporalConstRows(buildConstDerefMap(native, seeds)))
+	got, stats := readRebuildTemporalConst(t, view, seeds, append(slices.Clone(seeds), "N"))
+	require.Equal(t, wantRows, got)
+	require.Equal(t, len(seeds), stats.Names)
+	require.Zero(t, stats.DiscoveryPasses)
+	require.Equal(t, 10, stats.CollapsePasses)
 }
 
 // Force candidate order only, then call the unchanged native component.

@@ -113,8 +113,9 @@ func TestRebuildTemporalConstRefusesErrorsAndCleansScratch(t *testing.T) {
 func TestRebuildTemporalConstDiscoveryOrdinals(t *testing.T) {
 	const file, literal = "aliases.go", "registered"
 	// The nine-hop chain is in descending name order. Two seeds reach
-	// the literal in eight discovery rounds. Swapping only those seeds
-	// can carry its value one additional hop in the eighth collapse sweep.
+	// the literal in eight discovery rounds. The collapse runs to its
+	// fixpoint, so both seed orders give Z the literal. Swapping only those
+	// seeds moves Z's row after Y's, which saves the ninth collapse pass.
 	names := []string{"Z", "Y", "X", "W", "V", "U", "T", "S", "R", "Literal"}
 	for _, reversed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reversed=%t", reversed), func(t *testing.T) {
@@ -156,17 +157,17 @@ func TestRebuildTemporalConstDiscoveryOrdinals(t *testing.T) {
 				require.Equal(t, literal, got)
 				got, err = values.Value(ctx, "Z")
 				require.NoError(t, err)
-				if reversed {
-					require.Equal(t, literal, got)
-				} else {
-					require.Empty(t, got)
-				}
+				require.Equal(t, literal, got)
 				return nil
 			})
 			require.NoError(t, err)
 			require.Equal(t, len(names), stats.Names)
 			require.Equal(t, 8, stats.DiscoveryPasses)
-			require.Equal(t, 8, stats.CollapsePasses)
+			wantPasses := 9
+			if reversed {
+				wantPasses = 8
+			}
+			require.Equal(t, wantPasses, stats.CollapsePasses)
 			assertNoTemporalConstScratch(t, b)
 		})
 	}

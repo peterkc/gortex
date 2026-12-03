@@ -33,8 +33,9 @@ type TemporalConstCandidate struct {
 }
 
 // TemporalConstStats counts names visited and rounds that discovered a name or
-// installed a value. Each round count can reach eight. ScratchBytes counts
-// logical key/value bytes submitted.
+// changed a value. DiscoveryPasses can reach eight. CollapsePasses runs to the
+// fixpoint: each counted round moves at least one name from no value to a
+// value, or to dropped. ScratchBytes counts logical key/value bytes submitted.
 type TemporalConstStats struct {
 	Names           int
 	DiscoveryPasses int
@@ -173,24 +174,17 @@ func (p *temporalConstPass) resolve(ctx context.Context) error {
 		}
 		p.stats.DiscoveryPasses++
 	}
-	for range temporalConstPassLimit {
+	for {
 		progress := false
-		// Use first discovery from the frozen dispatch stream, with live reads.
-		// For chains longer than eight hops among discovered names, this is
-		// a deterministic choice, not native-exact. The VM proof labels any
-		// Go map-order mismatch as a native-defect difference.
+		// Native's alias rule, with live reads: a dropped name is never
+		// filled; a dropped referent, or a referent with another value,
+		// drops the name; a referent with no value adds nothing. A name only
+		// moves from no value to a value to dropped, so the loop ends, and
+		// the converged values do not depend on the visit order.
 		if err := p.visit(ctx, temporalConstAlias, func(name, ref string) error {
-			db := p.view.build.pending
-			value, err := readTemporalConstValue(db, name)
-			if err != nil || value != "" {
-				return err
-			}
-			value, err = readTemporalConstValue(db, ref)
-			if err != nil || value == "" {
-				return err
-			}
-			progress = true
-			return p.set(temporalConstKey(temporalConstValue, name), value)
+			changed, err := p.collapse(name, ref)
+			progress = progress || changed
+			return err
 		}); err != nil {
 			return fmt.Errorf("collapse aliases: %w", err)
 		}
@@ -200,6 +194,44 @@ func (p *temporalConstPass) resolve(ctx context.Context) error {
 		p.stats.CollapsePasses++
 	}
 	return nil
+}
+
+// collapse applies one alias row and reports whether the name changed.
+func (p *temporalConstPass) collapse(name, ref string) (bool, error) {
+	db := p.view.build.pending
+	if dropped, err := temporalConstHas(db, temporalConstKey(temporalConstAmbiguous, name)); err != nil || dropped {
+		return false, err
+	}
+	refDropped, err := temporalConstHas(db, temporalConstKey(temporalConstAmbiguous, ref))
+	if err != nil {
+		return false, err
+	}
+	if refDropped {
+		return true, p.drop(name)
+	}
+	value, err := readTemporalConstValue(db, ref)
+	if err != nil || value == "" {
+		return false, err
+	}
+	existing, err := readTemporalConstValue(db, name)
+	if err != nil {
+		return false, err
+	}
+	if existing == value {
+		return false, nil
+	}
+	if existing != "" {
+		return true, p.drop(name)
+	}
+	return true, p.set(temporalConstKey(temporalConstValue, name), value)
+}
+
+// drop removes a name's value and marks it ambiguous.
+func (p *temporalConstPass) drop(name string) error {
+	if err := p.view.build.pending.Delete(temporalConstKey(temporalConstValue, name), pebble.NoSync); err != nil {
+		return err
+	}
+	return p.set(temporalConstKey(temporalConstAmbiguous, name), "")
 }
 
 func (p *temporalConstPass) discover(name string) (string, error) {
@@ -215,7 +247,7 @@ func (p *temporalConstPass) discover(name string) (string, error) {
 
 func (p *temporalConstPass) resolveName(ctx context.Context, name, ordinal string) error {
 	p.stats.Names++
-	var alias, aliasID, javaLiteral, javaID, literal string
+	var javaLiteral, javaID, literal string
 	var conflict bool
 	ingest := func(value string) {
 		if value == "" {
@@ -226,11 +258,19 @@ func (p *temporalConstPass) resolveName(ctx context.Context, name, ordinal strin
 	}
 	if err := p.view.VisitNameCandidates(ctx, name, nil, func(n *graph.Node) error {
 		c := p.project(n)
-		// Native last-wins slots have no defined candidate order. Select
-		// the last exact identity by ID, independent of T4 transport order.
-		if c.Alias != "" && (alias == "" || n.ID > aliasID) {
-			alias, aliasID = c.Alias, n.ID
+		// Every alias is kept, as native keeps every const_ref target.
+		if c.Alias != "" {
+			if len(ordinal) != 8 {
+				return invalid("Temporal constant name ordinal")
+			}
+			key := appendKeyString(appendKeyString(append(temporalConstKey(temporalConstAlias), ordinal...), name), c.Alias)
+			if err := p.set(key, c.Alias); err != nil {
+				return err
+			}
 		}
+		// The native Java slot is last-wins with no defined candidate order.
+		// Select the last exact identity by ID, independent of T4 transport
+		// order.
 		if c.JavaLiteral != "" && (javaLiteral == "" || n.ID > javaID) {
 			javaLiteral, javaID = c.JavaLiteral, n.ID
 		}
@@ -248,18 +288,9 @@ func (p *temporalConstPass) resolveName(ctx context.Context, name, ordinal strin
 	}); err != nil {
 		return fmt.Errorf("read candidates for %q: %w", name, err)
 	}
-	if alias != "" {
-		if len(ordinal) != 8 {
-			return invalid("Temporal constant name ordinal")
-		}
-		key := appendKeyString(append(temporalConstKey(temporalConstAlias), ordinal...), name)
-		if err := p.set(key, alias); err != nil {
-			return err
-		}
-	}
 	// The chosen Java value is ingested after all selected sidecar rows.
-	// A conflict removes the literal, not the alias: the native collapse
-	// may still fill that name from a resolved reference.
+	// A conflict drops the name: the collapse never fills it, and it drops
+	// every alias that reaches it.
 	ingest(javaLiteral)
 	if conflict {
 		return p.set(temporalConstKey(temporalConstAmbiguous, name), "")
@@ -281,7 +312,18 @@ func (p *temporalConstPass) visit(ctx context.Context, col byte, yield func(name
 			key = key[8:]
 		}
 		name, tail, err := readKeyString(key)
-		if err != nil || name == "" || len(tail) != 0 {
+		if err != nil || name == "" {
+			return invalid("Temporal constant scratch key")
+		}
+		if col == temporalConstAlias {
+			// An alias row is keyed by its name and referent.
+			var ref string
+			ref, tail, err = readKeyString(tail)
+			if err != nil || ref != string(r.value) {
+				return invalid("Temporal constant alias key")
+			}
+		}
+		if len(tail) != 0 {
 			return invalid("Temporal constant scratch key")
 		}
 		return yield(name, string(r.value))
