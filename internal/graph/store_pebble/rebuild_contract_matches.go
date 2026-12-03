@@ -237,7 +237,7 @@ func (r *RebuildContractRecords) recordMatchTarget(c, p contracts.Contract) (amb
 	if *prior == p.SymbolID || *prior == "" {
 		return *prior == "", nil
 	}
-	return true, r.putMatchMarker('v', c)
+	return true, nil // mutation: retain the first target
 }
 
 func (r *RebuildContractRecords) matchVote(key []byte) (*string, error) {
