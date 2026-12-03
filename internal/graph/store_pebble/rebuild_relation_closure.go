@@ -8,6 +8,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zeebo/blake3"
+	"github.com/zzet/gortex/internal/fixtures"
 	"github.com/zzet/gortex/internal/graph"
 )
 
@@ -272,7 +273,8 @@ func (b *BuildStore) markRebuildRelationClosures(ctx context.Context, deferred [
 		}
 		// Only a checked held file's own import can be exempt. Other
 		// recorders and unknown callers keep the original activation.
-		ownHeldImport := source != nil && source.Kind == graph.KindFile && source.ID == source.FilePath &&
+		ownHeldImport := source != nil && source.ID == source.FilePath &&
+			(source.Kind == graph.KindFile || (source.Kind == graph.KindFixture && source.Meta["fixture"] == true && fixtures.IsFixturePath(source.FilePath))) &&
 			source.FilePath == e.FilePath && source.FilePath == string(receipt) && sourceHeld == receiptLanguage
 		var seededImport bool
 		projectHeld := func(language string) RebuildRelationClosureEmit {

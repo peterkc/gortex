@@ -709,10 +709,15 @@ func TestRebuildRelationClosureHeldImportCaller(t *testing.T) {
 	for _, tc := range []struct {
 		name, from, edgeFile string
 		kind                 graph.EdgeKind
+		fixture              any
 		sameFile, missing    bool
 		wantSeed             bool
 	}{
 		{name: "held file only", from: "held.vue", edgeFile: "held.vue"},
+		{name: "held fixture only", from: "testdata/held.vue", edgeFile: "testdata/held.vue", fixture: true},
+		{name: "held fixture live caller", from: "testdata/held.vue", edgeFile: "testdata/held.vue", fixture: true, sameFile: true, kind: graph.EdgeCalls, wantSeed: true},
+		{name: "invalid fixture marker", from: "testdata/held.vue", edgeFile: "testdata/held.vue", fixture: "true", wantSeed: true},
+		{name: "fixture at nonfixture path", from: "held.vue", edgeFile: "held.vue", fixture: true, wantSeed: true},
 		{name: "retained caller", from: "caller.ts", edgeFile: "held.vue", wantSeed: true},
 		{name: "unknown caller", from: "absent", edgeFile: "held.vue", wantSeed: true},
 		{name: "other edge path", from: "held.vue", edgeFile: "other.vue", wantSeed: true},
@@ -726,8 +731,13 @@ func TestRebuildRelationClosureHeldImportCaller(t *testing.T) {
 			b := newBuild(t, FullProfile)
 			ctx := t.Context()
 			keep := func(string) (bool, error) { return true, nil }
-			const receipt = "held.vue"
+			receipt := "held.vue"
 			held := &graph.Node{ID: receipt, FilePath: receipt, Kind: graph.KindFile, Language: "vue"}
+			if tc.fixture != nil {
+				receipt = tc.from
+				held.ID, held.FilePath, held.Kind = receipt, receipt, graph.KindFixture
+				held.Meta = map[string]any{"fixture": tc.fixture}
+			}
 			if tc.from == "x.vue" {
 				held.ID, held.FilePath = tc.from, tc.from
 			}

@@ -76,8 +76,11 @@ func runRebuildBuildProcess(
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("%w: start process: %w", ErrRebuildWorker, errors.Join(err, childOut.Close()))
 	}
+	completed := false
 	defer func() {
-		if err != nil {
+		// On panic or Goexit, the named error may still be nil while the
+		// child is blocked waiting for a stage ACK.
+		if !completed {
 			cancel()
 		}
 		if waitErr := cmd.Wait(); waitErr != nil {
@@ -93,7 +96,7 @@ func runRebuildBuildProcess(
 	}
 	stop := context.AfterFunc(ctx, func() { _ = out.Close() })
 	defer stop()
-	return receiveRebuildStages(ctx, lease, req, out, acks, func(ctx context.Context, tables store_pebble.StageTables) error {
+	err = receiveRebuildStages(ctx, lease, req, out, acks, func(ctx context.Context, tables store_pebble.StageTables) error {
 		if tables.Witness.Stage == store_pebble.StageManifest {
 			if err := retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(tables.Witness.FrozenInputs)); err != nil {
 				return fmt.Errorf("%w: retain the manifest's frozen inputs: %w", ErrRebuildWorker, err)
@@ -101,6 +104,8 @@ func runRebuildBuildProcess(
 		}
 		return publish(ctx, tables)
 	})
+	completed = err == nil
+	return err
 }
 
 // Keep only the start of the latest nonblank diagnostic, not a worker log.
