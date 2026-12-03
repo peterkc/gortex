@@ -101,9 +101,10 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				var missingEndpointEdges int
 				matches, err := records.VisitMatchEdges(func(edge *graph.Edge, repo string) error {
 					first, err := records.FirstOutputEdge(edge)
-					if err != nil || !first {
+					if err != nil {
 						return err
 					}
+					_ = first // mutation: ignore the output claim
 					present, err := records.RememberMatchEndpoints(edge, repo)
 					if err != nil {
 						return err
