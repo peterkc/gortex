@@ -101,7 +101,7 @@ func (b *BuildStore) rebuildGoMissingMethodOwnerProved(r row, e *graph.Edge, ext
 		return false, nil
 	}
 	winner, err := readRebuildEdgeCustody(b.pending, r.key)
-	if err != nil || !bytes.Equal(winner.raw, r.key) {
+	if err != nil || winner.raw != nil && !bytes.Equal(winner.raw, r.key) {
 		return false, err
 	}
 	method, err := pendingGet(b.pending, pendingNodeKey(e.From), decodeNodeLight)
