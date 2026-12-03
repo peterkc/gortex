@@ -1,0 +1,7 @@
+# t7 mutant tree 63c0d0d9 on 46f72549: Pebble conformance, race on amd64
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/graph/storetest ^TestPebbleStoreConformance$
