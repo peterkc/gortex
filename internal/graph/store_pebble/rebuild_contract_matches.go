@@ -224,6 +224,9 @@ func (r *RebuildContractRecords) recordMatchTarget(c, p contracts.Contract) (amb
 	if c.RepoPrefix != p.RepoPrefix || c.EffectiveWorkspace() != p.EffectiveWorkspace() || c.EffectiveProject() != p.EffectiveProject() {
 		return false, invalid("contract match escaped its scope")
 	}
+	if n, err := r.build.pendingNode(p.SymbolID); err != nil || n == nil {
+		return false, err // mutation: filter the absent target before it can compete
+	}
 	key := append(rebuildMatchScratch('v'), rebuildMatchRecordKey(c)...)
 	// Absent is unseen, empty is ambiguous, and a nonempty value is the
 	// sole candidate symbol. Do not let later evidence unmark ambiguity.
