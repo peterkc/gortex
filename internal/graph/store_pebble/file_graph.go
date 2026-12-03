@@ -104,6 +104,8 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 		if err := b.recordRebuildGoBuiltinScope(repo, f); err != nil {
 			return err
 		}
+		// At most this checked file's elected methods, never a repository map.
+		var goMethods map[string]*graph.Node
 		for _, n := range f.Nodes {
 			if keep != nil {
 				selected, err := keep(n.ID)
@@ -116,6 +118,16 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 			}
 			if err := b.writeNode(projectRebuildReceiptNode(n)); err != nil {
 				return err
+			}
+			if !deferred && repo == "" && f.EffectiveLanguage == "go" && n != nil && n.Kind == graph.KindMethod {
+				if goMethods == nil {
+					goMethods = make(map[string]*graph.Node)
+				}
+				if _, duplicate := goMethods[n.ID]; duplicate {
+					goMethods[n.ID] = nil // no unique accepted declaration at this ID
+				} else {
+					goMethods[n.ID] = n
+				}
 			}
 			if deferred {
 				if err := b.captureRebuildHeldNode(n.ID, f.File.FilePath, f.EffectiveLanguage); err != nil {
@@ -143,8 +155,19 @@ func (b *BuildStore) addParsedFile(repo string, f ParseFacts, keep func(string) 
 			if repo == "" && f.EffectiveLanguage == "go" && e.FilePath == pathkey.Normalize(f.File.FilePath) && rebuildGoDataflowReceiptSource(e) {
 				custody.proof = rebuildProofGoDataflowSource
 			}
+			method := goMethods[e.From]
+			goMember := rebuildGoMethodReceiptMatches(f.File.FilePath, e, method)
+			if goMember {
+				// A future non-capture mover must not inherit this receipt lineage.
+				custody.raw = edgeKey // explicit first-winner receipt, not implicit stationarity
+			}
 			if err := b.writePendingEdge(e, custody, false); err != nil {
 				return err
+			}
+			if goMember {
+				if err := b.recordRebuildGoMethodReceipt(e, method); err != nil {
+					return err
+				}
 			}
 			if deferred {
 				key := rebuildHoldoutKey('e', edgeKey)

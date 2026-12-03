@@ -1,0 +1,137 @@
+{
+  "go-missing": {
+    "files": {
+      "go.mod": "module github.com/zzet/gortex\n\ngo 1.27.3\n\nrequire (\n\tgithub.com/alexaandru/go-sitter-forest/ada v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/agda v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/aiken v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/al v1.9.14\n\tgithub.com/alexaandru/go-sitter-forest/apex v1.9.8\n\tgithub.com/alexaandru/go-sitter-forest/asciidoc v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/astro v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/awk v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/beancount v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/bibtex v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/bicep v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/bitbake v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/blade v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/c3 v1.9.25\n\tgithub.com/alexaandru/go-sitter-forest/caddy v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/capnp v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/cedar v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/cel v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/circom v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/clarity v1.9.5\n\tgithub.com/alexaandru/go-sitter-forest/clojure v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/cmake v1.9.5\n\tgithub.com/alexaandru/go-sitter-forest/cobol v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/commonlisp v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/cooklang v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/crystal v1.9.29\n\tgithub.com/alexaandru/go-sitter-forest/cuda v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/cue v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/d v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/dataweave v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/dbml v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/desktop v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/devicetree v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/dhall v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/djot v1.9.7\n\tgithub.com/alexaandru/go-sitter-forest/dot v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/dotenv v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/dtd v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/earthfile v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/editorconfig v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/effekt v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/eiffel v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/elisp v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/elm v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/elvish v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/erlang v1.9.7\n\tgithub.com/alexaandru/go-sitter-forest/fennel v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/firrtl v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/fish v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/fortran v1.9.13\n\tgithub.com/alexaandru/go-sitter-forest/fsharp v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/gdscript v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/gdshader v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/gherkin v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/git_config v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/gitattributes v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/gitcommit v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/gitignore v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/gleam v1.9.9\n\tgithub.com/alexaandru/go-sitter-forest/glimmer v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/glsl v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/gn v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/gnuplot v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/godot_resource v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/gomod v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/gosum v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/gotmpl v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/gowork v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/gpg v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/graphql v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/gren v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/gritql v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/groovy v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/hack v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/haml v1.9.9\n\tgithub.com/alexaandru/go-sitter-forest/hare v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/haskell v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/haxe v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/heex v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/hjson v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/hlsl v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/hocon v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/htmldjango v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/hurl v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/hyprlang v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/idris v1.9.5\n\tgithub.com/alexaandru/go-sitter-forest/ini v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/ispc v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/janet v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/jasmin v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/jinja v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/jq v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/json5 v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/jsonc v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/jsonnet v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/jule v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/julia v1.9.10\n\tgithub.com/alexaandru/go-sitter-forest/just v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/kcl v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/kconfig v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/kdl v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/koka v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/kusto v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/latex v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/ledger v1.9.5\n\tgithub.com/alexaandru/go-sitter-forest/linkerscript v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/liquid v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/llvm v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/luau v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/matlab v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/mermaid v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/meson v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/mlir v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/moonbit v1.9.26\n\tgithub.com/alexaandru/go-sitter-forest/motoko v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/move v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/mustache v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/nftables v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/nickel v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/nim v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/ninja v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/nix v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/norg v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/nu v1.9.34\n\tgithub.com/alexaandru/go-sitter-forest/objc v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/ocamllex v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/odin v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/pascal v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/passwd v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/pem v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/perl v1.9.9\n\tgithub.com/alexaandru/go-sitter-forest/pgn v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/pioasm v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/pkl v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/plantuml v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/po v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/poe_filter v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/pony v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/powershell v1.9.5\n\tgithub.com/alexaandru/go-sitter-forest/prisma v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/promql v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/properties v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/prql v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/psv v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/pug v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/puppet v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/purescript v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/qbe v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/ql v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/quint v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/r v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/racket v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/ralph v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/razor v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/rbs v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/rego v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/requirements v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/rescript v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/robot v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/roc v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/ron v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/scfg v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/scheme v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/scss v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/slim v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/smithy v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/sml v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/snakemake v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/solidity v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/soql v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/sosl v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/sourcepawn v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/sparql v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/ssh_config v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/starlark v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/strace v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/structurizr v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/superhtml v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/surrealql v1.9.10\n\tgithub.com/alexaandru/go-sitter-forest/svelte v1.9.2\n\tgithub.com/alexaandru/go-sitter-forest/sxhkdrc v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/systemverilog v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/tact v1.9.5\n\tgithub.com/alexaandru/go-sitter-forest/tcl v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/templ v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/tera v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/textproto v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/thrift v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/tlaplus v1.9.3\n\tgithub.com/alexaandru/go-sitter-forest/tmux v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/todotxt v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/tsv v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/turtle v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/twig v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/typespec v1.9.6\n\tgithub.com/alexaandru/go-sitter-forest/typst v1.9.7\n\tgithub.com/alexaandru/go-sitter-forest/usd v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/vala v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/vento v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/vhdl v1.9.5\n\tgithub.com/alexaandru/go-sitter-forest/vim v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/vrl v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/vue v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/wgsl v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/wing v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/wit v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/xml v1.9.5\n\tgithub.com/alexaandru/go-sitter-forest/yang v1.9.0\n\tgithub.com/alexaandru/go-sitter-forest/zeek v1.9.8\n\tgithub.com/alexaandru/go-sitter-forest/zig v1.9.4\n\tgithub.com/alexaandru/go-sitter-forest/ziggy v1.9.1\n\tgithub.com/alexaandru/go-sitter-forest/ziggy_schema v1.9.1\n\tgithub.com/blevesearch/go-porterstemmer v1.0.3\n\tgithub.com/charmbracelet/bubbles v1.0.0\n\tgithub.com/charmbracelet/bubbletea v1.3.10\n\tgithub.com/charmbracelet/lipgloss v1.1.0\n\tgithub.com/charmbracelet/x/ansi v0.11.9\n\tgithub.com/coder/hnsw v0.6.1\n\tgithub.com/davalillo/tree-sitter-mql5 v0.2.0\n\tgithub.com/fwcd/tree-sitter-kotlin v0.0.0-20260411204054-55622a49bd59\n\tgithub.com/go-viper/mapstructure/v2 v2.5.0\n\tgithub.com/gofrs/flock v0.13.1\n\tgithub.com/gomlx/go-huggingface v0.4.26\n\tgithub.com/google/go-github/v88 v88.0.0\n\tgithub.com/google/renameio v1.0.1\n\tgithub.com/google/uuid v1.6.0\n\tgithub.com/gortexhq/gcx-go v0.1.0\n\tgithub.com/gortexhq/tree-sitter-dart v0.1.0\n\tgithub.com/gortexhq/tree-sitter-dockerfile v0.1.0\n\tgithub.com/gortexhq/tree-sitter-markdown v0.1.0\n\tgithub.com/gortexhq/tree-sitter-org-mode v0.1.0\n\tgithub.com/gortexhq/tree-sitter-protobuf v0.1.0\n\tgithub.com/gortexhq/tree-sitter-sql v0.1.0\n\tgithub.com/gortexhq/tree-sitter-swift v0.1.1-0.20260424235305-8dde3a3327dd\n\tgithub.com/jackc/pgx/v5 v5.12.0\n\tgithub.com/jedib0t/go-pretty/v6 v6.8.3\n\tgithub.com/knights-analytics/hugot v0.8.5\n\tgithub.com/ledongthuc/pdf v0.0.0-20250511090121-5959a4027728\n\tgithub.com/mark3labs/mcp-go v1.5.0\n\tgithub.com/muesli/termenv v0.16.0\n\tgithub.com/pelletier/go-toml/v2 v2.4.3\n\tgithub.com/pkoukk/tiktoken-go v0.1.8\n\tgithub.com/pkoukk/tiktoken-go-loader v0.0.2\n\tgithub.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2\n\tgithub.com/sabhiram/go-gitignore v0.0.0-20210923224102-525f6e181f06\n\tgithub.com/spf13/cobra v1.10.2\n\tgithub.com/spf13/pflag v1.1.0\n\tgithub.com/spf13/viper v1.21.0\n\tgithub.com/stretchr/testify v1.12.1\n\tgithub.com/toon-format/toon-go v1.0.1\n\tgithub.com/tree-sitter-grammars/tree-sitter-hcl v1.2.0\n\tgithub.com/tree-sitter-grammars/tree-sitter-lua v0.5.0\n\tgithub.com/tree-sitter-grammars/tree-sitter-toml v0.7.0\n\tgithub.com/tree-sitter-grammars/tree-sitter-yaml v0.7.2\n\tgithub.com/tree-sitter/go-tree-sitter v0.25.0\n\tgithub.com/tree-sitter/tree-sitter-bash v0.25.1\n\tgithub.com/tree-sitter/tree-sitter-c v0.24.2\n\tgithub.com/tree-sitter/tree-sitter-c-sharp v0.23.5\n\tgithub.com/tree-sitter/tree-sitter-cpp v0.23.4\n\tgithub.com/tree-sitter/tree-sitter-css v0.25.0\n\tgithub.com/tree-sitter/tree-sitter-elixir v0.3.5\n\tgithub.com/tree-sitter/tree-sitter-go v0.25.0\n\tgithub.com/tree-sitter/tree-sitter-html v0.23.2\n\tgithub.com/tree-sitter/tree-sitter-java v0.23.5\n\tgithub.com/tree-sitter/tree-sitter-javascript v0.25.0\n\tgithub.com/tree-sitter/tree-sitter-ocaml v0.26.0\n\tgithub.com/tree-sitter/tree-sitter-php v0.25.1\n\tgithub.com/tree-sitter/tree-sitter-python v0.25.0\n\tgithub.com/tree-sitter/tree-sitter-ruby v0.23.1\n\tgithub.com/tree-sitter/tree-sitter-rust v0.24.2\n\tgithub.com/tree-sitter/tree-sitter-scala v0.26.4\n\tgithub.com/tree-sitter/tree-sitter-typescript v0.23.2\n\tgithub.com/yalue/onnxruntime_go v1.38.0\n\tgithub.com/zeebo/blake3 v0.2.4\n\tgo.uber.org/zap v1.28.0\n\tgolang.org/x/image v0.47.0\n\tgolang.org/x/mod v0.42.0\n\tgolang.org/x/sync v0.24.0\n\tgolang.org/x/sys v0.49.0\n\tgolang.org/x/term v0.47.0\n\tgolang.org/x/text v0.43.0\n\tgolang.org/x/tools v0.52.0\n\tgopkg.in/natefinch/lumberjack.v2 v2.2.1\n\tgopkg.in/yaml.v3 v3.0.1\n\tmodernc.org/libc v1.80.1\n\tmodernc.org/sqlite v1.61.1\n\tpgregory.net/rapid v1.3.0\n)\n\nrequire (\n\tgithub.com/atotto/clipboard v0.1.4 // indirect\n\tgithub.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect\n\tgithub.com/charmbracelet/colorprofile v0.4.3 // indirect\n\tgithub.com/charmbracelet/x/cellbuf v0.0.15 // indirect\n\tgithub.com/charmbracelet/x/term v0.2.2 // indirect\n\tgithub.com/chewxy/math32 v1.11.2 // indirect\n\tgithub.com/clipperhouse/displaywidth v0.11.0 // indirect\n\tgithub.com/clipperhouse/uax29/v2 v2.7.0 // indirect\n\tgithub.com/dlclark/regexp2 v1.12.0 // indirect\n\tgithub.com/dustin/go-humanize v1.1.0 // indirect\n\tgithub.com/eliben/go-sentencepiece v0.7.0 // indirect\n\tgithub.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect\n\tgithub.com/fsnotify/fsnotify v1.10.1 // indirect\n\tgithub.com/go-logr/logr v1.4.4 // indirect\n\tgithub.com/gomlx/compute v0.1.24 // indirect\n\tgithub.com/gomlx/compute-onnx v0.1.23 // indirect\n\tgithub.com/gomlx/exceptions v0.0.3 // indirect\n\tgithub.com/gomlx/go-xla v0.4.24 // indirect\n\tgithub.com/gomlx/gomlx v0.28.28 // indirect\n\tgithub.com/gomlx/onnx-gomlx v0.5.21 // indirect\n\tgithub.com/google/go-querystring v1.2.0 // indirect\n\tgithub.com/google/jsonschema-go v0.4.3 // indirect\n\tgithub.com/inconshreveable/mousetrap v1.1.0 // indirect\n\tgithub.com/jackc/pgpassfile v1.0.0 // indirect\n\tgithub.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect\n\tgithub.com/klauspost/cpuid/v2 v2.4.0 // indirect\n\tgithub.com/knights-analytics/ortgenai v0.3.4 // indirect\n\tgithub.com/lucasb-eyer/go-colorful v1.4.1 // indirect\n\tgithub.com/mattn/go-isatty v0.0.24 // indirect\n\tgithub.com/mattn/go-localereader v0.0.1 // indirect\n\tgithub.com/mattn/go-pointer v0.0.1 // indirect\n\tgithub.com/mattn/go-runewidth v0.0.27 // indirect\n\tgithub.com/microsoft/onnxruntime/go v0.0.0-20261030073735-b5fe413d0b05 // indirect\n\tgithub.com/muesli/ansi v0.0.0-20230316100256-276c6243b2f6 // indirect\n\tgithub.com/muesli/cancelreader v0.2.2 // indirect\n\tgithub.com/ncruces/go-strftime v1.1.0 // indirect\n\tgithub.com/pkg/errors v0.9.1 // indirect\n\tgithub.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect\n\tgithub.com/rivo/uniseg v0.4.7 // indirect\n\tgithub.com/sagikazarmark/locafero v0.12.0 // indirect\n\tgithub.com/sahilm/fuzzy v0.1.3 // indirect\n\tgithub.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect\n\tgithub.com/spf13/afero v1.15.0 // indirect\n\tgithub.com/spf13/cast v1.10.0 // indirect\n\tgithub.com/subosito/gotenv v1.6.0 // indirect\n\tgithub.com/viterin/partial v1.1.0 // indirect\n\tgithub.com/viterin/vek v0.4.3 // indirect\n\tgithub.com/xo/terminfo v1.0.0 // indirect\n\tgithub.com/yosida95/uritemplate/v3 v3.0.2 // indirect\n\tgithub.com/zeebo/assert v1.3.0 // indirect\n\tgo.uber.org/multierr v1.11.0 // indirect\n\tgo.yaml.in/yaml/v3 v3.0.5 // indirect\n\tgolang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e // indirect\n\tgoogle.golang.org/protobuf v1.36.12 // indirect\n\tk8s.io/klog/v2 v2.140.0 // indirect\n\tmodernc.org/mathutil v1.7.1 // indirect\n\tmodernc.org/memory v1.12.1 // indirect\n)\n\nreplace github.com/tree-sitter/tree-sitter-elixir => github.com/elixir-lang/tree-sitter-elixir v0.3.5\n\n// In-tree sharded drop-in for github.com/mattn/go-pointer. The upstream\n// guards a single map with one global RWMutex; tree-sitter's\n// Parser.ParseWithOptions hits it on every Parse, capping parser\n// throughput to one goroutine at a time. See internal/thirdparty/go-pointer.\nreplace github.com/mattn/go-pointer => ./internal/thirdparty/go-pointer\n\n// Vendored copy of github.com/google/renameio v1.0.1 with an added\n// Windows implementation. Upstream v1.0.1 builds only on non-Windows\n// platforms (tempfile.go / writefile.go are `+build !windows`), which\n// blocked the Windows build because github.com/coder/hnsw imports it\n// unconditionally. See internal/thirdparty/renameio.\nreplace github.com/google/renameio => ./internal/thirdparty/renameio\n",
+      "internal/indexer/incremental_apply_laps.go": "package indexer\n\nimport (\n\t\"time\"\n\n\t\"go.uber.org/zap\"\n)\n\n// applyLaps times the steps of one structural graph apply\n// (commitIncrementalStages), with the major page faults of each, and logs\n// them once per apply. The reconcile phase log times the apply as a whole;\n// these say where inside it the time goes.\ntype applyLaps struct {\n\tlast   time.Time\n\tfaults int64\n\tsplit  applyLapSplit\n\tfields []zap.Field\n}\n\nfunc (idx *Indexer) startApplyLaps() {\n\tidx.applyLaps = &applyLaps{last: time.Now(), faults: editDeltaProcessIO().majorFaults, split: idx.applyLapSplitMark()}\n}\n\n// applyLap closes the running step under name. A no-op outside an apply.\nfunc (idx *Indexer) applyLap(name string) {\n\tlaps := idx.applyLaps\n\tif laps == nil {\n\t\treturn\n\t}\n\tnow, faults, split := time.Now(), editDeltaProcessIO().majorFaults, idx.applyLapSplitMark()\n\tlaps.fields = append(laps.fields,\n\t\tzap.Float64(name+\"_ms\", float64(now.Sub(laps.last).Microseconds())/1000),\n\t\tzap.Int64(name+\"_faults\", faults-laps.faults))\n\tlaps.fields = append(laps.fields, applyLapSplitFields(name, laps.split, split)...)\n\tlaps.last, laps.faults, laps.split = now, faults, split\n}\n\nfunc (idx *Indexer) finishApplyLaps(staged int, inEdges, outEdges int) {\n\tlaps := idx.applyLaps\n\tidx.applyLaps = nil\n\tif laps == nil || idx.logger == nil {\n\t\treturn\n\t}\n\tfields := append([]zap.Field{zap.String(\"repo\", idx.repoPrefix), zap.Int(\"staged_files\", staged),\n\t\tzap.Int(\"prior_in_edges\", inEdges), zap.Int(\"prior_out_edges\", outEdges)}, laps.fields...)\n\tidx.logger.Info(\"indexer: graph apply steps\", fields...)\n}\n"
+    },
+    "method_path": "internal/indexer/incremental_apply_laps.go",
+    "old_owner": "internal/indexer/incremental_apply_laps.go::Indexer",
+    "expected_owner": "internal/indexer/incremental_apply_laps.go::Indexer",
+    "owner_node": false,
+    "methods": 3,
+    "provenance": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69"
+  },
+  "go-present": {
+    "files": {
+      "go.mod": "module example.test/missing-receiver\n\ngo 1.25\n",
+      "methods.go": "package sample\n\ntype MethodOwner struct{}\n\nfunc (owner *MethodOwner) Touch() { mrMissingCall() }\n"
+    },
+    "method_path": "methods.go",
+    "old_owner": "methods.go::MethodOwner",
+    "expected_owner": "methods.go::MethodOwner",
+    "owner_node": true,
+    "methods": 1
+  },
+  "go-rekey": {
+    "files": {
+      "go.mod": "module example.test/missing-receiver\n\ngo 1.25\n",
+      "methods.go": "package sample\n\nfunc (owner *MethodOwner) Touch() { mrMissingCall() }\n",
+      "types.go": "package sample\n\ntype MethodOwner struct{}\n"
+    },
+    "method_path": "methods.go",
+    "old_owner": "methods.go::MethodOwner",
+    "expected_owner": "types.go::MethodOwner",
+    "owner_node": true,
+    "methods": 1
+  },
+  "go-ambiguous": {
+    "files": {
+      "go.mod": "module example.test/missing-receiver\n\ngo 1.25\n",
+      "methods.go": "package sample\n\nfunc (owner *MethodOwner) Touch() { mrMissingCall() }\n",
+      "type_a.go": "package sample\n\ntype MethodOwner struct{}\n",
+      "type_b.go": "package sample\n\ntype MethodOwner struct{}\n"
+    },
+    "method_path": "methods.go",
+    "old_owner": "methods.go::MethodOwner",
+    "expected_owner": "methods.go::MethodOwner",
+    "owner_node": false,
+    "methods": 1
+  },
+  "go-cross-dir": {
+    "files": {
+      "go.mod": "module example.test/missing-receiver\n\ngo 1.25\n",
+      "methods.go": "package sample\n\nfunc (owner *MethodOwner) Touch() { mrMissingCall() }\n",
+      "other/types.go": "package other\n\ntype MethodOwner struct{}\n"
+    },
+    "method_path": "methods.go",
+    "old_owner": "methods.go::MethodOwner",
+    "expected_owner": "methods.go::MethodOwner",
+    "owner_node": false,
+    "methods": 1
+  },
+  "go-no-pending": {
+    "files": {
+      "go.mod": "module example.test/missing-receiver\n\ngo 1.25\n",
+      "methods.go": "package sample\n\nfunc (owner *MethodOwner) Touch() {}\n",
+      "types.go": "package sample\n\ntype MethodOwner struct{}\n"
+    },
+    "method_path": "methods.go",
+    "old_owner": "methods.go::MethodOwner",
+    "expected_owner": "methods.go::MethodOwner",
+    "owner_node": false,
+    "methods": 1
+  },
+  "rust-missing": {
+    "files": {
+      "types.rs": "pub struct MethodOwner;\n",
+      "methods.rs": "use crate::types::MethodOwner;\n\nimpl MethodOwner { pub fn touch(&self) -> i32 { 1 } }\n"
+    },
+    "method_path": "methods.rs",
+    "old_owner": "methods.rs::MethodOwner",
+    "expected_owner": "methods.rs::MethodOwner",
+    "owner_node": false,
+    "methods": 1
+  },
+  "rust-present": {
+    "files": {
+      "methods.rs": "pub struct MethodOwner;\n\nimpl MethodOwner { pub fn touch(&self) -> i32 { 1 } }\n"
+    },
+    "method_path": "methods.rs",
+    "old_owner": "methods.rs::MethodOwner",
+    "expected_owner": "methods.rs::MethodOwner",
+    "owner_node": true,
+    "methods": 1
+  },
+  "swift-missing": {
+    "files": {
+      "Type.swift": "struct MethodOwner {}\n",
+      "Extension.swift": "extension MethodOwner { func touch() -> Int { return 1 } }\n"
+    },
+    "method_path": "Extension.swift",
+    "old_owner": "Extension.swift::MethodOwner",
+    "expected_owner": "Extension.swift::MethodOwner",
+    "owner_node": false,
+    "methods": 1
+  },
+  "swift-present": {
+    "files": {
+      "Extension.swift": "struct MethodOwner {}\n\nextension MethodOwner { func touch() -> Int { return 1 } }\n"
+    },
+    "method_path": "Extension.swift",
+    "old_owner": "Extension.swift::MethodOwner",
+    "expected_owner": "Extension.swift::MethodOwner",
+    "owner_node": true,
+    "methods": 1
+  },
+  "kotlin-missing": {
+    "files": {
+      "Type.kt": "class MethodOwner\n",
+      "Extension.kt": "fun MethodOwner.touch(): Int = 1\n"
+    },
+    "method_path": "Extension.kt",
+    "old_owner": "Extension.kt::MethodOwner",
+    "expected_owner": "Extension.kt::MethodOwner",
+    "owner_node": false,
+    "methods": 1
+  },
+  "kotlin-present": {
+    "files": {
+      "Extension.kt": "class MethodOwner\n\nfun MethodOwner.touch(): Int = 1\n"
+    },
+    "method_path": "Extension.kt",
+    "old_owner": "Extension.kt::MethodOwner",
+    "expected_owner": "Extension.kt::MethodOwner",
+    "owner_node": true,
+    "methods": 1
+  }
+}
