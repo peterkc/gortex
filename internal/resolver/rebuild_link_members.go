@@ -37,6 +37,7 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	fieldSite := edge.Kind == graph.EdgeReads || edge.Kind == graph.EdgeWrites
 	const sameDirField = 3
 	var fields [4]string
+	var localGoField string
 	ambiguousLocalField := false
 
 	// Four fixed summaries mirror the two retain-on-empty C# applicability
@@ -101,7 +102,12 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 					keepFirstRebuildField(&fields[2], n.ID)
 				}
 				if candidateDir == dir {
-					ambiguousLocalField = ambiguousLocalField || fields[sameDirField] != "" && fields[sameDirField] != n.ID
+					// As native Pass 4 (resolveFieldRef), only a second Go
+					// field makes the directory tier ambiguous.
+					if n.Language == "go" {
+						ambiguousLocalField = ambiguousLocalField || localGoField != "" && localGoField != n.ID
+						keepFirstRebuildField(&localGoField, n.ID)
+					}
 					keepFirstRebuildField(&fields[sameDirField], n.ID)
 				}
 			}
@@ -127,7 +133,7 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		for i, id := range fields {
 			if id != "" {
 				// A directory match alone cannot choose a Go field owner.
-				if i == sameDirField && ambiguousLocalField && lang == "go" {
+				if i == sameDirField && ambiguousLocalField {
 					return nil
 				}
 				edge.To, edge.Confidence = id, [4]float64{0.95, 0.85, 0.85, 0.6}[i]
