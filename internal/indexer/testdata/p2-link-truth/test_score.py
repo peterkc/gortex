@@ -128,6 +128,25 @@ class ScorerTest(unittest.TestCase):
             x["meta"], r["meta"] = {k: wanted}, {k: wrong}
             self.assertEqual(score.score_cut(cut(r), [x])["label_verdicts"], {"typed": "W"})
 
+    def test_member_of_scores_only_rows_from_the_label_source(self):
+        # A receiver parameter's member_of row at the method's line is another
+        # node's correct membership, not a claim about the method's owner.
+        param = row("member_of", "x.go::F")
+        param["from"] = "x.go::F#param:owner"
+        result = score.score_cut(cut(row("member_of"), param), [label("owner", "member_of")])
+        self.assertEqual(result["label_verdicts"], {"owner": "C"})
+        self.assertEqual(result["contradictions"], [])
+        self.assertEqual(result["unscored_rows"], {"member_of": 1})
+        # The label's own source pointing at a phantom owner stays wrong.
+        phantom = score.score_cut(cut(row("member_of", "x.go::Owner"), param),
+                                  [label("phantom", "member_of")])
+        self.assertEqual(phantom["label_verdicts"], {"phantom": "W"})
+        # Other relations keep counting an unattributable row against the bucket.
+        other = row()
+        other["from"] = "x.go::F#param:owner"
+        self.assertEqual(score.score_cut(cut(row(), other), [label("calls")])
+                         ["label_verdicts"], {"calls": "W"})
+
     def test_fallback_includes_unlabelled_rows_outside_selected_files(self):
         other = row("annotated")
         other["file_path"] = "elsewhere.go"

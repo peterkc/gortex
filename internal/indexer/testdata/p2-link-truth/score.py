@@ -380,17 +380,22 @@ def withheld(row: dict, label: dict, nodes: dict) -> bool:
 def bucket_results(labels: list, rows: list, nodes: dict) -> tuple:
     digits = {label["id"]: "U" for label in labels}
     eligible = {label["id"]: [] for label in labels}
-    wrong = []
+    wrong, unscored = [], Counter()
     for row in rows:
         candidates = [x for x in labels if matches(row, x, nodes)]
         if candidates:
             for x in candidates:
                 eligible[x["id"]].append(row_key(row))
         elif not any(withheld(row, x, nodes) for x in labels):
-            wrong.append(row_key(row))
             attributable = [x for x in labels if endpoint(
                 row["from"], x["source"], nodes, x["language"]
             )]
+            # A member_of row names its own source's owner; at a method's line
+            # a receiver parameter's membership says nothing about the method.
+            if not attributable and row["kind"] == "member_of":
+                unscored[row["kind"]] += 1
+                continue
+            wrong.append(row_key(row))
             for x in attributable or labels:
                 digits[x["id"]] = "W"
     # Without a column/slot witness, assignment is unknown if more than one
@@ -403,7 +408,7 @@ def bucket_results(labels: list, rows: list, nodes: dict) -> tuple:
                 digits[eid] = "C"
         elif options:
             unknown.append({"id": eid, "candidate_row_keys": options})
-    return digits, wrong, unknown
+    return digits, wrong, unknown, unscored
 
 
 def summarize(labels: list, results: dict) -> dict:
@@ -481,7 +486,8 @@ def score_cut(cut: dict, labels: list) -> dict:
         ):
             tripwire.append(row)
     for key, cohort in scoped.items():
-        digits, wrong, unknown = bucket_results(cohort, rows[key], cut["nodes"])
+        digits, wrong, unknown, unscored = bucket_results(cohort, rows[key], cut["nodes"])
+        unjudged.update(unscored)
         require(not results.keys() & digits.keys(), "duplicate scored occurrence")
         results.update(digits)
         contradictions.extend(wrong)
