@@ -51,6 +51,10 @@ type rebuildStoreFactoryPass struct {
 	needsAnchor      bool
 	hasLargeHandlers bool // MediatR checks handler size at the deciding bucket.
 	stats            RebuildStoreFactoryStats
+
+	// receiptPick, when set, elects a moving Call with its receipt-only
+	// caller. Sidekiq sets it to keep its alias choice.
+	receiptPick func(*graph.Edge) (rebuildStoreFactoryElection, error)
 }
 
 // RebuildStoreFactory runs on the quiet private graph after SQL callsites.
@@ -439,8 +443,13 @@ func (p *rebuildStoreFactoryPass) prepareReceiptCallerProof(ctx context.Context,
 		}
 	}
 	return p.moves(ctx, func(_ []byte, e *graph.Edge) error {
-		call := p.rules.call(e)
-		pick, err := p.receiptCallerPick(e.From, call)
+		var pick rebuildStoreFactoryElection
+		var err error
+		if p.receiptPick != nil {
+			pick, err = p.receiptPick(e)
+		} else {
+			pick, err = p.receiptCallerPick(e.From, p.rules.call(e))
+		}
 		if err != nil || pick.caller == nil {
 			return err
 		}

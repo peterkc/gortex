@@ -302,6 +302,12 @@ func TestRebuildStoreDispatchReceiptOnlyCaller(t *testing.T) {
 	caller := rebuildEventNode(file, "submit", lang, "local")
 	foreign := *caller
 	foreign.WorkspaceID = "foreign"
+	worker := &graph.Node{ID: file + "::Job.perform", Name: "perform", Kind: graph.KindMethod, FilePath: file, Language: lang,
+		Meta: map[string]any{"sidekiq_worker": "Job"}}
+	enqueue := &graph.Edge{From: caller.ID, To: "unresolved::*.perform", Kind: graph.EdgeCalls, FilePath: file, Line: 9,
+		Meta: map[string]any{"via": sidekiqVia, "sidekiq_worker": "Job"}}
+	aliased := &graph.Node{ID: file + "::Admin::Job.perform", Name: "perform", Kind: graph.KindMethod, FilePath: file, Language: lang,
+		Meta: map[string]any{"sidekiq_worker": "Admin::Job"}}
 	for _, stage := range []struct {
 		name   string
 		target *graph.Node
@@ -314,6 +320,9 @@ func TestRebuildStoreDispatchReceiptOnlyCaller(t *testing.T) {
 		{SynthStoreFactory, rebuildStoreFactoryAction(file, "local"), rebuildStoreFactoryMarker(file, caller.ID, "unresolved::*.reset", "reset"), ResolveStoreFactoryCalls, RunRebuildStoreFactory},
 		{SynthVuexDispatch, rebuildVuexTestNode(file, "action", "", "reset", "action", graph.KindFunction), rebuildVuexTestCall(caller.ID, "unresolved::*.reset", file, "reset", "action", 9), ResolveVuexDispatchCalls, RunRebuildVuexDispatch},
 		{SynthNgRxEffect, rebuildEventNode(file, "reset", lang, "local"), rebuildNgRxEffectCall(caller.ID, file, "reset", 9), ResolveNgRxEffects, RunRebuildNgRxEffect},
+		{SynthSidekiq, worker, enqueue, ResolveSidekiqCalls, RunRebuildSidekiq},
+		// Simple alias: the call names "Job", and the only worker is "Admin::Job".
+		{SynthSidekiq, aliased, enqueue, ResolveSidekiqCalls, RunRebuildSidekiq},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			stage.target.WorkspaceID = "local"

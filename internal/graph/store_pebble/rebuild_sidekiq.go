@@ -71,6 +71,7 @@ func (b *BuildStore) RebuildSidekiq(ctx context.Context, receipts iter.Seq2[Pars
 		},
 		sidekiq: rules,
 	}
+	p.receiptPick = p.receiptElect
 	active, err := p.collect(ctx)
 	if err != nil || !active {
 		return stats, err
@@ -140,6 +141,22 @@ func (p *rebuildSidekiqPass) fullPresence(cohort []byte) []byte {
 }
 
 func (p *rebuildSidekiqPass) elect(e *graph.Edge, call rebuildStoreDispatchCall, resolveGetter bool) (rebuildStoreDispatchCall, rebuildStoreFactoryElection, error) {
+	return p.electAlias(call, func(call rebuildStoreDispatchCall) (rebuildStoreFactoryElection, error) {
+		return p.rebuildStoreFactoryPass.elect(e.From, call, resolveGetter)
+	})
+}
+
+// receiptElect is elect for a caller found only in the receipts.
+func (p *rebuildSidekiqPass) receiptElect(e *graph.Edge) (rebuildStoreFactoryElection, error) {
+	_, pick, err := p.electAlias(p.rules.call(e), func(call rebuildStoreDispatchCall) (rebuildStoreFactoryElection, error) {
+		return p.receiptCallerPick(e.From, call)
+	})
+	return pick, err
+}
+
+func (p *rebuildSidekiqPass) electAlias(call rebuildStoreDispatchCall,
+	elect func(rebuildStoreDispatchCall) (rebuildStoreFactoryElection, error),
+) (rebuildStoreDispatchCall, rebuildStoreFactoryElection, error) {
 	full := p.key('a', "full", call.member)
 	_, seen, err := p.unique(full)
 	if err != nil {
@@ -150,7 +167,7 @@ func (p *rebuildSidekiqPass) elect(e *graph.Edge, call rebuildStoreDispatchCall,
 	if !seen {
 		call.group, call.member = "simple", p.sidekiq.Simple(call.member)
 	}
-	pick, err := p.rebuildStoreFactoryPass.elect(e.From, call, resolveGetter)
+	pick, err := elect(call)
 	if !seen {
 		pick.buckets = append(pick.buckets, rebuildStoreCandidateWitness{bucket: full})
 	}
@@ -159,14 +176,15 @@ func (p *rebuildSidekiqPass) elect(e *graph.Edge, call rebuildStoreDispatchCall,
 
 func (p *rebuildSidekiqPass) planCall(old []byte, e *graph.Edge, call, selected rebuildStoreDispatchCall, pick rebuildStoreFactoryElection) error {
 	moves := p.stats.Moves
-	if err := p.rebuildStoreFactoryPass.planCall(old, e, selected, pick); err != nil || p.stats.Moves == moves {
+	if err := p.planScopedCall(old, e, selected, pick); err != nil || p.stats.Moves == moves {
 		return err
 	}
 	full := p.key('u', "full", call.member)
 	if err := p.want(full); err != nil {
 		return err
 	}
-	if selected.group == "full" && !pick.nonempty {
+	// A receipt-only caller can leave a full-name cohort empty in its scope.
+	if selected.group == "full" && (!pick.nonempty || pick.caller == nil) {
 		return p.want(p.fullPresence(full))
 	}
 	return nil
@@ -242,6 +260,9 @@ func (p *rebuildSidekiqPass) plan(ctx context.Context) error {
 }
 
 func (p *rebuildSidekiqPass) prove(ctx context.Context, receipts iter.Seq2[ParseFacts, error]) error {
+	if err := p.prepareReceiptCallerProof(ctx, receipts); err != nil {
+		return err
+	}
 	for facts, err := range receipts {
 		if err != nil {
 			return err
@@ -338,6 +359,21 @@ func (p *rebuildSidekiqPass) proved(old []byte, e *graph.Edge, anchor bool) (boo
 	selected, pick, err := p.elect(e, call, true)
 	if err != nil {
 		return false, err
+	}
+	if pick.caller == nil && pick.nonempty {
+		// Native filters by the caller's workspace when the caller is only
+		// in the receipts (sidekiq_calls.go:50). A different target refuses.
+		receipt, err := p.receiptElect(e)
+		if err != nil {
+			return false, err
+		}
+		if receipt.caller != nil {
+			if receipt.target != pick.target {
+				return false, nil
+			}
+			pick = receipt
+			pick.caller = nil // no live caller ID to prove
+		}
 	}
 	if !pick.nonempty {
 		if selected.group == "full" {
