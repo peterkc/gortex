@@ -1,0 +1,7 @@
+# V7 per-row count mutant (ci-rebind-r3/mutant, patch 9e6b4a90): negative control.
+os ubuntu-24.04-arm
+race false
+count 1
+timeout 40
+run ^TestW3FallbackPublishedCounts$
+pkg ./internal/indexer
