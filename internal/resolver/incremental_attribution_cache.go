@@ -67,19 +67,7 @@ func (r *Resolver) runFileAttributionPassesForFilesLocked(frontier incrementalFi
 	// when the graph counts them, the rest of its wall being outside them.
 	readsBefore, readWallBefore := fileNodeReadStats(r.graph)
 	rebindStarted := time.Now()
-	rebound := false
-	if rebinder, ok := r.graph.(graph.GoMethodReceiverBatchRebinder); ok {
-		if _, err := rebinder.RebindGoMethodReceiversForFiles(frontier.paths); err == nil {
-			rebound = true
-		} else {
-			r.logger.Warn("resolver: backend batch Go receiver rebind failed; using cached fallback", zap.Error(err))
-		}
-	}
-	if !rebound {
-		for _, path := range frontier.paths {
-			r.rebindGoMethodReceiversForFile(path)
-		}
-	}
+	rebound := r.rebindGoMethodReceiversForFiles(frontier.paths)
 	legs.lap("rebind_receivers")
 	{
 		wall := time.Since(rebindStarted)
@@ -121,6 +109,41 @@ func (r *Resolver) runFileAttributionPassesForFilesLocked(frontier incrementalFi
 	}
 	r.materializeGoExternalSeen(seen)
 	legs.lap("external")
+}
+
+// rebindGoMethodReceiversWithoutPending repairs freshly extracted methods
+// without building the ordinary pending-edge pass indexes.
+func (r *Resolver) rebindGoMethodReceiversWithoutPending(frontier incrementalFileFrontier) {
+	var methodsIn []string
+	for _, path := range frontier.paths {
+		for _, node := range frontier.nodesByFile[path] {
+			if node != nil && node.Kind == graph.KindMethod && node.Language == "go" {
+				methodsIn = append(methodsIn, path)
+				break
+			}
+		}
+	}
+	if len(methodsIn) == 0 {
+		return
+	}
+	r.incrementalNodesByFile = frontier.nodesByFile
+	r.rebindGoMethodReceiversForFiles(methodsIn)
+	r.clearIncrementalAttributionCache()
+	r.receiverTypeIdxByDir = nil
+}
+
+func (r *Resolver) rebindGoMethodReceiversForFiles(paths []string) (usedBatch bool) {
+	if rebinder, ok := r.graph.(graph.GoMethodReceiverBatchRebinder); ok {
+		if _, err := rebinder.RebindGoMethodReceiversForFiles(paths); err == nil {
+			return true
+		} else {
+			r.logger.Warn("resolver: backend batch Go receiver rebind failed; using cached fallback", zap.Error(err))
+		}
+	}
+	for _, path := range paths {
+		r.rebindGoMethodReceiversForFile(path)
+	}
+	return false
 }
 
 func (r *Resolver) flushIncrementalAttributionReindexes() {

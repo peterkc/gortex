@@ -138,8 +138,11 @@ func TestResolveAllZeroWorkSkipsGlobalIndexesAndBackendBulk(t *testing.T) {
 	if store.backendBulk != 0 || store.scopedBulk != 0 {
 		t.Fatalf("backend bulk calls = unscoped:%d scoped:%d, want 0/0", store.backendBulk, store.scopedBulk)
 	}
-	if store.allNodes != 0 || store.allEdges != 0 || len(store.nodesByKind) != 0 || len(store.edgesByKind) != 0 {
-		t.Fatalf("zero-work global scans: all_nodes=%d all_edges=%d nodes_by_kind=%v edges_by_kind=%v",
+	// A cold empty pending stream still checks receiver types. All other
+	// full-pass scans and indexes must stay off the empty path.
+	if store.allNodes != 0 || store.allEdges != 0 || len(store.nodesByKind) != 2 ||
+		store.nodesByKind[graph.KindType] != 1 || store.nodesByKind[graph.KindInterface] != 1 || len(store.edgesByKind) != 0 {
+		t.Fatalf("empty pending pass read beyond the receiver check: all_nodes=%d all_edges=%d nodes_by_kind=%v edges_by_kind=%v",
 			store.allNodes, store.allEdges, store.nodesByKind, store.edgesByKind)
 	}
 	if store.unresolvedScan != 1 {

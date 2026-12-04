@@ -12,6 +12,56 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 )
 
+type receiverRebindRevisionStore struct {
+	receiverFallbackReadCounter
+}
+
+func (s *receiverRebindRevisionStore) MutationRevision() uint64 {
+	return s.Store.(*graph.Graph).MutationRevision()
+}
+
+func TestResolveAllReceiverRebindTracksGraphRevision(t *testing.T) {
+	const method = "pkg/m.go::T.M"
+	const phantom = "pkg/m.go::T"
+	const owner = "pkg/t.go::T"
+	makeStore := func(typeName string) *receiverRebindRevisionStore {
+		g := graph.New()
+		g.AddBatch([]*graph.Node{
+			{ID: method, Kind: graph.KindMethod, Name: "M", FilePath: "pkg/m.go", Language: "go"},
+			{ID: "pkg/t.go::" + typeName, Kind: graph.KindType, Name: typeName, FilePath: "pkg/t.go", Language: "go"},
+		}, []*graph.Edge{{From: method, To: phantom, Kind: graph.EdgeMemberOf, FilePath: "pkg/m.go"}})
+		return &receiverRebindRevisionStore{receiverFallbackReadCounter{Store: g}}
+	}
+	g := makeStore("Other")
+	r := New(g)
+	resolve := func() {
+		stats, err := r.ResolveAllContext(t.Context())
+		require.NoError(t, err)
+		require.Zero(t, stats.PendingBefore)
+	}
+	resolve()
+	require.Equal(t, phantom, g.GetOutEdges(method)[0].To)
+	require.Positive(t, g.kindReads)
+	g.reset()
+	resolve()
+	require.Zero(t, g.kindReads, "unchanged graph must not scan receiver types")
+	require.Zero(t, g.edgeReads, "unchanged graph must not scan receiver edges")
+
+	// A new graph can have the same local revision as the last scan.
+	next := makeStore("T")
+	require.Equal(t, g.MutationRevision(), next.MutationRevision())
+	r.SetGraph(next)
+	resolve()
+	require.Equal(t, owner, next.GetOutEdges(method)[0].To)
+
+	// A node-only change can make a formerly missing receiver resolvable.
+	r.SetGraph(g)
+	resolve()
+	g.AddNode(&graph.Node{ID: owner, Kind: graph.KindType, Name: "T", FilePath: "pkg/t.go", Language: "go"})
+	resolve()
+	require.Equal(t, owner, g.GetOutEdges(method)[0].To)
+}
+
 type receiverRebindCapabilityStore struct {
 	graph.Store
 	paths []string

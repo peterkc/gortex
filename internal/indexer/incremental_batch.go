@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1428,6 +1429,43 @@ func restubFrontierForStage(
 	return restubFrontier{survivingIDs: survivingIDs, changedNames: changedNames}
 }
 
+// carryGoReceiverMemberships preserves an unchanged method's existing owner
+// when the owner's declarations are replaced. The resolver repairs phantom
+// targets; it cannot rebind an edge the eviction deletes altogether.
+func carryGoReceiverMemberships(g graph.Store, stages []*incrementalBatchStage, view incrementalPriorView, evicted map[string]struct{}) []*graph.Edge {
+	var candidates []*graph.Edge
+	var sourceIDs []string
+	for _, stage := range stages {
+		if stage.result == nil {
+			continue
+		}
+		for _, target := range stage.result.Nodes {
+			if target == nil || target.Language != "go" || (target.Kind != graph.KindType && target.Kind != graph.KindInterface) {
+				continue
+			}
+			for _, edge := range view.inByNode[target.ID] {
+				if edge == nil || edge.Kind != graph.EdgeMemberOf || edge.FilePath == "" || edge.FilePath == target.FilePath ||
+					filePathDirKey(edge.FilePath) != filePathDirKey(target.FilePath) {
+					continue
+				}
+				if _, sourceEvicted := evicted[edge.From]; !sourceEvicted {
+					candidates = append(candidates, edge)
+					sourceIDs = append(sourceIDs, edge.From)
+				}
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	sources := g.GetNodesByIDs(sourceIDs)
+	return slices.DeleteFunc(candidates, func(edge *graph.Edge) bool {
+		source, target := sources[edge.From], view.nodesByID[edge.To]
+		return source == nil || source.Language != "go" || source.Kind != graph.KindMethod ||
+			source.FilePath != edge.FilePath || target == nil || source.RepoPrefix != target.RepoPrefix
+	})
+}
+
 // restubIncomingRefsFromView parks the surviving in-edges of the reparsed
 // files under `unresolved::<name>` so the incoming pass re-binds them, and
 // returns the in-edges it deliberately did NOT park.
@@ -1462,7 +1500,7 @@ func restubIncomingRefsFromView(
 	reparsed := reparsedPaths(stages)
 	npmConsumers := restubTrackedNpmImportsFromView(g, evicted, view.inByNode)
 	var reindexes []graph.EdgeReindex
-	var carried []*graph.Edge
+	carried := carryGoReceiverMemberships(g, stages, view, evicted)
 	carriedSeen := make(map[*graph.Edge]struct{})
 	for _, stage := range stages {
 		frontier := restubFrontierForStage(stage, view)

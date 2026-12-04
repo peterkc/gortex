@@ -338,6 +338,9 @@ type Resolver struct {
 	// with dirIndex — it is only valid while the type nodes it indexes are held
 	// stable for the duration of one ResolveAll/ResolveFile pass.
 	receiverTypeIdxByDir map[string]map[pkgKey]string
+	// A whole-graph receiver scan is redundant at an already checked revision.
+	receiverRebindRevision    uint64
+	receiverRebindRevisionSet bool
 	// cppIncludeDirs maps a repo-relative C/C++ source file to its ordered
 	// include search path (the `-I` / `-isystem` dirs from compile_commands.json),
 	// so a quoted/angle include resolves against the real compiler dir set
@@ -781,6 +784,7 @@ func (r *Resolver) SetGraph(g graph.Store) {
 		oldMu.Lock()
 	}
 	r.graph = g
+	r.receiverRebindRevisionSet = false
 	r.setDefaultWriteCounterSource(g)
 	r.mu = g.ResolveMutex()
 	// Deferred entries hold edge pointers from the previous store. Carrying
@@ -932,6 +936,9 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 		return &ResolveStats{PendingBefore: pendingBefore, PendingAfter: pendingAfter}, pendingErr
 	}
 	if len(pending) == 0 && streamDone && !r.hasDeferredLSPRetryForScope() {
+		// Extracted member_of edges use a concrete-looking target, so they
+		// never enter the unresolved stream, even when the owner is absent.
+		r.rebindGoMethodReceivers()
 		return &ResolveStats{PendingBefore: pendingBefore, PendingAfter: pendingAfter}, nil
 	}
 
@@ -2727,6 +2734,7 @@ func (r *Resolver) ResolveFileAndIncoming(filePath string) *ResolveStats {
 	// survives for them.
 	recordFrontierIncomingAdmission(r.logger, stats, frontier, "preparation")
 	if len(pending) == 0 {
+		r.rebindGoMethodReceiversWithoutPending(frontier)
 		r.attributeFrontierGoBuiltins(frontier)
 		if !stats.IncomingAdmissionRefused {
 			r.restoreIncrementalTerminalStampsLocked([]string{filePath})
@@ -3156,6 +3164,7 @@ func (r *Resolver) resolveFilesAndIncoming(filePaths []string, observe func(star
 	}
 	if len(frontier.pending) == 0 && len(carried) == 0 {
 		outcome = "no_pending"
+		r.rebindGoMethodReceiversWithoutPending(frontier)
 		r.attributeFrontierGoBuiltins(frontier)
 		if !stats.IncomingAdmissionRefused {
 			r.restoreIncrementalTerminalStampsLocked(frontier.paths)

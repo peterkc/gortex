@@ -42,10 +42,18 @@ import (
 type pkgKey struct{ repo, pkg, name string }
 
 func (r *Resolver) rebindGoMethodReceivers() {
+	revision, known := loadMutationRevision(r.graph)
+	if known && r.receiverRebindRevisionSet && revision == r.receiverRebindRevision {
+		return
+	}
+	// Record the revision before the scan, not after it: that way neither
+	// the rebind's writes nor a concurrent write can hide an unscanned change.
+	r.receiverRebindRevision, r.receiverRebindRevisionSet = revision, known
 	if rebinder, ok := r.graph.(graph.GoMethodReceiverRebinder); ok {
 		if _, err := rebinder.RebindGoMethodReceivers(""); err == nil {
 			return
 		} else {
+			r.receiverRebindRevisionSet = false
 			r.logger.Warn("resolver: backend Go receiver rebind failed; using graph fallback", zap.Error(err))
 		}
 	}
