@@ -98,25 +98,6 @@ func (p *rebuildRTKQueryPass) nodeInput(key, val []byte) error {
 	return nil
 }
 
-func (p *rebuildRTKQueryPass) unique(key []byte) (string, bool, error) {
-	v, err := p.get(key)
-	if len(v) == 0 || v[0] == 0 {
-		return "", v != nil, err
-	}
-	return string(v[1:]), true, err
-}
-
-func (p *rebuildRTKQueryPass) addUnique(key []byte, id string) error {
-	prev, seen, err := p.unique(key)
-	if err != nil || seen && (prev == "" || prev == id) {
-		return err
-	}
-	if seen {
-		return p.put(key, []byte{0})
-	}
-	return p.put(key, append([]byte{1}, id...))
-}
-
 func (p *rebuildRTKQueryPass) collect(ctx context.Context) (bool, error) {
 	haveEndpoints := false
 	err := p.b.RebuildView().visit(ctx, []byte{familyNode}, func(_ *pebble.Snapshot, r row) error {

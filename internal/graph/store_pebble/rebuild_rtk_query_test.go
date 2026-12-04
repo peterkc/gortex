@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 )
@@ -226,5 +227,39 @@ func TestRebuildRTKQueryGetterInCallerFile(t *testing.T) {
 			require.NoError(t, err)
 			require.Nil(t, old)
 		})
+	}
+}
+
+// The RTK Query election reads its rows through rebuildCallMoves.unique, so a
+// malformed row refuses as in the other dispatch stages.
+func TestRebuildRTKQueryElectionRows(t *testing.T) {
+	const file = "app.ts"
+	caller := &graph.Node{ID: "caller", Name: "caller", Kind: graph.KindFunction, FilePath: file, Language: "typescript"}
+	hook := &graph.Node{ID: "hook", Name: "useQuery", Kind: graph.KindFunction, FilePath: file, Language: "typescript",
+		Meta: map[string]any{"rtk_generated_hook": true}}
+	endpoint := &graph.Node{ID: "endpoint", Name: "query", Kind: graph.KindFunction, FilePath: file, Language: "typescript",
+		Meta: map[string]any{"rtk_endpoint": "query"}}
+	call := &graph.Edge{From: caller.ID, To: "unresolved::useQuery", Kind: graph.EdgeCalls, FilePath: file, Line: 2}
+	facts := ParseFacts{
+		EffectiveLanguage: "typescript", File: graph.FileMetaRow{FilePath: file, NodeCount: 3},
+		Nodes: []*graph.Node{caller, hook, endpoint}, Edges: []*graph.Edge{call},
+	}
+	for _, malformed := range [][]byte{nil, {1}, {0, 'x'}, {2, 'x'}} {
+		b := newBuild(t, FullProfile)
+		require.NoError(t, b.AddParsedFile("", facts))
+		before := rebuildFrameworkCustodyRows(t, b)
+		p := rebuildCallMoves{b: b, prefix: rebuildRTKQueryPrefix}
+		// The caller's workspace pool that the election reads for useQuery.
+		key := p.key('w', hook.Name, caller.WorkspaceID)
+		receipts := func(yield func(ParseFacts, error) bool) {
+			require.NoError(t, b.pending.Set(key, malformed, pebble.NoSync))
+			yield(facts, nil)
+		}
+		stats, err := b.RebuildRTKQuery(t.Context(), receipts, rtkQueryStoreTestRules())
+		require.ErrorIs(t, err, errInvalidRecord)
+		require.ErrorIs(t, err, ErrRebuildRTKQuery)
+		require.ErrorContains(t, err, "RTK Query election row")
+		require.Zero(t, stats)
+		require.Equal(t, before, rebuildFrameworkCustodyRows(t, b))
 	}
 }
