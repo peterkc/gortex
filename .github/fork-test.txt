@@ -1,0 +1,11 @@
+# b2 head 314aedde (tree 97347ea6): resolver whole + indexer 4 name groups, race on amd64 (arm race off)
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
+pkg ./internal/resolver
