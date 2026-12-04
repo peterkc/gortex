@@ -141,21 +141,14 @@ func Caller() { library.Hello() }
 			require.Empty(t, node.RepoPrefix)
 			rows, next, err := s.SymbolFTSGenerationRows(t.Context(), 0, "", 0, 100)
 			require.NoError(t, err)
-			require.Zero(t, next, "log the entire saved corpus")
-			byID, counts := make(map[string]string), make(map[graph.NodeKind]int)
+			require.Zero(t, next, "read the entire saved corpus")
+			byID := make(map[string]string)
 			for _, r := range rows {
 				n := s.GetNode(r.NodeID)
 				require.NotNil(t, n)
 				require.Equal(t, n.RepoPrefix, r.RepoPrefix)
 				byID[r.NodeID] = r.Tokens
-				counts[n.Kind]++
 			}
-			var ids []string
-			for id := range byID {
-				ids = append(ids, id)
-			}
-			slices.Sort(ids)
-			t.Logf("saved symbol corpus (%d): IDs=%q counts by kind=%v", len(rows), ids, counts)
 			require.NotEmpty(t, byID[caller])
 			_, savedGlobal := byID[external]
 			require.Equal(t, mode.wantGlobal, savedGlobal, "global synthetic module FTS membership")
@@ -165,7 +158,6 @@ func Caller() { library.Hello() }
 			for _, scope := range [][]string{nil, {repo}} {
 				hits, err := s.SearchSymbolsRepoScopedContext(t.Context(), "library library", scope, 20)
 				require.NoError(t, err)
-				t.Logf("raw external module ranks scope=%v hits=%v", scope, hits)
 				require.Equal(t, mode.wantGlobal, slices.ContainsFunc(hits, func(h graph.SymbolHit) bool { return h.NodeID == external }))
 			}
 		})

@@ -123,7 +123,7 @@ func p1PhysicalInventory(declared []p1PhysicalBucket, rowCount int) error {
 	return nil
 }
 
-func p1PhysicalCompare(t *testing.T, stage store_pebble.Stage, declared []p1PhysicalBucket, want, got []p1PhysicalRow) error {
+func p1PhysicalCompare(stage store_pebble.Stage, declared []p1PhysicalBucket, want, got []p1PhysicalRow) error {
 	if err := p1PhysicalInventory(declared, len(want)); err != nil {
 		return fmt.Errorf("%s: %w", stage, err)
 	}
@@ -160,8 +160,6 @@ func p1PhysicalCompare(t *testing.T, stage store_pebble.Stage, declared []p1Phys
 		wantCount, gotCount := wc[bucket.name], gc[bucket.name]
 		wantTotal += wantCount.rows
 		gotTotal += gotCount.rows
-		t.Logf("%s %s: expected %d rows/%d bytes; scanned %d rows/%d bytes", stage, bucket.name,
-			bucket.rows, bucket.bytes, gotCount.rows, gotCount.bytes)
 		if wantCount != bucket.p1PhysicalCount || gotCount != bucket.p1PhysicalCount {
 			issues = errors.Join(issues, fmt.Errorf("%s %s: physical count/bytes disagree: inventory %v, expected stream %v, scanned %v",
 				stage, bucket.name, bucket.p1PhysicalCount, wantCount, gotCount))
@@ -170,7 +168,6 @@ func p1PhysicalCompare(t *testing.T, stage store_pebble.Stage, declared []p1Phys
 	if wantTotal != len(want) || gotTotal != len(got) {
 		return errors.Join(issues, fmt.Errorf("%s: physical census does not reconcile to the compared streams", stage))
 	}
-	t.Logf("%s: compared %d expected and %d observed data rows, excluding W", stage, wantTotal, gotTotal)
 	return issues
 }
 
@@ -721,8 +718,7 @@ func p1PhysicalCheckCut(ctx context.Context, t *testing.T, head *store_pebble.He
 		return fmt.Errorf("%s: physical checkpoint custody mismatch", stage)
 	}
 	caseWant := want.cuts[cut]
-	t.Logf("%s: expected %d and scanned %d complete rows, including singleton W", stage, len(caseWant.rows)+1, len(actual)+1)
-	if err := p1PhysicalCompare(t, stage, caseWant.inventory, caseWant.rows, actual); err != nil {
+	if err := p1PhysicalCompare(stage, caseWant.inventory, caseWant.rows, actual); err != nil {
 		return err
 	}
 	if witness := p1PhysicalWitnessFamilies(caseWant.rows); !slices.Equal(witness, got.Families) {
@@ -875,7 +871,7 @@ func p1PhysicalCheckModuleEdges(ctx context.Context, t *testing.T, head *store_p
 	if err != nil {
 		return err
 	}
-	return p1PhysicalCompare(t, stage, inventory, want, got)
+	return p1PhysicalCompare(stage, inventory, want, got)
 }
 
 func TestRebuildP1StoragePhysicalModules(t *testing.T) {

@@ -233,7 +233,6 @@ func PostPartial() {
 			require.Equal(t, parsedBefore, parser.ParseCount())
 			require.Positive(t, stats.SpillRuns)
 			require.Positive(t, stats.SpillBytes)
-			t.Logf("source spill: threshold=%d records=%d runs=%d bytes=%d peakBatch=%d", spillAt, stats.Records, stats.SpillRuns, stats.SpillBytes, stats.PeakBatchBytes)
 			require.EqualValues(t, 2, tables.Witness.Contracts.OmittedRecords) // Omitted winner and its consumer sibling.
 			_, err = head.PublishStage(ctx, tables)
 			require.NoError(t, err)

@@ -69,7 +69,6 @@ func TestRebuildTemporalConstCollapseOrder(t *testing.T) {
 			require.Zero(t, stats.DiscoveryPasses)
 			require.Equal(t, tc.passes, stats.CollapsePasses)
 			require.Greater(t, stats.ScratchBytes, minScratchBytes)
-			t.Logf("saved order-locked results (%d): %v; scratch bytes=%d", len(got), got, stats.ScratchBytes)
 		})
 	}
 }
@@ -145,7 +144,6 @@ func TestRebuildTemporalConstCandidateOrderAndLiterals(t *testing.T) {
 			got, stats := readRebuildTemporalConst(t, view, seeds, queries)
 			require.Equal(t, orderedTemporalConstRows(want), got)
 			require.Equal(t, 13, stats.Names)
-			t.Logf("raw reverse candidates: %v; saved order-locked results (%d): %v", orderedTemporalConstRows(rawReverse), len(got), got)
 		})
 	}
 }

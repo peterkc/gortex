@@ -122,7 +122,6 @@ func TestRebuildRelativeImportsCollisionOrder(t *testing.T) {
 	winner.Meta = b.Meta
 	require.Equal(t, &winner, reversed[0])
 	require.Equal(t, canonical[1:], reversed[1:])
-	t.Logf("forced SQLite winners: complete old key %v; pyrel first %v", canonical[0].Meta, reversed[0].Meta)
 	for _, reverseArrival := range []bool{false, true} {
 		if reverseArrival {
 			slices.Reverse(edges)

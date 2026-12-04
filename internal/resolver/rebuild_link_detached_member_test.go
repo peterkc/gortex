@@ -229,7 +229,6 @@ func (Second) Ambiguous(int) {}
 				}
 				return nil
 			}))
-			t.Logf("fixture positions=%d native_moves=%d product_moves=%d refusals=%v", len(pending), len(want), len(got), refusals)
 			require.Zero(t, refusals["direct-import"]+refusals["locality"]+refusals["typed-control"])
 			require.Equal(t, want, got)
 			require.Equal(t, pending, rebuildDetachedPending(t, build))

@@ -1,7 +1,6 @@
 package indexer
 
 import (
-	"crypto/sha256"
 	"path/filepath"
 	"testing"
 
@@ -56,7 +55,6 @@ func goEntry() {
 		census.byPath[facts.File.FilePath] = facts.EffectiveLanguage
 		require.NoError(t, recordRebuildGraphPath(census.originByGraphPath, facts.File.FilePath))
 		require.NoError(t, build.AddParsedFile("", facts))
-		t.Logf("%s source sha256=%x; receipt sha256=%x", file.path, sha256.Sum256(raw), sha256.Sum256(receipt))
 	}
 	require.Equal(t, map[string]string{cPath: "c", goPath: "go"}, census.byPath)
 

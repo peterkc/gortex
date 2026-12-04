@@ -24,7 +24,6 @@ func TestRelationsStagePublishesExactDiff(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StageFileGraph, prior.Stage)
 	require.Zero(t, pinned.EdgeCount())
-	relationsStageLevels(t, head, "file_graph")
 
 	replacement := *declared
 	replacement.Name, replacement.QualName, replacement.RepoPrefix, replacement.FilePath = "NewName", "new.NewName", "new", "new.go"
@@ -43,7 +42,6 @@ func TestRelationsStagePublishesExactDiff(t *testing.T) {
 	require.NotEmpty(t, tables.Files)
 	_, err = head.PublishStage(ctx, tables)
 	require.NoError(t, err)
-	relationsStageLevels(t, head, "relations")
 	current := stageRead(t, head)
 	w, err := current.Publication()
 	require.NoError(t, err)
@@ -689,15 +687,6 @@ func relationsSavedWitness(t *testing.T, snap *Snapshot) []FamilyWitness {
 	})
 	require.NoError(t, err)
 	return families
-}
-
-func relationsStageLevels(t *testing.T, head *Head, stage string) {
-	t.Helper()
-	var tables []int64
-	for _, level := range head.db.Metrics().Levels {
-		tables = append(tables, int64(level.TablesCount))
-	}
-	t.Logf("%s: Pebble tables by level: %v", stage, tables)
 }
 
 func TestRebuildCodegenExternalShape(t *testing.T) {

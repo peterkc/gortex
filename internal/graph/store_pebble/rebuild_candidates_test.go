@@ -98,7 +98,6 @@ func TestRebuildCandidatePageSpill(t *testing.T) {
 				visits++
 				return nil
 			})
-			t.Logf("coordinator threshold=%d saved counts=%+v", threshold, stats)
 			if err != nil || visits != rows || stats.ResultRows != rows || stats.ResultBytes <= 1<<20 {
 				t.Fatalf("visits=%d counts=%+v: %v", visits, stats, err)
 			}

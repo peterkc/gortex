@@ -180,7 +180,6 @@ func TestRebuildFileImportsCollisionOrder(t *testing.T) {
 		require.NotNil(t, keptB)
 		require.Equal(t, b.Meta, keptB.Meta)
 	}
-	t.Logf("forced A-first SQLite: %d rows, A absent; forced B-first: %d rows, A=%+v; B saved in both", len(lost), len(kept), keptA)
 
 	// Complete old-key order keeps A and B in one native window (B is move
 	// 5,000). A 256-row writer would incorrectly consider B stationary.

@@ -123,7 +123,6 @@ func TestRebuildReexportsNativeEqualityAbove1MiB(t *testing.T) {
 	if stats.ScratchBytes <= 1<<20 || stats.Rounds != 2 || stats.Directories != leaves+2 {
 		t.Fatalf("expected more than 1 MiB of scratch writes and a two-round closure with %d rows: %+v", leaves+2, stats)
 	}
-	t.Logf("saved closure and logical scratch bytes: %+v", stats)
 }
 
 func assertRebuildReexportRows(t *testing.T, nodes []*graph.Node, edges []*graph.Edge, repos map[string]struct{}, check func(*store_pebble.RebuildImportClosure)) store_pebble.RebuildReexportStats {

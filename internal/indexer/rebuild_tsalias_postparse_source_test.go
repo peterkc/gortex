@@ -259,7 +259,6 @@ void c_entry(void) {
 				require.Equal(t, items[i].Tokens, row.Tokens)
 				require.Equal(t, selected[i].RepoPrefix, row.RepoPrefix)
 			}
-			t.Logf("same-receipt native selected symbol documents (%d): %v", len(rows), rows)
 
 			stage, err := idx.prepareRebuildSearch(ctx, build, t.TempDir(), derived.Witness, rebuildTestIncarnation, bound.ProjectName)
 			require.NoError(t, err)
@@ -326,7 +325,6 @@ void c_entry(void) {
 					require.Len(t, wantHits, len(tc.ids), tc.query)
 				}
 				require.Equal(t, wantHits, gotHits, "raw ordered rank IDs and scores for %q", tc.query)
-				t.Logf("raw selected rank %q (%d): %v", tc.query, len(gotHits), gotHits)
 			}
 			return nil
 		})
