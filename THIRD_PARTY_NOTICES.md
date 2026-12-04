@@ -263,7 +263,6 @@ For an automated license-aware report, run a tool such as
 - `github.com/clipperhouse/displaywidth` @ v0.11.0
 - `github.com/clipperhouse/stringish` @ v0.1.1
 - `github.com/clipperhouse/uax29/v2` @ v2.7.0
-- `github.com/coder/hnsw` @ v0.6.1
 - `github.com/cpuguy83/go-md2man/v2` @ v2.0.6
 - `github.com/daulet/tokenizers` @ v1.27.0
 - `github.com/davalillo/tree-sitter-mql5` @ v0.2.0

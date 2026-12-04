@@ -15,12 +15,11 @@ replace github.com/google/renameio => ./internal/thirdparty/renameio
 
 `renameio` v1.0.1 builds only on non-Windows platforms — `tempfile.go`
 and `writefile.go` are tagged `// +build !windows`, so the package
-exports nothing for `GOOS=windows`. `github.com/coder/hnsw` (a
-transitive dependency of Gortex's `internal/search` vector index)
-imports `renameio` unconditionally, which made the whole module
-impossible to compile for Windows. Upstream moved Windows support to the
-separate `renameio/v2` module and froze the v1 line, so a plain version
-bump is not an option.
+exports nothing for `GOOS=windows`. Gortex's global configuration uses
+`renameio.WriteFile` to replace its configuration file atomically. This
+copy provides a Windows implementation so the same code builds on
+Windows. Upstream put Windows support in the separate `renameio/v2`
+module.
 
 ## Modifications by the Gortex project
 
