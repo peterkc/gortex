@@ -9,6 +9,7 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/fixtures"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 type rebuildPlatformReader interface {
@@ -52,7 +53,9 @@ func (b *BuildStore) SettleRebuildPlatformCalls(ctx context.Context, extractorOf
 					e.Meta = make(map[string]any, 1)
 				}
 				e.Meta[graph.MetaLinkStatus] = string(want)
-				return b.withWrites(func() error { return b.refreshPendingEdge(e) })
+				return b.withWrites(func() error {
+					return b.refreshPendingEdgeWithFallback(e, rebuildfallbackaudit.SavedLink(r.key))
+				})
 			}
 		}
 		return b.validateRebuildPlatformEdge(snap, e, revision, extractorOf)

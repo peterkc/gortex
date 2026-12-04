@@ -1,0 +1,3 @@
+mini-receipts.tar.gz
+mini-verdict.json
+v3-d104-logical-positive.ndjson

@@ -10,6 +10,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -579,6 +580,9 @@ func (p *rebuildEFCore) apply(ctx context.Context) error {
 		e, err := p.b.pendingEdge(key)
 		if err != nil || e == nil {
 			return errors.Join(err, invalid("ef core removal row missing"))
+		}
+		if rebuildfallbackaudit.ExactEnabled() && rebuildfallbackaudit.SavedLink(key) != 0 {
+			rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V1)
 		}
 		return p.b.deleteEdge(key, e)
 	}); err != nil {
