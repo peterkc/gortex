@@ -406,6 +406,19 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install bash
 
+      # The b2 head's go.sum needs modules that main's cache may lack. Fetch
+      # them here with the default proxy and sumdb; go.sum checks every
+      # module. The go test step below stays offline (GOPROXY=off).
+      - name: Download Go modules
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly
+          GOTOOLCHAIN: local
+        run: |
+          go mod download
+          go env GOMODCACHE
+          go mod verify
+
       - name: go test
         shell: bash
         env:
@@ -416,6 +429,10 @@ jobs:
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
           TEST_TIMEOUT: ${{ needs.plan.outputs.timeout }}
           TEST_COUNT: ${{ needs.plan.outputs.count }}
+          GOFLAGS: -mod=readonly -p=1
+          GOPROXY: off
+          GOSUMDB: off
+          GOTOOLCHAIN: local
           # Empty unless the list has an evidence line.
           GORTEX_CI_EVIDENCE_DIR: ${{ needs.plan.outputs.evidence == 'true' && format('{0}/evidence', runner.temp) || '' }}
           # Keep test temp files on the checkout's drive, as internal/citest
@@ -502,6 +519,8 @@ jobs:
               echo '  ```'
             } >> "$GITHUB_STEP_SUMMARY"
           done
+          # A mini failure must not be retried. Preserve the named run evidence.
+          if [[ -n "$GORTEX_CI_EVIDENCE_DIR" ]]; then exit "$status"; fi
           # At most 3 packages, 5 minutes each, so the reruns stay well inside the job limit.
           for dir in $(printf '%s\n' "${!tops[@]}" | sort | head -3); do
             names="$(tr '|' '\n' <<<"${tops[$dir]}" | sort -u | head -20 | paste -sd'|' -)"
