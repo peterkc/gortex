@@ -14,6 +14,52 @@ import (
 	"github.com/zzet/gortex/internal/gitcmd"
 )
 
+func TestRebuildGitInventorySymlinkedRoot(t *testing.T) {
+	for _, env := range os.Environ() {
+		key, _, _ := strings.Cut(env, "=")
+		if strings.HasPrefix(key, "GIT_") {
+			t.Setenv(key, "")
+			require.NoError(t, os.Unsetenv(key))
+		}
+	}
+	builderIsolateGit(t)
+	base := builderTempDir(t, "base")
+	parent := filepath.Join(base, "canonical-parent")
+	dir := filepath.Join(parent, "checkout")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	builderGit(t, dir, "init", "--quiet", "--template=")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tracked.go"), []byte("package fixture\n"), 0o600))
+	builderGit(t, dir, "add", "--", "tracked.go")
+	alias := filepath.Join(base, "p")
+	require.NoError(t, os.Symlink(parent, alias))
+	root, err := os.OpenRoot(filepath.Join(alias, "checkout"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	require.NotEqual(t, dir, root.Name())
+	require.NoError(t, checkRebuildGitWorktreeRoot(root))
+	raw := int64(rebuildCppRawLimit)
+	inventory, err := readRebuildGitInventory(t.Context(), root, &raw)
+	require.NoError(t, err)
+	require.Equal(t, []string{"tracked.go"}, inventory.tracked)
+	require.Equal(t, map[string]rebuildGitMember{"tracked.go": rebuildGitTracked}, inventory.members)
+	require.NoError(t, inventory.checkRoot(root))
+}
+
+func TestRebuildGitLocationIdentity(t *testing.T) {
+	dir := builderTempDir(t, "checkout")
+	other := builderTempDir(t, "other")
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	require.NoError(t, checkRebuildGitLocation(root, []byte(dir+"\n\ntrue\n")))
+	require.ErrorIs(t, checkRebuildGitLocation(root, []byte(dir+"\nsub/\ntrue\n")), errRebuildGitMembership)
+	require.ErrorIs(t, checkRebuildGitLocation(root, []byte(dir+"\n\nfalse\n")), errRebuildGitMembership)
+	require.ErrorIs(t, checkRebuildGitLocation(root, []byte(other+"\n\ntrue\n")), errRebuildGitMembership)
+	require.ErrorIs(t, checkRebuildGitLocation(root, []byte(dir)), errRebuildGitMembership)
+	t.Chdir(dir)
+	require.ErrorIs(t, checkRebuildGitLocation(root, []byte(".\n\ntrue\n")), errRebuildGitMembership)
+}
+
 func TestRebuildGitCheckoutNativeParity(t *testing.T) {
 	// The production queries inherit this environment too. Keep any caller's
 	// Git config, repository selectors and default excludes out of both arms.

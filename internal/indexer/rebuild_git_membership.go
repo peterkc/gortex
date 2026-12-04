@@ -79,13 +79,13 @@ func readRebuildGitInventory(ctx context.Context, root *os.Root, rawRemaining *i
 	}
 	// --show-prefix is empty only at the Git worktree root. Do not borrow
 	// the enclosing repository's membership for a configured subdirectory.
-	want := dir + "\n\ntrue\n"
-	location, err := run(int64(len(want)), "rev-parse", "--show-toplevel", "--show-prefix", "--is-inside-work-tree")
+	// Git reports a resolved pathname, which can be longer than root.Name().
+	location, err := run(int64(max(len(dir), rebuildNamespaceKeyLimit)+len("\n\ntrue\n")), "rev-parse", "--show-toplevel", "--show-prefix", "--is-inside-work-tree")
 	if err != nil {
 		return rebuildGitInventory{}, err
 	}
-	if string(location) != want {
-		return rebuildGitInventory{}, fmt.Errorf("%w: held root is not the Git worktree root", errRebuildGitMembership)
+	if err := checkRebuildGitLocation(root, location); err != nil {
+		return rebuildGitInventory{}, err
 	}
 	version, err := run(128, "--version")
 	if err != nil {
@@ -154,6 +154,24 @@ func checkRebuildGitWorktreeRoot(root *os.Root) error {
 	}
 	if !live.IsDir() || !os.SameFile(held, live) {
 		return fmt.Errorf("%w: worktree pathname changed", ErrBuildInputChanged)
+	}
+	return nil
+}
+
+// checkRebuildGitLocation binds Git's reported worktree to the held root.
+// The empty prefix and inside-work-tree result are still required.
+func checkRebuildGitLocation(root *os.Root, location []byte) error {
+	dir, ended := strings.CutSuffix(string(location), "\n\ntrue\n")
+	if !ended || !filepath.IsAbs(dir) {
+		return fmt.Errorf("%w: held root is not the Git worktree root", errRebuildGitMembership)
+	}
+	held, err := root.Stat(".")
+	if err != nil {
+		return fmt.Errorf("%w: held worktree root: %w", errRebuildGitMembership, err)
+	}
+	live, err := os.Stat(dir)
+	if err != nil || !os.SameFile(held, live) {
+		return fmt.Errorf("%w: held root is not the Git worktree root", errRebuildGitMembership)
 	}
 	return nil
 }
