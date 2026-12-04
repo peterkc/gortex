@@ -13,7 +13,7 @@ import (
 )
 
 // The pre-lookup claim kernel from cab57980, with the current move stream.
-// Keep its range deletes and do not use the membership set.
+// Keep its range deletes for the logical replay comparison.
 func legacyPlaceholderClaim(ctx context.Context, p *RebuildPlaceholderSources, rp graph.PlaceholderRepoint) error {
 	if rp.NewFrom == rp.OldFrom || rp.OldFrom == "" || rp.NewFrom == "" {
 		return nil
@@ -62,6 +62,22 @@ func placeholderLookupRows(t *testing.T, b *BuildStore, prefix []byte) []row {
 	return rows
 }
 
+func placeholderLookupSiteKeys(t *testing.T, b *BuildStore) map[string]struct{} {
+	t.Helper()
+	sites := make(map[string]struct{})
+	for _, row := range placeholderLookupRows(t, b, placeholderSites) {
+		_, rest, err := readKeyString(row.key[len(placeholderSites):])
+		require.NoError(t, err)
+		_, rest, err = readKeyString(rest)
+		require.NoError(t, err)
+		const lineBytes = 8
+		require.Greater(t, len(rest), lineBytes, "site row must have an edge key after the line")
+		siteLen := len(row.key) - len(rest) + lineBytes
+		sites[string(row.key[:siteLen])] = struct{}{}
+	}
+	return sites
+}
+
 func placeholderMoveRows(t *testing.T, p *RebuildPlaceholderSources) []row {
 	t.Helper()
 	var rows []row
@@ -104,7 +120,7 @@ func TestRebuildPlaceholderLookupEquality(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { require.NoError(t, p.Close()) }()
 		if !legacy {
-			require.Len(t, p.sites, 4)
+			require.Len(t, placeholderLookupSiteKeys(t, b), 4)
 		}
 		// The legacy range deletes and the point deletes may produce different
 		// physical spill sizes. Compare the logical counts only.
@@ -151,7 +167,7 @@ func TestRebuildPlaceholderLookupEquality(t *testing.T) {
 				require.Zero(t, p.stats.Links)
 				require.Equal(t, wantSite, placeholderLookupRows(t, b, site))
 				if !legacy {
-					require.Contains(t, p.sites, string(site))
+					require.Contains(t, placeholderLookupSiteKeys(t, b), string(site))
 				}
 				capture()
 				require.Len(t, got.moves[len(got.moves)-1], 4)
@@ -167,9 +183,9 @@ func TestRebuildPlaceholderLookupEquality(t *testing.T) {
 			require.NoError(t, record(batch))
 			capture()
 			if !legacy && i == 0 {
-				require.Len(t, p.sites, 2)
-				require.NotContains(t, p.sites, string(placeholderSite(source, file, 1)))
-				require.NotContains(t, p.sites, string(placeholderSite("repo/"+source, file, 1)))
+				require.Len(t, placeholderLookupSiteKeys(t, b), 2)
+				require.NotContains(t, placeholderLookupSiteKeys(t, b), string(placeholderSite(source, file, 1)))
+				require.NotContains(t, placeholderLookupSiteKeys(t, b), string(placeholderSite("repo/"+source, file, 1)))
 			}
 		}
 		stats, err := p.Apply(t.Context())

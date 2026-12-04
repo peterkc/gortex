@@ -25,7 +25,8 @@ func TestRebuildPlaceholderClaimDeletesPoints(t *testing.T) {
 	rp := graph.PlaceholderRepoint{OldFrom: "unresolved::x", NewFrom: "winner", FilePath: "f.go", Line: 1}
 	site := placeholderSite(rp.OldFrom, rp.FilePath, rp.Line)
 	other := placeholderSite(rp.OldFrom, rp.FilePath, 2)
-	p := &RebuildPlaceholderSources{build: b, spillAt: 1 << 20, sites: map[string]struct{}{string(site): {}, string(other): {}}}
+	// Pending rows alone must be sufficient to claim a site.
+	p := &RebuildPlaceholderSources{build: b, spillAt: 1 << 20}
 	var wantMoves []row
 	for i, target := range []string{"a", "b", "c"} {
 		edgeKey := pendingEdgeKey(&graph.Edge{From: rp.OldFrom, To: target, Kind: graph.EdgeArgOf, FilePath: rp.FilePath, Line: rp.Line})
@@ -43,7 +44,7 @@ func TestRebuildPlaceholderClaimDeletesPoints(t *testing.T) {
 	require.Equal(t, wantMoves, placeholderMoveRows(t, p))
 	require.Empty(t, placeholderLookupRows(t, b, placeholderMoves))
 	require.Equal(t, 3, p.stats.Claimed)
-	require.Equal(t, map[string]struct{}{string(other): {}}, p.sites)
+	require.Equal(t, map[string]struct{}{string(other): {}}, placeholderLookupSiteKeys(t, b))
 
 	require.NoError(t, db.Flush())
 	levels, err := db.SSTables(pebble.WithProperties())
@@ -77,8 +78,7 @@ func TestRebuildPlaceholderClaimNoRowsOrRepeated(t *testing.T) {
 	})
 	rp := graph.PlaceholderRepoint{OldFrom: "unresolved::x", NewFrom: "winner"}
 	site := placeholderSite(rp.OldFrom, rp.FilePath, rp.Line)
-	empty := placeholderSite(rp.OldFrom, rp.FilePath, 1)
-	p := &RebuildPlaceholderSources{build: b, spillAt: 1 << 20, sites: map[string]struct{}{string(site): {}, string(empty): {}}}
+	p := &RebuildPlaceholderSources{build: b, spillAt: 1 << 20}
 	edgeKey := pendingEdgeKey(&graph.Edge{From: rp.OldFrom, To: "a", Kind: graph.EdgeArgOf})
 	require.NoError(t, db.Set(append(bytes.Clone(site), edgeKey...), nil, pebble.NoSync))
 	require.NoError(t, p.claim(t.Context(), rp))
@@ -100,7 +100,7 @@ func TestRebuildPlaceholderClaimNoRowsOrRepeated(t *testing.T) {
 	require.Empty(t, placeholderLookupRows(t, b, placeholderMoves))
 	require.Empty(t, placeholderLookupRows(t, b, placeholderSites))
 	require.Equal(t, 1, p.stats.Claimed)
-	require.Equal(t, map[string]struct{}{string(empty): {}}, p.sites)
+	require.Empty(t, placeholderLookupSiteKeys(t, b))
 }
 
 func TestRebuildPlaceholderClaimSpillFailureLeavesSite(t *testing.T) {
@@ -112,7 +112,7 @@ func TestRebuildPlaceholderClaimSpillFailureLeavesSite(t *testing.T) {
 	b := &BuildStore{pending: db, scratchParent: filepath.Join(dir, "missing")}
 	rp := graph.PlaceholderRepoint{OldFrom: "unresolved::x", NewFrom: "winner"}
 	site := placeholderSite(rp.OldFrom, rp.FilePath, rp.Line)
-	p := &RebuildPlaceholderSources{build: b, spillAt: 1, sites: map[string]struct{}{string(site): {}}}
+	p := &RebuildPlaceholderSources{build: b, spillAt: 1}
 	for _, target := range []string{"a", "b"} {
 		edgeKey := pendingEdgeKey(&graph.Edge{From: rp.OldFrom, To: target, Kind: graph.EdgeArgOf})
 		require.NoError(t, db.Set(append(bytes.Clone(site), edgeKey...), nil, pebble.NoSync))
@@ -130,6 +130,6 @@ func TestRebuildPlaceholderClaimSpillFailureLeavesSite(t *testing.T) {
 	require.ErrorIs(t, p.claim(t.Context(), rp), os.ErrNotExist)
 	require.Equal(t, 1, p.stats.Claimed)
 	require.Equal(t, wantSites, placeholderLookupRows(t, b, site))
-	require.Contains(t, p.sites, string(site))
+	require.Contains(t, placeholderLookupSiteKeys(t, b), string(site))
 	require.Empty(t, placeholderLookupRows(t, b, placeholderMoves))
 }

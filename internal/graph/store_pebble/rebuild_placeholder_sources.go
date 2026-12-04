@@ -46,7 +46,6 @@ type RebuildPlaceholderSources struct {
 	runDir           string
 	moves            []row
 	stats            RebuildPlaceholderStats
-	sites            map[string]struct{} // unclaimed exact census site keys
 	applied          bool
 	goBuiltinRepoint bool
 }
@@ -63,7 +62,7 @@ func (b *BuildStore) CapturePlaceholderSources(ctx context.Context, spillAt int)
 	if spillAt < 1 {
 		return nil, fmt.Errorf("%w: invalid spill threshold", ErrRebuildPlaceholderSources)
 	}
-	p := &RebuildPlaceholderSources{build: b, spillAt: spillAt, sites: make(map[string]struct{})}
+	p := &RebuildPlaceholderSources{build: b, spillAt: spillAt}
 	prefix := []byte{familyEdge, edgeOut}
 	err := b.RebuildView().visit(ctx, prefix, func(_ *pebble.Snapshot, r row) error {
 		e, err := decodeEdgeLight(r.value)
@@ -78,7 +77,6 @@ func (b *BuildStore) CapturePlaceholderSources(ctx context.Context, spillAt int)
 		}
 		p.stats.Census++
 		site := placeholderSite(e.From, e.FilePath, e.Line)
-		p.sites[string(site)] = struct{}{}
 		return b.pending.Set(append(site, r.key...), nil, pebble.NoSync)
 	})
 	if err != nil {
@@ -123,11 +121,8 @@ func (p *RebuildPlaceholderSources) claim(ctx context.Context, rp graph.Placehol
 		return nil
 	}
 	site := placeholderSite(rp.OldFrom, rp.FilePath, rp.Line)
-	// Capture is the only writer of site rows. Successful claims remove
-	// the entire exact prefix; neither moves nor links add sites.
-	if _, ok := p.sites[string(site)]; !ok {
-		return ctx.Err()
-	}
+	// Pending is the census. An absent or previously claimed site yields
+	// no rows; successful claims delete the entire exact prefix.
 	var claimedKeys [][]byte
 	if err := pendingVisit(ctx, p.build.pending, site, func(r row) error {
 		claimedKeys = append(claimedKeys, bytes.Clone(r.key))
@@ -148,7 +143,6 @@ func (p *RebuildPlaceholderSources) claim(ctx context.Context, rp graph.Placehol
 		if err := batch.Commit(pebble.NoSync); err != nil {
 			return err
 		}
-		delete(p.sites, string(site))
 	}
 	return nil
 }
@@ -357,7 +351,6 @@ func (p *RebuildPlaceholderSources) Close() error {
 	}
 	db := p.build.pending
 	p.build = nil
-	p.sites = nil
 	p.moves = nil
 	err := db.DeleteRange(placeholderPrefix, prefixEnd(placeholderPrefix), pebble.NoSync)
 	if p.runDir != "" {
