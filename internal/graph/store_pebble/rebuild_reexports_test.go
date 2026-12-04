@@ -2,6 +2,7 @@ package store_pebble
 
 import (
 	"errors"
+	"fmt"
 	"path"
 	"strings"
 	"testing"
@@ -85,9 +86,9 @@ func TestRebuildReexportsScratchByteLimit(t *testing.T) {
 	}, []*graph.Edge{{From: "a", To: "b", Kind: graph.EdgeImports}})
 
 	// Scratch keys use a three-byte prefix and two terminator bytes per
-	// field. There are two 12-byte placements, a 19-byte import, 19
-	// bytes each for seen and frontier, and a 14-byte directory.
-	const load = 2*12 + 19
+	// field. There is one 19-byte import, 19 bytes each for seen and
+	// frontier, and a 14-byte directory. Placement is read on demand.
+	const load = 19
 	const frontier = load + 2*19
 	const total = frontier + 14
 	for _, limit := range []uint64{load - 1, frontier - 1, total - 1} {
@@ -131,15 +132,21 @@ func TestRebuildReexportsProductionScratchLimit(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	v := (&BuildStore{pending: db}).RebuildView()
-	// The closure reads the N row directly. One placement has a six-byte
-	// key plus a 64 MiB value. Seed only N to avoid a second huge F key.
+	b := &BuildStore{pending: db}
+	v := b.RebuildView()
+	// One import has a 64 MiB target path plus its short caller and
+	// delimiters. Seed only N to avoid a second huge F key.
 	n := &graph.Node{ID: "a", Kind: graph.KindFunction, FilePath: strings.Repeat("a", 64<<20)}
 	raw, err := encodeNode(n)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Set(pendingNodeKey(n.ID), raw, pebble.NoSync); err != nil {
+		t.Fatal(err)
+	}
+	// The recorder path supplies the caller when the source node is absent.
+	b.AddEdge(&graph.Edge{From: "caller", To: n.ID, FilePath: "src/main.ts", Kind: graph.EdgeImports})
+	if err := v.mutationError(); err != nil {
 		t.Fatal(err)
 	}
 	before := db.Metrics().WAL.BytesIn
@@ -158,7 +165,7 @@ func TestRebuildReexportsProductionScratchLimit(t *testing.T) {
 		t.Fatalf("production scratch limit returned partial closure: consumed=%t stats=%+v", consumed, stats)
 	}
 	// Only the fixed-size lease marker and range tombstone may be written.
-	// Leave room for batch framing, but not for the refused placement.
+	// Leave room for batch framing, but not for the refused import.
 	if delta := db.Metrics().WAL.BytesIn - before; delta >= 1<<20 {
 		t.Fatalf("production scratch refusal wrote %d logical bytes", delta)
 	}
@@ -177,5 +184,50 @@ func TestRebuildReexportsEnqueueRefusesBeforeWrite(t *testing.T) {
 		if found, err := hasReexportKey(b.pending, reexportKey(column, "a", "b")); found || err != nil {
 			t.Fatalf("refused enqueue wrote column %d: %t, %v", column, found, err)
 		}
+	}
+}
+
+func TestRebuildReexportsScratchTracksImports(t *testing.T) {
+	ctx := t.Context()
+	b := newBuild(t, FullProfile)
+	// The two actual endpoints, one import, and many unrelated locals
+	// all have placement data. Only the import should consume scratch.
+	b.AddBatch([]*graph.Node{
+		{ID: "a", Kind: graph.KindFunction, FilePath: "a/a.ts"},
+		{ID: "b", Kind: graph.KindFunction, FilePath: "b/b.ts"},
+	}, []*graph.Edge{{From: "a", To: "b", Kind: graph.EdgeImports}})
+	for i := range 1024 {
+		b.AddNode(&graph.Node{ID: fmt.Sprintf("local-%04d", i), Kind: graph.KindLocal, FilePath: "a/a.ts"})
+	}
+	v := b.RebuildView()
+	// A 19-byte import, two 19-byte visits (seen and frontier), and
+	// a 14-byte directory. This must fit regardless of node count.
+	const budget = 71
+	stats, err := v.withImportClosure(ctx, nil, func(string) bool { return false }, path.Dir, func(c *RebuildImportClosure) error {
+		found, err := c.Reachable(ctx, "a/a.ts", "b")
+		if !found || err != nil {
+			t.Fatalf("small import closure lost target: %t, %v", found, err)
+		}
+		return nil
+	}, budget)
+	if err != nil || stats.ScratchBytes != budget {
+		t.Fatalf("small import closure exceeded exact scratch budget: %+v, %v", stats, err)
+	}
+	// Four distinct file pairs of 19 bytes each exceed 71 in the
+	// loading pass alone. The callback must not see a partial closure.
+	for _, id := range []string{"c", "d", "e"} {
+		b.AddNode(&graph.Node{ID: id, Kind: graph.KindFunction, FilePath: id + "/" + id + ".ts"})
+		b.AddEdge(&graph.Edge{From: "a", To: id, Kind: graph.EdgeImports})
+	}
+	consumed := false
+	stats, err = v.withImportClosure(ctx, nil, func(string) bool { return false }, path.Dir, func(*RebuildImportClosure) error {
+		consumed = true
+		return nil
+	}, budget)
+	if !errors.Is(err, ErrRebuildReexports) || !strings.Contains(err.Error(), "import closure scratch byte limit exceeded") {
+		t.Fatalf("many imports: want scratch refusal, got %v", err)
+	}
+	if consumed || stats != (RebuildReexportStats{}) {
+		t.Fatalf("many imports returned partial closure: consumed=%t stats=%+v", consumed, stats)
 	}
 }
