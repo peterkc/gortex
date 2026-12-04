@@ -180,6 +180,74 @@ func TestRebuildValueRefsDeclarationElection(t *testing.T) {
 	}
 }
 
+// The Go extractor leaves function literals out of function ranges, so a read
+// inside a literal is a read of the enclosing function. A local the literal
+// declares before that read is the binding the read names, so the read must
+// stay unresolved. Native skips literal bindings here (value_refs.go:113) and
+// binds the file constant; that is a native defect, so the literal case does
+// not compare with native.
+func TestRebuildValueRefsGoLiteralLocalShadowsReadInLiteral(t *testing.T) {
+	// p/lit.go:
+	//  3 const LIMIT_KEY = "k"
+	//  5 func read() {
+	//  6 	f := func() {
+	//  7 		LIMIT_KEY := "local"
+	//  8 		use(LIMIT_KEY)
+	//  9 	}
+	// 10 	f()
+	// 11 }
+	const file, name, lang = "p/lit.go", "LIMIT_KEY", "go"
+	selection, err := NewFrameworkSynthesizerSelection([]string{SynthValueRefName})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		local bool
+	}{
+		{"literal local", true},
+		{"no local", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := rebuildEventNode(file, "read", lang, "")
+			reader.StartLine, reader.EndLine = 5, 11
+			decl := rebuildEventNode(file, name, lang, "")
+			decl.Kind, decl.StartLine, decl.EndLine = graph.KindConstant, 3, 3
+			closure := rebuildEventNode(file, "read#closure@+2", lang, "")
+			closure.Kind, closure.Name, closure.StartLine, closure.EndLine = graph.KindClosure, "closure@6", 6, 9
+			nodes := []*graph.Node{reader, decl, closure}
+			// The extractor attributes the read inside the literal to read.
+			use := &graph.Edge{
+				From: reader.ID, To: "unresolved::valueref::" + name, Kind: graph.EdgeReads, FilePath: file, Line: 8,
+				Meta: map[string]any{"via": valueRefCandidateVia, "name": name},
+			}
+			if tc.local {
+				local := rebuildEventNode(file, "read#closure@+2#local:"+name+"@+2", lang, "")
+				local.Kind, local.Name, local.StartLine, local.EndLine = graph.KindLocal, name, 7, 7
+				nodes = append(nodes, local)
+			}
+			facts := rebuildEventFacts(file, lang, nodes, use)
+			b, native := openRebuildEventStores(t, facts)
+			before := rebuildEventSavedRows(t, b)
+			frozen, err := FreezeRebuildFrameworkSelection(t.Context(), b.RebuildView(), selection)
+			require.NoError(t, err)
+			count, err := RunRebuildValueRefs(t.Context(), b, rebuildGRPCReceipts(facts), frozen)
+			require.NoError(t, err)
+			if tc.local {
+				require.Zero(t, count)
+				require.Equal(t, before, rebuildEventSavedRows(t, b))
+				return
+			}
+			// Control: without the literal's local, the read binds the
+			// constant on both sides.
+			require.EqualValues(t, 1, count)
+			require.Equal(t, 1, ResolveValueRefs(native))
+			want := rebuildEventSQLiteRows(native)
+			require.Len(t, want.edges, 1)
+			require.Equal(t, decl.ID, want.edges[0].To)
+			require.Equal(t, want, rebuildEventSavedRows(t, b))
+		})
+	}
+}
+
 func TestRebuildValueRefsNoMoveGuards(t *testing.T) {
 	const file, name, lang = "value.go", "LIMIT_KEY", "go"
 	selection, err := NewFrameworkSynthesizerSelection([]string{SynthValueRefName})

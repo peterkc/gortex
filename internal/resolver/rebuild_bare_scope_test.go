@@ -113,6 +113,40 @@ func TestRebuildBareNameScopeNativeReplay(t *testing.T) {
 	}
 }
 
+// A Go function literal's parameters and locals (`#closure@`) are not in the
+// enclosing function's scope (#127). F's reads of x and p after its literal
+// stay unresolved. G's read of x binds G's own x, not the literal's later x.
+func TestRebuildBareNameScopeSkipsGoLiteralBindings(t *testing.T) {
+	const file = "pkg/lit.go"
+	const f, g = file + "::F", file + "::G"
+	const outer = g + "#local:x@+1"
+	nodes := []*graph.Node{
+		{ID: f, Name: "F", Kind: graph.KindFunction, FilePath: file, Language: "go", StartLine: 1},
+		{ID: f + "#closure@+1#param:p", Name: "p", Kind: graph.KindParam, FilePath: file, Language: "go", StartLine: 2},
+		{ID: f + "#closure@+1#local:x@+1", Name: "x", Kind: graph.KindLocal, FilePath: file, Language: "go", StartLine: 3},
+		{ID: g, Name: "G", Kind: graph.KindFunction, FilePath: file, Language: "go", StartLine: 10},
+		{ID: outer, Name: "x", Kind: graph.KindLocal, FilePath: file, Language: "go", StartLine: 11},
+		{ID: g + "#closure@+2#local:x@+1", Name: "x", Kind: graph.KindLocal, FilePath: file, Language: "go", StartLine: 13},
+	}
+	read := func(from, name string, line int) *graph.Edge {
+		return &graph.Edge{From: from, To: "unresolved::" + name, Kind: graph.EdgeReads, FilePath: file, Line: line,
+			Confidence: 0.5, ConfidenceLabel: "candidate", Origin: "fixture", Tier: "syntax",
+			Meta: map[string]any{"name": name}}
+	}
+	input := []*graph.Edge{read(f, "x", 6), read(f, "p", 6), read(g, "x", 15)}
+	want := []*graph.Edge{read(f, "x", 6), read(f, "p", 6), read(g, "x", 15)}
+	want[2].To = outer
+	slices.SortFunc(want, compareRebuildImportEdges)
+	require.Equal(t, want, rebuildBareScopeSQLite(t, nodes, input))
+
+	build := openRebuildBareScopeFixture(t)
+	build.AddBatch(nodes, input)
+	count, err := build.RebuildBareNameScope(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.Equal(t, want, rebuildFnPointerSaved(t, build))
+}
+
 func TestRebuildBareNameScopeRejectsMovingDestination(t *testing.T) {
 	const file = "pkg/chain.go"
 	const owner = file + "::F"

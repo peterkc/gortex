@@ -48,6 +48,12 @@ func (b *BuildStore) RebuildBareNameScope(ctx context.Context) (_ int, err error
 		if n.Kind != graph.KindParam && (n.Kind != graph.KindLocal || n.StartLine <= 0) {
 			return nil
 		}
+		// A Go function literal's parameter or local is not in the enclosing
+		// function's scope. This mirrors the resolver's isGoLiteralBinding
+		// (internal/resolver/bare_name_scope_bind.go:199-206, #127).
+		if strings.Contains(n.ID, "#closure@") {
+			return nil
+		}
 		key := rebuildBareScopeKey(n.ID, n.Name)
 		if key == nil {
 			return nil
