@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -187,6 +188,36 @@ func TestRebuildObjectRegistryBucketScope(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestRebuildObjectRegistryRefusalKeyOwnership(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	p := rebuildObjectRegistryPass{
+		rebuildCallMoves: rebuildCallMoves{
+			b: b, prefix: rebuildObjectRegistryPrefix, rowBytes: 16 << 20, label: "Object Registry",
+		},
+		rules: objectRegistryTestRules(),
+	}
+	bucket := p.key('i', "Cmd", "run")
+	require.NoError(t, p.put(p.key('e', string(bucket)), nil))
+	pick := rebuildObjectRegistryPick{buckets: []rebuildStoreCandidateWitness{{bucket, 0}}}
+	later := &graph.Edge{From: "z", To: "unresolved::*.Cmd", Kind: graph.EdgeCalls, FilePath: "registry.js", Line: 2,
+		Meta: map[string]any{"registry_value": "Cmd"}}
+	earlier := *later
+	earlier.From = "a"
+	key := pendingEdgeKey(later)
+	next := pendingEdgeKey(&earlier)
+	require.Len(t, next, len(key))
+	require.Negative(t, bytes.Compare(next, key))
+	var refused rebuildScratchRefusals
+	require.NoError(t, p.planCall(key, later, pick, &refused))
+	// Model the iterator reusing the same backing storage at the next row.
+	copy(key, next)
+	require.NoError(t, p.planCall(key, &earlier, pick, &refused))
+	var result *RebuildUnknownProvenanceError
+	require.ErrorAs(t, refused.err(), &result)
+	require.Equal(t, uint64(2), result.Count)
+	require.Equal(t, graph.EdgeIdentityFor(&earlier), result.First)
 }
 
 func TestRebuildObjectRegistryCandidateNodeCap(t *testing.T) {

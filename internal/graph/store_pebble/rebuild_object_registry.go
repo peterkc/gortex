@@ -499,7 +499,7 @@ func (p *rebuildObjectRegistryPass) planCall(old []byte, e *graph.Edge, pick reb
 				return err
 			}
 			if uncertain {
-				refused.add(graph.EdgeIdentityFor(e), old)
+				refused.add(graph.EdgeIdentityFor(e), bytes.Clone(old))
 				break
 			}
 		}
