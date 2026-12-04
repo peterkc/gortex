@@ -74,7 +74,7 @@ func (v RebuildView) visitReceiverMutations(ctx context.Context, scratchParent s
 		return stats, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	pass := receiverPass{dir: dir, limit: spillAt, options: headOptions(), stats: &stats}
+	pass := receiverPass{dir: dir, limit: spillAt, options: headOptions(), stats: &stats, indexBytes: receiverIndexBytes}
 	owners, err := pass.owners(ctx, v, rules)
 	if err != nil {
 		return stats, err
@@ -121,10 +121,11 @@ func wrapReceiverMutationError(err error, matches uint64) error {
 }
 
 type receiverPass struct {
-	dir     string
-	limit   int
-	options *pebble.Options
-	stats   *ReceiverMutationStats
+	dir        string
+	limit      int
+	options    *pebble.Options
+	stats      *ReceiverMutationStats
+	indexBytes uint64
 }
 
 func (p receiverPass) runs(name string) *sortedRuns {
@@ -171,8 +172,8 @@ func (p receiverPass) merge(ctx context.Context, runs *sortedRuns, visit func(ro
 		if err := errors.Join(err, t.Close()); err != nil {
 			return err
 		}
-		if props.IndexSize > receiverIndexBytes-indexes {
-			return fmt.Errorf("%w: combined sorted run indexes exceed %d bytes", ErrReceiverMutationInput, receiverIndexBytes)
+		if props.IndexSize > p.indexBytes-indexes {
+			return fmt.Errorf("%w: combined sorted run indexes exceed %d bytes", ErrReceiverMutationInput, p.indexBytes)
 		}
 		indexes += props.IndexSize
 	}
