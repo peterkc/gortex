@@ -1,0 +1,26 @@
+# b2 + matches head f3e85e04 (tree 76884513): review's delta scope, race on amd64 (arm race off)
+# Distinct all-matching filters keep packages in separate jobs; indexer and mcp split by name (union checked).
+os ubuntu-24.04-arm
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/resolver
+pkg ./cmd/gortex .*
+pkg ./internal/graph/store_pebble .
+pkg ./internal/graph/store_sqlite ^(Test|Example|Fuzz)
+pkg ./internal/contracts ^.
+pkg ./internal/graph ^.
+pkg ./internal/graph/storetest ^.
+pkg ./internal/graphview ^.
+pkg ./internal/server ^.
+pkg ./internal/serverstack ^.
+pkg ./internal/llm/svc ^.
+pkg ./internal/storage/backend ^.
+pkg ./internal/wiki ^.
