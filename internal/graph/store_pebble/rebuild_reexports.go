@@ -22,8 +22,7 @@ const rebuildReexportColumn byte = 'x'
 const importClosureScratchBytes = 64 << 20
 
 const (
-	reexportPlacement byte = iota + 1
-	reexportImport
+	reexportImport byte = iota + 2 // slot 1 was the placement copy
 	reexportHop
 	reexportSeen
 	reexportFrontier
@@ -166,12 +165,6 @@ func (p *reexportPass) load(ctx context.Context, v RebuildView, repos map[string
 		if n.FilePath == "" {
 			return nil
 		}
-		// Empty endpoint IDs are omitted from the native placement lookup.
-		if n.ID != "" {
-			if err := p.set(reexportKey(reexportPlacement, n.ID), []byte(n.FilePath)); err != nil {
-				return err
-			}
-		}
 		if n.Kind == graph.KindFile && inScope(n.RepoPrefix) && inScope(graph.RepoPrefixOfID(n.ID)) {
 			return p.addDirectory(n.FilePath, p.directory(n.FilePath))
 		}
@@ -214,8 +207,20 @@ func (p *reexportPass) load(ctx context.Context, v RebuildView, repos map[string
 }
 
 func (p *reexportPass) placement(id string) (string, error) {
-	return pendingGet(p.db, reexportKey(reexportPlacement, id), func(raw []byte) (string, error) {
-		return string(raw), nil
+	if id == "" {
+		return "", nil
+	}
+	// The pending graph is frozen for this pass. Read endpoint placement
+	// on demand instead of copying every declaration into scratch.
+	return pendingGet(p.db, pendingNodeKey(id), func(raw []byte) (string, error) {
+		n, err := decodeNodeLight(raw)
+		if err != nil {
+			return "", err
+		}
+		if n.ID != id {
+			return "", invalid("import closure endpoint identity does not match key")
+		}
+		return n.FilePath, nil
 	})
 }
 
