@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"errors"
 	"path"
+	"strings"
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -72,4 +73,109 @@ func TestRebuildReexportsFailureCleanup(t *testing.T) {
 		t.Fatalf("small import closure flushed pending table bytes: before=%d, after=%d", flushed, after)
 	}
 	assertClean()
+}
+
+func TestRebuildReexportsScratchByteLimit(t *testing.T) {
+	ctx := t.Context()
+	b := newBuild(t, FullProfile)
+	v := b.RebuildView()
+	b.AddBatch([]*graph.Node{
+		{ID: "a", Kind: graph.KindFunction, FilePath: "a/a.ts"},
+		{ID: "b", Kind: graph.KindFunction, FilePath: "b/b.ts"},
+	}, []*graph.Edge{{From: "a", To: "b", Kind: graph.EdgeImports}})
+
+	// Scratch keys use a three-byte prefix and two terminator bytes per
+	// field. There are two 12-byte placements, a 19-byte import, 19
+	// bytes each for seen and frontier, and a 14-byte directory.
+	const load = 2*12 + 19
+	const frontier = load + 2*19
+	const total = frontier + 14
+	for _, limit := range []uint64{load - 1, frontier - 1, total - 1} {
+		consumed := false
+		stats, err := v.withImportClosure(ctx, nil, func(string) bool { return false }, path.Dir, func(*RebuildImportClosure) error {
+			consumed = true
+			return nil
+		}, limit)
+		if !errors.Is(err, ErrRebuildReexports) || !strings.Contains(err.Error(), "import closure scratch byte limit exceeded") {
+			t.Fatalf("limit %d: want import closure scratch refusal, got %v", limit, err)
+		}
+		if consumed || stats != (RebuildReexportStats{}) {
+			t.Fatalf("limit %d returned partial closure: consumed=%t stats=%+v", limit, consumed, stats)
+		}
+		if found, err := hasReexportKey(b.pending, []byte{familyEdge, rebuildReexportColumn}); found || err != nil {
+			t.Fatalf("limit %d left the scratch lease: %t, %v", limit, found, err)
+		}
+	}
+	stats, err := v.withImportClosure(ctx, nil, func(string) bool { return false }, path.Dir, func(c *RebuildImportClosure) error {
+		if found, err := c.Reachable(ctx, "a/a.ts", "b"); !found || err != nil {
+			t.Fatalf("exact budget lost reachable directory: %t, %v", found, err)
+		}
+		return nil
+	}, total)
+	if err != nil || stats.ScratchBytes != total || stats.Directories != 1 || stats.Rounds != 1 {
+		t.Fatalf("exact budget = %+v, %v", stats, err)
+	}
+}
+
+func TestRebuildReexportsProductionScratchLimit(t *testing.T) {
+	// Production disables WAL. Enable it only in this private fixture so
+	// BytesIn records even writes hidden by the deferred range cleanup.
+	opts := pendingOptions(nil)
+	opts.DisableWAL = false
+	db, err := pebble.Open(t.TempDir(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	v := (&BuildStore{pending: db}).RebuildView()
+	// The closure reads the N row directly. One placement has a six-byte
+	// key plus a 64 MiB value. Seed only N to avoid a second huge F key.
+	n := &graph.Node{ID: "a", Kind: graph.KindFunction, FilePath: strings.Repeat("a", 64<<20)}
+	raw, err := encodeNode(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Set(pendingNodeKey(n.ID), raw, pebble.NoSync); err != nil {
+		t.Fatal(err)
+	}
+	before := db.Metrics().WAL.BytesIn
+	if before == 0 {
+		t.Fatal("fixture WAL logical bytes not counted")
+	}
+	consumed := false
+	stats, err := v.WithImportClosure(t.Context(), nil, func(string) bool { return false }, path.Dir, func(*RebuildImportClosure) error {
+		consumed = true
+		return nil
+	})
+	if !errors.Is(err, ErrRebuildReexports) || !strings.Contains(err.Error(), "import closure scratch byte limit exceeded") {
+		t.Fatalf("production scratch limit: want refusal, got %v", err)
+	}
+	if consumed || stats != (RebuildReexportStats{}) {
+		t.Fatalf("production scratch limit returned partial closure: consumed=%t stats=%+v", consumed, stats)
+	}
+	// Only the fixed-size lease marker and range tombstone may be written.
+	// Leave room for batch framing, but not for the refused placement.
+	if delta := db.Metrics().WAL.BytesIn - before; delta >= 1<<20 {
+		t.Fatalf("production scratch refusal wrote %d logical bytes", delta)
+	}
+}
+
+func TestRebuildReexportsEnqueueRefusesBeforeWrite(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	// Two 9-byte keys (three-byte prefix and two one-letter fields with
+	// terminators) exceed a 17-byte budget by one byte.
+	p := reexportPass{db: b.pending, remaining: 17}
+	if err := p.enqueue(reexportFrontier, "a", "b"); err == nil || !strings.Contains(err.Error(), "import closure scratch byte limit exceeded") {
+		t.Fatalf("enqueue: want scratch refusal, got %v", err)
+	}
+	// Check before any lease cleanup could hide a committed pair.
+	for _, column := range []byte{reexportSeen, reexportFrontier} {
+		if found, err := hasReexportKey(b.pending, reexportKey(column, "a", "b")); found || err != nil {
+			t.Fatalf("refused enqueue wrote column %d: %t, %v", column, found, err)
+		}
+	}
 }

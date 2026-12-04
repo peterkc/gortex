@@ -17,6 +17,10 @@ var ErrRebuildReexports = errors.New("pebble rebuild import closure failed")
 // scan it. Complete tuple keys use the same codec as the other edge columns.
 const rebuildReexportColumn byte = 'x'
 
+// Use the import-directory census's 64 MiB logical scratch-row budget.
+// Unlike its SST disk limit, this counts cumulative writes, not file sizes.
+const importClosureScratchBytes = 64 << 20
+
 const (
 	reexportPlacement byte = iota + 1
 	reexportImport
@@ -77,11 +81,20 @@ func (c *RebuildImportClosure) Visit(ctx context.Context, yield func(callerFile,
 // A nil repos set uses all callers. A non-nil set restricts caller seeds and
 // import sources (not re-exports). skipTarget and directory are the native
 // resolver's placeholder and path rules. Pebble's usual memtable/cache limits
-// apply; there is no app-side batch of graph rows.
+// apply; there is no app-side batch of graph rows. The pass refuses above
+// 64 MiB of cumulative logical scratch writes.
 func (v RebuildView) WithImportClosure(
 	ctx context.Context, repos map[string]struct{},
 	skipTarget func(string) bool, directory func(string) string,
 	consume func(*RebuildImportClosure) error,
+) (RebuildReexportStats, error) {
+	return v.withImportClosure(ctx, repos, skipTarget, directory, consume, importClosureScratchBytes)
+}
+
+func (v RebuildView) withImportClosure(
+	ctx context.Context, repos map[string]struct{},
+	skipTarget func(string) bool, directory func(string) string,
+	consume func(*RebuildImportClosure) error, scratchBytes uint64,
 ) (stats RebuildReexportStats, err error) {
 	defer func() {
 		if err != nil {
@@ -109,7 +122,7 @@ func (v RebuildView) WithImportClosure(
 		err = errors.Join(err, db.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync))
 	}()
 
-	pass := reexportPass{db: db, directory: directory}
+	pass := reexportPass{db: db, directory: directory, remaining: scratchBytes}
 	if err := pass.load(ctx, v, repos, skipTarget); err != nil {
 		return stats, fmt.Errorf("load placements and import relations: %w", err)
 	}
@@ -141,6 +154,7 @@ type reexportPass struct {
 	db        *pebble.DB
 	directory func(string) string
 	stats     RebuildReexportStats
+	remaining uint64
 }
 
 func (p *reexportPass) load(ctx context.Context, v RebuildView, repos map[string]struct{}, skipTarget func(string) bool) error {
@@ -251,6 +265,9 @@ func (p *reexportPass) enqueue(column byte, caller, target string) (err error) {
 		return err
 	}
 	key := reexportKey(column, caller, target)
+	if err := p.charge(uint64(len(seen)) + uint64(len(key))); err != nil {
+		return err
+	}
 	batch := p.db.NewBatch()
 	defer func() { err = errors.Join(err, batch.Close()) }()
 	if err := batch.Set(seen, nil, nil); err != nil {
@@ -262,7 +279,6 @@ func (p *reexportPass) enqueue(column byte, caller, target string) (err error) {
 	if err := batch.Commit(pebble.NoSync); err != nil {
 		return err
 	}
-	p.stats.ScratchBytes += uint64(len(seen) + len(key))
 	return nil
 }
 
@@ -280,10 +296,18 @@ func (p *reexportPass) addDirectory(caller, dir string) error {
 }
 
 func (p *reexportPass) set(key, value []byte) error {
-	if err := p.db.Set(key, value, pebble.NoSync); err != nil {
+	if err := p.charge(uint64(len(key)) + uint64(len(value))); err != nil {
 		return err
 	}
-	p.stats.ScratchBytes += uint64(len(key) + len(value))
+	return p.db.Set(key, value, pebble.NoSync)
+}
+
+func (p *reexportPass) charge(bytes uint64) error {
+	if bytes > p.remaining {
+		return errors.New("import closure scratch byte limit exceeded")
+	}
+	p.remaining -= bytes
+	p.stats.ScratchBytes += bytes
 	return nil
 }
 
