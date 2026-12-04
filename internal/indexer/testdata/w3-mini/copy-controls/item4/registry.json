@@ -1,0 +1,308 @@
+{
+  "schema": "b2-product-self-equality/v1",
+  "state": "DRAFT-NOT-RELEASED",
+  "final_head": null,
+  "product_only": true,
+  "disk": {
+    "prepared_pair_initial_free_gib": 77,
+    "arm_begin_free_gib": 61,
+    "arm_peak_growth_gib": 46,
+    "arm_retained_gib": 16,
+    "compare_begin_free_gib": 45,
+    "compare_peak_growth_gib": 30,
+    "preventive_free_gib": 15,
+    "write_stop_free_gib": 10,
+    "aggregate_rss_max_gib": 24
+  },
+  "limits": {
+    "cap_minutes": 480,
+    "report_vm_hours": 35,
+    "stop_vm_hours": 40,
+    "work_reserve_minutes": 35,
+    "copy_limit_bytes": 134217728,
+    "ac84_limit_bytes": 524288
+  },
+  "arms": [
+    {
+      "name": "PRODUCT",
+      "spill": 1048576
+    },
+    {
+      "name": "PRODUCT-1",
+      "spill": 1,
+      "v3_candidate_threshold": 286721,
+      "receiver_sort_threshold": 1048576
+    }
+  ],
+  "cuts": {
+    "private_base": [
+      "raw-admission",
+      "after-main",
+      "pre-framework-1",
+      "post-frameworks",
+      "post-external-calls"
+    ],
+    "mixed_additions": [
+      "post-isolation",
+      "post-restore"
+    ],
+    "published": [
+      "published-manifest",
+      "published-file_graph",
+      "published-relations",
+      "published-contracts",
+      "published-derived",
+      "publication"
+    ]
+  },
+  "corpora": {
+    "gortex": {
+      "tip": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+      "prior": "15aa079ad85b34d7da7a3bbb0e493914c8928774"
+    },
+    "prime-agent": {
+      "tip": "ae2ff905c33dbbfb5f758f66bc1c4f571e662a77",
+      "prior": "4267eea1e7a2bfbc6b5381a3b6f3e47376e88ee4"
+    },
+    "gh-stack": {
+      "tip": "a1b4a3d4d0bcde9ec3a78ab99b2d63af121857a9",
+      "prior": "68ce60c76096c1aecdc19a8af6fa7e89d31ebc2b"
+    }
+  },
+  "ac84": {
+    "pair": "gortex-supported-full",
+    "selection_sha256": "5fd39ec20ea1714c4daa5e7bdef065629f3f15e2609b8f7fd25d068c1664b821",
+    "canonical_arm": "PRODUCT"
+  },
+  "u5_prior_refusals": {
+    "count": 729,
+    "list_sha256": "233a5bbc0959574db10f3495bfb081deb505f667782501e756857b24c0fb96b8"
+  },
+  "independent_controls": [
+    "C5-stored-facts",
+    "C5-status-values",
+    "held-built-empty",
+    "held-isolated",
+    "held-mixed-deciding",
+    "receiver-refusal",
+    "receiver-sort-positive",
+    "v3-candidate-page-positive",
+    "default-profile-projection",
+    "D48-D89-observations",
+    "AC84-copy"
+  ],
+  "pairs": [
+    {
+      "id": "gortex-supported-full",
+      "corpus": "gortex",
+      "scope": "supported",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-full",
+      "corpus": "gortex",
+      "scope": "mixed",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-supported-full",
+      "corpus": "prime-agent",
+      "scope": "supported",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full",
+      "corpus": "prime-agent",
+      "scope": "mixed",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-supported-full",
+      "corpus": "gh-stack",
+      "scope": "supported",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full",
+      "corpus": "gh-stack",
+      "scope": "mixed",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-default",
+      "corpus": "gortex",
+      "scope": "mixed",
+      "profile": "default"
+    }
+  ],
+  "controls": [
+    {
+      "id": "gortex-mixed-full-arrival-0",
+      "corpus": "gortex",
+      "baseline": "gortex-mixed-full",
+      "kind": "arrival-0",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-full-arrival-1",
+      "corpus": "gortex",
+      "baseline": "gortex-mixed-full",
+      "kind": "arrival-1",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-full-arrival-2",
+      "corpus": "gortex",
+      "baseline": "gortex-mixed-full",
+      "kind": "arrival-2",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-full-arrival-3",
+      "corpus": "gortex",
+      "baseline": "gortex-mixed-full",
+      "kind": "arrival-3",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-full-arrival-4",
+      "corpus": "gortex",
+      "baseline": "gortex-mixed-full",
+      "kind": "arrival-4",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-full-relocated",
+      "corpus": "gortex",
+      "baseline": "gortex-mixed-full",
+      "kind": "relocated",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-full-history-base",
+      "corpus": "gortex",
+      "baseline": "gortex-mixed-full",
+      "kind": "history-base",
+      "profile": "full"
+    },
+    {
+      "id": "gortex-mixed-full-history-tip",
+      "corpus": "gortex",
+      "baseline": "gortex-mixed-full",
+      "kind": "history-tip",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full-arrival-0",
+      "corpus": "prime-agent",
+      "baseline": "prime-agent-mixed-full",
+      "kind": "arrival-0",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full-arrival-1",
+      "corpus": "prime-agent",
+      "baseline": "prime-agent-mixed-full",
+      "kind": "arrival-1",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full-arrival-2",
+      "corpus": "prime-agent",
+      "baseline": "prime-agent-mixed-full",
+      "kind": "arrival-2",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full-arrival-3",
+      "corpus": "prime-agent",
+      "baseline": "prime-agent-mixed-full",
+      "kind": "arrival-3",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full-arrival-4",
+      "corpus": "prime-agent",
+      "baseline": "prime-agent-mixed-full",
+      "kind": "arrival-4",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full-relocated",
+      "corpus": "prime-agent",
+      "baseline": "prime-agent-mixed-full",
+      "kind": "relocated",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full-history-base",
+      "corpus": "prime-agent",
+      "baseline": "prime-agent-mixed-full",
+      "kind": "history-base",
+      "profile": "full"
+    },
+    {
+      "id": "prime-agent-mixed-full-history-tip",
+      "corpus": "prime-agent",
+      "baseline": "prime-agent-mixed-full",
+      "kind": "history-tip",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full-arrival-0",
+      "corpus": "gh-stack",
+      "baseline": "gh-stack-mixed-full",
+      "kind": "arrival-0",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full-arrival-1",
+      "corpus": "gh-stack",
+      "baseline": "gh-stack-mixed-full",
+      "kind": "arrival-1",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full-arrival-2",
+      "corpus": "gh-stack",
+      "baseline": "gh-stack-mixed-full",
+      "kind": "arrival-2",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full-arrival-3",
+      "corpus": "gh-stack",
+      "baseline": "gh-stack-mixed-full",
+      "kind": "arrival-3",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full-arrival-4",
+      "corpus": "gh-stack",
+      "baseline": "gh-stack-mixed-full",
+      "kind": "arrival-4",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full-relocated",
+      "corpus": "gh-stack",
+      "baseline": "gh-stack-mixed-full",
+      "kind": "relocated",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full-history-base",
+      "corpus": "gh-stack",
+      "baseline": "gh-stack-mixed-full",
+      "kind": "history-base",
+      "profile": "full"
+    },
+    {
+      "id": "gh-stack-mixed-full-history-tip",
+      "corpus": "gh-stack",
+      "baseline": "gh-stack-mixed-full",
+      "kind": "history-tip",
+      "profile": "full"
+    }
+  ]
+}
