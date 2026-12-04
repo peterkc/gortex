@@ -295,6 +295,8 @@ func TestRebuildRTKQueryReceiptOnlyCaller(t *testing.T) {
 		WorkspaceID: "local"}
 	foreign := *caller
 	foreign.WorkspaceID = "foreign"
+	mismatched := foreign
+	mismatched.FilePath = "different.ts"
 	hook := rtkQueryTestHook(file, "hook")
 	hook.WorkspaceID = "local"
 	endpoint := rtkQueryTestEndpoint(file, "endpoint", "query")
@@ -309,6 +311,7 @@ func TestRebuildRTKQueryReceiptOnlyCaller(t *testing.T) {
 		{"absent caller", nil},
 		{"matching workspace", caller},
 		{"other workspace", &foreign},
+		{"mismatched receipt file", &mismatched},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := openRebuildGRPCBuild(t, input)
@@ -317,7 +320,12 @@ func TestRebuildRTKQueryReceiptOnlyCaller(t *testing.T) {
 			if tc.caller != nil {
 				receipt.Nodes = []*graph.Node{hook, endpoint, tc.caller}
 			}
-			native := openRebuildTemporalOracle(t, receipt)
+			nativeReceipt := receipt
+			if tc.caller == &mismatched {
+				// The mismatched row is not admitted by the receipt file.
+				nativeReceipt = input
+			}
+			native := openRebuildTemporalOracle(t, nativeReceipt)
 			resolved := ResolveRTKQueryCalls(native)
 			stats, err := RunRebuildRTKQuery(t.Context(), b, rebuildGRPCReceipts(receipt), selection)
 			if tc.caller == &foreign {
@@ -329,7 +337,11 @@ func TestRebuildRTKQueryReceiptOnlyCaller(t *testing.T) {
 			require.Equal(t, 1, resolved)
 			require.NoError(t, err)
 			require.Equal(t, store_pebble.RebuildRTKQueryStats{Resolved: 1, Moves: 1}, stats)
-			require.Equal(t, rebuildEventSQLiteRows(native).edges, rebuildEventSavedRows(t, b).edges)
+			got := rebuildEventSavedRows(t, b).edges
+			require.Len(t, got, 1)
+			require.Equal(t, hook.ID, got[0].To)
+			require.Equal(t, "INFERRED", got[0].ConfidenceLabel)
+			require.Equal(t, rebuildEventSQLiteRows(native).edges, got)
 		})
 	}
 }

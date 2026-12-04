@@ -302,6 +302,8 @@ func TestRebuildStoreDispatchReceiptOnlyCaller(t *testing.T) {
 	caller := rebuildEventNode(file, "submit", lang, "local")
 	foreign := *caller
 	foreign.WorkspaceID = "foreign"
+	mismatched := foreign
+	mismatched.FilePath = "different.ts"
 	worker := &graph.Node{ID: file + "::Job.perform", Name: "perform", Kind: graph.KindMethod, FilePath: file, Language: lang,
 		Meta: map[string]any{"sidekiq_worker": "Job"}}
 	enqueue := &graph.Edge{From: caller.ID, To: "unresolved::*.perform", Kind: graph.EdgeCalls, FilePath: file, Line: 9,
@@ -336,6 +338,7 @@ func TestRebuildStoreDispatchReceiptOnlyCaller(t *testing.T) {
 				{"absent caller", nil},
 				{"matching workspace", caller},
 				{"other workspace", &foreign},
+				{"mismatched receipt file", &mismatched},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					b := openRebuildGRPCBuild(t, input)
@@ -344,7 +347,12 @@ func TestRebuildStoreDispatchReceiptOnlyCaller(t *testing.T) {
 					if tc.caller != nil {
 						receipt.Nodes = []*graph.Node{stage.target, tc.caller}
 					}
-					native := openRebuildTemporalOracle(t, receipt)
+					nativeReceipt := receipt
+					if tc.caller == &mismatched {
+						// The mismatched row is not admitted by the receipt file.
+						nativeReceipt = input
+					}
+					native := openRebuildTemporalOracle(t, nativeReceipt)
 					resolved := stage.native(native)
 					stats, err := stage.run(t.Context(), b, rebuildGRPCReceipts(receipt), selection)
 					if tc.caller == &foreign {
@@ -361,11 +369,55 @@ func TestRebuildStoreDispatchReceiptOnlyCaller(t *testing.T) {
 					require.Equal(t, 1, resolved)
 					require.NoError(t, err)
 					require.Equal(t, store_pebble.RebuildStoreFactoryStats{Stubs: 1, Resolved: 1, Moves: 1}, stats)
-					require.Equal(t, rebuildEventSQLiteRows(native).edges, rebuildEventSavedRows(t, b).edges)
+					got := rebuildEventSavedRows(t, b).edges
+					require.Len(t, got, 1)
+					require.Equal(t, stage.target.ID, got[0].To)
+					require.Equal(t, "INFERRED", got[0].ConfidenceLabel)
+					require.Equal(t, rebuildEventSQLiteRows(native).edges, got)
 				})
 			}
 		})
 	}
+	t.Run("Sidekiq empty receipt workspace", func(t *testing.T) {
+		const app, lang, stub = "app.rb", "ruby", "unresolved::*.perform"
+		caller := rebuildEventNode(app, "enqueue", lang, "caller")
+		worker := func(file, workspace string) *graph.Node {
+			return &graph.Node{ID: file + "::Job.perform", Name: "perform", Kind: graph.KindMethod,
+				FilePath: file, Language: lang, WorkspaceID: workspace, Meta: map[string]any{"sidekiq_worker": "Job"}}
+		}
+		first, second := worker("first.rb", "first"), worker("second.rb", "second")
+		call := &graph.Edge{From: caller.ID, To: first.ID, Kind: graph.EdgeCalls, FilePath: app, Line: 9,
+			Origin: graph.OriginASTInferred, Confidence: ConfidenceTyped, ConfidenceLabel: "INFERRED",
+			Meta: map[string]any{"via": sidekiqVia, "sidekiq_worker": "Job"}}
+		StampSynthesizedTyped(call, SynthSidekiq)
+		left := rebuildEventFacts(first.FilePath, lang, []*graph.Node{first})
+		right := rebuildEventFacts(second.FilePath, lang, []*graph.Node{second})
+		live := rebuildEventFacts(app, lang, nil, call)
+		receipt := rebuildEventFacts(app, lang, []*graph.Node{caller}, call)
+		b := openRebuildGRPCBuild(t, left, right, live)
+		before := rebuildEventSavedRows(t, b)
+		require.Len(t, before.nodes, 2)
+		require.Len(t, before.edges, 1)
+		require.Equal(t, first.ID, before.edges[0].To)
+		selection, err := NewFrameworkSynthesizerSelection([]string{SynthSidekiq})
+		require.NoError(t, err)
+		native := openRebuildTemporalOracle(t, left, right, receipt)
+		require.Zero(t, ResolveSidekiqCalls(native))
+		stats, err := RunRebuildSidekiq(t.Context(), b, rebuildGRPCReceipts(left, right, receipt), selection)
+		require.NoError(t, err)
+		require.Equal(t, store_pebble.RebuildStoreFactoryStats{Stubs: 1, Moves: 1}, stats)
+		got := rebuildEventSavedRows(t, b)
+		require.Equal(t, before.nodes, got.nodes)
+		require.Len(t, got.edges, 1)
+		want := graph.EdgeIdentityFor(call)
+		want.To = stub
+		require.Equal(t, want, graph.EdgeIdentityFor(got.edges[0]))
+		require.Zero(t, got.edges[0].Confidence)
+		require.Empty(t, got.edges[0].ConfidenceLabel)
+		require.NotContains(t, got.edges[0].Meta, MetaSynthesizedBy)
+		require.NotContains(t, got.edges[0].Meta, MetaProvenance)
+		require.Equal(t, rebuildEventSQLiteRows(native).edges, got.edges)
+	})
 }
 
 func TestRebuildStoreDispatchReceiptOnlyCallerAnchor(t *testing.T) {
