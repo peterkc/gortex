@@ -160,30 +160,34 @@ func TestRebuildPlatformWebRelationsWithoutSentinels(t *testing.T) {
 				}
 				return ""
 			}
-			exact := &graph.Edge{From: owner.ID, To: graph.StubID(owner.RepoPrefix, graph.StubKindBuiltin, tc.short, "array", "slice"),
+			specific := &graph.Edge{From: owner.ID, To: graph.StubID(owner.RepoPrefix, graph.StubKindBuiltin, tc.short, "array", "slice"),
 				Kind: graph.EdgeCalls, FilePath: file.Path, Line: raw.Line + 1,
-				Meta: map[string]any{"keep": "other data", graph.MetaLinkStatus: string(graph.LinkStatusPlatform)}}
-			exact.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: tc.language, Form: "instance", Family: "array"})
+				Meta: map[string]any{"keep": "other data", graph.MetaLinkStatus: string(graph.LinkStatusProbablePlatform)}}
+			specific.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: tc.language, Form: "instance", Family: "array"})
 			probable := &graph.Edge{From: owner.ID, To: graph.StubID(owner.RepoPrefix, graph.StubKindBuiltin, tc.short, "array", "push"),
 				Kind: graph.EdgeCalls, FilePath: file.Path, Line: raw.Line + 2,
 				Meta: map[string]any{graph.MetaLinkStatus: string(graph.LinkStatusProbablePlatform)}}
 			probable.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: tc.other, Form: "shadowed"})
 			read := &graph.Edge{From: owner.ID, To: probable.To, Kind: graph.EdgeReferences, FilePath: file.Path, Line: raw.Line + 3}
-			worker.AddEdge(exact)
+			worker.AddEdge(specific)
 			worker.AddEdge(probable)
 			worker.AddEdge(read)
-			for _, call := range []*graph.Edge{exact, probable} {
+			for _, call := range []*graph.Edge{specific, probable} {
 				require.NoError(t, worker.ValidateRebuildCallDelta(ctx, call, revision, extractor))
 			}
+			bad := *specific
+			bad.Meta = maps.Clone(specific.Meta)
+			bad.Meta[graph.MetaLinkStatus] = string(graph.LinkStatusPlatform)
+			require.ErrorContains(t, worker.ValidateRebuildCallDelta(ctx, &bad, revision, extractor), "scope or status differs")
 			require.NoError(t, worker.SettleRebuildPlatformCalls(ctx, extractor))
 			stage, err := worker.PrepareRelations(ctx, t.TempDir(), base, extractor)
 			require.NoError(t, err)
 			_, err = head.PublishStage(ctx, stage)
 			require.NoError(t, err)
 			snap := stageRead(t, head)
-			require.Nil(t, snap.GetNode(exact.To))
+			require.Nil(t, snap.GetNode(specific.To))
 			require.Nil(t, snap.GetNode(probable.To))
-			require.Equal(t, []*graph.Edge{exact}, snap.GetInEdges(exact.To))
+			require.Equal(t, []*graph.Edge{specific}, snap.GetInEdges(specific.To))
 			require.ElementsMatch(t, []*graph.Edge{probable, read}, snap.GetInEdges(probable.To))
 		})
 	}

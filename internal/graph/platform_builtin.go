@@ -125,8 +125,9 @@ func LookupPlatformCandidate(revision uint32, language, name string) (PlatformBu
 }
 
 // LookupPlatformCall applies the legacy name gate and the checked receiver
-// evidence for a JS/TS Call. An empty status means no legacy candidate;
-// unresolved means a same-language hint contradicts the builtin fallback.
+// evidence for a JS/TS Call. Receiver evidence can select a more specific
+// target, but does not prove the platform member was not replaced. An empty
+// status means no legacy candidate; unresolved means evidence contradicts it.
 func LookupPlatformCall(revision uint32, language, name string, hint BuiltinReceiverHint) (PlatformBuiltin, LinkStatus) {
 	lang := catalogLanguage(language)
 	if lang != "js" && lang != "ts" {
@@ -142,7 +143,7 @@ func LookupPlatformCall(revision uint32, language, name string, hint BuiltinRece
 			return PlatformBuiltin{}, LinkStatusUnresolved
 		}
 		if exact, ok := LookupPlatformMember(revision, hint, name); ok {
-			return exact, LinkStatusPlatform
+			return exact, LinkStatusProbablePlatform
 		}
 	}
 	return candidate, LinkStatusProbablePlatform

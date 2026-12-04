@@ -202,6 +202,63 @@ func TestRebuildReceiverFingerprintKeepsRawEdgesProof(t *testing.T) {
 	require.NotEqual(t, raw, file.Meta[sourceRawEdgesFingerprintMeta])
 }
 
+func TestRebuildBuiltinCallStatusFromExtraction(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, source, target string
+		extractor                  parser.Extractor
+		status                     graph.LinkStatus
+	}{
+		{"js_array", "use.js", "function use() { return [].slice(); }", "builtin::js::array::slice", languages.NewJavaScriptExtractor(), graph.LinkStatusProbablePlatform},
+		{"js_string", "use.js", `function use() { return "abc".slice(); }`, "builtin::js::string::slice", languages.NewJavaScriptExtractor(), graph.LinkStatusProbablePlatform},
+		{"ts_array", "use.ts", "function use() { return [].slice(); }", "builtin::ts::array::slice", languages.NewTypeScriptExtractor(), graph.LinkStatusProbablePlatform},
+		{"ts_string", "use.ts", `function use() { return "abc".slice(); }`, "builtin::ts::string::slice", languages.NewTypeScriptExtractor(), graph.LinkStatusProbablePlatform},
+		{"go_unbound", "use.go", "package p\nfunc use(xs []int) int { return len(xs) }\n", "builtin::go::len", languages.NewGoExtractor(), graph.LinkStatusPlatform},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			idx := newTestIndexer(graph.New())
+			t.Cleanup(idx.Close)
+			idx.SetRootPath(t.TempDir())
+			facts, err := idx.extractPreparedRebuildFile(ctx, tc.path, tc.extractor, []byte(tc.source))
+			require.NoError(t, err)
+			build, dir := openRebuildTestFileStore(t)
+			require.NoError(t, build.AddParsedFile("", facts))
+			receipts := func(yield func(store_pebble.ParseFacts, error) bool) { yield(facts, nil) }
+			opts := store_pebble.RebuildLinkOptions{ScratchParent: dir, SpillBytes: 1 << 20}
+			require.NoError(t, resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
+				SelectCallers: func(page []*graph.Edge) ([]*graph.Edge, error) { return page, nil },
+				Receipts:      receipts,
+			}))
+			extractor := func(path string) string {
+				if path == tc.path {
+					return tc.extractor.Language()
+				}
+				return ""
+			}
+			require.NoError(t, build.SettleRebuildPlatformCalls(ctx, extractor))
+			var calls []*graph.Edge
+			require.NoError(t, build.RebuildView().VisitEdges(ctx, func(e *graph.Edge) error {
+				if e.FilePath == tc.path && e.Kind == graph.EdgeCalls {
+					calls = append(calls, e)
+				}
+				return nil
+			}))
+			require.Len(t, calls, 1)
+			require.Equal(t, tc.target, calls[0].To, "builtin target is unchanged")
+			status, ok := calls[0].LinkStatus()
+			require.True(t, ok)
+			require.Equal(t, tc.status, status, "settled builtin call status")
+			if tc.status == graph.LinkStatusProbablePlatform {
+				// Keep the selected target and receiver evidence, but inject the
+				// old exact status into the private row. The final sweep must refuse it.
+				calls[0].Meta[graph.MetaLinkStatus] = string(graph.LinkStatusPlatform)
+				build.AddEdge(calls[0])
+				require.ErrorContains(t, build.SettleRebuildPlatformCalls(ctx, extractor), "builtin target role, scope or status differs")
+			}
+		})
+	}
+}
+
 func TestRebuildGoBuiltinScopeFromExtraction(t *testing.T) {
 	for _, tc := range []struct {
 		file, pkg, sibling, siblingPkg string

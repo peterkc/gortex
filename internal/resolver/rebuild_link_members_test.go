@@ -223,8 +223,8 @@ func TestRebuildWebMemberCallSettlement(t *testing.T) {
 				native, rebuild    string
 				status             graph.LinkStatus
 			}{
-				{"slice", "instance", "array", site.prefix + legacy, site.prefix + "array::slice", graph.LinkStatusPlatform},
-				{"slice", "instance", "string", site.prefix + legacy, site.prefix + "string::slice", graph.LinkStatusPlatform},
+				{"slice", "instance", "array", site.prefix + legacy, site.prefix + "array::slice", graph.LinkStatusProbablePlatform},
+				{"slice", "instance", "string", site.prefix + legacy, site.prefix + "string::slice", graph.LinkStatusProbablePlatform},
 				{"slice", "unknown", "", site.prefix + legacy, site.prefix + legacy, graph.LinkStatusProbablePlatform},
 				{"slice", "", "", site.prefix + legacy, site.prefix + legacy, graph.LinkStatusProbablePlatform},
 				{"slice", "import", "", site.prefix + legacy, unresolved, graph.LinkStatusUnresolved},
