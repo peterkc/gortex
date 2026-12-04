@@ -41,6 +41,21 @@ func rebuildGoBuiltinBlockerKey(repo, dir, pkg, name string) []byte {
 	return keyStrings([]byte{'g', 'G', 'b'}, repo, dir, pkg, name)
 }
 
+// RecordRebuildGoBuiltinSkip records missing package scope for a checked skip.
+func (b *BuildStore) RecordRebuildGoBuiltinSkip(n *graph.Node) error {
+	if n.Language != "go" {
+		return nil
+	}
+	return b.withWrites(func() error {
+		return b.recordRebuildGoBuiltinUnknownScope(n.RepoPrefix, path.Dir(n.FilePath))
+	})
+}
+
+// An unchecked file could declare any name in any package in its directory.
+func (b *BuildStore) recordRebuildGoBuiltinUnknownScope(repo, dir string) error {
+	return b.pending.Set(rebuildGoBuiltinBlockerKey(repo, dir, "", ""), []byte{1}, pebble.NoSync)
+}
+
 func (b *BuildStore) recordRebuildGoBuiltinScope(repo string, facts ParseFacts) error {
 	if facts.EffectiveLanguage != "go" {
 		return nil
@@ -62,11 +77,7 @@ func (b *BuildStore) recordRebuildGoBuiltinScope(repo string, facts ParseFacts) 
 	}
 	dir := path.Dir(file)
 	if scope == "" {
-		// An unchecked file could declare any name in any package in its dir.
-		// Known limit: size- and content-skipped Go siblings have no parse
-		// receipt and are written via AddNode, so they do not record this blocker.
-		// A declaration in such a sibling may leave a builtin Call at platform.
-		return b.pending.Set(rebuildGoBuiltinBlockerKey(repo, dir, "", ""), []byte{1}, pebble.NoSync)
+		return b.recordRebuildGoBuiltinUnknownScope(repo, dir)
 	}
 	fields := strings.Fields(scope)
 	if len(fields) == 0 || !token.IsIdentifier(fields[0]) {

@@ -279,8 +279,8 @@ func (idx *Indexer) buildRebuildFileStages(
 	if err != nil {
 		return counts, err
 	}
-	// Native emits size and content skips after parsing. Write just their
-	// nodes; a skip has no parse receipt, raw edges or manifest parse leaf.
+	// Native emits size and content skips after parsing. A skip has no
+	// parse receipt, raw edges or manifest parse leaf.
 	for _, key := range classified {
 		if err := ctx.Err(); err != nil {
 			return counts, err
@@ -290,6 +290,9 @@ func (idx *Indexer) buildRebuildFileStages(
 			continue
 		}
 		idx.applyRepoPrefix([]*graph.Node{n}, nil)
+		if err := private.RecordRebuildGoBuiltinSkip(n); err != nil {
+			return counts, err
+		}
 		if job.retainFileGraph && rebuildHoldsOutCheckedSkip(job.classifications[key]) {
 			if err := private.AddRebuildHeldSkip(n); err != nil {
 				return counts, err
