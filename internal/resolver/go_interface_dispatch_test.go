@@ -112,3 +112,86 @@ func assertGoDispatchCallTarget(t *testing.T, g *graph.Graph, caller, want strin
 	assert.Equal(t, want, calls[0].To, caller)
 	return calls[0]
 }
+
+func TestGoImportedInterfaceDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, imported, qualifier, typ, method, want string
+	}{
+		{"interface", `"example.test/project/item"`, "item", "Runner", "Run", "unresolved::*.Run"},
+		{"alias", `alias "example.test/project/item"`, "alias", "Runner", "Run", "unresolved::*.Run"},
+		{"concrete", `"example.test/project/item"`, "item", "Worker", "Run", "item/types.go::Worker.Run"},
+		{"external", `"io"`, "io", "Reader", "Read", "unresolved::*.Read"},
+	} {
+		for _, reverse := range []bool{false, true} {
+			order := "forward"
+			if reverse {
+				order = "reverse"
+			}
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				g := graph.New()
+				args := ""
+				if tc.method == "Read" {
+					args = "nil"
+				}
+				files := []struct{ path, source string }{
+					{"caller/call.go", "package caller; import " + tc.imported + "; func Dispatch(r " + tc.qualifier + "." + tc.typ + ") { r." + tc.method + "(" + args + ") }"},
+					{"item/types.go", `package item
+ type Runner interface { Run() }
+ type Worker struct{}
+ func (Worker) Run() {}
+ func (Worker) Read([]byte) (int, error) { return 0, nil }
+`},
+					{"caller/other.go", `package caller
+ type Other struct{}
+ func (Other) Run() {}
+ func (Other) Read([]byte) (int, error) { return 0, nil }
+`},
+				}
+				if reverse {
+					files[1], files[2] = files[2], files[1]
+				}
+				for _, f := range files {
+					result, err := languages.NewGoExtractor().Extract(f.path, []byte(f.source))
+					require.NoError(t, err)
+					g.AddBatch(result.Nodes, result.Edges)
+					result.ReleaseTree()
+				}
+				r := resolver.New(g)
+				r.SetGoModules(map[string]string{"": "example.test/project"})
+				r.ResolveAll()
+				edge := assertGoDispatchCallTarget(t, g, "caller/call.go::Dispatch", tc.want)
+				assert.Equal(t, tc.typ, edge.Meta["receiver_type"])
+				assert.Equal(t, tc.qualifier, edge.Meta["receiver_type_qualifier"])
+			})
+		}
+	}
+}
+
+func TestGoReceiverTypeQualifier(t *testing.T) {
+	result, err := languages.NewGoExtractor().Extract("caller.go", []byte(`package caller
+import item "example.test/project/item"
+var global item.Runner
+func FromGlobal() { global.Run() }
+func FromParam(r item.Runner) { r.Run() }
+func FromPointer(r *item.Worker) { r.Run() }
+type Local struct{}
+func (Local) ViaMethod(r item.Runner) { r.Run() }
+func Bare(r Local) { r.Run() }
+`))
+	require.NoError(t, err)
+	defer result.ReleaseTree()
+	g := graph.New()
+	g.AddBatch(result.Nodes, result.Edges)
+	for _, tc := range []struct{ caller, typ, qualifier string }{
+		{"FromGlobal", "Runner", "item"},
+		{"FromParam", "Runner", "item"},
+		{"FromPointer", "Worker", "item"},
+		{"Local.ViaMethod", "Runner", "item"},
+		{"Bare", "Local", ""},
+	} {
+		edge := assertGoDispatchCallTarget(t, g, "caller.go::"+tc.caller, "unresolved::*.Run")
+		assert.Equal(t, tc.typ, edge.Meta["receiver_type"], tc.caller)
+		qualifier, _ := edge.Meta["receiver_type_qualifier"].(string)
+		assert.Equal(t, tc.qualifier, qualifier, tc.caller)
+	}
+}

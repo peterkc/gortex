@@ -296,7 +296,7 @@ func (r *Resolver) prefetchImportEdges(edges []*graph.Edge, known map[string][]*
 			continue
 		}
 		caller := e.FilePath
-		if caller == "" || (!isJSTSPath(caller) && e.Meta[graph.MetaGoTypeQualifier] == nil) {
+		if caller == "" || (!isJSTSPath(caller) && e.Meta[graph.MetaGoTypeQualifier] == nil && e.Meta[graph.MetaGoReceiverTypeQualifier] == nil) {
 			continue
 		}
 		if _, dup := seen[caller]; dup {

@@ -1208,6 +1208,9 @@ const (
 	MetaGoPackageName = "go_package_name"
 	// MetaGoTypeQualifier preserves the written package identifier of a Go type use.
 	MetaGoTypeQualifier = "go_type_qualifier"
+
+	// MetaGoReceiverTypeQualifier preserves the written package identifier of a Go call receiver type.
+	MetaGoReceiverTypeQualifier = "receiver_type_qualifier"
 	// MetaGoDotImport records a file-scope dot import, which introduces bare names.
 	MetaGoDotImport = "go_dot_import"
 )

@@ -55,7 +55,8 @@ import (
 // Bare Go type and capture names bind only within the declaring package.
 // Qualified Go type uses bind only in packages imported by the caller file.
 // Ambiguous Go interface calls no longer bind to a guessed implementation.
-const ResolutionSemanticsVersion = 16
+// Qualified Go interface calls and external receiver hints do not guess in-repo methods.
+const ResolutionSemanticsVersion = 17
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

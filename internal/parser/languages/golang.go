@@ -408,11 +408,11 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	// temporal detectors canonicalise a matching receiver to "workflow" so
 	// an aliased `import wf "go.temporal.io/sdk/workflow"` is recognised.
 	wfAlias := goWorkflowReceiverAlias(root, src)
-	tenv := make(typeEnv)
+	tenv := make(goReceiverEnv)
 	// paramsByFunc: enclosing-function ID → (param/receiver name → type).
 	// Function parameters and method receivers shadow file-wide tenv at
 	// call resolution time so each function's locals stay sandboxed.
-	paramsByFunc := map[string]typeEnv{}
+	paramsByFunc := map[string]goReceiverEnv{}
 	// paramNamesByFunc: function/method ID → set of ALL its parameter
 	// names (paramsByFunc only keeps params with non-builtin types). Used
 	// by the Temporal wrapper detector to recognise a dispatch whose name
@@ -877,7 +877,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	// { reg.Register(...) }` get the right `receiver_type` even when
 	// another function in the same file has a parameter or local named
 	// `reg` with a different type.
-	lookupRecvType := func(callerID, name string) (string, bool) {
+	lookupRecvType := func(callerID, name string) (goReceiverHint, bool) {
 		if callerID != "" {
 			if scope, ok := paramsByFunc[callerID]; ok {
 				if t, ok := scope[name]; ok {
@@ -1098,20 +1098,21 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			if edge.Meta == nil {
 				edge.Meta = map[string]any{}
 			}
-			edge.Meta["receiver_type"] = recvType
+			edge.Meta["receiver_type"] = recvType.name
+			if recvType.qualifier != "" {
+				edge.Meta[graph.MetaGoReceiverTypeQualifier] = recvType.qualifier
+			}
 		} else if strings.Contains(c.receiver, ".") || strings.Contains(c.receiver, "(") {
 			// Chain walk needs both the file-wide tenv and the
 			// enclosing function's parameter scope as one map. Compose
 			// without mutating either.
-			composed := tenv
-			if scope, ok := paramsByFunc[callerID]; ok && len(scope) > 0 {
-				composed = make(typeEnv, len(tenv)+len(scope))
-				for k, v := range tenv {
-					composed[k] = v
-				}
-				for k, v := range scope {
-					composed[k] = v
-				}
+			scope := paramsByFunc[callerID]
+			composed := make(typeEnv, len(tenv)+len(scope))
+			for k, v := range tenv {
+				composed[k] = v.name
+			}
+			for k, v := range scope {
+				composed[k] = v.name
 			}
 			stampFactoryChainReceiver(edge, c.receiver, resolveChainType(c.receiver, composed, result))
 		}
@@ -1201,7 +1202,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			Kind: v.kind, FilePath: filePath, Line: v.line,
 		}
 		if recvType, ok := lookupRecvType(callerID, v.receiver); ok {
-			edge.Meta = map[string]any{"receiver_type": recvType}
+			edge.Meta = map[string]any{"receiver_type": recvType.name}
 		}
 		result.Edges = append(result.Edges, edge)
 	}
@@ -1247,7 +1248,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			Kind: v.kind, FilePath: filePath, Line: v.line,
 		}
 		if recvType, ok := lookupRecvType(callerID, v.receiver); ok {
-			edge.Meta = map[string]any{"receiver_type": recvType}
+			edge.Meta = map[string]any{"receiver_type": recvType.name}
 		}
 		result.Edges = append(result.Edges, edge)
 	}
@@ -1292,7 +1293,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			Kind: v.kind, FilePath: filePath, Line: v.line,
 		}
 		if recvType, ok := lookupRecvType(callerID, v.receiver); ok {
-			edge.Meta = map[string]any{"receiver_type": recvType}
+			edge.Meta = map[string]any{"receiver_type": recvType.name}
 		}
 		result.Edges = append(result.Edges, edge)
 	}
@@ -1330,7 +1331,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 
 // --- Per-match emit helpers -----------------------------------------
 
-func (e *GoExtractor) emitFunction(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, paramsByFunc map[string]typeEnv, paramNamesByFunc map[string]map[string]bool, imports map[string]string, seenIDs map[string]bool) {
+func (e *GoExtractor) emitFunction(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, paramsByFunc map[string]goReceiverEnv, paramNamesByFunc map[string]map[string]bool, imports map[string]string, seenIDs map[string]bool) {
 	name := m.Captures["func.name"].Text
 	def := m.Captures["func.def"]
 	id, ok := disambiguateID(seenIDs, filePath+"::"+name, def.StartLine+1)
@@ -1427,7 +1428,7 @@ func ownReceiverField(receiver, recvName string) (string, bool) {
 	return rest, true
 }
 
-func (e *GoExtractor) emitMethod(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, paramsByFunc map[string]typeEnv, paramNamesByFunc map[string]map[string]bool, imports map[string]string, seenIDs map[string]bool) {
+func (e *GoExtractor) emitMethod(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, paramsByFunc map[string]goReceiverEnv, paramNamesByFunc map[string]map[string]bool, imports map[string]string, seenIDs map[string]bool) {
 	name := m.Captures["method.name"].Text
 	def := m.Captures["method.def"]
 	receiverText := m.Captures["method.receiver"].Text
@@ -1448,9 +1449,9 @@ func (e *GoExtractor) emitMethod(m parser.QueryResult, filePath, fileID string, 
 			paramNamesByFunc[id] = names
 		}
 	}
-	scope := typeEnv{}
+	scope := goReceiverEnv{}
 	if recvName := extractReceiverName(receiverText); recvName != "" && bareReceiver != "" {
-		scope[recvName] = bareReceiver
+		scope[recvName] = goReceiverHint{name: bareReceiver}
 	}
 	if paramsCap, ok := m.Captures["method.params"]; ok && paramsCap != nil {
 		for k, v := range extractGoParamTypes(paramsCap.Node, src) {
@@ -2077,7 +2078,7 @@ func isExternalGoImport(path string) bool {
 	return strings.Contains(first, ".")
 }
 
-func (e *GoExtractor) emitVar(m parser.QueryResult, filePath, fileID string, result *parser.ExtractionResult, tenv typeEnv) {
+func (e *GoExtractor) emitVar(m parser.QueryResult, filePath, fileID string, result *parser.ExtractionResult, tenv goReceiverEnv) {
 	nameCap := m.Captures["var.name"]
 	def := m.Captures["var.def"]
 	if nameCap == nil || nameCap.Text == "" || nameCap.Text == "_" {
@@ -2095,8 +2096,8 @@ func (e *GoExtractor) emitVar(m parser.QueryResult, filePath, fileID string, res
 		From: fileID, To: id, Kind: graph.EdgeDefines, FilePath: filePath, Line: def.StartLine + 1,
 	})
 	if typeCap, ok := m.Captures["var.type"]; ok && typeCap.Text != "" {
-		if typeName := normalizeGoTypeName(typeCap.Text); typeName != "" {
-			tenv[name] = typeName
+		if hint := declaredGoReceiverHint(typeCap.Text); hint.name != "" {
+			tenv[name] = hint
 		}
 	}
 }
@@ -2361,14 +2362,14 @@ func isGoIdentByte(b byte) bool {
 // it in tenv so subsequent selector-call edges attach a receiver_type
 // meta. No graph output — short-var-declared locals are not first-class
 // nodes in the current schema.
-func (e *GoExtractor) recordShortVarType(m parser.QueryResult, src []byte, tenv typeEnv) {
+func (e *GoExtractor) recordShortVarType(m parser.QueryResult, src []byte, tenv goReceiverEnv) {
 	name := m.Captures["svar.name"].Text
 	valueCap := m.Captures["svar.value"]
 	if valueCap == nil || valueCap.Node == nil {
 		return
 	}
 	if inferred := inferTypeFromGoExpr(valueCap.Node, src); inferred != "" {
-		tenv[name] = inferred
+		tenv[name] = goReceiverHint{name: inferred}
 	}
 }
 
@@ -2528,7 +2529,7 @@ func grpcServiceFromRegister(name string) (string, bool) {
 // `NewUserServer()`, `pkg.NewUserServer()`, or a bare identifier whose
 // type is known from the file's type environment. Returns "" when the
 // expression doesn't unambiguously name a type.
-func goGRPCImplType(node *sitter.Node, src []byte, tenv typeEnv) string {
+func goGRPCImplType(node *sitter.Node, src []byte, tenv goReceiverEnv) string {
 	if node == nil {
 		return ""
 	}
@@ -2536,7 +2537,7 @@ func goGRPCImplType(node *sitter.Node, src []byte, tenv typeEnv) string {
 	case "unary_expression", "composite_literal", "call_expression":
 		return normalizeGoTypeName(inferTypeFromGoExpr(node, src))
 	case "identifier":
-		return normalizeGoTypeName(tenv[node.Content(src)])
+		return normalizeGoTypeName(tenv[node.Content(src)].name)
 	}
 	return ""
 }
@@ -2548,7 +2549,7 @@ func goGRPCImplType(node *sitter.Node, src []byte, tenv typeEnv) string {
 // pass can join client-stub calls to the server handler. No-op for
 // non-registration calls and for impl arguments whose type can't be
 // named (e.g. a bare field selector).
-func applyGoGRPCRegisterMeta(edge *graph.Edge, c goDeferredCall, src []byte, tenv typeEnv) {
+func applyGoGRPCRegisterMeta(edge *graph.Edge, c goDeferredCall, src []byte, tenv goReceiverEnv) {
 	if edge == nil || c.grpcRegService == "" || c.grpcRegArgNode == nil {
 		return
 	}
@@ -2715,11 +2716,11 @@ func extractGoParamNames(paramList *sitter.Node, src []byte) map[string]bool {
 	return out
 }
 
-func extractGoParamTypes(paramList *sitter.Node, src []byte) typeEnv {
+func extractGoParamTypes(paramList *sitter.Node, src []byte) goReceiverEnv {
 	if paramList == nil {
 		return nil
 	}
-	out := typeEnv{}
+	out := goReceiverEnv{}
 	for i, _nc := 0, int(paramList.NamedChildCount()); i < _nc; i++ {
 		decl := paramList.NamedChild(i)
 		if decl == nil {
@@ -2733,8 +2734,8 @@ func extractGoParamTypes(paramList *sitter.Node, src []byte) typeEnv {
 		if typeNode == nil {
 			continue
 		}
-		typeName := normalizeGoTypeName(typeNode.Content(src))
-		if typeName == "" {
+		hint := declaredGoReceiverHint(typeNode.Content(src))
+		if hint.name == "" {
 			continue
 		}
 		// Walk all identifier children — Go allows multiple names per
@@ -2750,7 +2751,7 @@ func extractGoParamTypes(paramList *sitter.Node, src []byte) typeEnv {
 				if name == "" || name == "_" {
 					continue
 				}
-				out[name] = typeName
+				out[name] = hint
 			}
 		}
 	}
@@ -2862,6 +2863,25 @@ func captureText(c *parser.CapturedNode) string {
 
 // typeEnv maps variable name → inferred type name within a file.
 type typeEnv map[string]string
+
+// A Go declared receiver hint keeps the qualifier next to its bare type name.
+// Inferred constructor names remain bare: a constructor's spelling is not
+// evidence of the package that declares its return type.
+type goReceiverHint struct {
+	name, qualifier string
+}
+
+type goReceiverEnv map[string]goReceiverHint
+
+func declaredGoReceiverHint(written string) goReceiverHint {
+	name := normalizeGoTypeName(written)
+	if name != "" {
+		if qualifiedName, qualifier := goQualifiedTypeRef(written); qualifier != "" {
+			return goReceiverHint{name: qualifiedName, qualifier: qualifier}
+		}
+	}
+	return goReceiverHint{name: name}
+}
 
 // normalizeGoTypeName strips pointer prefix and package qualifier.
 // "*pkg.Foo" → "Foo", "[]*Foo" → "Foo", "map[K]V" → "" (skipped —

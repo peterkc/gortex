@@ -262,7 +262,10 @@ func TestStaleLangsDetection(t *testing.T) {
 		if got := ExtractorVersionStaleLangs(snapshotJSON(t, map[string]int{"go": 10})); !reflect.DeepEqual(got, []string{"go"}) {
 			t.Errorf("snapshot stored before qualified type normalization = %v, want [go]", got)
 		}
-		if got, want := merkleSaltFor("model.go"), policySalt+"|go@11"; got != want {
+		if got := ExtractorVersionStaleLangs(snapshotJSON(t, map[string]int{"go": 11})); !reflect.DeepEqual(got, []string{"go"}) {
+			t.Errorf("snapshot stored before receiver qualifier evidence = %v, want [go]", got)
+		}
+		if got, want := merkleSaltFor("model.go"), policySalt+"|go@12"; got != want {
 			t.Errorf("Go extractor salt = %q, want %q", got, want)
 		}
 

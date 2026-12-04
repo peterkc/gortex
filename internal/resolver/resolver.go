@@ -5212,14 +5212,32 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// The extractor records its method set on the interface node, not as
 	// callable declarations. With multiple candidates, abstain before the
 	// exact-type, caller-receiver and locality heuristics can pick one.
-	if filepath.Ext(e.FilePath) == ".go" && len(candidates) > 1 && r.receiverIsInterface(e, receiverType) {
-		methodCount := 0
-		for _, c := range candidates {
-			if c.Kind == graph.KindMethod {
-				methodCount++
-				if methodCount > 1 {
-					stats.Unresolved++
-					return
+	if filepath.Ext(e.FilePath) == ".go" {
+		interfaceCandidates := candidates
+		isInterface := false
+		if qualifier, _ := e.Meta[graph.MetaGoReceiverTypeQualifier].(string); qualifier != "" {
+			types := r.cachedFindNodesByNameInRepoForEdge(receiverType, r.callerRepoPrefix(e), e)
+			decl := bestTypeCandidate(r.goQualifiedTypeScope(e, qualifier, types), callerDir)
+			if decl == nil {
+				// An external receiver (or missing declaration) cannot prove an in-repo method.
+				stats.Unresolved++
+				return
+			}
+			isInterface = decl.Kind == graph.KindInterface
+			// Implementations need not be imported by callers of an interface.
+			interfaceCandidates = rawCandidates
+		} else if len(candidates) > 1 {
+			isInterface = r.receiverIsInterface(e, receiverType)
+		}
+		if isInterface {
+			methodCount := 0
+			for _, c := range interfaceCandidates {
+				if c.Kind == graph.KindMethod {
+					methodCount++
+					if methodCount > 1 {
+						stats.Unresolved++
+						return
+					}
 				}
 			}
 		}
@@ -5532,7 +5550,12 @@ func (r *Resolver) receiverIsInterface(edge *graph.Edge, receiverType string) bo
 	if receiverType == "" {
 		return false
 	}
-	for _, n := range r.cachedFindNodesByNameInRepoForEdge(receiverType, r.callerRepoPrefix(edge), edge) {
+	candidates := r.cachedFindNodesByNameInRepoForEdge(receiverType, r.callerRepoPrefix(edge), edge)
+	if qualifier, _ := edge.Meta[graph.MetaGoReceiverTypeQualifier].(string); qualifier != "" && filepath.Ext(edge.FilePath) == ".go" {
+		decl := bestTypeCandidate(r.goQualifiedTypeScope(edge, qualifier, candidates), r.dirFor(edge.FilePath))
+		return decl != nil && decl.Kind == graph.KindInterface
+	}
+	for _, n := range candidates {
 		if n.Kind == graph.KindInterface {
 			// Go receiver hints are bare names. A foreign package's interface
 			// is not evidence that the caller's receiver is an interface.
