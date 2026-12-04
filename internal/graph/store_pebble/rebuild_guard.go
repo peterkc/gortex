@@ -8,6 +8,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 // Edge reads the complete saved identity, returning nil only for a true miss.
@@ -130,7 +131,7 @@ func (b *BuildStore) ApplyRebuildGuardPage(ctx context.Context, reverts []graph.
 			if dst.Tier != "" {
 				dst.Tier = graph.ResolvedBy("")
 			}
-			if err := b.refreshPendingEdge(dst); err != nil {
+			if err := b.refreshPendingEdgeWithFallback(dst, rebuildfallbackaudit.SavedLink(key)); err != nil {
 				return err
 			}
 			// Match the native write's change to the borrowed pointer too.
@@ -144,7 +145,7 @@ func (b *BuildStore) ApplyRebuildGuardPage(ctx context.Context, reverts []graph.
 				}
 			}
 		}
-		return b.rebuildGuardReindex(ctx, reverts)
+		return b.rebuildGuardReindex(ctx, reverts, false)
 	})
 	if err != nil || len(sources) == 0 {
 		return 0, err
@@ -166,7 +167,7 @@ func (b *BuildStore) restoreGuardSources(ctx context.Context, sources []graph.Pl
 		if len(batch) == 0 {
 			return nil
 		}
-		if err := b.withWrites(func() error { return b.rebuildGuardReindex(ctx, batch) }); err != nil {
+		if err := b.withWrites(func() error { return b.rebuildGuardReindex(ctx, batch, true) }); err != nil {
 			return err
 		}
 		count += len(batch)
@@ -222,13 +223,17 @@ func (b *BuildStore) restoreGuardSources(ctx context.Context, sources []graph.Pl
 // particular, a second record for a shared target pointer can name an old
 // identity that did not exist, or a no-op identity already marked moving.
 // The main reindex adapter's stationary and missing-old rules differ here.
-func (b *BuildStore) rebuildGuardReindex(ctx context.Context, moves []graph.EdgeReindex) (err error) {
+func (b *BuildStore) rebuildGuardReindex(ctx context.Context, moves []graph.EdgeReindex, sourceOnly bool) (err error) {
 	type moveKeys struct{ old, next string }
 	keys := make([]moveKeys, 0, len(moves))
 	initial := make(map[string]*graph.Edge, 2*len(moves))
 	state := make(map[string]*graph.Edge, 2*len(moves))
 	origins := make(map[*graph.Edge]string, len(moves))
 	moving := make(map[string]bool, len(moves))
+	var saved map[string]rebuildfallbackaudit.LinkTags
+	if sourceOnly && rebuildfallbackaudit.ExactEnabled() {
+		saved = make(map[string]rebuildfallbackaudit.LinkTags)
+	}
 	var size int
 	load := func(key string) error {
 		if _, loaded := initial[key]; loaded {
@@ -249,6 +254,11 @@ func (b *BuildStore) rebuildGuardReindex(ctx context.Context, moves []graph.Edge
 				return invalid("guard reindex affected identity does not match key")
 			}
 			state[key] = e
+			if saved != nil {
+				if tags := rebuildfallbackaudit.SavedLink([]byte(key)); tags != 0 {
+					saved[key] = tags
+				}
+			}
 		}
 		initial[key] = e
 		return nil
@@ -340,7 +350,9 @@ func (b *BuildStore) rebuildGuardReindex(ctx context.Context, moves []graph.Edge
 					custody = custody.moved(nil, after.Kind, false)
 				}
 			}
-			if err := b.writePendingEdge(after, custody, before != nil); err != nil {
+			// Policy reverts supersede the target decision. The source-only
+			// turn consumes the supplying row, which can differ from key.
+			if err := b.writePendingEdgeWithFallback(after, custody, before != nil, saved[origin]); err != nil {
 				return err
 			}
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/procio"
+	"github.com/zzet/gortex/internal/w3selfeqprobe"
 )
 
 // defaultRequestTimeout bounds one parse round-trip. A worker that
@@ -132,6 +133,12 @@ func (p *Pool) spawn() (*procWorker, error) {
 		_ = stdin.Close()
 		return nil, err
 	}
+	if err := w3selfeqprobe.RSS("parse", "start", cmd); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = stdin.Close()
+		return nil, err
+	}
 	procio.StderrWatcher{Logger: p.cfg.Logger, Tag: "crashpool worker"}.Watch(stderr)
 	// Both reply readers share the same buffer. Gob must not hide
 	// read-ahead from the strict rebuild reply reader.
@@ -154,7 +161,14 @@ func (w *procWorker) kill() {
 	if w.cmd.Process != nil {
 		_ = w.cmd.Process.Kill()
 	}
+	// A failed replacement can reuse an already reaped slot.
+	alreadyReaped := w.cmd.ProcessState != nil
 	_ = w.cmd.Wait()
+	if !alreadyReaped && w.cmd.ProcessState != nil {
+		if err := w3selfeqprobe.RSS("parse", "exit", w.cmd); err != nil {
+			w3selfeqprobe.RecordRSSFailure()
+		}
+	}
 }
 
 // roundTrip sends one request and decodes the matching response. Any

@@ -8,6 +8,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -24,7 +25,10 @@ type RebuildDjangoRules struct {
 
 type rebuildDjango struct {
 	rebuildCallMoves
-	rules RebuildDjangoRules
+	rules      RebuildDjangoRules
+	methodTies map[string]bool
+	classTies  map[string]string
+	tieBytes   int
 }
 
 // RebuildDjangoDescriptor claims live residual Calls and References. Parse
@@ -52,6 +56,14 @@ func (b *BuildStore) RebuildDjangoDescriptor(ctx context.Context, receipts iter.
 		rebuildCallMoves: rebuildCallMoves{b: b, prefix: prefix, rowBytes: 16 << 20, label: "Django descriptor", inputRow: "input row"},
 		rules:            rules,
 	}
+	if rebuildfallbackaudit.ExactEnabled() {
+		defer rebuildfallbackaudit.BeginEdges()()
+		p.fallbackDjango = true
+	}
+	if rebuildfallbackaudit.Enabled() {
+		p.methodTies = make(map[string]bool)
+		p.classTies = make(map[string]string)
+	}
 	var indexed, hasMethods bool
 	if err := b.RebuildView().visit(ctx, []byte{familyEdge, edgeOut}, func(snap *pebble.Snapshot, r row) error {
 		id, err := decodeLinkRecorder(r.key)
@@ -68,7 +80,7 @@ func (b *BuildStore) RebuildDjangoDescriptor(ctx context.Context, receipts iter.
 		if !hasMethods {
 			return nil
 		}
-		target, err := p.target(ctx, id.From)
+		target, branch, err := p.target(ctx, id.From)
 		if err != nil || target == "" || target == id.To {
 			return err
 		}
@@ -89,9 +101,13 @@ func (b *BuildStore) RebuildDjangoDescriptor(ctx context.Context, receipts iter.
 		if err := p.put(append(p.column('b'), r.key...), r.value); err != nil {
 			return err
 		}
+		before := *e
 		p.rules.Rebind(e, target)
 		if err := p.stage(r.key, e); err != nil {
 			return err
+		}
+		if branch != "" {
+			rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V8, branch, &before, e)
 		}
 		count++
 		return nil
@@ -135,6 +151,13 @@ func (p *rebuildDjango) indexIterMethods(ctx context.Context) (bool, error) {
 		key := p.key('i', receiver)
 		present, err := p.present(key)
 		if err != nil || present {
+			if err == nil && p.methodTies != nil && !p.methodTies[receiver] {
+				if keepFallbackTie(&p.tieBytes, receiver) {
+					p.methodTies[receiver] = true
+				} else {
+					p.methodTies, p.classTies = nil, nil
+				}
+			}
 			return err
 		}
 		found = true
@@ -143,10 +166,10 @@ func (p *rebuildDjango) indexIterMethods(ctx context.Context) (bool, error) {
 	return found, err
 }
 
-func (p *rebuildDjango) target(ctx context.Context, from string) (string, error) {
+func (p *rebuildDjango) target(ctx context.Context, from string) (string, string, error) {
 	source, err := p.b.rebuildNativeBridgeNode(ctx, from, p.label)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var receiver string
 	if source != nil {
@@ -157,10 +180,24 @@ func (p *rebuildDjango) target(ctx context.Context, from string) (string, error)
 		key := p.key('c', receiver)
 		cached, err := p.get(key)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if cached == nil {
 			first := ""
+			var seenHint string
+			var classTie string
+			recordHint := func(hint string) {
+				if p.classTies == nil || hint == "" {
+					return
+				}
+				if seenHint == "" {
+					seenHint = hint
+				} else if seenHint != hint {
+					classTie = "django.class_conflict"
+				} else if classTie == "" {
+					classTie = "django.class_equal"
+				}
+			}
 			if err := p.b.RebuildView().visit(ctx, keyStrings([]byte{familyName, nameRebuildScoped}, receiver), func(snap *pebble.Snapshot, r row) error {
 				_, _, id, _, err := readRebuildCandidateIndex(nameRebuildScoped, r.key, r.value)
 				if err != nil {
@@ -173,7 +210,20 @@ func (p *rebuildDjango) target(ctx context.Context, from string) (string, error)
 				if n == nil || n.ID != id || n.Name != receiver {
 					return invalid("Django descriptor class index identity")
 				}
-				if n.Kind != graph.KindType || first != "" && id >= first {
+				if n.Kind != graph.KindType {
+					return nil
+				}
+				if first != "" && id >= first {
+					if id != first && p.classTies != nil {
+						// Product short-circuits losing IDs. Read their hints only for audit.
+						loser, diagnosticErr := p.b.rebuildNativeBridgeNode(ctx, id, p.label)
+						if diagnosticErr != nil || loser == nil {
+							rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V8)
+						} else {
+							hint, _ := loser.Meta["django_iterable_class"].(string)
+							recordHint(hint)
+						}
+					}
 					return nil
 				}
 				n, err = p.b.rebuildNativeBridgeNode(ctx, id, p.label)
@@ -182,20 +232,36 @@ func (p *rebuildDjango) target(ctx context.Context, from string) (string, error)
 				}
 				if hint, _ := n.Meta["django_iterable_class"].(string); hint != "" {
 					first, class = id, hint
+					recordHint(hint)
 				}
 				return nil
 			}); err != nil {
-				return "", err
+				return "", "", err
+			}
+			if classTie != "" {
+				if keepFallbackTie(&p.tieBytes, receiver) {
+					p.classTies[receiver] = classTie
+				} else {
+					p.methodTies, p.classTies = nil, nil
+				}
 			}
 			if err := p.put(key, []byte(class)); err != nil {
-				return "", err
+				return "", "", err
 			}
 		} else {
 			class = string(cached)
 		}
 	}
 	target, err := p.get(p.key('i', class))
-	return string(target), err
+	branch := p.classTies[receiver]
+	if p.methodTies[class] {
+		if branch == "" {
+			branch = "django.method"
+		} else {
+			branch += "+method"
+		}
+	}
+	return string(target), branch, err
 }
 
 func (p *rebuildDjango) registerClaims(ctx context.Context) error {

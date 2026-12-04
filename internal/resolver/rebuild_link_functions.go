@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
@@ -140,7 +141,7 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 				return fmt.Errorf("%w: %s for %q in %q", errRebuildMainRule, missing, target, e.FilePath)
 			}
 		}
-		tag := ""
+		tag, fallback := "", ""
 		if pick.id != "" {
 			e.Origin, e.Confidence, tag = graph.OriginASTResolved, 0.92, "scope"
 		} else {
@@ -163,7 +164,7 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 			}
 			switch {
 			case choices.file.id != "":
-				pick = choices.file
+				pick, fallback = choices.file, "same_file_callable"
 				if choices.fileCount == 1 && e.Kind == graph.EdgeCalls && e.Origin == "" {
 					e.Origin, e.Confidence = graph.OriginASTResolved, 0.9
 				}
@@ -174,12 +175,12 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 			case choices.importable && !choices.localShadow:
 				return fmt.Errorf("%w: JS/TS import closure for %q in %q", errRebuildMainRule, target, e.FilePath)
 			case choices.dir.id != "":
-				pick = choices.dir
+				pick, fallback = choices.dir, "same_dir_callable"
 				if choices.dirCount == 1 && e.Kind == graph.EdgeCalls && e.Origin == "" {
 					e.Origin, e.Confidence = graph.OriginASTResolved, 0.9
 				}
 			case choices.first.id != "":
-				pick = choices.first
+				pick, fallback = choices.first, "first_callable"
 				if e.Origin == "" {
 					e.Origin = graph.OriginTextMatched
 				}
@@ -203,6 +204,9 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 			e.To = pick.id
 			if e.Kind == graph.EdgeReads && (pick.kind == graph.KindFunction || pick.kind == graph.KindMethod) {
 				e.Kind = graph.EdgeReferences
+			}
+			if fallback != "" && rebuildfallbackaudit.Enabled() {
+				rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V2, fallback, edge, &e)
 			}
 		}
 		*edge = e

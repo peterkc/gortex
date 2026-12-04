@@ -27,6 +27,7 @@ func (r *RebuildContractRecords) WithOrderedRepresentatives(use func(read func(f
 	active := true
 	defer func() {
 		active = false
+		r.clearV7Fields(prefix)
 		err = errors.Join(err, r.build.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync))
 	}()
 	rows := append(prefix, 'r')
@@ -45,6 +46,7 @@ func (r *RebuildContractRecords) WithOrderedRepresentatives(use func(read func(f
 			if err != nil {
 				return err
 			}
+			item.V7Fields = r.v7Fields[string(s.key)]
 			return yield(item)
 		})
 	})
