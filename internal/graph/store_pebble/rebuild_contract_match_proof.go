@@ -64,9 +64,6 @@ func checkMatchDeclaration(n *graph.Node, id string, expectedRepo *string) error
 // A missing node is a valid no-edge result at collection. At seal the same
 // result invalidates the proof for a row that was already selected.
 func (b *BuildStore) matchEndpointProof(e *graph.Edge, expectedRepo *string) (HeadDigest, bool, error) {
-	if err := checkColdMatchPayload(e); err != nil {
-		return HeadDigest{}, false, err
-	}
 	raw, err := encodeEdgeRecord(e, appendContractRowMetadata)
 	if err != nil {
 		return HeadDigest{}, false, err
