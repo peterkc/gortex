@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -112,4 +113,46 @@ func TestRebuildViewFileImportTargetsRefusals(t *testing.T) {
 	require.ErrorIs(t, b.RebuildView().VisitFileImportTargets(ctx, file, visit), context.Canceled)
 	reject := errors.New("stop imports")
 	require.ErrorIs(t, b.RebuildView().VisitFileImportTargets(t.Context(), file, func(_, _ string) error { return reject }), reject)
+}
+
+func TestRebuildViewFileImportTargetsRowLimit(t *testing.T) {
+	const file = "repo/main.go"
+	b := newBuild(t, FullProfile)
+	// Each source costs two reads (F and N). One unresolved import
+	// costs one edge read, bringing the total to exactly limit + 1.
+	for i := range rebuildDirectImportReadRows / 2 {
+		b.AddNode(&graph.Node{ID: fmt.Sprintf("node-%05d", i), FilePath: file, Kind: graph.KindFunction})
+	}
+	b.AddEdge(&graph.Edge{From: "node-00000", To: "unresolved::import::target", Kind: graph.EdgeImports})
+	err := b.RebuildView().VisitFileImportTargets(t.Context(), file, func(_, _ string) error { return nil })
+	require.ErrorContains(t, err, "file import read rows")
+	require.ErrorIs(t, err, ErrRebuildLinkInputSize)
+}
+
+func TestRebuildViewFileImportTargetsPathLimit(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	file := strings.Repeat("x", rebuildDirectImportReadBytes+1)
+	err := b.RebuildView().VisitFileImportTargets(t.Context(), file, func(_, _ string) error { return nil })
+	require.ErrorContains(t, err, "file import path")
+	require.ErrorIs(t, err, ErrRebuildLinkInputSize)
+}
+
+func TestRebuildViewFileImportTargetsCumulativeByteLimit(t *testing.T) {
+	const file = "repo/main.go"
+	b := newBuild(t, FullProfile)
+	b.AddNode(&graph.Node{ID: file, FilePath: file, Kind: graph.KindFile})
+	// Three individually admissible 6 MiB values take the stream over
+	// 16 MiB. The first two fit, including the short keys and framing.
+	payload := strings.Repeat("x", 6<<20)
+	for _, target := range []string{"unresolved::import::a", "unresolved::import::b", "unresolved::import::c"} {
+		b.AddEdge(&graph.Edge{From: file, To: target, Kind: graph.EdgeImports, Context: payload})
+	}
+	var visited []string
+	err := b.RebuildView().VisitFileImportTargets(t.Context(), file, func(id, _ string) error {
+		visited = append(visited, id)
+		return nil
+	})
+	require.ErrorContains(t, err, "file import read bytes")
+	require.ErrorIs(t, err, ErrRebuildLinkInputSize)
+	require.Equal(t, []string{"unresolved::import::a", "unresolved::import::b"}, visited)
 }
