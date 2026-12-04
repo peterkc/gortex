@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -305,6 +306,11 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 		return nil
 	}
 	observerPresent := false
+	// Like the whole-build import-directory census, cap charged retained
+	// input at 64 MiB. The C++ replay census charges 64 bytes per map row
+	// in addition to strings. This is a logical charge, not an RSS bound.
+	const temporalCensusBytes, temporalRowCharge = 64 << 20, 64
+	temporalRemaining := temporalCensusBytes
 	// Native discovers unstamped wrappers through their own parameters.
 	// Pair each live Go callable with its first parameter in this scan,
 	// in either visit order. Count each owner once and cap each name at two.
@@ -342,14 +348,32 @@ func rebuildRelationPassRules(rules store_pebble.RebuildRelationClosureRules, se
 					hasParam = id != "" && suffix != ""
 				}
 				if name != "" || hasParam {
-					owner := temporalOwners[id]
+					owner, exists := temporalOwners[id]
 					if owner.name == "" || !owner.hasParam {
+						charge := 0
+						if !exists {
+							charge = temporalRowCharge + len(id)
+						}
 						if name != "" {
+							charge += len(name) - len(owner.name)
 							owner.name = name
 						}
 						owner.hasParam = owner.hasParam || hasParam
+						count := temporalCallableCount[owner.name]
+						paired := owner.hasParam && owner.name != ""
+						if paired && count == 0 {
+							charge += temporalRowCharge + len(owner.name)
+						}
+						if charge > temporalRemaining {
+							return fmt.Errorf("%w: Temporal closure owner census", store_pebble.ErrRebuildLinkInputSize)
+						}
+						temporalRemaining -= charge
+						if hasParam {
+							// Do not retain the uncharged parameter suffix.
+							id = strings.Clone(id)
+						}
 						temporalOwners[id] = owner
-						if owner.hasParam && owner.name != "" && temporalCallableCount[owner.name] < 2 {
+						if paired && count < 2 {
 							temporalCallableCount[owner.name]++
 						}
 					}
