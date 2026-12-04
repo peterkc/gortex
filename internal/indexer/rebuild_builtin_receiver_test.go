@@ -343,13 +343,13 @@ func TestRebuildOlderCaptureVersionReceiptsAreStale(t *testing.T) {
 		extractor              parser.Extractor
 		versions               []uint64
 	}{
-		{"a.go", "go", "package p\nfunc use(xs []int) int { return len(xs) }\n", languages.NewGoExtractor(), []uint64{2, 3, 4, 5, 6, 7}},
-		{"a.js", "javascript", "function use(xs) { xs.slice(0); }", languages.NewJavaScriptExtractor(), []uint64{3, 4, 5, 6, 7}},
-		{"a.ts", "typescript", "function use(xs: number[]) { xs.slice(0); }", languages.NewTypeScriptExtractor(), []uint64{3, 4, 5, 6, 7}},
-		{"A.vue", "vue", "<!-- host -->\n<script setup lang=\"ts\">\nfunction use() { [1].slice(0); }\n</script>", languages.NewVueExtractor(), []uint64{4, 5, 6, 7}},
-		{"A.svelte", "svelte", "<!-- host -->\n<script>\nfunction use() { [1].slice(0); }\n</script>", languages.NewSvelteExtractor(), []uint64{4, 5, 6, 7}},
-		{"A.astro", "astro", "<!-- host -->\n<script lang=\"ts\">\nfunction use() { [1].slice(0); }\n</script>", languages.NewAstroExtractor(), []uint64{4, 5, 6, 7}},
-		{"a.html", "html", "<!-- host -->\n<script>\nfunction use() { [1].slice(0); }\n</script>", languages.NewHTMLExtractor(), []uint64{4, 5, 6, 7}},
+		{"a.go", "go", "package p\nfunc use(xs []int) int { return len(xs) }\n", languages.NewGoExtractor(), []uint64{2, 3, 4, 5, 6, 7, 8}},
+		{"a.js", "javascript", "function use(xs) { xs.slice(0); }", languages.NewJavaScriptExtractor(), []uint64{3, 4, 5, 6, 7, 8}},
+		{"a.ts", "typescript", "function use(xs: number[]) { xs.slice(0); }", languages.NewTypeScriptExtractor(), []uint64{3, 4, 5, 6, 7, 8}},
+		{"A.vue", "vue", "<!-- host -->\n<script setup lang=\"ts\">\nfunction use() { [1].slice(0); }\n</script>", languages.NewVueExtractor(), []uint64{4, 5, 6, 7, 8}},
+		{"A.svelte", "svelte", "<!-- host -->\n<script>\nfunction use() { [1].slice(0); }\n</script>", languages.NewSvelteExtractor(), []uint64{4, 5, 6, 7, 8}},
+		{"A.astro", "astro", "<!-- host -->\n<script lang=\"ts\">\nfunction use() { [1].slice(0); }\n</script>", languages.NewAstroExtractor(), []uint64{4, 5, 6, 7, 8}},
+		{"a.html", "html", "<!-- host -->\n<script>\nfunction use() { [1].slice(0); }\n</script>", languages.NewHTMLExtractor(), []uint64{4, 5, 6, 7, 8}},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			ctx := t.Context()
@@ -386,6 +386,7 @@ func TestRebuildOlderCaptureVersionReceiptsAreStale(t *testing.T) {
 			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+3)
 			for _, version := range tc.versions {
 				key := keyForVersions(version, rebuildContractCaptureVersion)
+				require.NotEqual(t, currentKey, key, "old receiver capture receipt must miss")
 				require.NoError(t, store.write(key, payload))
 				oldKeys = append(oldKeys, key)
 			}

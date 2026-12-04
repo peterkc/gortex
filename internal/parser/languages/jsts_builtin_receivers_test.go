@@ -134,6 +134,17 @@ func TestJSTS_BuiltinReceiverEvidence(t *testing.T) {
 		{"bound_window_member_write", "javascript", `const window = []; window.slice = other; window.slice();`, "shadowed", "", ""},
 		{"bound_global_write_sibling", "javascript", `function f(global) { global = other; } function g() { const global = []; global.slice(); }`, "instance", "array", ""},
 		{"prototype_alias_write", "javascript", `const AP = Array.prototype; AP.slice = f; [].slice();`, "shadowed", "", ""},
+		{"prototype_alias_chain_write", "javascript", `function use() { const p = Array.prototype; const q = p; q.slice = Math.max; return [].slice(); }`, "shadowed", "", ""},
+		{"prototype_alias_chain_ts", "typescript", `const p = Array.prototype; const q = p; const r = q; r.slice = f; [].slice();`, "shadowed", "", ""},
+		{"constructor_alias_chain_path", "javascript", `const C = Array; const p = C.prototype; const q = p; q.slice = f; [].slice();`, "shadowed", "", ""},
+		{"global_alias_chain_path", "javascript", `const g = globalThis; const w = g; w.Array.prototype.slice = f; [].slice();`, "unknown", "", ""},
+		{"multiple_alias_initializers", "javascript", `var p = other; var p = Array.prototype; const q = p; q.slice = f; [].slice();`, "shadowed", "", ""},
+		{"prototype_alias_chain_scope", "javascript", `const p = Array.prototype; function f(p) { const q = p; q.slice = g; } [].slice();`, "instance", "array", ""},
+		{"prototype_alias_chain_initializer_scope", "javascript", `const p = Array.prototype; const q = p; function f(p) { q.slice = g; } [].slice();`, "shadowed", "", ""},
+		{"prototype_alias_chain_unrelated_member", "javascript", `const p = Array.prototype; const q = p; q.other = f; [].slice();`, "instance", "array", ""},
+		{"prototype_alias_chain_unrelated_family", "javascript", `const p = Array.prototype; const q = p; q.slice = f; "ab".slice();`, "instance", "string", ""},
+		{"prototype_alias_chain_unrelated_read", "javascript", `const p = Array.prototype; const q = p; [].slice();`, "instance", "array", ""},
+		{"alias_cycle", "javascript", `var p = q; var q = p; q.slice = f; [].slice();`, "unknown", "", ""},
 		{"var_prototype_alias_write", "javascript", `var AP = Array.prototype; AP.slice = f; [].slice();`, "shadowed", "", ""},
 		{"typed_default_parameter_prototype_alias_write", "typescript", `function patch(AP: any = Array.prototype) { AP.slice = f; } patch(); [].slice();`, "shadowed", "", ""},
 		{"duplicate_var_prototype_alias_write", "javascript", `var AP = Array.prototype; var AP = Array.prototype; AP.slice = f; [].slice();`, "shadowed", "", ""},
@@ -259,6 +270,20 @@ imported.slice();`,
 			},
 		},
 		{
+			name: "prototype_alias_chain", path: "patched.js", extractor: NewJavaScriptExtractor(),
+			src: `function use() {
+  const p = Array.prototype;
+  const q = p;
+  q.slice = Math.max;
+  return [].slice();
+}
+"ab".slice();`,
+			want: map[int]graph.BuiltinReceiverHint{
+				5: {Form: "shadowed"},
+				7: {Form: "instance", Family: "string"},
+			},
+		},
+		{
 			name: "unsupported_binding_or_write", path: "ambiguous.js", extractor: NewJavaScriptExtractor(),
 			src: `const xs = [1];
 [xs] = ["wrong"];
@@ -344,6 +369,9 @@ func TestJSTS_BuiltinReceiverObjectMutation(t *testing.T) {
 		{"annex b program possible platform mutation", `if (c) { function Array() {} } Object.assign(Array.prototype, {slice: f});`, `[].slice();`, "unknown", ""},
 		{"local receiver defineProperty", `const xs = []; Object.defineProperty(xs, "slice", descriptor);`, `xs.slice();`, "unknown", ""},
 		{"prototype alias mutation", `const AP = Array.prototype; Object.assign(AP, {slice: f});`, `[].slice();`, "unknown", ""},
+		{"prototype alias chain mutation", `const p = Array.prototype; const q = p; Object.assign(q, {slice: f});`, `[].slice();`, "unknown", ""},
+		{"prototype alias chain local mutation", `function f(Array) { const p = Array.prototype; const q = p; Object.assign(q, {slice: f}); }`, `[].slice();`, "instance", "array"},
+		{"unrelated constructor member alias chain mutation", `const C = Array; const p = C.from; const q = p; Object.assign(q, {slice: f});`, `[].slice();`, "instance", "array"},
 		{"computed constructor member alias mutation", `const k = "prototype"; const AP = window.Array[k]; Object.assign(AP, {slice: f});`, `[].slice();`, "unknown", ""},
 		{"unrelated literal constructor member alias mutation", `const AP = window.Array["from"]; Object.assign(AP, {slice: f});`, `[].slice();`, "instance", "array"},
 		{"var prototype alias mutation", `var AP = Array.prototype; Object.assign(AP, {slice: f});`, `[].slice();`, "unknown", ""},

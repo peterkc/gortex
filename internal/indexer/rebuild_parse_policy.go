@@ -79,7 +79,8 @@ const rebuildStreamingCaptureVersion = 1
 // 6: JS/TS var and early-declared alias writes, global-object alias writes, and Annex B block-function bindings.
 // 7: JS/TS writes through redeclared or scoped aliases, nested global aliases, and Annex B outer bindings.
 // 8: JS/TS writes through aliases of computed builtin constructor properties.
-const rebuildBuiltinReceiverCaptureVersion = 8
+// 9: JS/TS writes through chains of declaration aliases.
+const rebuildBuiltinReceiverCaptureVersion = 9
 
 // The same language selection controls parser opt-in and receipt invalidation.
 func capturesRebuildBuiltinReceiverFacts(lang string) bool {

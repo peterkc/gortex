@@ -288,37 +288,49 @@ func jsReceiverWritePath(n *sitter.Node, src []byte) (string, []string) {
 	return "", nil
 }
 
-// A direct declaration initializer can alias a platform object. A nested
-// function can write through the alias after initialization even if its body
-// appears earlier in source. Do not follow alias chains, later assignments,
-// or local __proto__ replacement.
-func (r *jsBuiltinReceivers) platformAlias(value *sitter.Node, write []string) (string, []string) {
-	name, fields := jsReceiverWritePath(value, r.src)
-	if name == "" {
-		return "", nil
+// Declaration initializers can alias a platform object, including through
+// other bindings. Resolve each initializer in its own lexical scope. Later
+// assignments and local __proto__ replacement are not alias initializers.
+func (r *jsBuiltinReceivers) visitPlatformAliases(values []*sitter.Node, write []string, visit func(string, []string)) {
+	// Bound both cycles and branching through redeclared bindings. If the
+	// walk cannot finish, no exact platform evidence is safe for this file.
+	steps := 64
+	var walk func([]*sitter.Node, []string)
+	walk = func(values []*sitter.Node, suffix []string) {
+		for _, value := range values {
+			if steps == 0 {
+				r.unsafe = true
+				return
+			}
+			steps--
+			name, fields := jsReceiverWritePath(value, r.src)
+			if name == "" {
+				continue
+			}
+			fields = append(fields, suffix...)
+			binding, _ := r.bindingAt(name, value)
+			for binding.annexB {
+				binding, _ = r.bindingAt(name, binding.scope.Parent())
+			}
+			if binding.scope != nil {
+				walk(binding.aliasInits, fields)
+				continue
+			}
+			owner, prefix, _ := jsReceiverGlobalPath(name, fields)
+			if owner == "" {
+				// Include the write path to exclude unrelated global properties.
+				owner, _, unsafe := jsReceiverGlobalPath(name, append(fields, write...))
+				r.unsafe = r.unsafe || unsafe || jsStaticReceiverFamily(owner) != ""
+				continue
+			}
+			// A computed constructor property could be its prototype.
+			if jsStaticReceiverFamily(owner) != "" &&
+				(len(prefix) == 0 || len(prefix) == 1 && (prefix[0] == "prototype" || prefix[0] == "*")) {
+				visit(owner, append(prefix, write...))
+			}
+		}
 	}
-	binding, _ := r.bindingAt(name, value)
-	for binding.annexB {
-		binding, _ = r.bindingAt(name, binding.scope.Parent())
-	}
-	if binding.scope != nil {
-		return "", nil
-	}
-	owner, prefix, _ := jsReceiverGlobalPath(name, fields)
-	if owner == "" {
-		// The initializer ends at a global object or a computed global key.
-		// Include the write path to exclude unrelated properties.
-		owner, _, unsafe := jsReceiverGlobalPath(name, append(fields, write...))
-		r.unsafe = r.unsafe || unsafe || jsStaticReceiverFamily(owner) != ""
-		return "", nil
-	}
-	// A computed constructor property could be its prototype. Keep "*"
-	// so the write and mutation paths can withhold exact platform evidence.
-	if jsStaticReceiverFamily(owner) != "" &&
-		(len(prefix) == 0 || len(prefix) == 1 && (prefix[0] == "prototype" || prefix[0] == "*")) {
-		return owner, append(prefix, write...)
-	}
-	return "", nil
+	walk(values, nil)
 }
 
 // Walk nested global-object aliases. Window/self/global were always treated
@@ -365,11 +377,7 @@ func (r *jsBuiltinReceivers) recordWrite(n *sitter.Node) {
 			r.unsafe = true // Cannot tell whether this write reaches the platform.
 		}
 		if len(fields) != 0 {
-			for _, value := range binding.aliasInits {
-				if alias, path := r.platformAlias(value, fields); alias != "" {
-					r.recordPlatformWrite(alias, path)
-				}
-			}
+			r.visitPlatformAliases(binding.aliasInits, fields, r.recordPlatformWrite)
 		}
 	})
 }
@@ -423,10 +431,7 @@ func (r *jsBuiltinReceivers) recordMutation(target *sitter.Node) {
 		if len(fields) == 0 {
 			r.writes[jsReceiverWrite{owner: name, member: "*", scope: binding.scope.Id()}] = true
 		}
-		for _, value := range binding.aliasInits {
-			alias, path := r.platformAlias(value, fields)
-			r.recordPlatformMutation(alias, path)
-		}
+		r.visitPlatformAliases(binding.aliasInits, fields, r.recordPlatformMutation)
 	})
 }
 
