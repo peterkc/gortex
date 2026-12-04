@@ -336,3 +336,54 @@ func TestPebbleKeyBytesStayInStore(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestPebbleTestImportsAreTestOnly keeps the raw read helper out of production.
+func TestPebbleTestImportsAreTestOnly(t *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if _, skip := fenceSkippedDirs[d.Name()]; skip {
+				return filepath.SkipDir
+			}
+			nested, err := nestedGitCheckout(root, p)
+			if err != nil {
+				return err
+			}
+			if nested {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, p, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, imp := range f.Imports {
+			name, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return err
+			}
+			if name == graphImportPath+"/store_pebble/pebbletest" {
+				rel, err := filepath.Rel(root, p)
+				if err != nil {
+					return err
+				}
+				t.Errorf("%s:%d imports pebbletest outside _test.go", filepath.ToSlash(rel), fset.PositionFor(imp.Pos(), false).Line)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

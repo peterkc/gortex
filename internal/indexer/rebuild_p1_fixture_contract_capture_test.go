@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/zzet/gortex/internal/excludes"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/graph/store_pebble/pebbletest"
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 )
@@ -118,19 +118,12 @@ func TestRebuildP1HeldFixtureOmissions(t *testing.T) {
 				require.NoError(t, s.ReadError())
 			}()
 
-			db, err := pebble.Open(dir, &pebble.Options{ReadOnly: true})
+			raw, err := pebbletest.ReadRows(t.Context(), dir, []byte{'O'}, []byte{'P'})
 			require.NoError(t, err)
-			defer func() { require.NoError(t, db.Close()) }()
-			it, err := db.NewIterWithContext(t.Context(), &pebble.IterOptions{LowerBound: []byte{'O'}, UpperBound: []byte{'P'}})
-			require.NoError(t, err)
-			defer func() { require.NoError(t, it.Close()) }()
 			var rows []string
-			for ok := it.First(); ok; ok = it.Next() {
-				value, err := it.ValueAndErr()
-				require.NoError(t, err)
-				rows = append(rows, hex.EncodeToString(it.Key())+":"+hex.EncodeToString(value))
+			for _, row := range raw {
+				rows = append(rows, hex.EncodeToString(row.Key)+":"+hex.EncodeToString(row.Value))
 			}
-			require.NoError(t, it.Error())
 			// Empty repo, held file, http, empty final-ID wildcard, then the
 			// primary and derived digests. The format byte is 01 in both.
 			require.Equal(t, []string{

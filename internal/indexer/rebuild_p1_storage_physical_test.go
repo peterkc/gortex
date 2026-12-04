@@ -18,12 +18,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/zeebo/blake3"
 
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/graph/store_pebble/pebbletest"
 )
 
 // The writer's enum values do not define the test's expected order.
@@ -176,45 +176,24 @@ func p1PhysicalCompare(t *testing.T, stage store_pebble.Stage, declared []p1Phys
 
 // Called synchronously in the owner's callback, after ingest and before ACK.
 // Each checkpoint is owned by one case and is closed before the callback exits.
-func p1PhysicalScan(ctx context.Context, head *store_pebble.Head, dir string) (_ []p1PhysicalRow, _ []byte, err error) {
-	if err := head.Checkpoint(filepath.Join(dir, "head-copy")); err != nil {
+func p1PhysicalScan(ctx context.Context, head *store_pebble.Head, dir string) ([]p1PhysicalRow, []byte, error) {
+	checkpoint := filepath.Join(dir, "head-copy")
+	if err := head.Checkpoint(checkpoint); err != nil {
 		return nil, nil, err
 	}
-	db, err := pebble.Open(filepath.Join(dir, "head-copy"), &pebble.Options{ReadOnly: true})
+	raw, err := pebbletest.ReadRows(ctx, checkpoint, nil, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("physical %w", err)
 	}
-	defer func() { err = errors.Join(err, db.Close()) }()
-	it, err := db.NewIterWithContext(ctx, nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("physical open iterator: %w", err)
-	}
-	defer func() { err = errors.Join(err, it.Close()) }()
 	var rows []p1PhysicalRow
 	var witness []byte
-	var previous []byte
 	seenWitness := false
-	for ok := it.First(); ok; ok = it.Next() {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		key := bytes.Clone(it.Key())
-		if previous != nil && bytes.Compare(previous, key) >= 0 {
-			return nil, nil, fmt.Errorf("physical iterator non-increasing key %x", key)
-		}
-		previous = key
-		v, err := it.ValueAndErr()
-		if err != nil {
-			return nil, nil, fmt.Errorf("physical iterator value for %x: %w", key, err)
-		}
-		if bytes.Equal(key, []byte{'W'}) {
-			seenWitness, witness = true, bytes.Clone(v)
+	for _, row := range raw {
+		if bytes.Equal(row.Key, []byte{'W'}) {
+			seenWitness, witness = true, row.Value
 			continue
 		}
-		rows = append(rows, p1PhysicalRow{key, bytes.Clone(v)})
-	}
-	if err := errors.Join(ctx.Err(), it.Error()); err != nil {
-		return nil, nil, fmt.Errorf("physical iterator terminal: %w", err)
+		rows = append(rows, p1PhysicalRow{row.Key, row.Value})
 	}
 	if !seenWitness {
 		return nil, nil, errors.New("physical missing singleton W")
