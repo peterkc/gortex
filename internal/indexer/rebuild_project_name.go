@@ -296,7 +296,11 @@ func (req rebuildBuildRequest) projectRecipe(cloneThreshold float64) store_pebbl
 	h := blake3.New()
 	// The tracked set is exactly empty, so no dependency export was read.
 	// Bind that policy alongside the inputs, not an unverified locator.
-	_, _ = h.Write([]byte("gortex/rebuild/project-name/v11\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
+	// v12 separates heads with the fix-round linker changes: JS/TS
+	// builtin status, skipped Go sibling builtin status, function-literal
+	// bare-name scope, and receipt-only workspace checks for Redux Thunk,
+	// RTK Query, and Sidekiq.
+	_, _ = h.Write([]byte("gortex/rebuild/project-name/v12\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
 	if req.SkipPlaceholderSources {
 		_, _ = h.Write([]byte{1})
 	} else {
