@@ -1,0 +1,4 @@
+# D142 probe on final H 314aedde: storage agentmsg_1f09b012, advisor GO agentmsg_386823a5.
+slice core
+recipe-sha256 2b53e11b1893db2ca02ac5ce78b7b94651d7e7e6014b4ae0aa76dcacb52e5f7c
+os ubuntu-24.04
