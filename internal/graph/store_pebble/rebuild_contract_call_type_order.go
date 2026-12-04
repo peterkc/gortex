@@ -24,16 +24,23 @@ func readRebuildCallTypeChoice(raw []byte) (rebuildCallTypeChoice, error) {
 // KindType tier (repo-prefixed IDs first, all others second). The result is
 // reused within this pass over the same frozen linked candidates.
 func (r *RebuildContractRecords) ResolveCallReturnTypeName(repo, name string) (string, error) {
+	id, _, err := r.ResolveCallReturnTypeOrder(repo, name)
+	return id, err
+}
+
+// ResolveCallReturnTypeOrder exposes the already recorded size of the deciding
+// bucket to the disposable audit. It does not open a new candidate read.
+func (r *RebuildContractRecords) ResolveCallReturnTypeOrder(repo, name string) (string, int, error) {
 	if err := r.ready(); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if name == "" || strings.Contains(name, "::") {
-		return name, nil
+		return name, 0, nil
 	}
 	key := rebuildContractRecordKey('y', repo, name)
 	known, err := pendingGet(r.build.pending, key, readRebuildCallTypeChoice)
 	if err != nil || known.id != "" {
-		return known.id, err
+		return known.id, known.count, err
 	}
 	var preferred, fallback rebuildCallTypeChoice
 	if err := r.build.RebuildView().VisitNameCandidates(r.ctx, name, nil, func(n *graph.Node) error {
@@ -50,7 +57,7 @@ func (r *RebuildContractRecords) ResolveCallReturnTypeName(repo, name string) (s
 		tier.count++
 		return nil
 	}); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	choice := preferred
 	if choice.count == 0 {
@@ -63,9 +70,9 @@ func (r *RebuildContractRecords) ResolveCallReturnTypeName(repo, name string) (s
 	e.strings(choice.id)
 	e.integer(choice.count)
 	if err := r.build.putRebuildScratch(key, e.buf, goldBufferBytes, "contract call return type"); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return choice.id, nil
+	return choice.id, choice.count, nil
 }
 
 // VisitCallReturnTypeOrderDifferences reports one case per bare name and repo

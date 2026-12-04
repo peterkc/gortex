@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
@@ -111,6 +112,14 @@ func (q *rebuildTypeQuery) finish(edge *graph.Edge) error {
 	}
 	if q.choice.severalNS || (q.choice.oneNS != "" && q.choice.bestNS != q.choice.oneNS) {
 		return fmt.Errorf("%w: type %q in %q needs C# namespace visibility", store_pebble.ErrRebuildLink, q.name, edge.FilePath)
+	}
+	if q.tier == 0 && rebuildfallbackaudit.Enabled() {
+		switch {
+		case q.php && q.phpNS != "":
+			observeRebuildFallbackTarget(rebuildfallbackaudit.V3, "php_namespace_miss", edge, q.choice.id)
+		case q.cs && q.hasQual && q.qual != "":
+			observeRebuildFallbackTarget(rebuildfallbackaudit.V3, "csharp_qualifier_miss", edge, q.choice.id)
+		}
 	}
 	edge.To = q.choice.id
 	return nil

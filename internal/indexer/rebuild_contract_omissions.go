@@ -54,6 +54,7 @@ func (r rebuildContractReceiptReader) visitHeldOutContractOmissions(ctx context.
 		if !held {
 			continue
 		}
+		r.store.w3HoldoutOmission = true
 		base, facts, err := r.loadRaw(ctx, input)
 		if err != nil {
 			return err

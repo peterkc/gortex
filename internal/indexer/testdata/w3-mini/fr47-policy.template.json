@@ -1,0 +1,694 @@
+{
+  "binary_sha256": null,
+  "cohort_sha256": "302b30b5bd7a7fbf80d8b58f001a58811fc34d989cb3ae2854693fabec545497",
+  "final_source_review_sha256": null,
+  "identity": {
+    "commit": "fdabb6dc4195a24d989130389fffaea3eda1e238",
+    "corpus": "gh-stack",
+    "head": "314aedde762171e97ad3344e632d524d939c8008",
+    "manifest_sha256": "3816438228a758d7b167bfc26d42e02ecbae7918bcca6eb2f603f3d53e11fb8d",
+    "overlay_sha256": null,
+    "overlay_tree": "f729dba2cd9a9db60f3b7f42ae85e31614273264",
+    "profile": "full",
+    "recipe_sha256": "507992503de6a3bce8d075ea7b726e9833526e6a0867f2b75a4f7744445f9816",
+    "scope": "mixed",
+    "tree": "97347ea601aca6965cb9dbb61ef18ef25b28ae3d"
+  },
+  "launchable": false,
+  "schema": "b2-fr47-policy/1",
+  "scope_noncredit": [
+    "FR47-RECEIPT-LOCAL-NOCREDIT",
+    "FR47-EARLY-FACTS-AND-IDS-NOCREDIT",
+    "FR47-CONTRACT-SEAL-MERGE-NOCREDIT"
+  ],
+  "scope_noncredit_description": [
+    "FR47-RECEIPT-LOCAL-NOCREDIT: only decoded receipt/filter/cache/derived state at the cited consumer and sorted classification keys for output; do not remove parse-store or row guards. Worker census, frozen inputs and classifications stay explicitly outside evidence until proved or scoped.",
+    "FR47-EARLY-FACTS-AND-IDS-NOCREDIT: early registry index entries and router storage during read/main/ArgOf/ReturnsTo/Implements/Overrides/Modules/PackageWorkspace; during finish add registry snapshots, rewrite state and IDs. Carry the exception only for the exact early-ID map and sorted views while they are resident in each named borrower.",
+    "FR47-CONTRACT-SEAL-MERGE-NOCREDIT: only aggregate gold/refs reader fan-in, uncharged singleton beyond target, and borrowed early IDs/sorted seal view. Preserve all existing row, run count, and equality refusals."
+  ],
+  "source_binding_sha256": "407e1ac8626ee4848208581229e17287c104e774f982dc04897203bcc2075943",
+  "stages": {
+    "RebuildCapabilities": {
+      "class": "A",
+      "enforced_limits": {
+        "combined_sorted_index_max_bytes": 134217728,
+        "merged_table_max_bytes": 16777216,
+        "row_max_bytes": 65536
+      },
+      "pending_flush": false,
+      "result_fields": [
+        "Facts",
+        "Rounds",
+        "RoundBound",
+        "Emitted",
+        "SpillBytes",
+        "Matches",
+        "MaxChargedSortBytes",
+        "MaxSpilledSortInputBytes",
+        "MaxSpilledSortPhysicalBytes"
+      ],
+      "result_tag": "RebuildCapabilities",
+      "source_refs": [
+        "internal/graph/store_pebble/gold.go@40072bc9328a68bcf04829dc6c58a363caff3789",
+        "internal/graph/store_pebble/rebuild_direct_capabilities.go@1eaa05e4b44ebb36477231be0e29fc0ba59d090b",
+        "internal/graph/store_pebble/rebuild_receiver_mutations.go@2671a9c42a512f2edb7410e9d9255b6ffce62979",
+        "internal/indexer/capability_edges.go@aa4e364f4c0c707faabe0b569b148f3a1ca8a3b2",
+        "internal/indexer/rebuild_parse_store.go@44704274b8d5a03b8a471d97c31a27611ec736c0"
+      ]
+    },
+    "RunRebuildDjangoDescriptor": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Claims"
+      ],
+      "result_tag": "RunRebuildDjangoDescriptor",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_django_descriptor.go@e60e10908623f7819f75bad8db017e727f0d603c",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_react_native_bridge.go@a329070bc8c589e198ea4a835a47fd8fa7211763",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildEventChannel": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Pairs"
+      ],
+      "result_tag": "RunRebuildEventChannel",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_event_channel.go@4a3f6b249a5aa7b065351c4fd478e74d6b1de870",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/event_channel_calls.go@c62790c410e3bb74858dc363c11326c04f971cfd"
+      ]
+    },
+    "RunRebuildExpress": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves",
+        "Stubs"
+      ],
+      "result_tag": "RunRebuildExpress",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_express.go@a064a73b993fc8f72a721c6d4c5ba41ae600ba14",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildExternalCallSynthesis": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Calls"
+      ],
+      "result_tag": "RunRebuildExternalCallSynthesis",
+      "source_refs": [
+        "internal/graph/store_pebble/file_graph.go@2b95ee78e8c88ebee3be6273bd3d879dee273d1a",
+        "internal/graph/store_pebble/rebuild_external_call_synthesis.go@47c91ed551cd68300595c13ad94671c708746664",
+        "internal/graph/store_pebble/rebuild_link_isolation.go@49951314206853b1190ec7555e444c244d833596",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/indexer/rebuild_file_stages.go@777105bc6247ff6d38c3d11cf764666a5cc3011d",
+        "internal/indexer/rebuild_npm_inputs.go@7c2c9056809d54118b86fa40eabdca03a98bcf07",
+        "internal/resolver/csharp_receiver_gate.go@401e7dbae9a47e5ad251333a9ee456a270a684eb",
+        "internal/resolver/rebuild_external_call_synthesis.go@065537834220b1ac1dd19caae72c4b37e68d68c7"
+      ]
+    },
+    "RunRebuildFactoryChain": {
+      "class": "B",
+      "enforced_limits": {
+        "election_max_bytes": 16777216,
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves"
+      ],
+      "result_tag": "RunRebuildFactoryChain",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_factory_chain.go@3d59a85df69158459dace8f422696423d0e22e12",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/chain_factory.go@3abf97dd0fa5b0694f675920e86296cd83925b24"
+      ]
+    },
+    "RunRebuildFlutterSetState": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Edges"
+      ],
+      "result_tag": "RunRebuildFlutterSetState",
+      "source_refs": [
+        "internal/graph/store_pebble/pending.go@c51d3065c194888acdb08644d9f2354b44031dc4",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_react_setstate.go@21fbe39ba64a46eb0a8636010e7a602c92ac2b71",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildFnValueCallbacks": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Adds"
+      ],
+      "result_tag": "RunRebuildFnValueCallbacks",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_fn_value.go@f8ddfa8f7c61b59772a78676fedf6056349c4b40",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_link_recorder.go@95d648ee31d4084f0effb3063de0779a55e4e9cf",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/fn_value_gate.go@f55adef7dbfc7f4bd6e6eb4f2e0db338f2f4c885"
+      ]
+    },
+    "RunRebuildFrameworkFamilyGate": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Drops"
+      ],
+      "result_tag": "RunRebuildFrameworkFamilyGate",
+      "source_refs": [
+        "internal/graph/store_pebble/pending.go@c51d3065c194888acdb08644d9f2354b44031dc4",
+        "internal/graph/store_pebble/rebuild_framework_family_gate.go@a775db1a78e6a28b60a507094b0dcfc206d37bb7",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/framework_synth.go@21463ca6273473b67b99093cfd9f3421542b9a12",
+        "internal/resolver/language_family.go@a4ae197faf3a09e922f2c95774ca1b7b3a3abcc0",
+        "internal/resolver/rebuild_framework_family_gate.go@19054954b6a4b69f7531e05949ba55db3f494d1a"
+      ]
+    },
+    "RunRebuildGRPC": {
+      "class": "C",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": false,
+      "result_fields": [
+        "Moves",
+        "Registrations",
+        "Resolved",
+        "Stubs"
+      ],
+      "result_tag": "RunRebuildGRPC",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_grpc.go@3b5246b4212e979babe0ba9a0abf19ebd993ee80",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/indexer/rebuild_early_contract_ids.go@127601eda2ff02a6507e000d9ade2525d1fce8dc",
+        "internal/resolver/rebuild_framework_selection_contracts.go@fabea4871be5d20f97dddee6b9c5d620be0dd795"
+      ]
+    },
+    "RunRebuildGinMiddleware": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Offers"
+      ],
+      "result_tag": "RunRebuildGinMiddleware",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_gin_middleware.go@c2be5d4dcdb8dcfe594c2362c7348a820d23625a",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/gin_middleware.go@a728bc39b9e08a3e069c561869a3ee58ab9d8351",
+        "internal/resolver/rebuild_gin_middleware.go@4152c0a5ba2353ad65d7bb5601b40ea307288f7a"
+      ]
+    },
+    "RunRebuildGoFrame": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves"
+      ],
+      "result_tag": "RunRebuildGoFrame",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_goframe.go@2d76ec5ae57cc5ca7a70c2ed87e5bf56411ecc58",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/rebuild_goframe.go@0a05f9de3de8a56de0f9202d92921a6ed4274df9"
+      ]
+    },
+    "RunRebuildNgRxEffect": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves",
+        "Resolved",
+        "Stubs"
+      ],
+      "result_tag": "RunRebuildNgRxEffect",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_ngrx_effect.go@02936dbdc039b379282bfadd9da2401539dc42ae",
+        "internal/graph/store_pebble/rebuild_store_candidate_proof.go@17deca09c00b13a1f437b6737a5e20fc82e03940",
+        "internal/graph/store_pebble/rebuild_store_factory.go@252fe9e0500d398235739ec0a13444ac5ae29233",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildObjectRegistry": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves",
+        "Resolved",
+        "Stubs"
+      ],
+      "result_tag": "RunRebuildObjectRegistry",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_object_registry.go@5c5a699268801e91d94fb6741d75e0afcc5f391f",
+        "internal/graph/store_pebble/rebuild_store_candidate_proof.go@17deca09c00b13a1f437b6737a5e20fc82e03940",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/object_registry_calls.go@489c6f89c269b21d80773936439d3022dd3d92bc"
+      ]
+    },
+    "RunRebuildObserver": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Edges"
+      ],
+      "result_tag": "RunRebuildObserver",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_observer.go@3fb53e07e1a0ebfc1483333dfc4fc1e77e95f45d",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/rebuild_observer.go@60ef31e49ab944ce904982ac37393bafa3cae6c0"
+      ]
+    },
+    "RunRebuildRTKQuery": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves",
+        "Resolved"
+      ],
+      "result_tag": "RunRebuildRTKQuery",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_receipt_caller.go@2738d9840c808891f96127332b95d74474b31d39",
+        "internal/graph/store_pebble/rebuild_rtk_query.go@17314dc569809e93beb5e916312b7f3ac7f2fc4d",
+        "internal/graph/store_pebble/rebuild_store_candidate_proof.go@17deca09c00b13a1f437b6737a5e20fc82e03940",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildReactNativeBridge": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Edges"
+      ],
+      "result_tag": "RunRebuildReactNativeBridge",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_react_native_bridge.go@a329070bc8c589e198ea4a835a47fd8fa7211763",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildReactResolve": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves"
+      ],
+      "result_tag": "RunRebuildReactResolve",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_convention.go@c7e6c243994bd7291bce7790cf1a90a77d481c43",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_react_resolve.go@f0a3d4f0349d1d1c6c5a0578df3a56c4e50bf19e",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/dir_preferred.go@ac4f74b2c36f81c3340cccdaefc5fbf29831fb71",
+        "internal/resolver/react_resolve.go@4b7aabea339a42352b425d04e53b867ad36b7b87",
+        "internal/resolver/rebuild_react_resolve.go@23635e984a93a1af64b579b6331ec13fdbde9ea6"
+      ]
+    },
+    "RunRebuildReactSetState": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Edges"
+      ],
+      "result_tag": "RunRebuildReactSetState",
+      "source_refs": [
+        "internal/graph/store_pebble/pending.go@c51d3065c194888acdb08644d9f2354b44031dc4",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_react_setstate.go@21fbe39ba64a46eb0a8636010e7a602c92ac2b71",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildReduxThunk": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves",
+        "Resolved",
+        "Stubs"
+      ],
+      "result_tag": "RunRebuildReduxThunk",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_receipt_caller.go@2738d9840c808891f96127332b95d74474b31d39",
+        "internal/graph/store_pebble/rebuild_redux_thunk.go@a0f04f9d773971af2b66a12cc1212da9f3dbd108",
+        "internal/graph/store_pebble/rebuild_store_candidate_proof.go@17deca09c00b13a1f437b6737a5e20fc82e03940",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildStoreFactory": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves",
+        "Resolved",
+        "Stubs"
+      ],
+      "result_tag": "RunRebuildStoreFactory",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_store_candidate_proof.go@17deca09c00b13a1f437b6737a5e20fc82e03940",
+        "internal/graph/store_pebble/rebuild_store_factory.go@252fe9e0500d398235739ec0a13444ac5ae29233",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "RunRebuildSvelteKitLoad": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Adds"
+      ],
+      "result_tag": "RunRebuildSvelteKitLoad",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_sveltekit_load.go@ede1192ac0c1a4250f09188bee297e6fbfbf3d7e",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/indexer/rebuild_test_files.go@6440631dc91e2860e2edcec11cba2b842ddc1761"
+      ]
+    },
+    "RunRebuildTemporal": {
+      "class": "A",
+      "enforced_limits": {
+        "row_max_bytes": 16777216
+      },
+      "pending_flush": false,
+      "result_fields": [
+        "Moves",
+        "Resolved",
+        "SpillBytes",
+        "WrapperCapped",
+        "WrapperRounds",
+        "Wrappers",
+        "InputDecision",
+        "PeakAddChargeBytes",
+        "SpillRuns"
+      ],
+      "result_tag": "RunRebuildTemporal",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_temporal.go@934a92c5bf06501d6d7ccf53111be4bd105023f8",
+        "internal/graph/store_pebble/rebuild_temporal_const.go@ea07b31da9a7f356c2d6cfc0ef83666988578170",
+        "internal/resolver/rebuild_temporal_wrappers.go@f173f241bffae2b93d06f5162b8995b349443f35"
+      ]
+    },
+    "RunRebuildValueRefs": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves"
+      ],
+      "result_tag": "RunRebuildValueRefs",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_value_refs.go@eea37e97e8c88b7b1dd730ef7bd3075ef0413ff3",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/resolver/value_refs.go@641bca205968ce54346528faceece8ca642a5f4a"
+      ]
+    },
+    "RunRebuildVuexDispatch": {
+      "class": "B",
+      "enforced_limits": {
+        "guarded_row_max_bytes": 16777216
+      },
+      "pending_flush": true,
+      "result_fields": [
+        "Moves",
+        "Resolved",
+        "Stubs"
+      ],
+      "result_tag": "RunRebuildVuexDispatch",
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_call_moves.go@bd65c5b1918d5281eaa42a4b39b253d86a0ea1cf",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/graph/store_pebble/rebuild_store_candidate_proof.go@17deca09c00b13a1f437b6737a5e20fc82e03940",
+        "internal/graph/store_pebble/rebuild_store_factory.go@252fe9e0500d398235739ec0a13444ac5ae29233",
+        "internal/graph/store_pebble/rebuild_vuex_dispatch.go@8fc719474aac0df8fe9fd14960260f5881c39685",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7"
+      ]
+    },
+    "applyRebuildCloneRelations": {
+      "class": "C",
+      "enforced_limits": {
+        "claim_row_max_bytes": 16777216,
+        "claim_scratch_max_bytes": 536870912,
+        "posting_id_max_bytes": 65536
+      },
+      "pending_flush": false,
+      "result_fields": [
+        "Diffused",
+        "DiffusionCapped",
+        "Direct",
+        "Signatures"
+      ],
+      "result_tag": "applyRebuildCloneRelations",
+      "source_refs": [
+        "internal/clones/cms.go@fd5d9d4acfb9aa167ecd892ea50a1ed4ba83f9ae",
+        "internal/clones/lsh.go@aa14bd21b60d20feaec517328c7db83e605bf0a9",
+        "internal/graph/store_pebble/rebuild_clone_apply.go@6108fb9973f0a7adc7ea047ab976d855db18fc70",
+        "internal/graph/store_pebble/rebuild_clone_diffusion.go@0ed135514877c1edce5959200b4ab1b6a01d106d",
+        "internal/graph/store_pebble/rebuild_clone_pairs.go@a7303c834c8df10cfd75aed0378ea94cfc4f2167",
+        "internal/graph/store_pebble/rebuild_shadowed_ids.go@9aab16c6f065ed33a4d57e23d561e70def881126",
+        "internal/indexer/clones.go@6dcc4070d2a11549ef0c80afb7d2945408bd6af7",
+        "internal/indexer/rebuild_arg_of.go@991b0bb5cce15933ccbbc5399bc981d2c340318f",
+        "internal/indexer/rebuild_build_wire.go@582e89306da3845925c7b331118647380b6a8680",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/indexer/rebuild_clone_inputs.go@848b6099ec9be93a1f03fd9668ec51a082670b89",
+        "internal/indexer/rebuild_clone_signatures.go@4902d0d303ed46bc0b790d05ce46c1bb63426e3e",
+        "internal/indexer/rebuild_file_stages.go@777105bc6247ff6d38c3d11cf764666a5cc3011d",
+        "internal/indexer/rebuild_input_sidecar.go@f93afb7f4c096a4855f57f4d02bdb6c4dfbc7f56",
+        "internal/indexer/rebuild_resolver_namespace.go@5d23a4b3b3b59d425ce3f9506919213252f4ce6c"
+      ]
+    },
+    "captureContractOutput": {
+      "class": "C",
+      "enforced_limits": {
+        "record_max_bytes": 67108864,
+        "router_prefix_group_max_bytes": 67108864
+      },
+      "pending_flush": false,
+      "result_fields": null,
+      "result_tag": null,
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_contract_isolation_affected.go@d109fd74044c986b6b6d027e2a54f548c521c628",
+        "internal/graph/store_pebble/rebuild_contract_match_proof.go@0907863850f59a90784e0674f471e93d4154e428",
+        "internal/graph/store_pebble/rebuild_contract_matches.go@ba6d915c8e0c07171e5770a8bd395250f7fadae7",
+        "internal/graph/store_pebble/rebuild_contract_output.go@d6b5ed14f3e8e9d88de1a27fea7ed0ddbd4a9922",
+        "internal/graph/store_pebble/rebuild_contract_record_order.go@2cc2af975af458bf5f048abba3e2684e8fafeece",
+        "internal/graph/store_pebble/rebuild_contract_records.go@d775519b14d6eaccb814dd1b7c980ba24ed6edf4",
+        "internal/graph/store_pebble/rebuild_contract_router_mounts.go@ea892f079ea391d06c45027a610aa0187b32fede",
+        "internal/graph/store_pebble/rebuild_contract_selection.go@fb60c3e3b12f9a4f53043684819ebcea4a4c9f7b",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/indexer/rebuild_arg_of.go@991b0bb5cce15933ccbbc5399bc981d2c340318f",
+        "internal/indexer/rebuild_build_wire.go@582e89306da3845925c7b331118647380b6a8680",
+        "internal/indexer/rebuild_contract_call_bindings.go@7e755d0dab0d2b58d074cb8dc921e3b40b366ab2",
+        "internal/indexer/rebuild_contract_omissions.go@f9025d51658581c1d888baf6021d88054b280be5",
+        "internal/indexer/rebuild_contract_prepare.go@55ce310b7fb088de3c724ee6081066eae7414c55",
+        "internal/indexer/rebuild_contract_producer.go@820fcfe78845ebe77f83e442ffa1adb311ebd271",
+        "internal/indexer/rebuild_contract_receipt.go@0fca8acce6e2ff17f975c020a4ebbff007fe98bb",
+        "internal/indexer/rebuild_contract_shapes.go@664c947a0ce4fe5360d619b445f5f6f76df59bac",
+        "internal/indexer/rebuild_file_stages.go@777105bc6247ff6d38c3d11cf764666a5cc3011d"
+      ]
+    },
+    "captureLateContractSources": {
+      "class": "A",
+      "enforced_limits": {
+        "record_max_bytes": 67108864
+      },
+      "pending_flush": false,
+      "result_fields": [
+        "PeakBatchBytes",
+        "Records",
+        "SpillBytes",
+        "SpillRuns"
+      ],
+      "result_tag": "contractSourceCapture",
+      "source_refs": [
+        "internal/contracts/endpoint_resolve.go@d644b4e77902c7349494e48e1f0e08385d103fab",
+        "internal/graph/store_pebble/gold.go@40072bc9328a68bcf04829dc6c58a363caff3789",
+        "internal/graph/store_pebble/rebuild_contract_isolation_affected.go@d109fd74044c986b6b6d027e2a54f548c521c628",
+        "internal/graph/store_pebble/rebuild_contract_sources.go@03eb0601cced96a706e0f75865f114d19c99143d",
+        "internal/indexer/rebuild_arg_of.go@991b0bb5cce15933ccbbc5399bc981d2c340318f",
+        "internal/indexer/rebuild_build_wire.go@582e89306da3845925c7b331118647380b6a8680",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/indexer/rebuild_contract_receipt.go@0fca8acce6e2ff17f975c020a4ebbff007fe98bb",
+        "internal/indexer/rebuild_early_contract_ids.go@127601eda2ff02a6507e000d9ade2525d1fce8dc",
+        "internal/indexer/rebuild_file.go@9a3e1f445c6b3a9f0d46ec846fe44d36b8608d78",
+        "internal/indexer/rebuild_file_stages.go@777105bc6247ff6d38c3d11cf764666a5cc3011d",
+        "internal/indexer/rebuild_parse_store.go@44704274b8d5a03b8a471d97c31a27611ec736c0"
+      ]
+    },
+    "finish": {
+      "class": "C",
+      "enforced_limits": {},
+      "pending_flush": false,
+      "result_fields": null,
+      "result_tag": null,
+      "source_refs": [
+        "internal/contracts/rebuild_router_facts.go@c61c8f6b4f19d683de6c1ed893ef859cf52559d2",
+        "internal/contracts/registry.go@4c152188000c383d6a66a41df1e6c1be89db6d23",
+        "internal/indexer/rebuild_arg_of.go@991b0bb5cce15933ccbbc5399bc981d2c340318f",
+        "internal/indexer/rebuild_build_wire.go@582e89306da3845925c7b331118647380b6a8680",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/indexer/rebuild_contract_prepare.go@55ce310b7fb088de3c724ee6081066eae7414c55",
+        "internal/indexer/rebuild_early_contract_ids.go@127601eda2ff02a6507e000d9ade2525d1fce8dc",
+        "internal/indexer/rebuild_early_router.go@defdbb06ea0dfed8aae2ccb204acd673e5dcf587",
+        "internal/indexer/rebuild_file_stages.go@777105bc6247ff6d38c3d11cf764666a5cc3011d"
+      ]
+    },
+    "readRebuildEarlyContractFacts": {
+      "class": "C",
+      "enforced_limits": {
+        "endpoint_group_max_rows": 65536
+      },
+      "pending_flush": false,
+      "result_fields": null,
+      "result_tag": null,
+      "source_refs": [
+        "internal/contracts/endpoint_resolve.go@d644b4e77902c7349494e48e1f0e08385d103fab",
+        "internal/contracts/registry.go@4c152188000c383d6a66a41df1e6c1be89db6d23",
+        "internal/indexer/rebuild_arg_of.go@991b0bb5cce15933ccbbc5399bc981d2c340318f",
+        "internal/indexer/rebuild_build_wire.go@582e89306da3845925c7b331118647380b6a8680",
+        "internal/indexer/rebuild_contract_receipt.go@0fca8acce6e2ff17f975c020a4ebbff007fe98bb",
+        "internal/indexer/rebuild_early_contract_ids.go@127601eda2ff02a6507e000d9ade2525d1fce8dc",
+        "internal/indexer/rebuild_file_stages.go@777105bc6247ff6d38c3d11cf764666a5cc3011d",
+        "internal/indexer/rebuild_parse_store.go@44704274b8d5a03b8a471d97c31a27611ec736c0"
+      ]
+    },
+    "replayContractSources": {
+      "class": "C",
+      "enforced_limits": {
+        "record_max_bytes": 67108864
+      },
+      "pending_flush": false,
+      "result_fields": null,
+      "result_tag": null,
+      "source_refs": [
+        "internal/graph/store_pebble/rebuild_contract_records.go@d775519b14d6eaccb814dd1b7c980ba24ed6edf4",
+        "internal/graph/store_pebble/rebuild_contract_sources.go@03eb0601cced96a706e0f75865f114d19c99143d",
+        "internal/graph/store_pebble/rebuild_framework_scratch.go@ce55e3ef19b88aea917d2bdf71cbc9340a2851dd",
+        "internal/indexer/rebuild_arg_of.go@991b0bb5cce15933ccbbc5399bc981d2c340318f",
+        "internal/indexer/rebuild_build_wire.go@582e89306da3845925c7b331118647380b6a8680",
+        "internal/indexer/rebuild_build_worker.go@6f34cbb45fce8a4cc4dad9ee0cbf7e1a006f24a7",
+        "internal/indexer/rebuild_contract_producer.go@820fcfe78845ebe77f83e442ffa1adb311ebd271",
+        "internal/indexer/rebuild_contract_projection.go@07e371ee04cda993fb692977ddd6be589fd0b265",
+        "internal/indexer/rebuild_file_stages.go@777105bc6247ff6d38c3d11cf764666a5cc3011d"
+      ]
+    },
+    "sealContracts": {
+      "class": "C",
+      "enforced_limits": {
+        "max_data_tables": 1023,
+        "max_runs": 1024
+      },
+      "pending_flush": false,
+      "result_fields": null,
+      "result_tag": null,
+      "source_refs": [
+        "internal/graph/store_pebble/build.go@3b4bb173048147b1a3e3b283c3fe14b82f0c96bc",
+        "internal/graph/store_pebble/contracts_base.go@c8c5f5986a02176cc7c1d548e9f98ac946823873",
+        "internal/graph/store_pebble/contracts_stage.go@9f36a22d8331240b6845ca81f51b24e2745c92f9",
+        "internal/graph/store_pebble/gold.go@40072bc9328a68bcf04829dc6c58a363caff3789",
+        "internal/graph/store_pebble/rebuild_contract_match_proof.go@0907863850f59a90784e0674f471e93d4154e428",
+        "internal/graph/store_pebble/rebuild_contract_matches.go@ba6d915c8e0c07171e5770a8bd395250f7fadae7",
+        "internal/graph/store_pebble/seal.go@40363c07ec920510a26e77f101a2fde698dd160f",
+        "internal/indexer/rebuild_arg_of.go@991b0bb5cce15933ccbbc5399bc981d2c340318f",
+        "internal/indexer/rebuild_build_wire.go@582e89306da3845925c7b331118647380b6a8680",
+        "internal/indexer/rebuild_contract_prepare.go@55ce310b7fb088de3c724ee6081066eae7414c55",
+        "internal/indexer/rebuild_file_stages.go@777105bc6247ff6d38c3d11cf764666a5cc3011d"
+      ]
+    }
+  },
+  "trace_sha256": "929964d30fdddfc92dc963bbcdf0c97dcb191278093780592f2879ca28e5cc2d"
+}

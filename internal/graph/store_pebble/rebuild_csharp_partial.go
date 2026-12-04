@@ -11,6 +11,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -720,6 +721,9 @@ func (p *rebuildCSharpPartial) apply(ctx context.Context) error {
 		prior, err := p.b.pendingEdge(key)
 		if err != nil || prior == nil {
 			return err
+		}
+		if rebuildfallbackaudit.ExactEnabled() && rebuildfallbackaudit.SavedLink(key) != 0 {
+			rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V1)
 		}
 		return p.b.deleteEdge(key, prior)
 	}); err != nil {

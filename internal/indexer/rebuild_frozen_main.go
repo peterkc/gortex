@@ -147,6 +147,7 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 		if !rebuildLinkedExtractor(language) {
 			return nil
 		}
+		if err := w3ProductHeldHost(file, language, deferred, cause, event); err != nil { return err }
 		return build.MarkRebuildIsolationAffected(ctx, store_pebble.RebuildIsolationAffectedScope{
 			FilePath: file, SupportedLanguage: language, DeferredLanguage: deferred, Cause: cause,
 		}, event)

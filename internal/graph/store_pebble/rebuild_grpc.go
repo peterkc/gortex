@@ -11,6 +11,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -27,9 +28,11 @@ type RebuildGRPCStats struct {
 }
 
 type rebuildGRPC struct {
-	b           *BuildStore
-	contractIDs map[string]string
-	stats       RebuildGRPCStats
+	b             *BuildStore
+	contractIDs   map[string]string
+	stats         RebuildGRPCStats
+	tiedElections map[string]bool
+	tieBytes      int
 }
 
 // RebuildGRPC runs on a quiet private graph at the first framework turn.
@@ -57,7 +60,13 @@ func (b *BuildStore) RebuildGRPC(ctx context.Context, contractIDs map[string]str
 	defer func() {
 		err = errors.Join(err, b.pending.DeleteRange(rebuildGRPCPrefix, prefixEnd(rebuildGRPCPrefix), pebble.NoSync))
 	}()
+	if err := w3HoldoutPositionOne(contractIDs); err != nil {
+		return stats, err
+	}
 	p := rebuildGRPC{b: b, contractIDs: contractIDs}
+	if rebuildfallbackaudit.Enabled() {
+		p.tiedElections = make(map[string]bool)
+	}
 	if err := p.capture(ctx); err != nil {
 		return stats, err
 	}
@@ -66,6 +75,9 @@ func (b *BuildStore) RebuildGRPC(ctx context.Context, contractIDs map[string]str
 	}
 	if err := p.order(ctx, receipts); err != nil {
 		return p.stats, err
+	}
+	if rebuildfallbackaudit.ExactEnabled() {
+		defer rebuildfallbackaudit.BeginEdges()()
 	}
 	if err := p.reduce(ctx, rebind); err != nil {
 		return stats, err
@@ -244,11 +256,12 @@ func rebuildGRPCDir(path string) string {
 	return ""
 }
 
-func (p *rebuildGRPC) registeredType(ctx context.Context, snap *pebble.Snapshot, impl, source string) (string, error) {
+func (p *rebuildGRPC) registeredType(ctx context.Context, snap *pebble.Snapshot, impl, source string) (string, bool, error) {
 	var repo, dir, nearby string
+	var nearbyTie bool
 	n, err := p.node(snap, source)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if n != nil {
 		repo, dir = n.RepoPrefix, rebuildGRPCDir(n.FilePath)
@@ -256,9 +269,14 @@ func (p *rebuildGRPC) registeredType(ctx context.Context, snap *pebble.Snapshot,
 	var all, local rebuildGRPCChoice
 	err = p.names(ctx, snap, impl, graph.KindType, func(n *graph.Node) error {
 		all.add(n.ID)
-		if dir != "" && rebuildGRPCDir(n.FilePath) == dir && (nearby == "" || n.ID < nearby) {
-			// SQLite NodesByKinds is ordered by ID, even with the native cache.
-			nearby = n.ID
+		if dir != "" && rebuildGRPCDir(n.FilePath) == dir {
+			if p.tiedElections != nil && nearby != "" && nearby != n.ID {
+				nearbyTie = true
+			}
+			if nearby == "" || n.ID < nearby {
+				// SQLite NodesByKinds is ordered by ID, even with the native cache.
+				nearby = n.ID
+			}
 		}
 		if repo != "" && n.RepoPrefix == repo {
 			local.add(n.ID)
@@ -266,28 +284,31 @@ func (p *rebuildGRPC) registeredType(ctx context.Context, snap *pebble.Snapshot,
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if id := all.unique(); id != "" {
-		return id, nil
+		return id, false, nil
 	}
 	if nearby != "" {
-		return nearby, nil
+		return nearby, nearbyTie, nil
 	}
-	return local.unique(), nil
+	return local.unique(), false, nil
 }
 
-func (p *rebuildGRPC) handlers(ctx context.Context, snap *pebble.Snapshot, service, method, repo string, registration bool) (string, error) {
+func (p *rebuildGRPC) handlers(ctx context.Context, snap *pebble.Snapshot, service, method, repo string, registration bool) (string, bool, error) {
 	var all, local rebuildGRPCChoice
-	members := func(id string) error {
+	var allTied, localTied bool
+	members := func(id string, tied bool) error {
 		return p.incoming(ctx, snap, id, graph.EdgeMemberOf, func(id string) error {
 			n, err := p.node(snap, id)
 			if err != nil || n == nil || n.Kind != graph.KindMethod || n.Name != method {
 				return err
 			}
 			all.add(n.ID)
+			allTied = allTied || tied
 			if repo != "" && n.RepoPrefix == repo {
 				local.add(n.ID)
+				localTied = localTied || tied
 			}
 			return nil
 		})
@@ -304,11 +325,11 @@ func (p *rebuildGRPC) handlers(ctx context.Context, snap *pebble.Snapshot, servi
 			if err != nil || len(rest) != 0 {
 				return errors.Join(err, invalid("gRPC registration scratch key"))
 			}
-			id, err := p.registeredType(ctx, snap, impl, source)
+			id, tied, err := p.registeredType(ctx, snap, impl, source)
 			if err != nil || id == "" {
 				return err
 			}
-			return members(id)
+			return members(id, tied)
 		})
 	} else {
 		err = p.names(ctx, snap, service+"Server", graph.KindInterface, func(n *graph.Node) error {
@@ -317,17 +338,17 @@ func (p *rebuildGRPC) handlers(ctx context.Context, snap *pebble.Snapshot, servi
 				if err != nil || n == nil || strings.HasPrefix(n.Name, "Unimplemented") {
 					return err
 				}
-				return members(id)
+				return members(id, false)
 			})
 		})
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if local.id != "" {
-		return local.unique(), nil
+		return local.unique(), localTied, nil
 	}
-	return all.unique(), nil
+	return all.unique(), allTied, nil
 }
 
 // order replays exact old call keys in receipt order, including the extractor's
@@ -458,16 +479,23 @@ func (p *rebuildGRPC) election(ctx context.Context, snap *pebble.Snapshot, servi
 		handler, tail, err := readKeyString(cached)
 		return handler, string(tail), err
 	}
-	handler, err := p.handlers(ctx, snap, service, method, repo, true)
+	handler, tied, err := p.handlers(ctx, snap, service, method, repo, true)
 	if err != nil {
 		return "", "", err
 	}
 	origin := graph.OriginASTResolved
 	if handler == "" {
 		origin = graph.OriginASTInferred
-		handler, err = p.handlers(ctx, snap, service, method, repo, false)
+		handler, _, err = p.handlers(ctx, snap, service, method, repo, false)
 		if err != nil {
 			return "", "", err
+		}
+	}
+	if p.tiedElections != nil && handler != "" && origin == graph.OriginASTResolved && tied {
+		if keepFallbackTie(&p.tieBytes, string(key)) {
+			p.tiedElections[string(key)] = true
+		} else {
+			p.tiedElections = nil
 		}
 	}
 	return handler, origin, p.put(key, append(appendKeyString(nil, handler), origin...))
@@ -500,6 +528,7 @@ func (p *rebuildGRPC) reduce(ctx context.Context, rebind func(e *graph.Edge, ser
 		if handler != "" {
 			p.stats.Resolved++
 		}
+		before := *e
 		if !rebind(e, service, method, handler, origin) {
 			return nil
 		}
@@ -513,7 +542,13 @@ func (p *rebuildGRPC) reduce(ctx context.Context, rebind func(e *graph.Edge, ser
 		if err != nil {
 			return err
 		}
-		return p.put(key, append(keyStrings(nil, string(old), handler), value...))
+		if err := p.put(key, append(keyStrings(nil, string(old), handler), value...)); err != nil {
+			return err
+		}
+		if p.tiedElections != nil && p.tiedElections[string(rebuildGRPCKey('c', service, method, repo))] && e.To == handler {
+			rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V8, "grpc.registered_nearby_type", &before, e)
+		}
+		return nil
 	})
 }
 
@@ -570,7 +605,15 @@ func (p *rebuildGRPC) apply(ctx context.Context) error {
 			if len(custody.raw) == 0 && custody.proof == 0 {
 				custody.raw = []byte(old)
 			}
-			return p.b.addEdgeWithCustody(e, custody)
+			var tags rebuildfallbackaudit.LinkTags
+			if rebuildfallbackaudit.ExactEnabled() {
+				tags = takeFallbackMove([]byte(old), e)
+			}
+			if err := p.b.addEdgeWithFallback(e, custody, tags); err != nil {
+				return err
+			}
+			checkFallbackMove([]byte(old), e, tags)
+			return nil
 		}); err != nil {
 			return err
 		}

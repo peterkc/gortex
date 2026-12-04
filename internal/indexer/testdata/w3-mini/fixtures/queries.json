@@ -1,0 +1,59 @@
+[
+  {
+    "id": "Q01",
+    "text": "the main function in cmd/gortex/main.go and show its command dispatch neighborhood.",
+    "repos": [
+      "gortex"
+    ],
+    "paths": [],
+    "limit": 160
+  },
+  {
+    "id": "Q02",
+    "text": "the main function in cmd/gortex/main.go and show its command dispatch neighborhood.",
+    "repos": [
+      "gortex"
+    ],
+    "paths": [],
+    "limit": 160
+  },
+  {
+    "id": "Q03",
+    "text": "main",
+    "repos": [
+      "gortex"
+    ],
+    "paths": [
+      "cmd/gortex/main.go"
+    ],
+    "limit": 400
+  },
+  {
+    "id": "common-ctx",
+    "text": "ctx",
+    "repos": [],
+    "paths": [],
+    "limit": 50
+  },
+  {
+    "id": "common-path",
+    "text": "path",
+    "repos": [],
+    "paths": [],
+    "limit": 50
+  },
+  {
+    "id": "bm25-ctx",
+    "text": "ctx ctx",
+    "repos": [],
+    "paths": [],
+    "limit": 50
+  },
+  {
+    "id": "bm25-path",
+    "text": "path path",
+    "repos": [],
+    "paths": [],
+    "limit": 50
+  }
+]

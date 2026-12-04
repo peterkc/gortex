@@ -146,6 +146,7 @@ func (p rebuildFrameworkIsolation) markEdge(ctx context.Context, e *graph.Edge, 
 			}
 		}
 	}
+	if err := w3AC54Framework(ctx, p, deferred, cause, e); err != nil { return err }
 	return nil
 }
 

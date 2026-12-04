@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
@@ -118,6 +119,9 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 	err = runRebuildLinkFrontier(ctx, build, opts, selectCallers, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
 		f.imports = imports
 		f.providesFor = providesFor
+		if rebuildfallbackaudit.ExactEnabled() {
+			defer rebuildfallbackaudit.BeginEdges()()
+		}
 		clear(f.externalTargets) // only this page's terminal choices
 		moves, err := reduceRebuildMainPage(ctx, f, page)
 		if err != nil || len(moves) == 0 {
@@ -357,6 +361,8 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 		e.To, e.Confidence = site.to, 0.7
 		if site.sameDir {
 			e.Confidence = 0.9
+		} else if e.To != page[site.index].To && rebuildfallbackaudit.Enabled() {
+			rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V6, "off_dir_first", page[site.index], &e)
 		}
 		updates[site.index] = &e
 	}
@@ -373,4 +379,14 @@ func reduceRebuildMainPage(ctx context.Context, f *rebuildLinkFrontier, page []*
 		moves = append(moves, graph.EdgeReindex{Edge: e, OldTo: old.To, OldKind: old.Kind})
 	}
 	return moves, nil
+}
+
+// These chooser sites change only To in the observed edge identity.
+func observeRebuildFallbackTarget(tier rebuildfallbackaudit.Tier, branch string, edge *graph.Edge, to string) {
+	if to == edge.To {
+		return
+	}
+	after := *edge
+	after.To = to
+	rebuildfallbackaudit.ObserveEdge(tier, branch, edge, &after)
 }

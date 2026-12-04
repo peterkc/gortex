@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 var rebuildContractRecordPrefix = []byte{'g', 'q', 'c'}
@@ -17,7 +19,8 @@ var rebuildContractRecordPrefix = []byte{'g', 'q', 'c'}
 type RebuildContractRecord struct {
 	contracts.Contract
 	BodyUnproved      bool
-	ShapeDependencies map[string][]string // private, keyed by field or envelope index
+	ShapeDependencies map[string][]string              // private, keyed by field or envelope index
+	V7Fields          []rebuildfallbackaudit.FieldSite // diagnostic only, never encoded
 }
 
 // RebuildContractRecords keeps mutable contract buckets in the build's private
@@ -28,6 +31,8 @@ type RebuildContractRecords struct {
 	ctx          context.Context
 	next         uint64
 	representing bool
+	v7Fields     map[string][]rebuildfallbackaudit.FieldSite
+	v7Bytes      int
 }
 
 // WithRebuildContractRecords borrows the contract-record key range for one
@@ -91,7 +96,11 @@ func (r *RebuildContractRecords) write(key []byte, item RebuildContractRecord) e
 	if e.err != nil {
 		return e.err
 	}
-	return r.build.putRebuildScratch(key, e.buf, goldBufferBytes, "contract record")
+	if err := r.build.putRebuildScratch(key, e.buf, goldBufferBytes, "contract record"); err != nil {
+		return err
+	}
+	r.saveV7Fields(key, item.V7Fields)
+	return nil
 }
 
 // FirstOutputEdge claims the native insert identity in emission order. Call it
@@ -135,7 +144,11 @@ func (r *RebuildContractRecords) ClearID(id string) error {
 		return err
 	}
 	prefix := rebuildContractRecordKey('r', id)
-	return r.build.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync)
+	if err := r.build.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync); err != nil {
+		return err
+	}
+	r.clearV7Fields(prefix)
+	return nil
 }
 
 // VisitIDs streams raw bucket keys in ascending ID order, including empty keys.
@@ -238,6 +251,7 @@ func (r *RebuildContractRecords) visitRepresentatives(current bool, yield func(R
 			if live.ID != item.ID || live.FilePath != item.FilePath || live.SymbolID != item.SymbolID || live.Role != item.Role {
 				return invalid("live contract representative changed identity")
 			}
+			live.V7Fields = r.v7Fields[string(rowKey)]
 			item = live
 		}
 		return yield(item)
@@ -257,6 +271,7 @@ func (r *RebuildContractRecords) visit(prefix []byte, yield func([]byte, Rebuild
 		if item.ID != id {
 			return invalid("contract record disagrees with key")
 		}
+		item.V7Fields = r.v7Fields[string(s.key)]
 		return yield(s.key, item)
 	})
 }
@@ -267,4 +282,48 @@ func decodeRebuildContractRecord(raw []byte) (RebuildContractRecord, error) {
 	c := readFactRecord(&d)
 	deps := readFactMap(&d, func(d *recordCursor) []string { return readFactSlice(d, (*recordCursor).str) })
 	return RebuildContractRecord{Contract: c, BodyUnproved: unproved, ShapeDependencies: deps}, d.finish()
+}
+
+// The private sparse side table follows the exact physical scratch row key,
+// including its insertion ordinal. A cumulative charge bounds memory across
+// logical rows, ordered snapshots and frozen output copies. It is deliberately
+// independent of the Product scratch budget and never changes Product errors.
+const RebuildV7FieldSlotCap = 4096
+const rebuildV7FieldByteCap = 16 << 20
+
+func (r *RebuildContractRecords) saveV7Fields(key []byte, fields []rebuildfallbackaudit.FieldSite) {
+	if len(fields) == 0 {
+		delete(r.v7Fields, string(key))
+		return
+	}
+	if !rebuildfallbackaudit.ExactEnabled() {
+		return
+	}
+	charge := 128 + len(key)
+	if len(fields) > RebuildV7FieldSlotCap {
+		rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V7)
+		delete(r.v7Fields, string(key))
+		return
+	}
+	for _, s := range fields {
+		charge += 128 + len(s.Repo) + len(s.FilePath) + len(s.SymbolID) + len(s.Name) + len(s.ContractID) + len(s.Field) + len(s.TypeID)
+		if charge > rebuildV7FieldByteCap-r.v7Bytes {
+			rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V7)
+			delete(r.v7Fields, string(key))
+			return
+		}
+	}
+	if r.v7Fields == nil {
+		r.v7Fields = make(map[string][]rebuildfallbackaudit.FieldSite)
+	}
+	r.v7Bytes += charge
+	r.v7Fields[string(key)] = fields
+}
+
+func (r *RebuildContractRecords) clearV7Fields(prefix []byte) {
+	for key := range r.v7Fields {
+		if strings.HasPrefix(key, string(prefix)) {
+			delete(r.v7Fields, key)
+		}
+	}
 }

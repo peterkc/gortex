@@ -9,9 +9,15 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 var rebuildBareScopePrefix = []byte{'g', 'b'}
+
+const (
+	rebuildBareScopeAuditMaxIDs     = 16 << 10
+	rebuildBareScopeAuditMaxIDBytes = 4 << 20
+)
 
 // RebuildBareNameScope binds unresolved bare names after receiver rebind.
 // The coordinator owns the private build serially and discards it on error.
@@ -34,6 +40,11 @@ func (b *BuildStore) RebuildBareNameScope(ctx context.Context) (_ int, err error
 	// order. Local line keys keep an empty value once tied. The exact tuple
 	// key toggles presence for each parameter, retaining the last odd ID.
 	haveBindings := false
+	var truncatedIDs map[string]struct{}
+	var truncatedIDBytes int
+	if rebuildfallbackaudit.Enabled() {
+		truncatedIDs = make(map[string]struct{})
+	}
 	if err := b.RebuildView().visit(ctx, []byte{familyNode}, func(_ *pebble.Snapshot, r row) error {
 		if len(r.key)+len(r.value) > 16<<20 {
 			return fmt.Errorf("%w: bare-name scope node", ErrRebuildLinkInputSize)
@@ -44,6 +55,16 @@ func (b *BuildStore) RebuildBareNameScope(ctx context.Context) (_ int, err error
 		}
 		if !bytes.Equal(r.key, pendingNodeKey(n.ID)) {
 			return invalid("bare-name node identity does not match key")
+		}
+		if truncatedIDs != nil && rebuildBareScopePathTruncated(n.ID, n.FilePath) {
+			if len(truncatedIDs) >= rebuildBareScopeAuditMaxIDs || len(n.ID) > rebuildBareScopeAuditMaxIDBytes-truncatedIDBytes {
+				// A partial census cannot qualify V10. Drop it and finish the Product pass.
+				rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V10)
+				truncatedIDs = nil
+			} else {
+				truncatedIDs[n.ID] = struct{}{}
+				truncatedIDBytes += len(n.ID)
+			}
 		}
 		if n.Kind != graph.KindParam && (n.Kind != graph.KindLocal || n.StartLine <= 0) {
 			return nil
@@ -86,6 +107,9 @@ func (b *BuildStore) RebuildBareNameScope(ctx context.Context) (_ int, err error
 			err = errors.Join(err, closeErr)
 		}
 	}()
+	if rebuildfallbackaudit.ExactEnabled() {
+		defer rebuildfallbackaudit.BeginEdges()()
+	}
 	return b.rebuildAttributionMoves(ctx, func(e *graph.Edge) (string, error) {
 		switch e.Kind {
 		case graph.EdgeReads, graph.EdgeReferences, graph.EdgeArgOf, graph.EdgeValueFlow:
@@ -112,7 +136,8 @@ func (b *BuildStore) RebuildBareNameScope(ctx context.Context) (_ int, err error
 		if err != nil {
 			return "", err
 		}
-		if len(raw) == 0 {
+		tiedLocal := len(raw) == 0
+		if tiedLocal {
 			// A tie at the latest eligible line falls back to the exact
 			// parameter key, not to an earlier local.
 			if !it.First() || !bytes.Equal(it.Key(), key) {
@@ -120,7 +145,23 @@ func (b *BuildStore) RebuildBareNameScope(ctx context.Context) (_ int, err error
 			}
 			raw, err = it.ValueAndErr()
 		}
-		return string(raw), err
+		chosen := string(raw)
+		if truncatedIDs != nil && err == nil && chosen != "" && chosen != e.To {
+			_, sourceTruncated := truncatedIDs[e.From]
+			_, bindingTruncated := truncatedIDs[chosen]
+			if sourceTruncated || bindingTruncated || rebuildBareScopePathTruncated(e.From, e.FilePath) {
+				branch := "bare_scope.latest_local"
+				if tiedLocal {
+					branch = "bare_scope.tied_local_parameter"
+				} else if bytes.Equal(it.Key(), key) {
+					branch = "bare_scope.parameter"
+				}
+				after := *e
+				after.To = chosen
+				rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V10, branch, e, &after)
+			}
+		}
+		return chosen, err
 	})
 }
 
@@ -132,4 +173,13 @@ func rebuildBareScopeKey(id, name string) []byte {
 		return nil
 	}
 	return keyStrings(bytes.Clone(rebuildBareScopePrefix), id, name)
+}
+
+// A normal #local or #param suffix is not a truncation of the file path.
+func rebuildBareScopePathTruncated(id, file string) bool {
+	if strings.IndexByte(file, '#') <= 0 {
+		return false
+	}
+	rest, ok := strings.CutPrefix(id, file)
+	return ok && (rest == "" || strings.HasPrefix(rest, "::"))
 }

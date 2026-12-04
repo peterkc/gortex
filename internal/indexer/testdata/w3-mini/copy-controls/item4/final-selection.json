@@ -1,0 +1,780 @@
+{
+  "schema": "ac84-historical-selection/1",
+  "seed": "gortex-rebuild-v33/AC-84/R53-attempt-2/2026-12-03",
+  "run": "w3-1-1796221060",
+  "corpus": "gortex",
+  "corpus_commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
+  "scope": "supported",
+  "manifest_sha256": "68a6a518de43eb6c315fd06dccbc5ca5e0be2d5bf22f3cd4737ac7140f565022",
+  "source_controls_sha256": "026642288b4cc42e82c2a353ecd203381ed076cbe987c0932609e3190ea55a07",
+  "difference_groups": {
+    "after-main": 47305,
+    "post-frameworks": 87493,
+    "pre-framework-1": 73532,
+    "publication": 55418,
+    "raw-admission": 46215
+  },
+  "accepted_inputs_difference_groups": 0,
+  "difference_cut_site_count": 81157,
+  "difference_rows_in_frame": 93178,
+  "before_stratum_priority": {
+    "changed-target": 70,
+    "deleted": 18,
+    "changed-payload": 37150,
+    "remainder": 81157
+  },
+  "after_stratum_priority": {
+    "changed-target": 70,
+    "deleted": 18,
+    "changed-payload": 37146,
+    "remainder": 43915
+  },
+  "selected_by_stratum": {
+    "changed-target": 5,
+    "deleted": 5,
+    "changed-payload": 5,
+    "remainder": 5
+  },
+  "control_candidate_counts": {
+    "missing": 15,
+    "unchanged": 15
+  },
+  "cases": [
+    {
+      "cut": "publication",
+      "selector": [
+        "bench/check-budgets/lane.go::makeLanePlan",
+        "reads",
+        "bench/check-budgets/lane.go",
+        209
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only+old-product-only",
+      "confidence": "strong",
+      "removed_targets": [
+        "bench/check-budgets/lane.go::laneConfig.Lane"
+      ],
+      "added_targets": [
+        "bench/check-budgets/lane.go::budgetEvidence.Lane"
+      ],
+      "changed_payload": false,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "512304f5dbc56b665e6dfe5770341b1cf6b5434a61f40d9afed4408b7e8fe22e",
+        "ce21d6a634342c4cb5aafa18b6abce593e8b5abf49d1ee20001d3740f67872bb"
+      ],
+      "stratum": "changed-target",
+      "id": "changed-target-1"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/mcp/explore_source_literal.go::finalizeExploreSourceLiteralSearch",
+        "reads",
+        "internal/mcp/explore_source_literal.go",
+        972
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only+old-product-only",
+      "confidence": "strong",
+      "removed_targets": [
+        "internal/mcp/explore_source_literal.go::exploreSourceLiteralSearch.matches"
+      ],
+      "added_targets": [
+        "internal/mcp/explore_source_literal_overlay.go::exploreSourceLiteralOverlayScan.matches"
+      ],
+      "changed_payload": false,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "3d9e41214afcc8bfbd57e7edf636ac2204c36c838e1997aef20b417678252c37",
+        "9cc3411789fb8af1831380787c2ceaba5c8b5e962eb57540c889de0c6d6e4479"
+      ],
+      "stratum": "changed-target",
+      "id": "changed-target-2"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/parser/crashpool/pool.go::procWorker.roundTrip",
+        "accesses_field",
+        "internal/parser/crashpool/pool.go",
+        164
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only+old-product-only",
+      "confidence": "strong",
+      "removed_targets": [
+        "internal/parser/crashpool/crashpool.go::extractRequest.Seq"
+      ],
+      "added_targets": [
+        "internal/parser/crashpool/crashpool.go::extractResponse.Seq"
+      ],
+      "changed_payload": false,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "225223b647add5ee0006044f8c29b7816842f6b8e7a17a6ac009d444996e69c7",
+        "6e83948d53a347143e95d02501973a0f1266e94ee822e9a4d43fa94e961b8677"
+      ],
+      "stratum": "changed-target",
+      "id": "changed-target-3"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/mcp/contract_core_deadcode_scope.go::contractCoreEdges.DeadCodeCandidatesInScope",
+        "calls",
+        "internal/mcp/contract_core_deadcode_scope.go",
+        21
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only+old-product-only",
+      "confidence": "strong",
+      "removed_targets": [
+        "internal/graph/scoped_dead_code.go::DeadCodeCandidateExclusions.Allows"
+      ],
+      "added_targets": [
+        "internal/graph/scoped_outline.go::NodeScope.Allows"
+      ],
+      "changed_payload": false,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "3cae9ef3696468044f9834b48d0ab64fe9dc82d8e165faf57c9725e969b280fd",
+        "c12e45b5898f474b3dc6c39e01edd2cb2310016b3722a777605b37dd5273d92b"
+      ],
+      "stratum": "changed-target",
+      "id": "changed-target-4"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/indexer/checkout_observe.go::checkoutObservationMarkerMatches",
+        "reads",
+        "internal/indexer/checkout_observe.go",
+        465
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only+old-product-only+payload",
+      "confidence": "strong",
+      "removed_targets": [
+        "internal/indexer/checkout_observe.go::checkoutObservationMarker.info"
+      ],
+      "added_targets": [
+        "internal/indexer/checkout_motion.go::motionStamp.info"
+      ],
+      "changed_payload": true,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "1ee55091bdacb1d5f14b3b9814a123803529cb8cec163697d16cce5cbee32b06",
+        "de66438c3beddae9102afd04a467435e8aaa607677f4fea6f8e745e4f4980b7f",
+        "ffd52eba1c97c70cbde552fd5ce35297faf309fcba886016f9cc7ad35960d883"
+      ],
+      "stratum": "changed-target",
+      "id": "changed-target-5"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/indexer/build_read_set.go::SparseGenerationBuilder.confirmDirtyBuildInputs",
+        "accesses_field",
+        "internal/indexer/build_read_set.go",
+        374
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only",
+      "confidence": "strong",
+      "removed_targets": [
+        "internal/indexer/builder_generation.go::EnrichmentStage.Fingerprint"
+      ],
+      "added_targets": [],
+      "changed_payload": false,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "e3d930682ad7d2e6fb62f86849e25052874bcd2084dd4785753eb558526138fa"
+      ],
+      "stratum": "deleted",
+      "id": "deleted-1"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/graph/mutation_receipt.go::MergeReceiptFanoutTruncation",
+        "accesses_field",
+        "internal/graph/mutation_receipt.go",
+        131
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only+payload",
+      "confidence": "strong",
+      "removed_targets": [
+        "internal/graph/mutation_receipt.go::ReceiptFanoutTruncation.Dropped"
+      ],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "cddaf97fa14235d462203b6fcbf26249a3712ad8db8ff8c3abe716acc5ddfeab",
+        "ef77dbea9a0c472f2ca758d619da7a225d43c41c004336f0a90f330e321354f8"
+      ],
+      "stratum": "deleted",
+      "id": "deleted-2"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/graph/overlaytest/conformance.go::assertReEmittedNodeSurfacesOnce",
+        "accesses_field",
+        "internal/graph/overlaytest/conformance.go",
+        203
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only",
+      "confidence": "strong",
+      "removed_targets": [
+        "internal/graph/node.go::Node.StartLine"
+      ],
+      "added_targets": [],
+      "changed_payload": false,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "b100dbef86d9279630bc0209bb734a0dc291c4b905f8ba43d205b688282d3088"
+      ],
+      "stratum": "deleted",
+      "id": "deleted-3"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/indexer/contract_fill_continuation.go::checkpointContractFill",
+        "accesses_field",
+        "internal/indexer/contract_fill_continuation.go",
+        246
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only",
+      "confidence": "strong",
+      "removed_targets": [
+        "internal/indexer/contract_fill_continuation.go::contractFillContinuation.guards"
+      ],
+      "added_targets": [],
+      "changed_payload": false,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "00b3d01be1eb346be1e01a812d1729616416e21324f48c1e04c4def8a586d10b"
+      ],
+      "stratum": "deleted",
+      "id": "deleted-4"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "bench/load/pr_smoke_edit_clock.go::capturePREditClock",
+        "accesses_field",
+        "bench/load/pr_smoke_edit_clock.go",
+        42
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "native-only",
+      "confidence": "strong",
+      "removed_targets": [
+        "bench/load/client.go::wireCallIdentity.Started"
+      ],
+      "added_targets": [],
+      "changed_payload": false,
+      "removed_strong_concrete": true,
+      "difference_ids": [
+        "ae452b17963e6d530b3521e4af2d8360e5ae716bb53b3cfc79095ef6e1aebd16"
+      ],
+      "stratum": "deleted",
+      "id": "deleted-5"
+    },
+    {
+      "cut": "raw-admission",
+      "selector": [
+        "internal/indexer/edit_delta.go::SparseGenerationBuilder.runEditDelta",
+        "calls",
+        "internal/indexer/edit_delta.go",
+        1266
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "other",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "cd0f7d3aa271099744b8022d8d1d60d6b292fc8490a14d8f10ed9e17e284f97e"
+      ],
+      "stratum": "changed-payload",
+      "id": "changed-payload-1"
+    },
+    {
+      "cut": "raw-admission",
+      "selector": [
+        "unresolved::extern::go.uber.org/zap::String",
+        "arg_of",
+        "internal/indexer/contract_convergence.go",
+        3169
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "other",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "e75175a1b797b9cee85cbcdec26480193df865d17aa5584b06f0573cd1c181b9"
+      ],
+      "stratum": "changed-payload",
+      "id": "changed-payload-2"
+    },
+    {
+      "cut": "raw-admission",
+      "selector": [
+        "internal/parser/extraction_limits.go::ExtractionLimits.Clamped",
+        "reads",
+        "internal/parser/extraction_limits.go",
+        52
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "other",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "53f2b3d644fd4a3b0367b935f9bcfc2cb69796176f8fd55f8b24f2450d7973d3"
+      ],
+      "stratum": "changed-payload",
+      "id": "changed-payload-3"
+    },
+    {
+      "cut": "raw-admission",
+      "selector": [
+        "bench/fixtures/di/nestjs/src/auth/auth.guard.ts::AuthGuard.canActivate",
+        "calls",
+        "bench/fixtures/di/nestjs/src/auth/auth.guard.ts",
+        14
+      ],
+      "family": "E",
+      "language": "typescript",
+      "direction": "payload",
+      "confidence": "other",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "63328a2487bf545a4abc8ac11e3cb6971c17b2baa0d4e68ef427f9a027173cac"
+      ],
+      "stratum": "changed-payload",
+      "id": "changed-payload-4"
+    },
+    {
+      "cut": "raw-admission",
+      "selector": [
+        "internal/graph/storetest/storetest.go::testGetEdgesByNodeIDs",
+        "calls",
+        "internal/graph/storetest/storetest.go",
+        1595
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "other",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "9421eaf2d111e74839bacccf922d4d1802accb17e83668673484a361e97141e9"
+      ],
+      "stratum": "changed-payload",
+      "id": "changed-payload-5"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/graph/store_sqlite/schema_version.go::scopeHotGraphIndexesByViewGeneration",
+        "calls",
+        "internal/graph/store_sqlite/schema_version.go",
+        393
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "other",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "5c06725768b29ea0be43ee5bbbb30766f7dad51d2076c0295cff52728015a0b9",
+        "dc73c34db7991252b9e7bd70b2848c2ea9badb709452a6618e705fbe02e0c50b"
+      ],
+      "stratum": "remainder",
+      "id": "remainder-1"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/mcp/lazy_tools.go::tokenize",
+        "calls",
+        "internal/mcp/lazy_tools.go",
+        463
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "strong",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "1913bbb2dc118e71af03e4a60f627398af3a7294d754916bad75731b90f868c8"
+      ],
+      "stratum": "remainder",
+      "id": "remainder-2"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/graph/bounded_edge_existence.go::canonicalBoundedEdgeEndpoints",
+        "calls",
+        "internal/graph/bounded_edge_existence.go",
+        58
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "other",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "c3b710ce169a6fb6af98fec5e29d9e4d29660f60e1afbd0bebf27422d0a3b318"
+      ],
+      "stratum": "remainder",
+      "id": "remainder-3"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/resolver/resolve_all_pending.go::Resolver.resolveScopePrefixes",
+        "calls",
+        "internal/resolver/resolve_all_pending.go",
+        584
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "other",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "4f374dbc30ed1e50a4f14b59dd2a01356924932e948343511424c39ee5d76145",
+        "ae38b6d6b4ad29d4742bab68047eedf050e9b22db69be79254abf97262847812"
+      ],
+      "stratum": "remainder",
+      "id": "remainder-4"
+    },
+    {
+      "cut": "publication",
+      "selector": [
+        "internal/indexer/builder_dirty.go::SparseGenerationBuilder.BuildDirtyLayer",
+        "calls",
+        "internal/indexer/builder_dirty.go",
+        290
+      ],
+      "family": "E",
+      "language": "go",
+      "direction": "payload",
+      "confidence": "strong",
+      "removed_targets": [],
+      "added_targets": [],
+      "changed_payload": true,
+      "removed_strong_concrete": false,
+      "difference_ids": [
+        "d893e4ee79a5bba876e9114e6dd4841ff5f7c7c2ad339826e38693b13a8f8808"
+      ],
+      "stratum": "remainder",
+      "id": "remainder-5"
+    },
+    {
+      "id": "M2-13",
+      "stratum": "missing",
+      "cut": "publication",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "internal/astquery/user_rules.go::LoadUserRulesData",
+        "accesses_field",
+        "internal/astquery/user_rules.go",
+        62
+      ],
+      "source": "return n, nil",
+      "expected_targets": [],
+      "source_basis": "Bare local and nil returns; no field selector.",
+      "source_sha256": "1ed3ad4b0c404ba799080996a9d65f5b4bc85efb3726064a0a9e1c5cba5dca54",
+      "file_rank": 13,
+      "file_rank_sha256": "011159d3356d1545c00c8059ed3a1e308e329581f0a0fc55a674b3666b6fe14f",
+      "rank": "244e49f5be19c2b167b115ca2103893f88ee96f8c2923d347d97db2dd81821f9"
+    },
+    {
+      "id": "M2-04",
+      "stratum": "missing",
+      "cut": "raw-admission",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "internal/mcp/tools_suggest_reviewers.go::Server.handleSuggestReviewers",
+        "accesses_field",
+        "internal/mcp/tools_suggest_reviewers.go",
+        70
+      ],
+      "source": "limit = 10",
+      "expected_targets": [],
+      "source_basis": "Local assignment has no receiver or field selector.",
+      "source_sha256": "4f52fffc51a05259204bf67b0160176b1a4096660b5b4311c345988e549357af",
+      "file_rank": 4,
+      "file_rank_sha256": "00196974b55e4e7e5cb2ba3aabfb5551eebef43c7c1630d556d3935f468f0803",
+      "rank": "25fff9714a8d40997be4d9e4b4030d1704d8ffceea1f0ee83dcdfe4e41024d53"
+    },
+    {
+      "id": "M2-02",
+      "stratum": "missing",
+      "cut": "publication",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "unresolved::*.mu",
+        "arg_of",
+        "internal/resolver/go_modules.go",
+        13
+      ],
+      "source": "r.mu.Lock()",
+      "expected_targets": [],
+      "source_basis": "Lock is a receiver call with no argument expressions.",
+      "source_sha256": "9581b10253a0b9637480bb7669a497c2d88cdb429e2604c154ac392452d6779e",
+      "file_rank": 2,
+      "file_rank_sha256": "0014bd18f8f153226dc90a2d386c6b5f2b676688cc8cdd46eb0135307aeb4949",
+      "rank": "5201c7a221ed7f4e347a0be3bbc58d53b2340a2f3ae7c601ecb59840fb07dfef"
+    },
+    {
+      "id": "M2-05",
+      "stratum": "missing",
+      "cut": "raw-admission",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "unresolved::Dispatcher",
+        "arg_of",
+        "bench/index-perf/testdata/fixture/events.go",
+        36
+      ],
+      "source": "return &Dispatcher{}",
+      "expected_targets": [],
+      "source_basis": "Composite literal and address-of only; no callee or argument.",
+      "source_sha256": "c376e6c9d4cc217e26b08babeee033556ea9f3d97dc14a08df0c3f8664f0a8f1",
+      "file_rank": 5,
+      "file_rank_sha256": "001d16c70fc83cb9db197a1301995c0ea089148a8f67e3046730c00fb6e2a66c",
+      "rank": "5728d7aaa4260871f4dc1bab19af8a1b5e7b85b300993bb5e8d928f15929ae9f"
+    },
+    {
+      "id": "M2-06",
+      "stratum": "missing",
+      "cut": "raw-admission",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "internal/persistence/sidecar_sqlite.go::OpenSidecar",
+        "reads",
+        "internal/persistence/sidecar_sqlite.go",
+        240
+      ],
+      "source": "return nil, nil",
+      "expected_targets": [],
+      "source_basis": "Two nil constants; no field on either.",
+      "source_sha256": "2dbec4bd72d354a5bc11e61fb50238d6a0cbab43e88812bb0f6affd58dfb8b89",
+      "file_rank": 6,
+      "file_rank_sha256": "001dcd5b637f7b54ef87936399a2f21958a0b854c313a9a6520e7446de42a4f1",
+      "rank": "6a60e98be76373135e78ce9d003f6f7293849a1d0969e371c26e5569a263c02c"
+    },
+    {
+      "id": "U2-10",
+      "stratum": "unchanged",
+      "cut": "publication",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "internal/parser/extraction_limits.go::ExtractionLimitError.Error",
+        "accesses_field",
+        "internal/parser/extraction_limits.go",
+        83
+      ],
+      "source": "return fmt.Sprintf(\"%s: %s observed %d exceeds limit %d\", ErrExtractionLimit, e.Resource, e.Observed, e.Limit)",
+      "expected_targets": [
+        "internal/parser/extraction_limits.go::ExtractionLimitError.Resource",
+        "internal/parser/extraction_limits.go::ExtractionLimitError.Observed",
+        "internal/parser/extraction_limits.go::ExtractionLimitError.Limit"
+      ],
+      "source_basis": "All three selectors are reads on typed receiver e.",
+      "source_sha256": "b0e45b19b7149aee8da49b3b1e95c30ecb6fc7aeef868985a4c545e9f4d38229",
+      "file_rank": 10,
+      "file_rank_sha256": "00e260b5d211c17bbf98772f7f5f41243bc099ca2279671d257a1ad834ba3354",
+      "rank": "1611c34354b841affb707cda35efbe7db6a5ae5a6db2dcf4f0181ef62532646e"
+    },
+    {
+      "id": "U2-15",
+      "stratum": "unchanged",
+      "cut": "raw-admission",
+      "language": "typescript",
+      "family": "E",
+      "selector": [
+        "bench/fixtures/di/angular/src/app/users/users.service.ts::UsersService.findOne",
+        "calls",
+        "bench/fixtures/di/angular/src/app/users/users.service.ts",
+        13
+      ],
+      "source": "return this.store.get(id);",
+      "expected_targets": [
+        "unresolved::*.get"
+      ],
+      "source_basis": "this.store is the same-class Map<string, User>; get(id) is the only invocation. This is a raw unresolved member reference.",
+      "source_sha256": "a65f1b68f26fda1af740f441b6fd58bd4aabb1fc2cc10a30765291a21d50d2ff",
+      "file_rank": 75,
+      "file_rank_sha256": "064f54a13f9d57b5d55c9322fdf305cbc0fb90b01396c9a101c46d2ce23707e5",
+      "rank": "3197fc5de3b889092c844d4ce0442a0d01cc2a11788c89f83d92adccb7e88811"
+    },
+    {
+      "id": "U2-08",
+      "stratum": "unchanged",
+      "cut": "publication",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "internal/contracts/shape_rust.go::extractRustShape",
+        "calls",
+        "internal/contracts/shape_rust.go",
+        64
+      ],
+      "source": "lines := strings.Split(inner, \"\\n\")",
+      "expected_targets": [
+        "stdlib::strings::Split"
+      ],
+      "source_basis": "The direct Go standard library strings.Split call.",
+      "source_sha256": "c9bb70fc0f08bb828737ae8e2f7bbd0174b2e7e7fc46774e56b1818bb51768be",
+      "file_rank": 8,
+      "file_rank_sha256": "0081f2cb41f3df55d7ca2bf4eb7c30447985eefb6d19914093f1cd2cc35a3203",
+      "rank": "50c571a69c8a933db6a7de8c2b7ea3934e5be5f9d032f7c13d79109f4b886293"
+    },
+    {
+      "id": "U2-02",
+      "stratum": "unchanged",
+      "cut": "raw-admission",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "unresolved::*.goModules",
+        "arg_of",
+        "internal/resolver/go_modules.go",
+        43
+      ],
+      "source": "if !maps.Equal(modules, r.goModules) {",
+      "expected_targets": [
+        "unresolved::extern::maps::Equal"
+      ],
+      "source_basis": "r.goModules is maps.Equal argument slot 1 at unchanged raw selector spelling.",
+      "source_sha256": "9581b10253a0b9637480bb7669a497c2d88cdb429e2604c154ac392452d6779e",
+      "file_rank": 2,
+      "file_rank_sha256": "0014bd18f8f153226dc90a2d386c6b5f2b676688cc8cdd46eb0135307aeb4949",
+      "rank": "952392dbfaf73e6926c80488d4ccbf4bcb34327db22757cf7e30b12207048434"
+    },
+    {
+      "id": "U2-05",
+      "stratum": "unchanged",
+      "cut": "raw-admission",
+      "language": "go",
+      "family": "E",
+      "selector": [
+        "bench/index-perf/testdata/fixture/events.go::ListenerFunc.Notify",
+        "calls",
+        "bench/index-perf/testdata/fixture/events.go",
+        27
+      ],
+      "source": "func (f ListenerFunc) Notify(ev Event) { f(ev) }",
+      "expected_targets": [
+        "unresolved::f"
+      ],
+      "source_basis": "Invocation of the function-typed receiver f, not a method named f.",
+      "source_sha256": "c376e6c9d4cc217e26b08babeee033556ea9f3d97dc14a08df0c3f8664f0a8f1",
+      "file_rank": 5,
+      "file_rank_sha256": "001d16c70fc83cb9db197a1301995c0ea089148a8f67e3046730c00fb6e2a66c",
+      "rank": "99580125f668b89309efb0984ec8f6ba19e50816c701bdd4b52f28c9a87cd294"
+    }
+  ],
+  "source_hashes": {
+    "bench/check-budgets/lane.go": "4c589bc063da34747e4217d8550d5f47b88262102dfb0285174936ee6b41cf16",
+    "internal/mcp/explore_source_literal.go": "5d44c65fdc6637442ff8c3bdf4e53967b2ed083da5f8ed570286f532f02de079",
+    "internal/parser/crashpool/pool.go": "950419bea6f994539db3d79a116b11bd2d6cba9e4bd910c0299cad596d8b2223",
+    "internal/mcp/contract_core_deadcode_scope.go": "6859d612c9dd074edc7471f14d098d18ad1fb4f3ee73e95e759265fb2ac5ae6d",
+    "internal/indexer/checkout_observe.go": "74d9d356b8e7fbe098c91f95bbf1276ffaeb93b12471e97a424aff12a7e7790d",
+    "internal/indexer/build_read_set.go": "af4fcbd4df8fd4ce92885a9880a8771e0bdad529d8cf0e10a06f7b9fba9fdc42",
+    "internal/graph/mutation_receipt.go": "18d6c7ec9bc2a57e56ff58289e50908d98e045e0de48d99dd62311743a29ecb1",
+    "internal/graph/overlaytest/conformance.go": "af23e3d2f226be2952538bf73abab99cc65cad392c054c971ac65ccb1966c908",
+    "internal/indexer/contract_fill_continuation.go": "352d0a7a02006fd1ea7311ba4b3710260e7a9968bb84fbefe039977799e28b25",
+    "bench/load/pr_smoke_edit_clock.go": "f781271cfd0d1fbe842477831635f97352b4c79e9a1230f3e1410ddbcd61d301",
+    "internal/indexer/edit_delta.go": "e6328f12b0b805d5e9b2e12eeb1b47a23dd802bb752583636f5012c5bd391f87",
+    "internal/indexer/contract_convergence.go": "74c970d0cbe793a2426f5e0e24958115a9832109a879c12361f99276e694dc1f",
+    "internal/parser/extraction_limits.go": "b0e45b19b7149aee8da49b3b1e95c30ecb6fc7aeef868985a4c545e9f4d38229",
+    "bench/fixtures/di/nestjs/src/auth/auth.guard.ts": "4bb821e6c0574a82719b389c57c4e8e624ebc86c7eda813e1848c35ea3576e72",
+    "internal/graph/storetest/storetest.go": "5839ffc14d75fe0551ab5c25ab6d41ea0acf53cb61d20ac009da618f71cec618",
+    "internal/graph/store_sqlite/schema_version.go": "fd54efa1dc1fcd7f4779d410de57a6ce4f97a9fcf20a29d62a710fa73b2a7db2",
+    "internal/mcp/lazy_tools.go": "0e9b5508835d127dbd1b5afbc5b83c696587be8d7702398484c71b7b694535b2",
+    "internal/graph/bounded_edge_existence.go": "67bc59fe206583b40000fe962f16f097302ffd82ad6b6985f5c4a01745208c3c",
+    "internal/resolver/resolve_all_pending.go": "f3f4a75c5d5bd7013d865cbe820461cd8c0d1cd70306d0299e5ad96dc40666aa",
+    "internal/indexer/builder_dirty.go": "f59daf18dc9962ff0a9fe43484ab5da34067940230538357a9b3be87cee9b2d2",
+    "internal/astquery/user_rules.go": "1ed3ad4b0c404ba799080996a9d65f5b4bc85efb3726064a0a9e1c5cba5dca54",
+    "internal/mcp/tools_suggest_reviewers.go": "4f52fffc51a05259204bf67b0160176b1a4096660b5b4311c345988e549357af",
+    "bench/load/paired_types.go": "48790f20b70b3bf3f54ce534b612a276d8d4632df0f73ff934a0deb879d16caa",
+    "internal/resolver/go_modules.go": "9581b10253a0b9637480bb7669a497c2d88cdb429e2604c154ac392452d6779e",
+    "bench/index-perf/testdata/fixture/events.go": "c376e6c9d4cc217e26b08babeee033556ea9f3d97dc14a08df0c3f8664f0a8f1",
+    "internal/persistence/sidecar_sqlite.go": "2dbec4bd72d354a5bc11e61fb50238d6a0cbab43e88812bb0f6affd58dfb8b89",
+    "internal/graph/store_sqlite/contract_file_nodes.go": "6667ece0b0d3bf7b908f4803c6d5a07d8f3c54d71bffbc146848f4d3ca6d145d",
+    "bench/check-budgets/specs.go": "83ec67ca3897bbb82363f6e613a75f18451027b56030cefda45615a39d5ce2d3",
+    "internal/contracts/shape_rust.go": "c9bb70fc0f08bb828737ae8e2f7bbd0174b2e7e7fc46774e56b1818bb51768be",
+    "internal/semantic/tstypes/python.go": "2502615fa3859df384910b77b609eac24f5d5a1a3d9d99ff718a46116550e067",
+    "bench/fixtures/di/angular/src/app/users/users.service.ts": "a65f1b68f26fda1af740f441b6fd58bd4aabb1fc2cc10a30765291a21d50d2ff",
+    "internal/graphview/contract_readiness.go": "fa684633826b198675d5643a55f1370d5c30bc0217bf504f4f7134094a1d2191",
+    "internal/indexer/canonical_debounce.go": "c3574ae22afc05271a47a0c36ab627b8734eba03e67cd722d2a587d565ea4d6f",
+    "internal/graph/delta_writer_edge_claims.go": "bb589298358ad5044c4bc24599cb756e5480c6bffda0ee21488b4d4408f394fa"
+  },
+  "control_selected": {
+    "missing": 5,
+    "unchanged": 5
+  },
+  "shared_old_wrong_count": 3,
+  "shared_old_missed_count": 3,
+  "control_audit_sha256": "835d53db55210a91122c2618b66f2424e0488ab66ece7c17b611b1f776a0f0d9",
+  "historical_export_sha256": "dcb67e5ebd1c371ef0290358133676a752435271714705c368f4ce83510d0580",
+  "parent_selection_sha256": "886b01a88278fd937b63763944cf649f4114954959170f186057637cae80a4e8"
+}

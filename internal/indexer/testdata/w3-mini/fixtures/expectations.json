@@ -1,0 +1,410 @@
+{
+  "prior": {
+    "built-empty": {
+      "case": "built-empty",
+      "commits": {
+        "prior": "ab2960071a65a98dec78c0b112a7599a0ff218e8",
+        "tip": "bd9d7abef694a961e0a36b866aa047855a5e9cd5"
+      },
+      "corpus": "gh-stack",
+      "files": {
+        "z.go": "15b54c36bc9de7c76b91ac8ea16abfbcd03af6fe12338c32bec102efd20cb1ca"
+      },
+      "languages": {
+        "z.go": "go"
+      },
+      "manifest_files": {
+        "z.go": "15b54c36bc9de7c76b91ac8ea16abfbcd03af6fe12338c32bec102efd20cb1ca"
+      },
+      "revision": "prior",
+      "scope": "supported",
+      "sizes": {
+        "z.go": 65
+      },
+      "skips": {},
+      "witnesses": {
+        "contracts": {},
+        "held_functions": {},
+        "held_paths": [],
+        "omitted_calls": [],
+        "profile_members": {},
+        "ranks": {}
+      }
+    },
+    "isolated-control": {
+      "case": "isolated-control",
+      "commits": {
+        "prior": "46b953b9212f48ebf63f838d4d28cca5c11fafe7",
+        "tip": "3f12a1213fe8665a37a775168256cece5630678a"
+      },
+      "corpus": "gh-stack",
+      "files": {
+        "z.go": "0e2d1dc7e612f95269e0a1111a66b93e3b7da03d1d6d425cb91f6449405cc7d6"
+      },
+      "languages": {
+        "z.go": "go"
+      },
+      "manifest_files": {
+        "z.go": "0e2d1dc7e612f95269e0a1111a66b93e3b7da03d1d6d425cb91f6449405cc7d6"
+      },
+      "revision": "prior",
+      "scope": "supported",
+      "sizes": {
+        "z.go": 81
+      },
+      "skips": {},
+      "witnesses": {
+        "contracts": {
+          "env::SHARED": "z.go"
+        },
+        "held_functions": {},
+        "held_paths": [],
+        "omitted_calls": [],
+        "profile_members": {},
+        "ranks": {}
+      }
+    },
+    "mixed-deciding": {
+      "case": "mixed-deciding",
+      "commits": {
+        "prior": "a994ed2c309e3f01d006ba7be76e0fdf053e82f3",
+        "tip": "fdabb6dc4195a24d989130389fffaea3eda1e238"
+      },
+      "corpus": "gh-stack",
+      "files": {
+        "a.py": "d6321c338554d27fc0a466177506ea9b5962d98499199e37d96f274b0de2fe29",
+        "src/shop/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "src/shop/pricing.py": "8eafd76da3829034579ec053c3151364bbcbe1d6585c9672b8f5b368b45c9fd8",
+        "tests/test_pricing.py": "468ec7b54cce4453aad49e73d0ecd603beff1e1953d6b2bb7f58af23b2c9a8e9",
+        "z.go": "72522f1b831f2bb7b780f6071e7a1da1f66a1fc1016ec1efe10556f86bc23692"
+      },
+      "languages": {
+        "a.py": "python",
+        "src/shop/__init__.py": "python",
+        "src/shop/pricing.py": "python",
+        "tests/test_pricing.py": "python",
+        "z.go": "go"
+      },
+      "manifest_files": {
+        "a.py": "d6321c338554d27fc0a466177506ea9b5962d98499199e37d96f274b0de2fe29",
+        "src/shop/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "src/shop/pricing.py": "8eafd76da3829034579ec053c3151364bbcbe1d6585c9672b8f5b368b45c9fd8",
+        "tests/test_pricing.py": "468ec7b54cce4453aad49e73d0ecd603beff1e1953d6b2bb7f58af23b2c9a8e9",
+        "z.go": "72522f1b831f2bb7b780f6071e7a1da1f66a1fc1016ec1efe10556f86bc23692"
+      },
+      "revision": "prior",
+      "scope": "mixed",
+      "sizes": {
+        "a.py": 107,
+        "src/shop/__init__.py": 0,
+        "src/shop/pricing.py": 49,
+        "tests/test_pricing.py": 96,
+        "z.go": 106
+      },
+      "skips": {},
+      "witnesses": {
+        "contracts": {
+          "env::SECOND": "z.go",
+          "env::SHARED": "z.go"
+        },
+        "held_functions": {
+          "a.py::env_only": "a.py",
+          "a.py::shared": "a.py",
+          "src/shop/pricing.py::apply_discount": "src/shop/pricing.py",
+          "tests/test_pricing.py::test_discount": "tests/test_pricing.py"
+        },
+        "held_paths": [
+          "a.py",
+          "src/shop/__init__.py",
+          "src/shop/pricing.py",
+          "tests/test_pricing.py"
+        ],
+        "omitted_calls": [
+          [
+            "tests/test_pricing.py::test_discount",
+            "calls",
+            "src/shop/pricing.py::apply_discount"
+          ]
+        ],
+        "profile_members": {},
+        "ranks": {}
+      }
+    },
+    "profile": {
+      "case": "profile",
+      "commits": {
+        "prior": "18ee755a01c1ddebcf7cb161bd1852ec0d9327e9",
+        "tip": "040d10bbdfa4a717584fef9d4eaa22a8be25187b"
+      },
+      "corpus": "gh-stack",
+      "files": {
+        "z.go": "52c23323985e5a2549ac9be595c9907d4ba9f4d5fe336feb1101800e97106d60"
+      },
+      "languages": {
+        "z.go": "go"
+      },
+      "manifest_files": {
+        "z.go": "52c23323985e5a2549ac9be595c9907d4ba9f4d5fe336feb1101800e97106d60"
+      },
+      "revision": "prior",
+      "scope": "supported",
+      "sizes": {
+        "z.go": 95
+      },
+      "skips": {},
+      "witnesses": {
+        "contracts": {},
+        "counters": {
+          "default": {
+            "closure": 0,
+            "function": 1,
+            "generic_param": 0,
+            "local": 0,
+            "param": 0
+          },
+          "full": {
+            "closure": 1,
+            "function": 1,
+            "generic_param": 1,
+            "local": 1,
+            "param": 1
+          }
+        },
+        "held_functions": {},
+        "held_paths": [],
+        "omitted_calls": [],
+        "profile_members": {
+          "z.go::Path": "function",
+          "z.go::Path#closure@+4": "closure",
+          "z.go::Path#local:tmp@+2": "local",
+          "z.go::Path#param:ctx": "param",
+          "z.go::Path#tparam:T": "generic_param"
+        },
+        "ranks": {
+          "default": {
+            "bm25-ctx": [
+              "z.go::Path"
+            ],
+            "bm25-path": [
+              "z.go::Path"
+            ]
+          },
+          "full": {
+            "bm25-ctx": [
+              "z.go::Path#param:ctx",
+              "z.go::Path"
+            ],
+            "bm25-path": [
+              "z.go::Path",
+              "z.go::Path#closure@+4"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "tip": {
+    "built-empty": {
+      "case": "built-empty",
+      "commits": {
+        "prior": "ab2960071a65a98dec78c0b112a7599a0ff218e8",
+        "tip": "bd9d7abef694a961e0a36b866aa047855a5e9cd5"
+      },
+      "corpus": "gh-stack",
+      "files": {
+        "z.go": "fb8843e94537f8d9ec237f5c7a7181266d49449e9f4a2ce20d91282568278247"
+      },
+      "languages": {
+        "z.go": "go"
+      },
+      "manifest_files": {
+        "z.go": "fb8843e94537f8d9ec237f5c7a7181266d49449e9f4a2ce20d91282568278247"
+      },
+      "revision": "tip",
+      "scope": "supported",
+      "sizes": {
+        "z.go": 46
+      },
+      "skips": {},
+      "witnesses": {
+        "contracts": {},
+        "held_functions": {},
+        "held_paths": [],
+        "omitted_calls": [],
+        "profile_members": {},
+        "ranks": {}
+      }
+    },
+    "isolated-control": {
+      "case": "isolated-control",
+      "commits": {
+        "prior": "46b953b9212f48ebf63f838d4d28cca5c11fafe7",
+        "tip": "3f12a1213fe8665a37a775168256cece5630678a"
+      },
+      "corpus": "gh-stack",
+      "files": {
+        "z.go": "25bc09d93c042da185db1525e0b63f9f64b5f05f473046449c744b6c01ebb4b7"
+      },
+      "languages": {
+        "z.go": "go"
+      },
+      "manifest_files": {
+        "z.go": "25bc09d93c042da185db1525e0b63f9f64b5f05f473046449c744b6c01ebb4b7"
+      },
+      "revision": "tip",
+      "scope": "supported",
+      "sizes": {
+        "z.go": 62
+      },
+      "skips": {},
+      "witnesses": {
+        "contracts": {
+          "env::SHARED": "z.go"
+        },
+        "held_functions": {},
+        "held_paths": [],
+        "omitted_calls": [],
+        "profile_members": {},
+        "ranks": {}
+      }
+    },
+    "mixed-deciding": {
+      "case": "mixed-deciding",
+      "commits": {
+        "prior": "a994ed2c309e3f01d006ba7be76e0fdf053e82f3",
+        "tip": "fdabb6dc4195a24d989130389fffaea3eda1e238"
+      },
+      "corpus": "gh-stack",
+      "files": {
+        "a.py": "d6321c338554d27fc0a466177506ea9b5962d98499199e37d96f274b0de2fe29",
+        "src/shop/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "src/shop/pricing.py": "8eafd76da3829034579ec053c3151364bbcbe1d6585c9672b8f5b368b45c9fd8",
+        "tests/test_pricing.py": "468ec7b54cce4453aad49e73d0ecd603beff1e1953d6b2bb7f58af23b2c9a8e9",
+        "z.go": "05a26a9b543f19bf08344e0a03f7b7e193c7d7fd9e55201421cb29b80df58811"
+      },
+      "languages": {
+        "a.py": "python",
+        "src/shop/__init__.py": "python",
+        "src/shop/pricing.py": "python",
+        "tests/test_pricing.py": "python",
+        "z.go": "go"
+      },
+      "manifest_files": {
+        "a.py": "d6321c338554d27fc0a466177506ea9b5962d98499199e37d96f274b0de2fe29",
+        "src/shop/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "src/shop/pricing.py": "8eafd76da3829034579ec053c3151364bbcbe1d6585c9672b8f5b368b45c9fd8",
+        "tests/test_pricing.py": "468ec7b54cce4453aad49e73d0ecd603beff1e1953d6b2bb7f58af23b2c9a8e9",
+        "z.go": "05a26a9b543f19bf08344e0a03f7b7e193c7d7fd9e55201421cb29b80df58811"
+      },
+      "revision": "tip",
+      "scope": "mixed",
+      "sizes": {
+        "a.py": 107,
+        "src/shop/__init__.py": 0,
+        "src/shop/pricing.py": 49,
+        "tests/test_pricing.py": 96,
+        "z.go": 87
+      },
+      "skips": {},
+      "witnesses": {
+        "contracts": {
+          "env::SECOND": "z.go",
+          "env::SHARED": "z.go"
+        },
+        "held_functions": {
+          "a.py::env_only": "a.py",
+          "a.py::shared": "a.py",
+          "src/shop/pricing.py::apply_discount": "src/shop/pricing.py",
+          "tests/test_pricing.py::test_discount": "tests/test_pricing.py"
+        },
+        "held_paths": [
+          "a.py",
+          "src/shop/__init__.py",
+          "src/shop/pricing.py",
+          "tests/test_pricing.py"
+        ],
+        "omitted_calls": [
+          [
+            "tests/test_pricing.py::test_discount",
+            "calls",
+            "src/shop/pricing.py::apply_discount"
+          ]
+        ],
+        "profile_members": {},
+        "ranks": {}
+      }
+    },
+    "profile": {
+      "case": "profile",
+      "commits": {
+        "prior": "18ee755a01c1ddebcf7cb161bd1852ec0d9327e9",
+        "tip": "040d10bbdfa4a717584fef9d4eaa22a8be25187b"
+      },
+      "corpus": "gh-stack",
+      "files": {
+        "z.go": "8366aff2995919bb663c9161c0dcf2abb9811ddca1529e582dbea2755e054069"
+      },
+      "languages": {
+        "z.go": "go"
+      },
+      "manifest_files": {
+        "z.go": "8366aff2995919bb663c9161c0dcf2abb9811ddca1529e582dbea2755e054069"
+      },
+      "revision": "tip",
+      "scope": "supported",
+      "sizes": {
+        "z.go": 76
+      },
+      "skips": {},
+      "witnesses": {
+        "contracts": {},
+        "counters": {
+          "default": {
+            "closure": 0,
+            "function": 1,
+            "generic_param": 0,
+            "local": 0,
+            "param": 0
+          },
+          "full": {
+            "closure": 1,
+            "function": 1,
+            "generic_param": 1,
+            "local": 1,
+            "param": 1
+          }
+        },
+        "held_functions": {},
+        "held_paths": [],
+        "omitted_calls": [],
+        "profile_members": {
+          "z.go::Path": "function",
+          "z.go::Path#closure@+4": "closure",
+          "z.go::Path#local:tmp@+2": "local",
+          "z.go::Path#param:ctx": "param",
+          "z.go::Path#tparam:T": "generic_param"
+        },
+        "ranks": {
+          "default": {
+            "bm25-ctx": [
+              "z.go::Path"
+            ],
+            "bm25-path": [
+              "z.go::Path"
+            ]
+          },
+          "full": {
+            "bm25-ctx": [
+              "z.go::Path#param:ctx",
+              "z.go::Path"
+            ],
+            "bm25-path": [
+              "z.go::Path",
+              "z.go::Path#closure@+4"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

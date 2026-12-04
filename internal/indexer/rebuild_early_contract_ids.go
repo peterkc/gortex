@@ -37,6 +37,9 @@ func (idx *Indexer) readRebuildEarlyContractFacts(ctx context.Context, view stor
 	reader := rebuildContractReceiptReader{idx: idx, job: job, store: store, census: census, linkView: view, markIsolationAffected: markIsolationAffected}
 	out := &rebuildEarlyContractFacts{registry: contracts.NewRegistry(), receipts: reader, routers: make(map[string]contracts.RouterFacts)}
 	if err := reader.visitFilesAtParseCut(ctx, view, func(path string, records []contracts.Contract, facts *contracts.FileFacts) error {
+		if err := w3HoldoutEarly("constant-refresh", path, map[string]any{"raw_records": facts.Records, "questions": facts.Questions, "answers_as_records": records}); err != nil {
+			return err
+		}
 		out.registry.AddAllScoped(records, idx.repoPrefix, idx.workspaceID, idx.projectID)
 		if facts.Router != nil {
 			out.routers[pathkey.Normalize(path)] = *facts.Router
@@ -47,6 +50,9 @@ func (idx *Indexer) readRebuildEarlyContractFacts(ctx context.Context, view stor
 	}
 	// The checked root fact contains precisely GoModExtractor's IDs for the
 	// admitted empty tracked-repo set, regardless of which IDs seed a row.
+	if err := w3HoldoutEarly("root-dependencies", "go.mod", rootDeps); err != nil {
+		return nil, err
+	}
 	for _, module := range rootDeps {
 		out.registry.Add(contracts.Contract{
 			ID: "dep::" + module, Type: contracts.ContractDependency, Role: contracts.RoleConsumer, FilePath: "go.mod",
@@ -106,6 +112,9 @@ func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebbl
 	if err := view.VisitDIContractEdges(ctx, repo, func(e *graph.Edge) error {
 		if c, ok := diContractFromEdge(e); ok {
 			c.RepoPrefix, c.WorkspaceID, c.ProjectID = repo, workspace, project
+			if err := w3HoldoutEarly("post-main-DI", c.ID, map[string]any{"edge_key": []any{e.From, e.Kind, e.To, e.FilePath, e.Line}, "edge": e, "confidence": e.Confidence, "record": c}); err != nil {
+				return err
+			}
 			f.registry.Add(c)
 		}
 		return nil
@@ -115,11 +124,17 @@ func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebbl
 	if err := f.bindRouterHandlerIDs(ctx, view); err != nil {
 		return nil, err
 	}
+	if err := w3HoldoutEarly("pre-router-join", repo, map[string]any{"records": f.registry.All(), "facts": f.routers}); err != nil {
+		return nil, err
+	}
 	overlapFiles, err := joinRebuildRouterPrefixes(ctx, view, f.registry, repo, workspace, f.routers)
 	if err != nil {
 		return nil, err
 	}
 	f.routerOverlapFiles = overlapFiles
+	if err := w3HoldoutEarly("post-router-join", repo, map[string]any{"records": f.registry.All(), "overlap": overlapFiles}); err != nil {
+		return nil, err
+	}
 	ids := make(rebuildEarlyContractIDs)
 	for _, c := range f.registry.All() {
 		// contractGraphRows sorts by file path first within each ID.

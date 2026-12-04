@@ -71,6 +71,7 @@ func inlineRebuildContractShapes(records *store_pebble.RebuildContractRecords, s
 		}
 		// Native also mutates a non-provider representative's own shared
 		// envelope. Other non-provider rows do not get those writes.
+		envelopeFields := fallbackV7EnvelopeFields(c.V7Fields)
 		var self bool
 		return records.UpdateByID(c.ID, func(item *store_pebble.RebuildContractRecord) (bool, error) {
 			if item.SymbolID != c.SymbolID {
@@ -87,6 +88,7 @@ func inlineRebuildContractShapes(records *store_pebble.RebuildContractRecords, s
 			}
 			if envChanged {
 				item.Meta["response_envelope"] = env
+				item.V7Fields = replaceFallbackV7Fields(item.V7Fields, true, envelopeFields)
 			}
 			if item.Role == contracts.RoleProvider {
 				for key, shape := range top {

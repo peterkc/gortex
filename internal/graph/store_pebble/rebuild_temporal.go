@@ -26,6 +26,17 @@ const (
 	rebuildTemporalProofStateBytes = 1 + 8 // flags and a big-endian ordinal
 )
 
+// RebuildTemporalInputDecision records the actual resolver dispatch outcome.
+// An empty value is unreported (direct store call or failed turn).
+type RebuildTemporalInputDecision string
+
+const (
+	RebuildTemporalNotSelected RebuildTemporalInputDecision = "not-selected"
+	RebuildTemporalInactive    RebuildTemporalInputDecision = "inactive"
+	RebuildTemporalNoDispatch  RebuildTemporalInputDecision = "no-dispatch"
+	RebuildTemporalActive      RebuildTemporalInputDecision = "active"
+)
+
 // RebuildTemporalStats describes the private turn. SpillBytes counts physical
 // bytes of closed threshold SST runs consumed by the insertion stream. The
 // pending overlay and final in-memory tail add none.
@@ -33,6 +44,14 @@ type RebuildTemporalStats struct {
 	WrapperRounds                         int
 	WrapperCapped                         bool
 	Wrappers, Resolved, Moves, SpillBytes uint64
+
+	// InputDecision is set by the resolver at its frozen selection and driver checks.
+	InputDecision RebuildTemporalInputDecision
+	// PeakAddChargeBytes is the greatest buffer plus next-row charge before a
+	// threshold flush. With zero threshold runs it covers every queued byte.
+	PeakAddChargeBytes uint64
+	// SpillRuns counts closed threshold runs, excluding the final drain.
+	SpillRuns uint64
 }
 
 // RebuildTemporalPass owns one scratch range for the second framework turn.
@@ -49,6 +68,8 @@ type RebuildTemporalPass struct {
 	addRuns   int
 	addDir    string
 	spill     uint64
+
+	peakAddCharge uint64
 }
 
 // RebuildTemporal runs a reducer over a quiet private graph, proves the
@@ -93,6 +114,8 @@ func (b *BuildStore) RebuildTemporal(ctx context.Context, receipts iter.Seq2[Par
 	}
 	err = b.withWrites(func() error { return p.apply(ctx) })
 	stats.SpillBytes = p.spill
+	stats.PeakAddChargeBytes = p.peakAddCharge
+	stats.SpillRuns = uint64(p.addRuns)
 	return stats, err
 }
 
@@ -462,6 +485,7 @@ func (p *RebuildTemporalPass) QueueAdd(ctx context.Context, e *graph.Edge) error
 		return err
 	}
 	size := len(key) + len(raw)
+	p.peakAddCharge = max(p.peakAddCharge, uint64(p.addBytes)+uint64(size))
 	if len(p.addRows) != 0 && size > p.threshold-p.addBytes {
 		if err := p.spillAdds(ctx); err != nil {
 			return err

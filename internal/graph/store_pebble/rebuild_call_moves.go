@@ -9,6 +9,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 // rebuildCallMoves plans ordered Call rebinds under one stage's scratch
@@ -22,6 +23,7 @@ type rebuildCallMoves struct {
 	ordered  uint64
 
 	receiptMarkPrefix []byte // Optional parse-receipt marks for the convention freeze.
+	fallbackDjango    bool   // Only Django has fallback proposals in this recipe.
 }
 
 func (p *rebuildCallMoves) column(col byte) []byte {
@@ -218,7 +220,15 @@ func (p *rebuildCallMoves) apply(ctx context.Context, planned uint64) error {
 			if err != nil || occupied {
 				return err
 			}
-			return p.b.addEdgeWithCustody(e, rebuildEdgeCustody{raw: raw})
+			var tags rebuildfallbackaudit.LinkTags
+			if p.fallbackDjango {
+				tags = takeFallbackMove(old, e)
+			}
+			if err := p.b.addEdgeWithFallback(e, rebuildEdgeCustody{raw: raw}, tags); err != nil {
+				return err
+			}
+			checkFallbackMove(old, e, tags)
+			return nil
 		}); err != nil {
 			return err
 		}

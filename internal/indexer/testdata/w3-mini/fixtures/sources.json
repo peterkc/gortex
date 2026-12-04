@@ -1,0 +1,38 @@
+{
+  "prior": {
+    "built-empty": {
+      "z.go": "// Prior revision.\npackage p\nfunc AlphaValue() int { return 17 }\n"
+    },
+    "isolated-control": {
+      "z.go": "// Prior revision.\npackage p\nimport \"os\"\nfunc Read() { _ = os.Getenv(\"SHARED\") }\n"
+    },
+    "mixed-deciding": {
+      "a.py": "import os\n\ndef env_only():\n    return os.getenv(\"HELD_ONLY\")\n\ndef shared():\n    return os.getenv(\"SHARED\")\n",
+      "src/shop/__init__.py": "",
+      "src/shop/pricing.py": "def apply_discount(price):\n    return price // 2\n",
+      "tests/test_pricing.py": "from shop.pricing import apply_discount\n\ndef test_discount():\n    assert apply_discount(2) == 1\n",
+      "z.go": "// Prior revision.\npackage p\nimport \"os\"\nfunc Read() { _ = os.Getenv(\"SHARED\"); _ = os.Getenv(\"SECOND\") }\n"
+    },
+    "profile": {
+      "z.go": "// Prior revision.\npackage p\nfunc Path[T any](ctx int) {\n\ttmp := ctx\n\t_ = tmp\n\t_ = func() {}\n}\n"
+    }
+  },
+  "tip": {
+    "built-empty": {
+      "z.go": "package p\nfunc AlphaValue() int { return 17 }\n"
+    },
+    "isolated-control": {
+      "z.go": "package p\nimport \"os\"\nfunc Read() { _ = os.Getenv(\"SHARED\") }\n"
+    },
+    "mixed-deciding": {
+      "a.py": "import os\n\ndef env_only():\n    return os.getenv(\"HELD_ONLY\")\n\ndef shared():\n    return os.getenv(\"SHARED\")\n",
+      "src/shop/__init__.py": "",
+      "src/shop/pricing.py": "def apply_discount(price):\n    return price // 2\n",
+      "tests/test_pricing.py": "from shop.pricing import apply_discount\n\ndef test_discount():\n    assert apply_discount(2) == 1\n",
+      "z.go": "package p\nimport \"os\"\nfunc Read() { _ = os.Getenv(\"SHARED\"); _ = os.Getenv(\"SECOND\") }\n"
+    },
+    "profile": {
+      "z.go": "package p\nfunc Path[T any](ctx int) {\n\ttmp := ctx\n\t_ = tmp\n\t_ = func() {}\n}\n"
+    }
+  }
+}

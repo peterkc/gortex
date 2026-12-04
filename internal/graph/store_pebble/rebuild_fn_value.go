@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -569,6 +570,15 @@ func (p *rebuildFnValuePass) plan(ctx context.Context, e *graph.Edge, raw bool, 
 }
 
 func (p *rebuildFnValuePass) prove(ctx context.Context) error {
+	if !w3TraceFnValue() {
+		return p.w3Prove(ctx, nil)
+	}
+	return W3ProductRows("u5-fnvalue-visits.ndjson", false, func(enc *json.Encoder) error {
+		return p.w3Prove(ctx, enc)
+	})
+}
+
+func (p *rebuildFnValuePass) w3Prove(ctx context.Context, enc *json.Encoder) error {
 	var refused rebuildScratchRefusals
 	prefix := p.column('h')
 	if err := pendingVisit(ctx, p.b.pending, prefix, func(r row) error {
@@ -647,8 +657,12 @@ func (p *rebuildFnValuePass) prove(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if unknown || rawUnknown || changed || selfChanged || liveCount != rawCount {
+		refuse := unknown || rawUnknown || changed || selfChanged || liveCount != rawCount
+		if refuse {
 			refused.add(id, bytes.Clone(old))
+		}
+		if err := w3WriteFnValue(enc, id.From, string(id.Kind), id.To, id.FilePath, id.Line, refuse); err != nil {
+			return errors.Join(refused.err(), err)
 		}
 		if rawCount == 0 {
 			return nil

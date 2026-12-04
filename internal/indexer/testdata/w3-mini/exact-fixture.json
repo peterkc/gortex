@@ -1,0 +1,29 @@
+{
+  "admitted": {
+    "api/api.go": "fdb4174f1e78d2bb4ef96481ea78ef824bfa73aa45b3f3c6daf70657865367b1",
+    "decoy/type.go": "cd665e82ceef3990ceafdc9724f63cb02fd51158f3ec4cdfc7ac29b01bd96489"
+  },
+  "commit": "d652c14fff5a06919b0f3b60336cf31b325d91cb",
+  "expected_field": {
+    "ContractID": "http::GET::/v7",
+    "Field": "response_type",
+    "FilePath": "api/api.go",
+    "Name": "resp",
+    "Repo": "",
+    "SymbolID": "api/api.go::serveV7",
+    "TypeID": "api/api.go::V7Reply"
+  },
+  "schema": "w3-exact-fixture/1",
+  "skips": {
+    "go.mod": {
+      "reason": "no-language",
+      "size": 39
+    }
+  },
+  "sources": {
+    "api/api.go": "package api\n\nimport (\n\t\"encoding/json\"\n\t\"net/http\"\n)\n\ntype V7Reply struct {\n\tID string\n}\n\nfunc buildV7Reply() V7Reply {\n\treturn V7Reply{}\n}\n\nfunc register(mux *http.ServeMux) {\n\tmux.HandleFunc(\"GET /v7\", serveV7)\n}\n\nfunc serveV7(w http.ResponseWriter, r *http.Request) {\n\tresp := buildV7Reply()\n\t_ = json.NewEncoder(w).Encode(resp)\n}\n",
+    "decoy/type.go": "package decoy\n\ntype V7Reply struct {\n\tOther int\n}\n",
+    "go.mod": "module example.test/v7fixture\n\ngo 1.22\n"
+  },
+  "tree": "50a75f7dbea881c8264fbedfc1b0b3559cf7284d"
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 // WithContractOutput freezes selected rows before PrepareContracts can change
@@ -33,12 +34,13 @@ func (r *RebuildContractRecords) WithContractOutput(collect func(func(RebuildCon
 		return err
 	}
 	defer func() {
+		r.clearV7Fields(prefix)
 		err = errors.Join(err, r.build.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync))
 	}()
 	rows := append(prefix, 'r')
 	var count uint64
 	var coverage ContractCoverage
-	put := func(tag byte, raw []byte) error {
+	put := func(tag byte, raw []byte, fields []rebuildfallbackaudit.FieldSite) error {
 		if count == ^uint64(0) {
 			return invalid("contract output ordinal overflow")
 		}
@@ -47,6 +49,7 @@ func (r *RebuildContractRecords) WithContractOutput(collect func(func(RebuildCon
 		if err := r.build.putRebuildScratch(key, raw, goldBufferBytes, "contract output"); err != nil {
 			return err
 		}
+		r.saveV7Fields(key, fields)
 		count++
 		return nil
 	}
@@ -91,6 +94,7 @@ func (r *RebuildContractRecords) WithContractOutput(collect func(func(RebuildCon
 			if err != nil {
 				return err
 			}
+			batch.v7Fields = r.v7Fields[string(s.key)]
 			next++
 			if !yield(batch, nil) {
 				return stopped
@@ -111,7 +115,7 @@ func (r *RebuildContractRecords) WithContractOutput(collect func(func(RebuildCon
 	return errors.Join(err, readErr, r.ctx.Err())
 }
 
-func encodeContractOutput(batch RebuildContractBatch, put func(byte, []byte) error, coverage *ContractCoverage) error {
+func encodeContractOutput(batch RebuildContractBatch, put func(byte, []byte, []rebuildfallbackaudit.FieldSite) error, coverage *ContractCoverage) error {
 	for _, n := range batch.Nodes {
 		if n == nil {
 			return invalid("nil contract output node")
@@ -120,7 +124,7 @@ func encodeContractOutput(batch RebuildContractBatch, put func(byte, []byte) err
 		if err != nil {
 			return err
 		}
-		if err := put('n', raw); err != nil {
+		if err := put('n', raw, batch.v7Fields); err != nil {
 			return err
 		}
 	}
@@ -132,7 +136,11 @@ func encodeContractOutput(batch RebuildContractBatch, put func(byte, []byte) err
 		if err != nil {
 			return err
 		}
-		if err := put('e', raw); err != nil {
+		var fields []rebuildfallbackaudit.FieldSite
+		if e.Kind == graph.EdgeProvides || e.Kind == graph.EdgeConsumes {
+			fields = batch.v7Fields
+		}
+		if err := put('e', raw, fields); err != nil {
 			return err
 		}
 	}
@@ -141,7 +149,7 @@ func encodeContractOutput(batch RebuildContractBatch, put func(byte, []byte) err
 		if err != nil {
 			return err
 		}
-		if err := put('t', appendBytes(appendMetaString(nil, id), raw)); err != nil {
+		if err := put('t', appendBytes(appendMetaString(nil, id), raw), nil); err != nil {
 			return err
 		}
 	}
@@ -150,7 +158,7 @@ func encodeContractOutput(batch RebuildContractBatch, put func(byte, []byte) err
 		if err != nil {
 			return err
 		}
-		if err := put('o', key); err != nil {
+		if err := put('o', key, nil); err != nil {
 			return err
 		}
 		coverage.OmittedRecords++
@@ -194,4 +202,11 @@ func decodeContractOutput(tag byte, raw []byte) (RebuildContractBatch, error) {
 		return batch, invalid("unknown contract output row")
 	}
 	return batch, nil
+}
+
+// TagV7Fields associates the producer's single elected record with its batch.
+// encodeContractOutput copies the tag only to its canonical/owner rows, in the
+// same ordinal stream as native replay; a preflight read cannot accept it.
+func (batch *RebuildContractBatch) TagV7Fields(fields []rebuildfallbackaudit.FieldSite) {
+	batch.v7Fields = fields
 }

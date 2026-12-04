@@ -17,7 +17,7 @@ func RunRebuildTemporal(ctx context.Context, b *store_pebble.BuildStore, receipt
 	selection FrameworkSynthesizerSelection, spillAt int,
 ) (store_pebble.RebuildTemporalStats, error) {
 	if !selection.allows(SynthTemporalStub) {
-		return store_pebble.RebuildTemporalStats{}, nil
+		return store_pebble.RebuildTemporalStats{InputDecision: store_pebble.RebuildTemporalNotSelected}, nil
 	}
 	return b.RebuildTemporal(ctx, receipts, spillAt, func(s *store_pebble.RebuildTemporalPass) (store_pebble.RebuildTemporalStats, error) {
 		p := rebuildTemporal{ctx: ctx, s: s}
@@ -49,9 +49,14 @@ func (p *rebuildTemporal) run(receipts iter.Seq2[store_pebble.ParseFacts, error]
 		seed := via == "temporal.stub" && e.From != "" && param != "" && kind != ""
 		return strings.HasPrefix(via, "temporal."), via == "temporal.register" || via == "temporal.stub" || via == "temporal.start", seed
 	})
-	if err != nil || !active {
+	if err != nil {
 		return stats, err
 	}
+	if !active {
+		stats.InputDecision = store_pebble.RebuildTemporalInactive
+		return stats, nil
+	}
+	stats.InputDecision = store_pebble.RebuildTemporalActive
 	stats.WrapperRounds, stats.WrapperCapped, err = p.wrappers()
 	if err != nil {
 		return stats, err
@@ -84,6 +89,7 @@ func (p *rebuildTemporal) run(receipts iter.Seq2[store_pebble.ParseFacts, error]
 		return stats, err
 	}
 	if !active {
+		stats.InputDecision = store_pebble.RebuildTemporalNoDispatch
 		return stats, nil
 	}
 	if err := p.buildIndex(); err != nil {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
@@ -28,7 +29,20 @@ func resolveRebuildVue(ctx context.Context, f *rebuildLinkFrontier, edge *graph.
 		if handled {
 			return nil
 		}
-		return resolveRebuildType(ctx, f, edge, target, true)
+		var before graph.Edge
+		observe := rebuildfallbackaudit.Enabled()
+		if observe {
+			before = *edge
+		}
+		err = resolveRebuildType(ctx, f, edge, target, true)
+		if observe && err == nil && edge.To != before.To {
+			branch := "vue_bare_name"
+			if edge.Kind == graph.EdgeRendersChild {
+				branch = "rendered_child_bare_name"
+			}
+			rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V4, branch, &before, edge)
+		}
+		return err
 	}
 	edge.To, edge.Origin, edge.Confidence = id, graph.OriginASTResolved, 0.95
 	edge.Meta = maps.Clone(edge.Meta)

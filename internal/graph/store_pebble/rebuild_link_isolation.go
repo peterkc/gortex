@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -238,6 +239,7 @@ func (b *BuildStore) holdRebuildEdge(ctx context.Context, r row) error {
 			if err := b.markRebuildIsolationAffected(ctx, RebuildIsolationAffectedScope{FilePath: file, SupportedLanguage: language, DeferredLanguage: id, Cause: "held-endpoint"}, string(r.key)); err != nil {
 				return err
 			}
+			if err := w3AC54HeldEndpoint(file, language, id, string(receipt), e); err != nil { return err }
 		}
 		return nil
 	}
@@ -407,7 +409,16 @@ func (b *BuildStore) RestoreRebuildDeclarations(ctx context.Context) error {
 	})
 }
 
-func (b *BuildStore) restoreRebuildDeclarations(ctx context.Context) error {
+func (b *BuildStore) restoreRebuildDeclarations(ctx context.Context) (err error) {
+	if os.Getenv("W3_PRODUCT_CHILD") == "1" {
+		before := b.pending.NewSnapshot()
+		defer func() {
+			if err == nil {
+				err = b.w3HoldoutCheckRestore(ctx, before)
+			}
+			err = errors.Join(err, before.Close())
+		}()
+	}
 	held, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutPrefix)
 	if err != nil || !held {
 		return err

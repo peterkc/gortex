@@ -13,6 +13,9 @@ import (
 func RunRebuildGRPC(ctx context.Context, b *store_pebble.BuildStore, receipts iter.Seq2[store_pebble.ParseFacts, error],
 	selection FrameworkSynthesizerSelection,
 ) (store_pebble.RebuildGRPCStats, error) {
+	if err := store_pebble.W3HoldoutPositionOneDispatch(selection.rebuildEarlyContractIDs, selection.allows(SynthGRPCStub)); err != nil {
+		return store_pebble.RebuildGRPCStats{}, err
+	}
 	if !selection.allows(SynthGRPCStub) {
 		return store_pebble.RebuildGRPCStats{}, nil
 	}

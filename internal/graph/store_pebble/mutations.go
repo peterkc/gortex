@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 // withWrites records the first mutation error so Publish can return it.
@@ -52,6 +53,10 @@ func (b *BuildStore) addEdge(e *graph.Edge) error {
 }
 
 func (b *BuildStore) addEdgeWithCustody(e *graph.Edge, custody rebuildEdgeCustody) error {
+	return b.addEdgeWithFallback(e, custody, 0)
+}
+
+func (b *BuildStore) addEdgeWithFallback(e *graph.Edge, custody rebuildEdgeCustody, tags rebuildfallbackaudit.LinkTags) error {
 	if e == nil || graph.StructuralEdgeTargetInvalid(e.Kind, e.To) {
 		return nil
 	}
@@ -59,7 +64,7 @@ func (b *BuildStore) addEdgeWithCustody(e *graph.Edge, custody rebuildEdgeCustod
 	if err != nil {
 		return err
 	}
-	if err := b.writePendingEdge(e, custody, old != nil); err != nil {
+	if err := b.writePendingEdgeWithFallback(e, custody, old != nil, tags); err != nil {
 		return err
 	}
 	if old != nil && old.Origin != e.Origin {
@@ -98,7 +103,7 @@ func (b *BuildStore) setEdgeProvenance(e *graph.Edge, origin string) (bool, erro
 	if old.Tier != "" {
 		old.Tier = graph.ResolvedBy(origin)
 	}
-	if err := b.refreshPendingEdge(old); err != nil {
+	if err := b.refreshPendingEdgeWithFallback(old, rebuildfallbackaudit.SavedLink(pendingEdgeKey(old))); err != nil {
 		return false, err
 	}
 	if err := b.noteRevision(); err != nil {
@@ -223,15 +228,25 @@ func (b *BuildStore) reindexChunk(batch []graph.EdgeReindex) error {
 // detour, but the seal accepts the proof only after the source returns.
 // A missing old row cannot establish raw lineage.
 func (b *BuildStore) reindexChunkWithRecorders(batch []graph.EdgeReindex, capture bool) error {
-	return b.reindexChunkWithProof(batch, capture, false)
+	return b.reindexChunkWithProof(batch, capture, false, fallbackUnproved)
 }
 
-func (b *BuildStore) reindexChunkWithProof(batch []graph.EdgeReindex, capture, goBuiltinRepoint bool) error {
+type reindexFallbackRule uint8
+
+const (
+	fallbackUnproved reindexFallbackRule = iota
+	fallbackCheckedChoice
+	fallbackSourceOnly
+	fallbackNewTarget
+)
+
+func (b *BuildStore) reindexChunkWithProof(batch []graph.EdgeReindex, capture, goBuiltinRepoint bool, fallback reindexFallbackRule) error {
 	// First free every moving stored identity. A stationary destination
 	// preserves its row, and the first claimant wins any free destination.
 	type claim struct {
 		edge    *graph.Edge
 		custody rebuildEdgeCustody
+		tags    rebuildfallbackaudit.LinkTags
 	}
 	var candidates []claim
 	created := make(map[string]int, len(batch))
@@ -254,6 +269,7 @@ func (b *BuildStore) reindexChunkWithProof(batch []graph.EdgeReindex, capture, g
 		}
 		oldKey, key := pendingEdgeKey(&from), pendingEdgeKey(e)
 		var custody rebuildEdgeCustody
+		var tags rebuildfallbackaudit.LinkTags
 		old, err := b.pendingEdge(oldKey)
 		if err != nil {
 			return err
@@ -276,7 +292,11 @@ func (b *BuildStore) reindexChunkWithProof(batch []graph.EdgeReindex, capture, g
 				custody = custody.moved(nil, e.Kind, false)
 			}
 		} else if bytes.Equal(oldKey, key) {
-			if err := b.refreshPendingEdge(e); err != nil {
+			if fallback == fallbackSourceOnly {
+				if err := b.refreshPendingEdgeWithFallback(e, rebuildfallbackaudit.SavedLink(oldKey)); err != nil {
+					return err
+				}
+			} else if err := b.refreshPendingEdgeUnproved(e); err != nil {
 				return err
 			}
 			continue
@@ -286,6 +306,18 @@ func (b *BuildStore) reindexChunkWithProof(batch []graph.EdgeReindex, capture, g
 				return err
 			}
 			custody = custody.reindexed(oldKey, old, e, capture, goBuiltinRepoint)
+			if rebuildfallbackaudit.ExactEnabled() {
+				switch fallback {
+				case fallbackCheckedChoice:
+					tags = rebuildfallbackaudit.TakeEdge(old, e)
+				case fallbackSourceOnly:
+					tags = rebuildfallbackaudit.SavedLink(oldKey)
+				case fallbackUnproved:
+					if old.To == e.To && old.Kind == e.Kind && rebuildfallbackaudit.SavedLink(oldKey) != 0 {
+						rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V1)
+					}
+				}
+			}
 			if err := b.deleteEdge(oldKey, old); err != nil {
 				return err
 			}
@@ -299,7 +331,7 @@ func (b *BuildStore) reindexChunkWithProof(batch []graph.EdgeReindex, capture, g
 		if _, ok := created[string(key)]; !ok {
 			created[string(key)] = len(candidates)
 		}
-		candidates = append(candidates, claim{edge: e, custody: custody})
+		candidates = append(candidates, claim{edge: e, custody: custody, tags: tags})
 	}
 	for _, c := range candidates {
 		e := c.edge
@@ -311,7 +343,7 @@ func (b *BuildStore) reindexChunkWithProof(batch []graph.EdgeReindex, capture, g
 			return err
 		}
 		if old == nil {
-			if err := b.putEdgeWithCustody(e, c.custody); err != nil {
+			if err := b.writePendingEdgeWithFallback(e, c.custody, false, c.tags); err != nil {
 				return err
 			}
 		}
@@ -344,7 +376,7 @@ func (b *BuildStore) PersistEdgeAttributesBatch(edges []*graph.Edge) {
 			}
 			old.Confidence, old.ConfidenceLabel = e.Confidence, e.ConfidenceLabel
 			old.Origin, old.Tier, old.Meta = e.Origin, e.Tier, e.Meta
-			if err := b.refreshPendingEdge(old); err != nil {
+			if err := b.refreshPendingEdgeUnproved(old); err != nil {
 				return err
 			}
 		}

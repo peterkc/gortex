@@ -214,7 +214,7 @@ func (p *RebuildPlaceholderSources) Apply(ctx context.Context) (RebuildPlacehold
 			}
 			p.stats.Windows++
 			p.stats.Reindexes += len(batch)
-			if err := p.build.reindexChunkWithProof(batch, false, p.goBuiltinRepoint); err != nil {
+			if err := p.build.reindexChunkWithProof(batch, false, p.goBuiltinRepoint, fallbackSourceOnly); err != nil {
 				return err
 			}
 			clear(current)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
@@ -70,6 +71,9 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			return rebuildMainQuery{}, err
 		}
 		if match != nil {
+			if rebuildfallbackaudit.Enabled() {
+				observeRebuildFallbackTarget(rebuildfallbackaudit.V5, "python_module_early", edge, match.ID)
+			}
 			edge.To = match.ID
 			if repo != "" && match.RepoPrefix != "" && match.RepoPrefix != repo {
 				edge.CrossRepo = true
@@ -160,6 +164,14 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			cross := repo != "" && match.RepoPrefix != "" && match.RepoPrefix != repo
 			if cross && candidateWorkspaceID(caller) != candidateWorkspaceID(match) {
 				return rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility")
+			}
+			if !cross && rebuildfallbackaudit.Enabled() {
+				// The winning non-cross match passed the directory gate. If
+				// neither full-path test holds, only the last component matched.
+				dir := filePathDir(match.FilePath)
+				if dir != importPath && !strings.HasSuffix(dir, importPath) {
+					observeRebuildFallbackTarget(rebuildfallbackaudit.V5, "last_component_only", edge, match.ID)
+				}
 			}
 			edge.To = match.ID
 			if cross || preferLocal {
