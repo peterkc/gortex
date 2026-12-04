@@ -8,11 +8,51 @@ import (
 
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
 func rebuildCallReturnSite(c contracts.Contract, name string) store_pebble.RebuildCallReturnSite {
 	return store_pebble.RebuildCallReturnSite{RepoPrefix: c.RepoPrefix, FilePath: c.FilePath, SymbolID: c.SymbolID, Name: name}
+}
+
+// The overlay keeps only ambiguous prepared sites until the field chooser
+// has consumed them. A full map invalidates evidence, not the Product build.
+type fallbackV7Sites struct {
+	ids       map[store_pebble.RebuildCallReturnSite]string
+	remaining int
+}
+
+func newFallbackV7Sites() *fallbackV7Sites {
+	return &fallbackV7Sites{ids: make(map[store_pebble.RebuildCallReturnSite]string), remaining: 16 << 20}
+}
+
+func (s *fallbackV7Sites) remember(site store_pebble.RebuildCallReturnSite, id string) {
+	charge := 128 + len(site.RepoPrefix) + len(site.FilePath) + len(site.SymbolID) + len(site.Name) + len(id)
+	if charge > s.remaining {
+		rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V7)
+		return
+	}
+	s.remaining -= charge
+	s.ids[site] = id
+}
+
+func (s *fallbackV7Sites) decision(c contracts.Contract, name, field, id string) (rebuildfallbackaudit.FieldSite, bool) {
+	if s == nil || name == "" || id == "" {
+		return rebuildfallbackaudit.FieldSite{}, false
+	}
+	site := rebuildCallReturnSite(c, name)
+	if selected, ok := s.ids[site]; ok {
+		if selected != id {
+			rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V7)
+			return rebuildfallbackaudit.FieldSite{}, false
+		}
+		return rebuildfallbackaudit.FieldSite{
+			Repo: site.RepoPrefix, FilePath: site.FilePath, SymbolID: site.SymbolID, Name: site.Name,
+			ContractID: c.ID, Field: field, TypeID: id,
+		}, true
+	}
+	return rebuildfallbackaudit.FieldSite{}, false
 }
 
 // resolveLateCallReturnTypes opens the original binding sites first, then
@@ -28,6 +68,10 @@ func (r rebuildContractReceiptReader) resolveLateCallReturnTypes(ctx context.Con
 	}
 	if _, ok := contracts.CurrentBindingResolver().(graph.SemanticBindingTypeReader); ok {
 		return fmt.Errorf("%w: semantic binding provider installed for rebuild", errRebuildBuildWire)
+	}
+	var audit *fallbackV7Sites
+	if rebuildfallbackaudit.ExactEnabled() {
+		audit = newFallbackV7Sites()
 	}
 	var lastSymbol string
 	var body contracts.HandlerFacts
@@ -46,7 +90,11 @@ func (r rebuildContractReceiptReader) resolveLateCallReturnTypes(ctx context.Con
 					}
 					lastSymbol = item.SymbolID
 				}
-				return r.rebuildResolveCallBinding(ctx, view, records, item.Contract, body.VarBinding(name))
+				binding, candidates, err := r.rebuildResolveCallBindingOrder(ctx, view, records, item.Contract, body.VarBinding(name))
+				if err == nil && audit != nil && candidates > 1 {
+					audit.remember(site, binding.TypeID)
+				}
+				return binding, err
 			}); err != nil {
 				return err
 			}
@@ -59,11 +107,14 @@ func (r rebuildContractReceiptReader) resolveLateCallReturnTypes(ctx context.Con
 		if item.Type != contracts.ContractHTTP || item.Role != contracts.RoleProvider {
 			return nil
 		}
-		return r.applyRebuildCallReturnBinding(records, item)
+		return r.applyRebuildCallReturnBindingAudit(records, item, audit)
 	}); err != nil {
 		return err
 	}
-	return logRebuildCallReturnTypeOrder(records, r.idx.logger)
+	if err := logRebuildCallReturnTypeOrder(records, r.idx.logger); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (r rebuildContractReceiptReader) rebuildCallReturnBody(ctx context.Context, view store_pebble.RebuildView, symbol string) (contracts.HandlerFacts, error) {
@@ -113,35 +164,42 @@ func (r rebuildContractReceiptReader) rebuildCallReturnBody(ctx context.Context,
 func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Context, view store_pebble.RebuildView, records *store_pebble.RebuildContractRecords,
 	c contracts.Contract, binding contracts.Binding,
 ) (store_pebble.RebuildCallReturnBinding, error) {
+	got, _, err := r.rebuildResolveCallBindingOrder(ctx, view, records, c, binding)
+	return got, err
+}
+
+func (r rebuildContractReceiptReader) rebuildResolveCallBindingOrder(ctx context.Context, view store_pebble.RebuildView, records *store_pebble.RebuildContractRecords,
+	c contracts.Contract, binding contracts.Binding,
+) (store_pebble.RebuildCallReturnBinding, int, error) {
 	name, repeated := binding.TypeID, binding.Repeated
 	var held []string
 	if contractBindingIsCall(binding) {
 		callName, receiver := contractCallName(binding.CallExpr)
 		vote, err := rebuildCallReturnVote(ctx, view, c.RepoPrefix, callName, receiver)
 		if err != nil {
-			return store_pebble.RebuildCallReturnBinding{}, err
+			return store_pebble.RebuildCallReturnBinding{}, 0, err
 		}
 		call := vote.result()
 		if !vote.ambiguous {
 			var missing string
 			held, missing, err = r.heldCallReturnCoverage(ctx, view, c.RepoPrefix, callName, receiver, vote.raw)
 			if err != nil {
-				return store_pebble.RebuildCallReturnBinding{}, err
+				return store_pebble.RebuildCallReturnBinding{}, 0, err
 			}
 			if missing != "" {
 				if r.noteLostCallShape == nil {
-					return store_pebble.RebuildCallReturnBinding{}, fmt.Errorf("%w: missing lost call shape coverage collector", errRebuildBuildWire)
+					return store_pebble.RebuildCallReturnBinding{}, 0, fmt.Errorf("%w: missing lost call shape coverage collector", errRebuildBuildWire)
 				}
 				if err := r.noteLostCallShapes(ctx, view, c, missing, held); err != nil {
-					return store_pebble.RebuildCallReturnBinding{}, err
+					return store_pebble.RebuildCallReturnBinding{}, 0, err
 				}
 			}
 		}
 		name, repeated = call.typeName, call.repeated
 	}
-	id, err := records.ResolveCallReturnTypeName(c.RepoPrefix, name)
+	id, candidates, err := records.ResolveCallReturnTypeOrder(c.RepoPrefix, name)
 	if err != nil {
-		return store_pebble.RebuildCallReturnBinding{}, err
+		return store_pebble.RebuildCallReturnBinding{}, 0, err
 	}
 	if name != "" && !strings.Contains(name, "::") {
 		// Native can pick any ID in the full deciding tier, including held IDs.
@@ -150,14 +208,14 @@ func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Cont
 		if r.markIsolationAffected != nil && c.RepoPrefix != "" && !preferred {
 			preferred, err = rebuildHasPreferredHeldType(ctx, view, name, prefix)
 			if err != nil {
-				return store_pebble.RebuildCallReturnBinding{}, err
+				return store_pebble.RebuildCallReturnBinding{}, 0, err
 			}
 		}
 		types, err := r.heldTypeCoverage(ctx, view, c, name, func(id string) bool {
 			return !preferred || strings.HasPrefix(id, prefix)
 		}, false)
 		if err != nil {
-			return store_pebble.RebuildCallReturnBinding{}, err
+			return store_pebble.RebuildCallReturnBinding{}, 0, err
 		}
 		for _, lang := range types {
 			if !slices.Contains(held, lang) {
@@ -166,9 +224,9 @@ func (r rebuildContractReceiptReader) rebuildResolveCallBinding(ctx context.Cont
 		}
 	}
 	if err := r.markHeldLanguages(c.FilePath, c.Type, held); err != nil {
-		return store_pebble.RebuildCallReturnBinding{}, err
+		return store_pebble.RebuildCallReturnBinding{}, 0, err
 	}
-	return store_pebble.RebuildCallReturnBinding{TypeID: id, Repeated: repeated, HeldLanguages: held}, nil
+	return store_pebble.RebuildCallReturnBinding{TypeID: id, Repeated: repeated, HeldLanguages: held}, candidates, nil
 }
 
 // heldCallReturnCoverage inspects only captured signatures. It cannot change
@@ -265,6 +323,12 @@ func rebuildHasPreferredHeldType(ctx context.Context, view store_pebble.RebuildV
 }
 
 func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *store_pebble.RebuildContractRecords, source store_pebble.RebuildContractRecord) error {
+	return r.applyRebuildCallReturnBindingAudit(records, source, nil)
+}
+
+func (r rebuildContractReceiptReader) applyRebuildCallReturnBindingAudit(records *store_pebble.RebuildContractRecords,
+	source store_pebble.RebuildContractRecord, audit *fallbackV7Sites,
+) error {
 	c := source.Contract
 	affected := make(map[string][]string)
 	lookup := func(name string) (string, bool, error) {
@@ -294,6 +358,27 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 	env, changed, err := planContractEnvelope(c, lookup)
 	if err != nil || (typeID == "" && !changed && len(affected) == 0) {
 		return err
+	}
+	// Snapshot the source's envelope lineage before writing any sibling,
+	// including itself. A replacement copies absence as well as decisions.
+	var topFields, envelopeFields []rebuildfallbackaudit.FieldSite
+	if audit != nil {
+		if site, ok := audit.decision(c, responseName, "response_type", typeID); ok {
+			topFields = []rebuildfallbackaudit.FieldSite{site}
+		}
+		if changed {
+			envelopeFields = fallbackV7EnvelopeFields(source.V7Fields)
+			for i, name := range envelopeNames {
+				id, _ := env[i]["type"].(string)
+				if site, ok := audit.decision(c, name, rebuildEnvelopeShapeField(i), id); ok {
+					if len(envelopeFields) >= store_pebble.RebuildV7FieldSlotCap {
+						rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V7)
+						break
+					}
+					envelopeFields = append(envelopeFields, site)
+				}
+			}
+		}
 	}
 	fullyTyped := changed && envelopeFullyTyped(env)
 	var siblingLangs []string
@@ -364,6 +449,7 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 			}
 			setDependency("response_type", affected[responseName])
 			applyContractResponse(&item.Contract, typeID, repeated)
+			item.V7Fields = replaceFallbackV7Fields(item.V7Fields, false, topFields)
 		} else {
 			// Native can overwrite this sibling even though the isolated binding missed.
 			id, _ := item.Meta["response_type"].(string)
@@ -401,7 +487,34 @@ func (r rebuildContractReceiptReader) applyRebuildCallReturnBinding(records *sto
 				setDependency(field, langs)
 			}
 			applyContractEnvelope(&item.Contract, env, fullyTyped)
+			item.V7Fields = replaceFallbackV7Fields(item.V7Fields, true, envelopeFields)
 		}
 		return typeID != "" || changed || coverageChanged, nil
 	})
+}
+
+// V7Fields is sparse and immutable once attached to a record. These helpers
+// replace by writer and field family, never by equality of the chosen TypeID.
+func fallbackV7EnvelopeFields(fields []rebuildfallbackaudit.FieldSite) []rebuildfallbackaudit.FieldSite {
+	var out []rebuildfallbackaudit.FieldSite
+	for _, site := range fields {
+		if strings.HasPrefix(site.Field, "response_envelope.") {
+			out = append(out, site)
+		}
+	}
+	return out
+}
+
+func replaceFallbackV7Fields(prior []rebuildfallbackaudit.FieldSite, envelope bool, incoming []rebuildfallbackaudit.FieldSite) []rebuildfallbackaudit.FieldSite {
+	var next []rebuildfallbackaudit.FieldSite
+	for _, site := range prior {
+		if strings.HasPrefix(site.Field, "response_envelope.") != envelope {
+			next = append(next, site)
+		}
+	}
+	if len(next)+len(incoming) > store_pebble.RebuildV7FieldSlotCap {
+		rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V7)
+		return nil
+	}
+	return append(next, incoming...)
 }

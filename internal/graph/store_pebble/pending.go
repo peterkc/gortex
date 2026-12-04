@@ -9,6 +9,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 // The scratch index holds compact keys, not graph objects. Pebble flushes its
@@ -179,16 +180,33 @@ func (b *BuildStore) putEdgeWithCustody(e *graph.Edge, custody rebuildEdgeCustod
 // refreshPendingEdge verifies custody against the still-saved payload and
 // binds it to the new bytes. This is only for sanctioned same-key writes.
 func (b *BuildStore) refreshPendingEdge(e *graph.Edge) error {
+	return b.refreshPendingEdgeWithFallback(e, 0)
+}
+
+func (b *BuildStore) refreshPendingEdgeWithFallback(e *graph.Edge, tags rebuildfallbackaudit.LinkTags) error {
 	custody, err := readRebuildEdgeCustody(b.pending, pendingEdgeKey(e))
 	if err != nil {
 		return err
 	}
-	return b.putEdgeWithCustody(e, custody)
+	return b.writePendingEdgeWithFallback(e, custody, false, tags)
+}
+
+// An adapter supplied a same-identity payload without proving its writer.
+// Equal bytes cannot prove it still consumes the earlier fallback.
+func (b *BuildStore) refreshPendingEdgeUnproved(e *graph.Edge) error {
+	if rebuildfallbackaudit.ExactEnabled() && rebuildfallbackaudit.SavedLink(pendingEdgeKey(e)) != 0 {
+		rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V1)
+	}
+	return b.refreshPendingEdge(e)
 }
 
 // clearRecorder lets a payload replacement invalidate the old key's
 // recorder when the incoming row has no lineage.
 func (b *BuildStore) writePendingEdge(e *graph.Edge, custody rebuildEdgeCustody, clearRecorder bool) error {
+	return b.writePendingEdgeWithFallback(e, custody, clearRecorder, 0)
+}
+
+func (b *BuildStore) writePendingEdgeWithFallback(e *graph.Edge, custody rebuildEdgeCustody, clearRecorder bool, tags rebuildfallbackaudit.LinkTags) error {
 	if graph.IsProxyID(e.From) || graph.IsProxyID(e.To) {
 		return invalid("proxy edge cannot be published")
 	}
@@ -197,10 +215,14 @@ func (b *BuildStore) writePendingEdge(e *graph.Edge, custody rebuildEdgeCustody,
 	if err != nil {
 		return err
 	}
-	return b.writeEdgeRecord(e, key, raw, custody, clearRecorder)
+	return b.writeEdgeRecordWithFallback(e, key, raw, custody, clearRecorder, tags)
 }
 
 func (b *BuildStore) writeEdgeRecord(e *graph.Edge, key, raw []byte, custody rebuildEdgeCustody, clearRecorder bool) error {
+	return b.writeEdgeRecordWithFallback(e, key, raw, custody, clearRecorder, 0)
+}
+
+func (b *BuildStore) writeEdgeRecordWithFallback(e *graph.Edge, key, raw []byte, custody rebuildEdgeCustody, clearRecorder bool, tags rebuildfallbackaudit.LinkTags) error {
 	recorder, err := custody.encode(raw)
 	if err != nil {
 		return err
@@ -222,7 +244,11 @@ func (b *BuildStore) writeEdgeRecord(e *graph.Edge, key, raw []byte, custody reb
 			return err
 		}
 	}
-	return batch.Commit(pebble.NoSync)
+	if err := batch.Commit(pebble.NoSync); err != nil {
+		return err
+	}
+	rebuildfallbackaudit.SetLink(key, raw, tags)
+	return nil
 }
 
 func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge) error {
@@ -255,7 +281,11 @@ func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge) error {
 			return err
 		}
 	}
-	return batch.Commit(pebble.NoSync)
+	if err := batch.Commit(pebble.NoSync); err != nil {
+		return err
+	}
+	rebuildfallbackaudit.SetLink(key, nil, 0)
+	return nil
 }
 
 func (b *BuildStore) evict(prefix []byte) (nodes, edges int, err error) {

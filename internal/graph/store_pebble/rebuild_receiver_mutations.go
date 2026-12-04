@@ -31,11 +31,18 @@ type ReceiverMutationRules struct {
 	BareCallName    func(target string) string
 	IsStdlibMutator func(name string) bool
 	RoundLimit      uint64
+	W3MeasureSort   bool // disposable fixture observer only
 }
 
 type ReceiverMutationStats struct {
 	Facts, Rounds, RoundBound, Emitted, SpillBytes uint64
 	Matches                                        uint64 // peak call/field matches per sweep, before masking or deduplication
+	// FR47 observer only: peak total charged input to any one completed sort.
+	MaxChargedSortBytes uint64 `json:",omitempty"`
+	// Peak charged input among sorts with a positive threshold-triggered physical spill.
+	MaxSpilledSortInputBytes uint64 `json:",omitempty"`
+	// Physical threshold-run bytes from the same charged sort.
+	MaxSpilledSortPhysicalBytes uint64 `json:",omitempty"`
 }
 
 // VisitReceiverMutations yields collapsed indirect capability rows in native
@@ -75,6 +82,7 @@ func (v RebuildView) visitReceiverMutations(ctx context.Context, scratchParent s
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 	pass := receiverPass{dir: dir, limit: spillAt, options: headOptions(), stats: &stats, indexBytes: receiverIndexBytes}
+	pass.measureSort = rules.W3MeasureSort
 	owners, err := pass.owners(ctx, v, rules)
 	if err != nil {
 		return stats, err
@@ -121,11 +129,12 @@ func wrapReceiverMutationError(err error, matches uint64) error {
 }
 
 type receiverPass struct {
-	dir        string
-	limit      int
-	options    *pebble.Options
-	stats      *ReceiverMutationStats
-	indexBytes uint64
+	dir         string
+	limit       int
+	options     *pebble.Options
+	stats       *ReceiverMutationStats
+	indexBytes  uint64
+	measureSort bool
 }
 
 func (p receiverPass) runs(name string) *sortedRuns {
@@ -147,6 +156,7 @@ func addReceiverProposal(runs *sortedRuns, key, value []byte, ordinal uint64) er
 
 func (p receiverPass) merge(ctx context.Context, runs *sortedRuns, visit func(row) error) error {
 	// Paths present before the final drain were written due to the spill limit.
+	spillBefore := p.stats.SpillBytes
 	for _, path := range runs.paths {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -157,6 +167,7 @@ func (p receiverPass) merge(ctx context.Context, runs *sortedRuns, visit func(ro
 		}
 		p.stats.SpillBytes += uint64(info.Size())
 	}
+	physical := p.stats.SpillBytes - spillBefore
 	// sortedRuns pins one index (and at most one data block) per cursor.
 	// Charge the whole uncompressed index, including lower partitions.
 	if err := runs.flush(); err != nil {
@@ -177,8 +188,29 @@ func (p receiverPass) merge(ctx context.Context, runs *sortedRuns, visit func(ro
 		}
 		indexes += props.IndexSize
 	}
+	var charged uint64
+	if p.measureSort {
+		// A successful merge visits every added key/value exactly once, before
+		// receiver reduction (including ordinal removal). Match sortedRuns.add's charge.
+		consume := visit
+		visit = func(r row) error {
+			size := uint64(len(r.key) + len(r.value) + 48)
+			if size > math.MaxUint64-charged {
+				return fmt.Errorf("%w: charged sort byte counter overflow", ErrReceiverMutationInput)
+			}
+			charged += size
+			return consume(r)
+		}
+	}
 	if err := runs.merge(ctx, visit); err != nil {
 		return err
+	}
+	if p.measureSort {
+		p.stats.MaxChargedSortBytes = max(p.stats.MaxChargedSortBytes, charged)
+		if physical > 0 && charged > uint64(runs.limit) && charged > p.stats.MaxSpilledSortInputBytes {
+			p.stats.MaxSpilledSortInputBytes = charged
+			p.stats.MaxSpilledSortPhysicalBytes = physical
+		}
 	}
 	for _, path := range runs.paths {
 		if err := os.Remove(path); err != nil {

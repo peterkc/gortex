@@ -411,7 +411,14 @@ func (b *BuildStore) applyRebuildLinkReindexes(ctx context.Context, moves []grap
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := b.reindexChunkWithProof(moves, refreshKind == "", refreshKind == graph.EdgeReturnsTo); err != nil {
+		fallback := fallbackCheckedChoice
+		switch refreshKind {
+		case graph.EdgeArgOf:
+			fallback = fallbackNewTarget // this later chooser owns the target
+		case graph.EdgeReturnsTo:
+			fallback = fallbackSourceOnly
+		}
+		if err := b.reindexChunkWithProof(moves, refreshKind == "", refreshKind == graph.EdgeReturnsTo, fallback); err != nil {
 			return err
 		}
 		return ctx.Err()

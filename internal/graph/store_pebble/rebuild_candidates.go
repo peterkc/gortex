@@ -59,7 +59,11 @@ func (s *RebuildLink) SelectCandidatePage(ctx context.Context, view RebuildView,
 	}
 	defer func() { <-s.active }()
 	s.candidatePositions.Add(uint64(len(requests)))
-	return s.v3.selectPage(pageCtx, view, requests, spillBytes, visit)
+	stats, err = s.v3.selectPage(pageCtx, view, requests, spillBytes, visit)
+	if err == nil {
+		w3OptionAObserveCandidatePage(spillBytes, stats)
+	}
+	return stats, err
 }
 
 func liveCandidateRequest(req LinkRequest) bool { return req.Kind == LinkName && req.AllRepos }

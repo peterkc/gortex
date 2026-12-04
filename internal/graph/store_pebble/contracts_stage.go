@@ -14,15 +14,17 @@ import (
 	"github.com/zeebo/blake3"
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 // RebuildContractBatch contains final elected native rows, not proposals.
 // Shapes are keyed by full type ID. No ordinary type node is rewritten.
 type RebuildContractBatch struct {
-	Nodes   []*graph.Node
-	Edges   []*graph.Edge
-	Shapes  map[string]*contracts.Shape
-	Omitted []RebuildContractOmission
+	Nodes    []*graph.Node
+	Edges    []*graph.Edge
+	Shapes   map[string]*contracts.Shape
+	Omitted  []RebuildContractOmission
+	v7Fields []rebuildfallbackaudit.FieldSite // observer-only; not encoded
 }
 
 // RebuildContractOmission describes one omitted D83 logical record. RepoPrefix
@@ -222,6 +224,7 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 		if err != nil {
 			return StageTables{}, err
 		}
+		if err := W3ProductContractBatch(batch); err != nil { return StageTables{}, err }
 		if err := b.withWrites(func() error { return b.writeContractBatch(ctx, batch, checkedSizeSkip) }); err != nil {
 			return StageTables{}, err
 		}
@@ -301,6 +304,7 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 		return StageTables{}, err
 	}
 	b.contractsSealed = blake3.Sum256(raw)
+	rebuildfallbackaudit.Complete(rebuildfallbackaudit.V7)
 	for i, path := range paths {
 		paths[i] = filepath.Base(path)
 	}
@@ -410,6 +414,13 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContra
 		if err := b.writeNodeRecord(n, prev, value); err != nil {
 			return err
 		}
+		if len(batch.v7Fields) != 0 {
+			if n.Kind != graph.KindContract || prev != nil || !b.profile.keepsNode(n.Kind) {
+				rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V7)
+			} else {
+				rebuildfallbackaudit.AcceptFields(pendingNodeKey(n.ID), value, batch.v7Fields)
+			}
+		}
 	}
 	for _, e := range batch.Edges {
 		if err := ctx.Err(); err != nil {
@@ -452,6 +463,20 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContra
 		// Only inserted edges can authorize a primary-row change.
 		if err := b.pending.Set(contractBatchKey('e', key), nil, pebble.NoSync); err != nil {
 			return err
+		}
+		if len(batch.v7Fields) != 0 && (e.Kind == graph.EdgeProvides || e.Kind == graph.EdgeConsumes) && b.profile.keepsEdge(e.Kind) {
+			keep := true
+			if b.profile != FullProfile {
+				var err error
+				_, keep, err = b.projectedEdgeOwner(e)
+				if err != nil {
+					rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V7)
+					keep = false
+				}
+			}
+			if keep {
+				rebuildfallbackaudit.AcceptFields(outEdgeKey(e, edgeIdentity(e)), val, batch.v7Fields)
+			}
 		}
 	}
 	for id, shape := range batch.Shapes {

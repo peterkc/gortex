@@ -6,6 +6,7 @@ import (
 	"maps"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
@@ -130,6 +131,9 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				if i == sameDirField && ambiguousLocalField && lang == "go" {
 					return nil
 				}
+				if i == sameDirField && rebuildfallbackaudit.Enabled() {
+					observeRebuildFallbackTarget(rebuildfallbackaudit.V1, "same_dir_field", edge, id)
+				}
 				edge.To, edge.Confidence = id, [4]float64{0.95, 0.85, 0.85, 0.6}[i]
 				return nil
 			}
@@ -155,6 +159,7 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		reachMayNarrow := !selected && edge.FilePath != "" && mixedDirs
 		e := *edge
 		picked := false
+		interfaceDispatch := false
 		if raw.count != 0 {
 			if reachMayNarrow {
 				pick, missing := all.all.scope.pick()
@@ -222,6 +227,7 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 							return err
 						}
 						if isInterface {
+							interfaceDispatch = true
 							e.Meta = maps.Clone(e.Meta)
 							if e.Meta == nil {
 								e.Meta = make(map[string]any, 1)
@@ -261,6 +267,13 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 		if e.Kind == graph.EdgeReads && e.To != edge.To {
 			e.Kind = graph.EdgeReferences
+		}
+		if interfaceDispatch && e.To != edge.To && rebuildfallbackaudit.Enabled() {
+			branch := "interface_first_method"
+			if filtered.dirMethod != "" {
+				branch = "interface_same_dir_method"
+			}
+			rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V1, branch, edge, &e)
 		}
 		*edge = e
 		return nil
