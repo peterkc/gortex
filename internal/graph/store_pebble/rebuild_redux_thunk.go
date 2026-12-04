@@ -87,7 +87,8 @@ func (b *BuildStore) RebuildReduxThunk(ctx context.Context, receipts iter.Seq2[P
 // Pool keys start with t (thunks), a (actions), or g (getters), then
 // a column: c candidate by ID, u wanted cohort, i/w global/workspace
 // singleton, f/s their file singletons. Other columns: b wanted getter
-// names, l deferred Calls, n caller scope proof, p election witnesses, x exact getter files.
+// names, l deferred Calls, n caller scope proof, p election witnesses, x exact getter files,
+// R receipt-only caller scope.
 // The move helper uses r/m/o.
 func (p *rebuildReduxThunkPass) poolKey(pool, col byte, fields ...string) []byte {
 	return keyStrings(append(p.column(pool), col), fields...)
@@ -203,9 +204,16 @@ type rebuildReduxThunkPick struct {
 	getterWinner   bool                           // a getter selected a different winner from file fallback
 	bindingMatters bool                           // a consulted pool can use a binding
 	callerFile     bool                           // a pool can fall back to the caller file
+	scoped         bool                           // a nonempty pool asked for the caller
 }
 
-func (p *rebuildReduxThunkPass) elect(e *graph.Edge, callee, binding string, resolveGetter bool) (pick rebuildReduxThunkPick, err error) {
+func (p *rebuildReduxThunkPass) elect(e *graph.Edge, callee, binding string, resolveGetter bool) (rebuildReduxThunkPick, error) {
+	return p.electWithCaller(callee, binding, resolveGetter, func() (*graph.Node, error) { return p.node(e.From) })
+}
+
+func (p *rebuildReduxThunkPass) electWithCaller(callee, binding string, resolveGetter bool,
+	callerOf func() (*graph.Node, error),
+) (pick rebuildReduxThunkPick, err error) {
 	var caller *graph.Node
 	var haveCaller bool
 	var getterFile string
@@ -225,11 +233,12 @@ func (p *rebuildReduxThunkPass) elect(e *graph.Edge, callee, binding string, res
 			continue
 		}
 		if !haveCaller {
-			caller, err = p.node(e.From)
+			caller, err = callerOf()
 			if err != nil {
 				return pick, err
 			}
 			pick.caller = caller
+			pick.scoped = true
 			haveCaller = true
 		}
 		var callerFile string
@@ -392,6 +401,10 @@ func (p *rebuildReduxThunkPass) planCall(old []byte, e *graph.Edge, callee, bind
 		return err
 	}
 	p.stats.Moves++
+	if pick.scoped && pick.caller == nil {
+		// The caller may be only in the receipts, which can scope the pools.
+		return p.put(keyStrings(p.column('R'), e.From), nil)
+	}
 	return nil
 }
 
@@ -399,7 +412,50 @@ func (p *rebuildReduxThunkPass) state(key []byte) (byte, error) {
 	return rebuildScratchState(p.b.pending, key, "Redux Thunk receipt proof")
 }
 
+// Mark the deciding inputs of receipt-only callers before recording candidate
+// receipts, as Store Factory's prepareReceiptCallerProof does.
+func (p *rebuildReduxThunkPass) prepareReceiptCallers(ctx context.Context, receipts iter.Seq2[ParseFacts, error]) error {
+	wanted, err := rebuildGuardHasPrefix(ctx, p.b.pending, p.column('R'))
+	if err != nil || !wanted {
+		return err
+	}
+	if err := p.recordReceiptCallers(ctx, receipts, func(id string) []byte { return keyStrings(p.column('R'), id) }); err != nil {
+		return err
+	}
+	return p.moves(ctx, func(_ []byte, e *graph.Edge) error {
+		binding, _ := e.Meta["store_binding"].(string)
+		pick, err := p.receiptElect(e, binding)
+		if err != nil || pick.caller == nil {
+			return err
+		}
+		for _, key := range pick.inputs {
+			if err := p.put(key, []byte{rebuildCapabilityWanted}); err != nil {
+				return err
+			}
+		}
+		if pick.getter {
+			if err := p.put(p.poolKey('g', 'u', binding), []byte{rebuildCapabilityWanted}); err != nil {
+				return err
+			}
+		}
+		return p.wantCandidateBuckets(pick.buckets)
+	})
+}
+
+// receiptElect elects with a caller found only in the receipts. Its pick has
+// no caller when the receipts did not contain the caller.
+func (p *rebuildReduxThunkPass) receiptElect(e *graph.Edge, binding string) (rebuildReduxThunkPick, error) {
+	caller, err := p.receiptCaller(keyStrings(p.column('R'), e.From))
+	if err != nil || caller == nil {
+		return rebuildReduxThunkPick{}, err
+	}
+	return p.electWithCaller(p.rules.Stub(e), binding, true, func() (*graph.Node, error) { return caller, nil })
+}
+
 func (p *rebuildReduxThunkPass) prove(ctx context.Context, receipts iter.Seq2[ParseFacts, error]) error {
+	if err := p.prepareReceiptCallers(ctx, receipts); err != nil {
+		return err
+	}
 	for facts, err := range receipts {
 		if err != nil {
 			return err
@@ -572,6 +628,22 @@ func (p *rebuildReduxThunkPass) proved(old []byte, e *graph.Edge, anchor bool) (
 	pick, err := p.elect(e, p.rules.Stub(e), binding, true)
 	if err != nil {
 		return false, err
+	}
+	if pick.scoped && pick.caller == nil {
+		// Native filters each pool by the caller's workspace when the caller
+		// is only in the receipts (redux_thunk_calls.go:78, :81). A different
+		// target refuses.
+		receipt, err := p.receiptElect(e, binding)
+		if err != nil {
+			return false, err
+		}
+		if receipt.caller != nil {
+			if receipt.target != pick.target {
+				return false, nil
+			}
+			pick = receipt
+			pick.caller = nil // no live caller ID to prove
+		}
 	}
 	if pick.caller != nil {
 		state, err := p.state(keyStrings(p.column('n'), pick.caller.ID))

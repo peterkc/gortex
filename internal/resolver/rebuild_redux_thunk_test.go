@@ -343,6 +343,56 @@ func TestRebuildReduxThunkRefusesUnprovedMove(t *testing.T) {
 	}
 }
 
+// A dispatch whose caller is only in the receipts is scoped by that caller's
+// workspace, as native's sameBoundaryCandidates does (redux_thunk_calls.go:78).
+func TestRebuildReduxThunkReceiptOnlyCaller(t *testing.T) {
+	const file, lang = "store.ts", "typescript"
+	caller := rebuildEventNode(file, "submit", lang, "local")
+	foreign := *caller
+	foreign.WorkspaceID = "foreign"
+	target := rebuildReduxThunkNode(file, "begin")
+	target.WorkspaceID = "local"
+	call := rebuildReduxThunkMarker(caller, "begin", 9)
+	input := rebuildEventFacts(file, lang, []*graph.Node{target}, call)
+	selection, err := NewFrameworkSynthesizerSelection([]string{SynthReduxThunk})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name   string
+		caller *graph.Node
+	}{
+		{"absent caller", nil},
+		{"matching workspace", caller},
+		{"other workspace", &foreign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := openRebuildGRPCBuild(t, input)
+			before := rebuildEventSavedRows(t, b)
+			receipt := input
+			if tc.caller != nil {
+				receipt.Nodes = []*graph.Node{target, tc.caller}
+			}
+			native := openRebuildTemporalOracle(t, receipt)
+			resolved := ResolveReduxThunkCalls(native)
+			stats, err := RunRebuildReduxThunk(t.Context(), b, rebuildGRPCReceipts(receipt), selection)
+			if tc.caller == &foreign {
+				require.Zero(t, resolved)
+				var refused *store_pebble.RebuildUnknownProvenanceError
+				require.ErrorAs(t, err, &refused)
+				want := graph.EdgeIdentityFor(call)
+				want.To = target.ID
+				require.Equal(t, &store_pebble.RebuildUnknownProvenanceError{Count: 1, First: want}, refused)
+				require.Zero(t, stats)
+				require.Equal(t, before, rebuildEventSavedRows(t, b))
+				return
+			}
+			require.Equal(t, 1, resolved)
+			require.NoError(t, err)
+			require.Equal(t, store_pebble.RebuildReduxThunkStats{Stubs: 1, Resolved: 1, Moves: 1}, stats)
+			require.Equal(t, rebuildEventSQLiteRows(native).edges, rebuildEventSavedRows(t, b).edges)
+		})
+	}
+}
+
 func requireRebuildReduxThunkOracle(t *testing.T, facts []store_pebble.ParseFacts,
 	moves map[graph.EdgeIdentity]string, stubs, resolved uint64,
 ) {
