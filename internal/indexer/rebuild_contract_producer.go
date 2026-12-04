@@ -110,7 +110,7 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 					}
 					if !present {
 						missingEndpointEdges++
-						return nil
+						return store_pebble.ErrContractsSeal // mutation: turn an unresolved site into a stage refusal
 					}
 					return add(store_pebble.RebuildContractBatch{Edges: []*graph.Edge{edge}})
 				})
