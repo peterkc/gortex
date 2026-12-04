@@ -2,6 +2,8 @@ package resolver
 
 import (
 	"context"
+	"fmt"
+	"os"
 
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
@@ -14,5 +16,9 @@ func withRebuildImportClosure(
 	ctx context.Context, view store_pebble.RebuildView, repos map[string]struct{},
 	consume func(*store_pebble.RebuildImportClosure) error,
 ) (store_pebble.RebuildReexportStats, error) {
-	return view.WithImportClosure(ctx, repos, importClosureSkipsTarget, filePathDir, consume)
+	stats, err := view.WithImportClosure(ctx, repos, importClosureSkipsTarget, filePathDir, consume)
+	if err == nil {
+		fmt.Fprintf(os.Stderr, "H1 D26 ScratchBytes=%d Rounds=%d Directories=%d\n", stats.ScratchBytes, stats.Rounds, stats.Directories)
+	}
+	return stats, err
 }

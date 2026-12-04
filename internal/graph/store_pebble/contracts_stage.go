@@ -222,6 +222,7 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 		if err != nil {
 			return StageTables{}, err
 		}
+		if err := W3ProductContractBatch(batch); err != nil { return StageTables{}, err }
 		if err := b.withWrites(func() error { return b.writeContractBatch(ctx, batch, checkedSizeSkip) }); err != nil {
 			return StageTables{}, err
 		}
