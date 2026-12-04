@@ -116,6 +116,8 @@ type kotlinLambdaScope struct {
 	endLine   int
 }
 
+var _ parser.RetainedTreeExtractor = (*KotlinExtractor)(nil)
+
 // WithRetainedTree requests the contract capture tree on an extraction-scoped copy.
 func (e *KotlinExtractor) WithRetainedTree() parser.Extractor {
 	copy := *e

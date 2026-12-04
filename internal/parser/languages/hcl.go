@@ -38,6 +38,8 @@ func NewHCLExtractor() *HCLExtractor {
 func (e *HCLExtractor) Language() string     { return "hcl" }
 func (e *HCLExtractor) Extensions() []string { return []string{".tf", ".tfvars", ".hcl"} }
 
+var _ parser.RetainedTreeExtractor = (*HCLExtractor)(nil)
+
 // WithRetainedTree requests the contract capture tree on an extraction-scoped copy.
 func (e *HCLExtractor) WithRetainedTree() parser.Extractor {
 	copy := *e

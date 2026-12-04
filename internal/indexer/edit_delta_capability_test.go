@@ -50,7 +50,7 @@ var editDeltaAbsentCapabilities = map[string]string{
 	"indexer.warmupWALWaiter":             "physical WAL fence for whole-repository warmup; absent on DeltaWriter, no WAL wait callback is installed because a file delta owns no WAL",
 
 	"anonymous{VectorCorpusSupport}": "checked on the durable vector publication target; a file delta owns no vector corpus and does not advertise durable vector publication",
-	"anonymous{WithRetainedTree}":    "checked on parser extractors for rebuild contract capture; without it the parser runs unchanged, and a file delta never owns a parser tree",
+	"parser.RetainedTreeExtractor":   "checked on parser extractors for rebuild contract capture; without it the parser runs unchanged, and a file delta never owns a parser tree",
 
 	"graph.FoldedNameCandidateReader": "handler-only coherent candidate/payload snapshot; mutable DeltaWriter owns neither a physical read transaction nor a frozen delta layer, so the name-only handler refuses unsupported composition instead of forwarding base-only complete absence",
 	"anonymous{DBStats}":              "physical durable-store file-size telemetry; full-shadow drain samples a real store, whereas DeltaWriter stages per-file changes without owning a database or WAL file",

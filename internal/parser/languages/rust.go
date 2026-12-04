@@ -170,6 +170,8 @@ type rustFuncDef struct {
 	line  int    // 1-based start line, mapped back to the emitted id via funcRanges
 }
 
+var _ parser.RetainedTreeExtractor = (*RustExtractor)(nil)
+
 // WithRetainedTree requests the contract capture tree on an extraction-scoped copy.
 func (e *RustExtractor) WithRetainedTree() parser.Extractor {
 	copy := *e

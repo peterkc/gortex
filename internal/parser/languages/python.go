@@ -147,6 +147,8 @@ func pyStringLiteralValue(tok string) string {
 	return ""
 }
 
+var _ parser.RetainedTreeExtractor = (*PythonExtractor)(nil)
+
 // WithRetainedTree requests the contract capture tree on an extraction-scoped copy.
 func (e *PythonExtractor) WithRetainedTree() parser.Extractor {
 	copy := *e

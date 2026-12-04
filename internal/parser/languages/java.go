@@ -177,6 +177,8 @@ type javaTypeUse struct {
 	line     int // 1-based
 }
 
+var _ parser.RetainedTreeExtractor = (*JavaExtractor)(nil)
+
 // WithRetainedTree requests the contract capture tree on an extraction-scoped copy.
 func (e *JavaExtractor) WithRetainedTree() parser.Extractor {
 	copy := *e

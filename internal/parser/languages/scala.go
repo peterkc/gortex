@@ -23,6 +23,8 @@ func NewScalaExtractor() *ScalaExtractor {
 func (e *ScalaExtractor) Language() string     { return "scala" }
 func (e *ScalaExtractor) Extensions() []string { return []string{".scala", ".sc"} }
 
+var _ parser.RetainedTreeExtractor = (*ScalaExtractor)(nil)
+
 // WithRetainedTree requests the contract capture tree on an extraction-scoped copy.
 func (e *ScalaExtractor) WithRetainedTree() parser.Extractor {
 	copy := *e

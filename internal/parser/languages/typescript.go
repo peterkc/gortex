@@ -122,6 +122,8 @@ func NewTypeScriptExtractor() *TypeScriptExtractor {
 	}
 }
 
+var _ parser.RetainedTreeExtractor = (*TypeScriptExtractor)(nil)
+
 // WithRetainedTree makes an extraction-scoped copy; the caller must release
 // its result tree. Ordinary extraction retains its original ownership.
 func (e *TypeScriptExtractor) WithRetainedTree() parser.Extractor {

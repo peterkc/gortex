@@ -15,6 +15,13 @@ type Extractor interface {
 	Extract(filePath string, src []byte) (*ExtractionResult, error)
 }
 
+// RetainedTreeExtractor is an optional capability for contract capture.
+// WithRetainedTree returns an extraction-scoped copy whose result tree
+// the caller must release. Ordinary extraction keeps its existing ownership.
+type RetainedTreeExtractor interface {
+	WithRetainedTree() Extractor
+}
+
 // ExtractionOptions is immutable request-scoped parser configuration. Its
 // reference data remains private so an extractor cannot mutate repository-owned state.
 // Use NewExtractionOptions to normalize the Temporal helper names.

@@ -35,6 +35,8 @@ func (e *PHPExtractor) Extensions() []string {
 	}
 }
 
+var _ parser.RetainedTreeExtractor = (*PHPExtractor)(nil)
+
 // WithRetainedTree requests the contract capture tree on an extraction-scoped copy.
 func (e *PHPExtractor) WithRetainedTree() parser.Extractor {
 	copy := *e

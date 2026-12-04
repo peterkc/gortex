@@ -264,7 +264,7 @@ func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel stri
 		result, err = idx.extractRebuildStreaming(ctx, stream, graphPath, raw)
 	} else {
 		if contractFacts != nil {
-			if retained, ok := ext.(interface{ WithRetainedTree() parser.Extractor }); ok {
+			if retained, ok := ext.(parser.RetainedTreeExtractor); ok {
 				ext = retained.WithRetainedTree()
 			}
 		}
