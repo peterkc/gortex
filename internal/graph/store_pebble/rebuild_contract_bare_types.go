@@ -15,13 +15,19 @@ import (
 // Mark a row unproved if an unproved representative could open a real upgrade.
 // markHeldName labels the asking scope and returns the held extractors that
 // can affect the ref. It supplies no candidate or value to the vote.
-func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contracts.Contract, name string, preferredOnly bool) ([]string, error)) (err error) {
+func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contracts.Contract, name string, preferredOnly bool) ([]string, error)) error {
+	return r.upgradeBareTypeRefs(markHeldName, goldBufferBytes)
+}
+
+func (r *RebuildContractRecords) upgradeBareTypeRefs(markHeldName func(c contracts.Contract, name string, preferredOnly bool) ([]string, error), answerBytes int) (err error) {
 	if err := r.ready(); err != nil {
 		return err
 	}
-	prefix := rebuildContractRecordKey('t')
+	prefix, answers := rebuildContractRecordKey('t'), rebuildContractRecordKey('T')
 	defer func() {
-		err = errors.Join(err, r.build.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync))
+		err = errors.Join(err,
+			r.build.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync),
+			r.build.pending.DeleteRange(answers, prefixEnd(answers), pebble.NoSync))
 	}()
 	var opened, uncertain bool
 	fields := [...]string{"request_type", "response_type"}
@@ -55,7 +61,6 @@ func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contrac
 	}); err != nil || (!opened && !uncertain) {
 		return err
 	}
-	answers := make(map[[2]string]rebuildBareTypeChoice)
 	return r.VisitIDs(func(id string) error {
 		return r.UpdateByID(id, func(item *RebuildContractRecord) (bool, error) {
 			if item.BodyUnproved {
@@ -82,14 +87,9 @@ func (r *RebuildContractRecords) UpgradeBareTypeRefs(markHeldName func(c contrac
 					if state == 0 && !uncertain {
 						break
 					}
-					key := [2]string{name, item.RepoPrefix}
-					choice, known := answers[key]
-					if !known {
-						choice, err = r.bareTypeID(name, item.RepoPrefix)
-						if err != nil {
-							return false, err
-						}
-						answers[key] = choice
+					choice, err := r.bareTypeAnswer(name, item.RepoPrefix, answerBytes)
+					if err != nil {
+						return false, err
 					}
 					value := choice.id
 					var langs []string
@@ -127,6 +127,38 @@ type rebuildBareTypeChoice struct {
 	id            string
 	finalMiss     bool
 	preferredOnly bool
+}
+
+type rebuildSavedBareTypeChoice struct {
+	rebuildBareTypeChoice
+	found bool
+}
+
+func readRebuildBareTypeChoice(raw []byte) (rebuildSavedBareTypeChoice, error) {
+	d := recordCursor{buf: raw}
+	choice := rebuildBareTypeChoice{id: d.str(), finalMiss: d.boolean(), preferredOnly: d.boolean()}
+	return rebuildSavedBareTypeChoice{rebuildBareTypeChoice: choice, found: true}, d.finish()
+}
+
+// Cache frozen answers, including misses, under the complete name/repo key.
+func (r *RebuildContractRecords) bareTypeAnswer(name, repo string, limit int) (rebuildBareTypeChoice, error) {
+	key := rebuildContractRecordKey('T', name, repo)
+	known, err := pendingGet(r.build.pending, key, readRebuildBareTypeChoice)
+	if err != nil || known.found {
+		return known.rebuildBareTypeChoice, err
+	}
+	choice, err := r.bareTypeID(name, repo)
+	if err != nil {
+		return rebuildBareTypeChoice{}, err
+	}
+	e := contractFactsEncoder{}
+	e.strings(choice.id)
+	e.boolean(choice.finalMiss)
+	e.boolean(choice.preferredOnly)
+	if err := r.build.putRebuildScratch(key, e.buf, limit, "contract bare type answer"); err != nil {
+		return rebuildBareTypeChoice{}, err
+	}
+	return choice, nil
 }
 
 func (r *RebuildContractRecords) bareTypeID(name, repo string) (rebuildBareTypeChoice, error) {

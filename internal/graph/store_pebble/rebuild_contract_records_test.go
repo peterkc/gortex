@@ -11,6 +11,104 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 )
 
+func TestRebuildContractBareTypeAnswerBudget(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	const name, repo, target = "Payload", "r", "r/type.go::Payload"
+	b.AddNode(&graph.Node{ID: target, Name: name, Kind: graph.KindType})
+	item := RebuildContractRecord{Contract: contracts.Contract{ID: "route", RepoPrefix: repo,
+		FilePath: "r/routes.go", SymbolID: "handler", Meta: map[string]any{"request_type": name}}}
+	// The answer row has a complete name/repo key, a length-prefixed ID,
+	// and two boolean bytes. All fixture rows fit the real store limits.
+	key := rebuildContractRecordKey('T', name, repo)
+	limit := len(key) + len(target) + 3 // small ID: one length byte, two flags
+	for _, tc := range []struct {
+		name    string
+		limit   int
+		wantErr bool
+	}{
+		{"over", limit - 1, true},
+		{"exact", limit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, b.WithRebuildContractRecords(t.Context(), func(r *RebuildContractRecords) error {
+				require.NoError(t, r.Add(item))
+				calls := 0
+				err := r.upgradeBareTypeRefs(func(_ contracts.Contract, name string, preferredOnly bool) ([]string, error) {
+					calls++
+					require.Equal(t, "Payload", name)
+					require.True(t, preferredOnly)
+					return nil, nil
+				}, tc.limit)
+				want := target
+				if tc.wantErr {
+					require.ErrorIs(t, err, ErrRebuildLinkInputSize)
+					require.ErrorContains(t, err, "contract bare type answer scratch row")
+					require.Zero(t, calls)
+					want = name
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, 1, calls)
+				}
+				visited := 0
+				require.NoError(t, r.VisitByID(item.ID, func(got RebuildContractRecord) error {
+					visited++
+					require.Equal(t, want, got.Meta["request_type"])
+					return nil
+				}))
+				require.Equal(t, 1, visited)
+				for _, column := range []byte{'t', 'T'} {
+					has, err := rebuildGuardHasPrefix(t.Context(), b.pending, rebuildContractRecordKey(column))
+					require.NoError(t, err)
+					require.False(t, has)
+				}
+				return nil
+			}))
+		})
+	}
+}
+
+func TestRebuildContractBareTypeAnswerRows(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	for _, n := range []*graph.Node{
+		{ID: "r/a.go::Payload", Name: "Payload", Kind: graph.KindType},
+		{ID: "s/b.go::Payload", Name: "Payload", Kind: graph.KindType},
+		{ID: "s/b.go::Only", Name: "Only", Kind: graph.KindType},
+	} {
+		b.AddNode(n)
+	}
+	require.NoError(t, b.WithRebuildContractRecords(t.Context(), func(r *RebuildContractRecords) error {
+		for _, tc := range []struct {
+			name, repo string
+			want       rebuildBareTypeChoice
+		}{
+			{"Payload", "r", rebuildBareTypeChoice{id: "r/a.go::Payload", preferredOnly: true}},
+			{"Payload", "s", rebuildBareTypeChoice{id: "s/b.go::Payload", preferredOnly: true}},
+			{"Payload", "", rebuildBareTypeChoice{finalMiss: true, preferredOnly: true}},
+			{"Payload", "other", rebuildBareTypeChoice{preferredOnly: true}},
+			{"Only", "r", rebuildBareTypeChoice{id: "s/b.go::Only"}},
+			{"Missing", "r", rebuildBareTypeChoice{}},
+		} {
+			first, err := r.bareTypeAnswer(tc.name, tc.repo, goldBufferBytes)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, first)
+			key := rebuildContractRecordKey('T', tc.name, tc.repo)
+			saved, err := pendingGet(b.pending, key, readRebuildBareTypeChoice)
+			require.NoError(t, err)
+			require.True(t, saved.found)
+			require.Equal(t, tc.want, saved.rebuildBareTypeChoice)
+			again, err := r.bareTypeAnswer(tc.name, tc.repo, goldBufferBytes)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, again)
+		}
+		_, err := readRebuildBareTypeChoice([]byte{0, 2, 0})
+		require.ErrorIs(t, err, errInvalidRecord)
+		return nil
+	}))
+	has, err := rebuildGuardHasPrefix(t.Context(), b.pending, rebuildContractRecordKey('T'))
+	require.NoError(t, err)
+	require.False(t, has)
+}
+
 func TestRebuildCurrentRepresentativesRejectChangedIdentity(t *testing.T) {
 	b, err := OpenBuild(t.TempDir(), FullProfile)
 	require.NoError(t, err)
