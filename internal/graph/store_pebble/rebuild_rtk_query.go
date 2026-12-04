@@ -181,8 +181,14 @@ type rebuildRTKQueryPick struct {
 	file               string // file for a tagged endpoint lookup
 }
 
-func (p *rebuildRTKQueryPass) elect(e *graph.Edge, name string, tagged, resolveGetter bool) (pick rebuildRTKQueryPick, err error) {
-	pick.caller, err = p.node(e.From)
+func (p *rebuildRTKQueryPass) elect(e *graph.Edge, name string, tagged, resolveGetter bool) (rebuildRTKQueryPick, error) {
+	return p.electWithCaller(e, name, tagged, resolveGetter, func() (*graph.Node, error) { return p.node(e.From) })
+}
+
+func (p *rebuildRTKQueryPass) electWithCaller(e *graph.Edge, name string, tagged, resolveGetter bool,
+	callerOf func() (*graph.Node, error),
+) (pick rebuildRTKQueryPick, err error) {
+	pick.caller, err = callerOf()
 	if err != nil {
 		return pick, err
 	}
@@ -365,6 +371,10 @@ func (p *rebuildRTKQueryPass) planCall(old []byte, e *graph.Edge, name string, t
 		return err
 	}
 	p.stats.Moves++
+	if !tagged && pick.caller == nil {
+		// The caller may be only in the receipts, which can scope the hooks.
+		return p.put(p.key('R', e.From), nil)
+	}
 	return nil
 }
 
@@ -522,7 +532,53 @@ func (p *rebuildRTKQueryPass) recordCall(raw *graph.Edge, file, lang string) err
 	return p.noteReceipt(key, claim, ok)
 }
 
+// Mark the deciding inputs of receipt-only callers before recording candidate
+// receipts, as Store Factory's prepareReceiptCallerProof does.
+func (p *rebuildRTKQueryPass) prepareReceiptCallers(ctx context.Context, receipts iter.Seq2[ParseFacts, error]) error {
+	wanted, err := rebuildGuardHasPrefix(ctx, p.b.pending, p.column('R'))
+	if err != nil || !wanted {
+		return err
+	}
+	if err := p.recordReceiptCallers(ctx, receipts, func(id string) []byte { return p.key('R', id) }); err != nil {
+		return err
+	}
+	return p.moves(ctx, func(old []byte, _ *graph.Edge) error {
+		// The old target supplies the hook name, as in proved.
+		e, err := p.edge(old)
+		if err != nil || e == nil {
+			return err
+		}
+		name, tagged := p.rules.Call(e)
+		if tagged {
+			return nil
+		}
+		pick, err := p.receiptElect(e, name)
+		if err != nil || pick.caller == nil {
+			return err
+		}
+		if pick.getter != nil {
+			if err := p.put(pick.getter, []byte{rebuildCapabilityWanted}); err != nil {
+				return err
+			}
+		}
+		return p.wantCandidateBuckets(pick.buckets)
+	})
+}
+
+// receiptElect elects an untagged Call with a caller found only in the
+// receipts. Its pick has no caller when the receipts did not contain it.
+func (p *rebuildRTKQueryPass) receiptElect(e *graph.Edge, name string) (rebuildRTKQueryPick, error) {
+	caller, err := p.receiptCaller(p.key('R', e.From))
+	if err != nil || caller == nil {
+		return rebuildRTKQueryPick{}, err
+	}
+	return p.electWithCaller(e, name, false, true, func() (*graph.Node, error) { return caller, nil })
+}
+
 func (p *rebuildRTKQueryPass) prove(ctx context.Context, receipts iter.Seq2[ParseFacts, error]) error {
+	if err := p.prepareReceiptCallers(ctx, receipts); err != nil {
+		return err
+	}
 	for facts, err := range receipts {
 		if err != nil {
 			return err
@@ -607,6 +663,22 @@ func (p *rebuildRTKQueryPass) proved(old []byte, anchor bool) (bool, error) {
 	pick, err := p.elect(e, name, tagged, true)
 	if err != nil {
 		return false, err
+	}
+	if !tagged && pick.caller == nil {
+		// Native filters the hooks by the caller's workspace when the caller
+		// is only in the receipts (rtk_query_calls.go:75). A different target
+		// refuses.
+		receipt, err := p.receiptElect(e, name)
+		if err != nil {
+			return false, err
+		}
+		if receipt.caller != nil {
+			if receipt.target != pick.target {
+				return false, nil
+			}
+			pick = receipt
+			pick.caller = nil // no live caller ID to prove
+		}
 	}
 	getterProof := pick.getterProof
 	if pick.caller != nil {

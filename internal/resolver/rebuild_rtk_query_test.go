@@ -286,6 +286,54 @@ func requireRTKQueryRefusal(t *testing.T, err error, stats store_pebble.RebuildR
 	require.Zero(t, stats)
 }
 
+// An untagged hook call whose caller is only in the receipts is scoped by that
+// caller's workspace, as native's sameBoundaryCandidates does
+// (rtk_query_calls.go:75).
+func TestRebuildRTKQueryReceiptOnlyCaller(t *testing.T) {
+	const file = "app.ts"
+	caller := &graph.Node{ID: file + "::render", Name: "render", Kind: graph.KindFunction, FilePath: file, Language: "typescript",
+		WorkspaceID: "local"}
+	foreign := *caller
+	foreign.WorkspaceID = "foreign"
+	hook := rtkQueryTestHook(file, "hook")
+	hook.WorkspaceID = "local"
+	endpoint := rtkQueryTestEndpoint(file, "endpoint", "query")
+	call := &graph.Edge{From: caller.ID, To: "unresolved::useQuery", Kind: graph.EdgeCalls, FilePath: file, Line: 5}
+	input := rebuildEventFacts(file, "typescript", []*graph.Node{hook, endpoint}, call)
+	selection, err := NewFrameworkSynthesizerSelection([]string{SynthRTKQuery})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name   string
+		caller *graph.Node
+	}{
+		{"absent caller", nil},
+		{"matching workspace", caller},
+		{"other workspace", &foreign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := openRebuildGRPCBuild(t, input)
+			before := rebuildEventSavedRows(t, b)
+			receipt := input
+			if tc.caller != nil {
+				receipt.Nodes = []*graph.Node{hook, endpoint, tc.caller}
+			}
+			native := openRebuildTemporalOracle(t, receipt)
+			resolved := ResolveRTKQueryCalls(native)
+			stats, err := RunRebuildRTKQuery(t.Context(), b, rebuildGRPCReceipts(receipt), selection)
+			if tc.caller == &foreign {
+				require.Zero(t, resolved)
+				requireRTKQueryRefusal(t, err, stats, call, hook.ID)
+				require.Equal(t, before, rebuildEventSavedRows(t, b))
+				return
+			}
+			require.Equal(t, 1, resolved)
+			require.NoError(t, err)
+			require.Equal(t, store_pebble.RebuildRTKQueryStats{Resolved: 1, Moves: 1}, stats)
+			require.Equal(t, rebuildEventSQLiteRows(native).edges, rebuildEventSavedRows(t, b).edges)
+		})
+	}
+}
+
 func TestRebuildRTKQueryEndpointReceipt(t *testing.T) {
 	const file = "api.ts"
 	caller := rtkQueryTestHook(file, "hook")
