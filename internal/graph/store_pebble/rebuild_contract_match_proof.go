@@ -81,9 +81,6 @@ func (b *BuildStore) matchEndpointProof(e *graph.Edge, expectedRepo *string) (He
 			present = false
 			continue
 		}
-		if err := checkMatchDeclaration(n, id, expectedRepo); err != nil {
-			return HeadDigest{}, false, err
-		}
 		raw = keyStrings(raw, n.ID, string(n.Kind), n.RepoPrefix, n.WorkspaceID, n.ProjectID, n.FilePath, n.Language)
 		for _, site := range []int{n.StartLine, n.EndLine, n.StartColumn, n.EndColumn} {
 			raw = appendKeyLine(raw, site)
