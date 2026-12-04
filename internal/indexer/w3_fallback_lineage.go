@@ -55,6 +55,9 @@ func w3FallbackPublishedCounts(rows []rebuildfallbackaudit.PublishedRow, report 
 			}
 			counts[tier]++
 		}
+		if len(row.Fields) != 0 {
+			counts[rebuildfallbackaudit.V7]++
+		}
 		for _, field := range row.Fields {
 			id, typ := field, field.TypeID
 			id.TypeID = ""
@@ -64,7 +67,6 @@ func w3FallbackPublishedCounts(rows []rebuildfallbackaudit.PublishedRow, report 
 			fields[id] = typ
 		}
 	}
-	counts[rebuildfallbackaudit.V7] = uint64(len(fields))
 	report.Counts = counts
 	return nil
 }
