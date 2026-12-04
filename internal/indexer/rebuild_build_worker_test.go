@@ -1360,6 +1360,32 @@ func TestRebuildBuildUnknownProvenanceRefusal(t *testing.T) {
 	}
 }
 
+func TestRebuildBuildWrappedRefusalCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{"unknown provenance", &store_pebble.RebuildUnknownProvenanceError{Count: 2}},
+		{"attribution chain", &store_pebble.RebuildAttributionChainError{Count: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := fmt.Errorf("%w: %w", store_pebble.ErrRelationsSeal, tc.cause)
+			var reply, acks bytes.Buffer
+			require.NoError(t, writeRebuildBuildReply(&reply, buildRefusal(cause)))
+			err := receiveRebuildStages(t.Context(), t.TempDir(), rebuildBuildRequest{}, &reply, &acks,
+				func(context.Context, store_pebble.StageTables) error {
+					t.Fatal("wrapped refusal must not publish")
+					return nil
+				})
+			require.ErrorIs(t, err, store_pebble.ErrRelationsSeal)
+			require.ErrorIs(t, err, ErrRebuildWorker)
+			require.NotErrorIs(t, err, errRebuildBuildWire)
+			require.ErrorContains(t, err, tc.cause.Error())
+			require.Empty(t, acks.Bytes())
+		})
+	}
+}
+
 func TestRebuildBuildCppIncludeRefusal(t *testing.T) {
 	var reply bytes.Buffer
 	cause := errors.Join(store_pebble.ErrRebuildFileImports, resolver.ErrRebuildCppIncludeInput)

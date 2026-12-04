@@ -255,10 +255,12 @@ func buildRefusal(err error) rebuildBuildReply {
 			}
 		}
 	}
-	if chain, ok := errors.AsType[*store_pebble.RebuildAttributionChainError](err); ok {
+	// A refusal can carry a count only for the selected wire cause.
+	kind := rebuildFailureKinds[r.Refusal-1]
+	if chain, ok := errors.AsType[*store_pebble.RebuildAttributionChainError](err); ok && kind == store_pebble.ErrRebuildAttributionChain {
 		r.AttributionChains = chain.Count
 	}
-	if unknown, ok := errors.AsType[*store_pebble.RebuildUnknownProvenanceError](err); ok {
+	if unknown, ok := errors.AsType[*store_pebble.RebuildUnknownProvenanceError](err); ok && kind == store_pebble.ErrRebuildUnknownProvenance {
 		r.UnknownProvenance = unknown.Count
 	}
 	return r
