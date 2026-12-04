@@ -76,9 +76,12 @@ func TestPendingFrontierProvidesIndexIsBucketedFromOneKindRead(t *testing.T) {
 		if store.scopedProvides != 0 {
 			t.Fatalf("provides=%v: the pass paid %d repository-scoped provides read(s)", withProvides, store.scopedProvides)
 		}
-		want := map[string]map[string]struct{}{}
+		want := map[string]map[string][]string{}
 		if withProvides {
-			want["Notifier"] = map[string]struct{}{"EmailNotifier": {}, "SmsNotifier": {}}
+			want["Notifier"] = map[string][]string{
+				"EmailNotifier": {"repo/module.ts::Module"},
+				"SmsNotifier":   {"repo/module.ts::Module"},
+			}
 		}
 		if !reflect.DeepEqual(r.providesForIdx, want) {
 			t.Fatalf("provides=%v: index = %#v, want %#v", withProvides, r.providesForIdx, want)

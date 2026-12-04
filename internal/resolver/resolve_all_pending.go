@@ -467,7 +467,7 @@ func (p *resolveAllPassIndexes) ensureProvides(prefixes []string) {
 			// The installed source answers every repository's rows: the
 			// whole index is built from them, not from a scan.
 			if p.resolver.providesForIdx == nil {
-				p.resolver.providesForIdx = make(map[string]map[string]struct{})
+				p.resolver.providesForIdx = make(map[string]map[string][]string)
 			}
 			for _, rows := range p.providesRowsByRepo() {
 				for _, edge := range rows {
@@ -485,7 +485,7 @@ func (p *resolveAllPassIndexes) ensureProvides(prefixes []string) {
 		return
 	}
 	if p.resolver.providesForIdx == nil {
-		p.resolver.providesForIdx = make(map[string]map[string]struct{})
+		p.resolver.providesForIdx = make(map[string]map[string][]string)
 	}
 	// The rows a repository-scoped read would return — every provides edge
 	// whose source node belongs to one of the missing repositories — come
@@ -560,9 +560,9 @@ func (r *Resolver) indexProvidesEdge(edge *graph.Edge) {
 		name = name[cut+2:]
 	}
 	if r.providesForIdx[providesFor] == nil {
-		r.providesForIdx[providesFor] = make(map[string]struct{})
+		r.providesForIdx[providesFor] = make(map[string][]string)
 	}
-	r.providesForIdx[providesFor][name] = struct{}{}
+	r.providesForIdx[providesFor][name] = append(r.providesForIdx[providesFor][name], edge.From)
 }
 
 // scopedBackendResolver is an optional backend capability. A scoped

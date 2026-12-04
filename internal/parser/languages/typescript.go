@@ -957,7 +957,7 @@ func (e *TypeScriptExtractor) emitClass(m parser.QueryResult, filePath, fileID s
 		// they originate from. @Inject consumer edges and dynamic-
 		// module factory providers are dispatched from walkClassMembers
 		// in the post-pass.
-		emitModuleBindings(def.Node, src, id, filePath, result)
+		emitModuleBindings(def.Node, src, id, filePath, meta, result)
 		// TypeORM model attribution: @Entity decorator → EdgeModelsTable.
 		detectTypeScriptORMModel(def.Node, src, id, name, filePath, result)
 		// Generic <T extends Y> on the class declaration.
@@ -1543,7 +1543,7 @@ func extractTSInterfaceMethods(ifaceNode *sitter.Node, src []byte) []string {
 // prefer Y when a call's receiver_type is X. Non-useClass providers
 // (useValue / useFactory / useExisting / bare class references) are
 // skipped here — they'll be handled by the @Inject(TOKEN) feature.
-func emitModuleBindings(classNode *sitter.Node, src []byte, classID, filePath string, result *parser.ExtractionResult) {
+func emitModuleBindings(classNode *sitter.Node, src []byte, classID, filePath string, meta map[string]any, result *parser.ExtractionResult) {
 	decorators := classDecorators(classNode)
 	for _, dec := range decorators {
 		call := nestDecoratorCall(dec)
@@ -1570,11 +1570,52 @@ func emitModuleBindings(classNode *sitter.Node, src []byte, classID, filePath st
 			continue
 		}
 		emitProvidersFromObject(config, src, classID, filePath, result, "@Module")
+		meta["nest_module"] = true
+		meta["nest_global"] = slices.ContainsFunc(decorators, func(dec *sitter.Node) bool {
+			name, _ := tsDecoratorNameAndArgs(dec, src)
+			return name == "Global"
+		})
+		emitNestModuleScope(config, src, meta)
 	}
 	// Dynamic-module factory bindings (forRoot/forFeature/register/*Async)
 	// are emitted by walkClassMembers in the post-pass — same walkNodes
 	// pass that handles @Inject consumers and `this.<field>` tenv
 	// seeding.
+}
+
+// Keep the lists absent when the module wiring is computed rather than literal.
+// A present empty list is evidence that the module declares no such bindings.
+func emitNestModuleScope(config *sitter.Node, src []byte, meta map[string]any) {
+	if len(jsCollectChildren(config, "spread_element")) != 0 {
+		return
+	}
+	var lists [4][]string
+	for i, field := range []string{"controllers", "providers", "imports", "exports"} {
+		v := objectFieldValue(config, src, field)
+		if v == nil {
+			continue
+		}
+		if v.Type() != "array" {
+			return
+		}
+		for j := 0; j < int(v.NamedChildCount()); j++ {
+			entry := v.NamedChild(j)
+			switch entry.Type() {
+			case "identifier":
+				lists[i] = append(lists[i], entry.Content(src))
+			case "comment":
+			case "object":
+				if field != "providers" || len(jsCollectChildren(entry, "spread_element")) != 0 {
+					return
+				}
+			default:
+				return
+			}
+		}
+	}
+	meta["nest_members"] = strings.Join(append(lists[0], lists[1]...), " ")
+	meta["nest_imports"] = strings.Join(lists[2], " ")
+	meta["nest_exports"] = strings.Join(lists[3], " ")
 }
 
 func emitProvidersFromObject(config *sitter.Node, src []byte, classID, filePath string, result *parser.ExtractionResult, originTag string) {

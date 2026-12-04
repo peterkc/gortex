@@ -52,7 +52,8 @@ import (
 // A Go field read or write whose only evidence is a same-directory match among
 // two or more same-named fields stays unresolved.
 // Ambiguous NestJS constructor injection no longer guesses a concrete callee.
-const ResolutionSemanticsVersion = 13
+// NestJS constructor calls use only providers visible to the consumer's module when known.
+const ResolutionSemanticsVersion = 14
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

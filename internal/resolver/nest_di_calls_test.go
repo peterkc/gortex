@@ -3,7 +3,7 @@ package resolver
 import (
 	"cmp"
 	"slices"
-	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,10 +13,11 @@ import (
 
 type nestCandidateOrder struct {
 	*graph.Graph
-	reverse bool
+	reverse     bool
+	moduleReads atomic.Int32
 }
 
-func (s nestCandidateOrder) FindNodesByResolverNameScopes(scopes []graph.ResolverNameScope) ([]map[string][]*graph.Node, error) {
+func (s *nestCandidateOrder) FindNodesByResolverNameScopes(scopes []graph.ResolverNameScope) ([]map[string][]*graph.Node, error) {
 	hits, err := graph.FindNodesByResolverNameScopes(s.Graph, scopes)
 	for _, scope := range hits {
 		slices.SortFunc(scope["notify"], func(a, b *graph.Node) int { return cmp.Compare(a.ID, b.ID) })
@@ -25,6 +26,13 @@ func (s nestCandidateOrder) FindNodesByResolverNameScopes(scopes []graph.Resolve
 		}
 	}
 	return hits, err
+}
+
+func (s *nestCandidateOrder) RepoNodesByKindsWithMetaKey(repo, workspace string, kinds []graph.NodeKind, key string) []*graph.Node {
+	if key == "nest_module" {
+		s.moduleReads.Add(1)
+	}
+	return s.Graph.RepoNodesByKindsWithMetaKey(repo, workspace, kinds, key)
 }
 
 func TestResolveMethodCall_NestConstructorInjection(t *testing.T) {
@@ -36,18 +44,26 @@ func TestResolveMethodCall_NestConstructorInjection(t *testing.T) {
 		smsBinding   = "{ provide: Notifier, useClass: SmsNotifier }"
 	)
 	for _, tc := range []struct {
-		name, providers, receiver, want            string
-		reverse, unrelated, singleton, iface, self bool
+		name, providers, receiver, want string
+		scope                           string
+		reverse, singleton, iface, self bool
 	}{
 		{name: "missing/email-first", want: placeholder},
 		{name: "missing/sms-first", reverse: true, want: placeholder},
 		{name: "closed", providers: emailBinding, reverse: true, want: email},
+		{name: "module-projection-cache", providers: emailBinding, want: email},
 		{name: "conflicting/email-first", providers: emailBinding + ", " + smsBinding, want: placeholder},
 		{name: "conflicting/sms-first", providers: smsBinding + ", " + emailBinding, reverse: true, want: placeholder},
 		// Identical bindings name one class.
 		{name: "duplicate-provider", providers: emailBinding + ",\n" + emailBinding, want: email},
 		{name: "conflicting/single-eligible-method", providers: emailBinding + ", " + smsBinding, singleton: true, want: placeholder},
-		{name: "unrelated-module", providers: emailBinding, unrelated: true},
+		{name: "unrelated-module", scope: "unrelated", want: placeholder},
+		{name: "own-module-with-decoy", scope: "own", providers: emailBinding, want: email},
+		{name: "imported-module-with-decoy", scope: "imported", want: email},
+		{name: "imported-private-provider", scope: "private", want: placeholder},
+		{name: "global-module-with-decoy", scope: "global", want: email},
+		{name: "unknown-module", scope: "unknown", want: email},
+		{name: "forward-ref-module", scope: "forward-ref", want: email},
 		{name: "concrete-receiver", receiver: "EmailNotifier", reverse: true, want: email},
 		{name: "own-method", self: true, want: caller + "::NotificationsController.notify"},
 		{name: "single-implementation", singleton: true, iface: true, want: email},
@@ -84,6 +100,9 @@ export class SmsNotifier `+heritage+` Notifier { notify() {} }`)
 				receiver = "Notifier"
 			}
 			body := "send() { this.notifier.notify(); }"
+			if tc.name == "module-projection-cache" {
+				body += "\npreview() { this.notifier.notify(); }"
+			}
 			if tc.self {
 				body = "send() { this.notify(); }\nnotify() {}"
 			}
@@ -95,36 +114,72 @@ export class NotificationsController {
   constructor(private readonly notifier: `+receiver+`) {}
   `+body+`
 }`)
-			providers := tc.providers
-			if tc.unrelated {
-				providers = ""
-				extract("src/unrelated.module.ts", `import { Module } from '@nestjs/common';
-import { Notifier } from './notifier';
-import { EmailNotifier } from './email.service';
-@Module({ providers: [`+tc.providers+`] })
-export class UnrelatedModule {}`)
+			imports := ""
+			if tc.scope == "imported" || tc.scope == "private" || tc.scope == "forward-ref" {
+				imports = "import { NotificationProviders as EmailModule } from './providers.module';\n"
 			}
-			extract("src/notifications.module.ts", `import { Module } from '@nestjs/common';
+			if tc.scope != "unknown" {
+				moduleImports := ""
+				if imports != "" {
+					moduleImports = "imports: [EmailModule], "
+					if tc.scope == "forward-ref" {
+						imports += "import { forwardRef } from '@nestjs/common';\n"
+						moduleImports = "imports: [forwardRef(() => EmailModule)], "
+					}
+				}
+				extract("src/notifications.module.ts", `import { Module } from '@nestjs/common';
 import { Notifier } from './notifier';
 import { EmailNotifier } from './email.service';
 import { SmsNotifier } from './sms.service';
 import { NotificationsController } from './notifications.controller';
-@Module({ controllers: [NotificationsController], providers: [`+providers+`] })
+`+imports+`@Module({ `+moduleImports+`controllers: [NotificationsController], providers: [`+tc.providers+`] })
 export class NotificationsModule {}`)
+			}
+			if tc.scope != "" && tc.scope != "own" {
+				global, exports := "", "Notifier"
+				if tc.scope == "global" {
+					global = "@Global()\n"
+				}
+				if tc.scope == "private" {
+					exports = ""
+				}
+				extract("src/providers.module.ts", `import { Module, Global } from '@nestjs/common';
+import { Notifier } from './notifier';
+import { EmailNotifier } from './email.service';
+`+global+`@Module({ providers: [`+emailBinding+`], exports: [`+exports+`] })
+export class NotificationProviders {}`)
+			}
+			if tc.scope == "own" || tc.scope == "imported" || tc.scope == "global" {
+				extract("src/decoy.module.ts", `import { Module } from '@nestjs/common';
+import { Notifier } from './notifier';
+import { SmsNotifier } from './sms.service';
+@Module({ providers: [`+smsBinding+`], exports: [Notifier] })
+export class DecoyModule {}`)
+			}
 
 			callerID := caller + "::NotificationsController.send"
-			New(nestCandidateOrder{Graph: g, reverse: tc.reverse}).ResolveAll()
-			var got []string
-			for _, edge := range g.GetOutEdges(callerID) {
-				if edge.Kind == graph.EdgeCalls {
-					got = append(got, edge.To)
+			store := &nestCandidateOrder{Graph: g, reverse: tc.reverse}
+			r := New(store)
+			r.ResolveAll()
+			calls := func(id string) []string {
+				var targets []string
+				for _, edge := range g.GetOutEdges(id) {
+					if edge.Kind == graph.EdgeCalls {
+						targets = append(targets, edge.To)
+					}
 				}
+				return targets
 			}
-			if tc.unrelated {
-				t.Logf("repo-wide provider result: %s", strings.Join(got, ", "))
-				return
+			require.Equal(t, []string{tc.want}, calls(callerID))
+			if tc.name == "module-projection-cache" {
+				require.Equal(t, []string{email}, calls(caller+"::NotificationsController.preview"))
+				require.Equal(t, int32(1), store.moduleReads.Load(), "two calls in one pass must share the module read")
+				g.AddEdge(&graph.Edge{From: callerID, To: placeholder, Kind: graph.EdgeCalls, FilePath: caller, Line: 100,
+					Meta: map[string]any{"receiver_type": "Notifier", "nest_constructor_receiver": true}})
+				r.ResolveAll()
+				require.Equal(t, []string{email, email}, calls(callerID))
+				require.Equal(t, int32(2), store.moduleReads.Load(), "the next pass must read again")
 			}
-			require.Equal(t, []string{tc.want}, got)
 		})
 	}
 }

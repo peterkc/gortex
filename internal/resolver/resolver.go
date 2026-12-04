@@ -351,13 +351,16 @@ type Resolver struct {
 	// no compile DB. Populated by the indexer via SetCppFallbackIncludeDirs.
 	cppFallbackDirs []string
 	// providesForIdx maps `provides_for: AbstractName` (from @Module
-	// useClass entries) → the set of concrete class names bound to it.
+	// useClass entries) → concrete class names → declaring module IDs.
 	// Populated once at the start of ResolveAll; consulted in O(1) by
 	// resolveMethodCall's DI-binding fallback instead of re-walking
 	// graph.AllEdges per call edge. Nil outside a resolution pass and
 	// empty-but-non-nil when the graph has no @Module bindings, so
 	// callers can short-circuit with len().
-	providesForIdx map[string]map[string]struct{}
+	providesForIdx map[string]map[string][]string
+	// Nest module projections are shared by parallel lookups in the same pass.
+	nestModulesMu sync.Mutex
+	nestModules   map[nestModuleScope][]*graph.Node
 	// providesRowsSource, when set, answers the pass's provides rows by
 	// source repository instead of a scan of every provides edge
 	// (SetProvidesRowsSource).
@@ -5259,10 +5262,12 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		// on the NestJS DI fixture.
 		bound := r.boundImplsFor(receiverType)
 		if nestConstructorReceiver, _ := e.Meta["nest_constructor_receiver"].(bool); nestConstructorReceiver &&
-			languageFamily(langFromFilePath(e.FilePath)) == "web" &&
-			r.nestConstructorCallAmbiguous(e, receiverType, bound, rawCandidates) {
-			stats.Unresolved++
-			return
+			languageFamily(langFromFilePath(e.FilePath)) == "web" {
+			bound = r.nestVisibleBindings(e, receiverType, bound)
+			if r.nestConstructorCallAmbiguous(e, receiverType, bound, rawCandidates) {
+				stats.Unresolved++
+				return
+			}
 		}
 		if len(bound) > 0 {
 			for _, c := range candidates {
@@ -5509,7 +5514,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 // nestConstructorCallAmbiguous runs after exact receiver matches and before
 // both DI and locality picks. A module binding is stronger than locality,
 // but bindings to different classes cannot prove which one a constructor gets.
-func (r *Resolver) nestConstructorCallAmbiguous(e *graph.Edge, receiverType string, bound map[string]struct{}, candidates []*graph.Node) bool {
+func (r *Resolver) nestConstructorCallAmbiguous(e *graph.Edge, receiverType string, bound map[string][]string, candidates []*graph.Node) bool {
 	if len(bound) != 0 {
 		return len(bound) > 1
 	}
@@ -5610,38 +5615,18 @@ func (r *Resolver) resolveTokenRef(e *graph.Edge, name string, stats *ResolveSta
 // had ~10k call edges triggering a full 30k-edge scan each, for 300M
 // comparisons that found nothing (vscode has zero NestJS modules).
 func (r *Resolver) buildProvidesForIndex() {
-	idx := make(map[string]map[string]struct{})
-	for ed := range r.graph.EdgesByKind(graph.EdgeProvides) {
-		if ed.Meta == nil {
-			continue
-		}
-		pf, _ := ed.Meta[graph.MetaDIProvidesFor].(string)
-		if pf == "" {
-			continue
-		}
-		if b, _ := ed.Meta[graph.MetaDIBinding].(string); b != graph.DIBindingUseClass {
-			continue
-		}
-		to := ed.To
-		var name string
-		if graph.IsUnresolvedTarget(to) {
-			name = graph.UnresolvedName(to)
-		} else if cut := strings.LastIndex(to, "::"); cut >= 0 {
-			name = to[cut+2:]
-		} else {
-			name = to
-		}
-		set, ok := idx[pf]
-		if !ok {
-			set = make(map[string]struct{})
-			idx[pf] = set
-		}
-		set[name] = struct{}{}
+	r.providesForIdx = make(map[string]map[string][]string)
+	for edge := range r.graph.EdgesByKind(graph.EdgeProvides) {
+		r.indexProvidesEdge(edge)
 	}
-	r.providesForIdx = idx
 }
 
-func (r *Resolver) clearProvidesForIndex() { r.providesForIdx = nil }
+func (r *Resolver) clearProvidesForIndex() {
+	r.providesForIdx = nil
+	r.nestModulesMu.Lock()
+	r.nestModules = nil
+	r.nestModulesMu.Unlock()
+}
 
 // SetCppIncludeDirs installs the per-source-file C/C++ include search path
 // (repo-relative `-I` dirs from compile_commands.json) the relative-import
@@ -6202,7 +6187,7 @@ func (r *Resolver) filterByReachability(callerFileID string, candidates []*graph
 // useClass: Y }] })` entries. Keys are class names (e.g. "EmailNotifier")
 // so the caller can match against nodeReceiverType of method candidates.
 // Empty when no binding exists.
-func (r *Resolver) boundImplsFor(abstractName string) map[string]struct{} {
+func (r *Resolver) boundImplsFor(abstractName string) map[string][]string {
 	if abstractName == "" {
 		return nil
 	}
