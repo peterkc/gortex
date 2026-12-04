@@ -1,0 +1,10 @@
+os ubuntu-24.04-arm
+race false
+count 1
+timeout 40
+evidence internal/indexer/testdata/w3-mini/evidence.txt
+run ^(TestW3MiniFork|TestW3PhysicalClosure|TestW3V3LogicalPositive|TestRebuildV3LogicalRecordAndByteLimits|TestRebuildV3LogicalRowAndRunLimits|TestContractsStagePublishesExactDiff|TestW3FallbackToggleRequiresBoundSelectedArm|TestW3FallbackReceiptCannotReplaceAnEarlierReceipt|TestW3FallbackPublishedCounts|TestW3FallbackPublishedWorkerRefusesInvalidCounts|TestRebuildTemporalReducerStampsWrapperCustody|TestRebuildTemporalNoDispatch|TestRebuildTemporalAddCharge|TestFallbackAuditV7[A-Za-z0-9_]*|TestRebuildFallback[A-Za-z0-9_]*|TestExact[A-Za-z0-9_]*)$
+pkg ./internal/indexer
+pkg ./internal/graph/store_pebble
+pkg ./internal/graph/rebuildfallbackaudit
+pkg ./internal/resolver
