@@ -185,6 +185,8 @@ func TestRebuildVueTemplateNativeRows(t *testing.T) {
 		{"Conflict", "Conflict", "unresolved::Conflict", false},
 		{"Tail", "Tail", "ui/shop/Tail.vue::Tail", true},
 		{"Ambiguous", "Ambiguous", "unresolved::Ambiguous", false},
+		// The Local and BareMiss name fallbacks: accepted known-wrong for now; a
+		// later link-accuracy change must fix or withhold it.
 		{"Local", "Local", "ui/local.ts::Local", false},
 		{"BareMiss", "BareMiss", "ui/local.ts::BareMiss", false},
 		{"Emit", "Emit", "ui/emit.ts::Emit", true},
@@ -239,6 +241,8 @@ func TestRebuildVueRenderedNativeRows(t *testing.T) {
 		bound    bool
 	}{
 		{"Ava", "ui/z.tsx::Avatar", true},
+		// The Miss, NoImport and Settled name fallbacks: accepted known-wrong for
+		// now; a later link-accuracy change must fix or withhold it.
 		{"Miss", "ui/local.tsx::Miss", false},
 		{"NoImport", "ui/local.tsx::NoImport", false},
 		{"FromIndex", "ui/barrel/index.jsx::FromIndex", true},
@@ -255,6 +259,8 @@ func TestRebuildVueRenderedNativeRows(t *testing.T) {
 	t.Run("SQLite persistence loses aliases before resolution", func(t *testing.T) {
 		// Native SQLite loses the import aliases before resolution. Ava then
 		// takes the local fallback instead of either aliased Avatar import.
+		// The native Ava name fallback: accepted known-wrong for now; a later
+		// link-accuracy change must fix or withhold it.
 		sqliteWant := rebuildVueSQLiteExpected(want)
 		for i, edge := range sqliteWant {
 			if edge.Kind == graph.EdgeRendersChild && edge.Line == 10 {

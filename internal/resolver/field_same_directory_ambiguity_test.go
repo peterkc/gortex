@@ -56,12 +56,16 @@ func TestSameDirectoryFieldFallbackRefusesAnAmbiguousGoOwner(t *testing.T) {
 			kind: graph.EdgeWrites, want: []string{"unresolved::*.Lane"}, unresolved: 1},
 		{name: "a field with no language does not hide a Go pair", from: "src/use.go::caller", to: "unresolved::*.Pair", file: "src/use.go",
 			kind: graph.EdgeReads, want: []string{"unresolved::*.Pair"}, unresolved: 1},
+		// The unique same-directory field fallback: accepted known-wrong for now; a
+		// later link-accuracy change must fix or withhold it.
 		{name: "unique same-directory field", from: "src/use.go::caller", to: "unresolved::*.Only", file: "src/use.go",
 			kind: graph.EdgeReads, want: []string{"src/config.go::Config.Only"}, confidence: 0.6, resolved: 1},
 		{name: "exact receiver", from: "src/use.go::caller", to: "unresolved::*.Lane", file: "src/use.go", receiver: "Config",
 			kind: graph.EdgeReads, want: []string{"src/config.go::Config.Lane"}, confidence: 0.95, resolved: 1},
 		{name: "caller receiver", from: "src/use.go::Config.method", to: "unresolved::*.Lane", file: "src/use.go",
 			kind: graph.EdgeReads, want: []string{"src/config.go::Config.Lane"}, confidence: 0.85, resolved: 1},
+		// The first-of-two same-directory field fallback: accepted known-wrong for
+		// now; a later link-accuracy change must fix or withhold it.
 		{name: "other language keeps the first same-directory field", from: "src/use.ts::caller", to: "unresolved::*.Lane", file: "src/use.ts",
 			kind: graph.EdgeReads, want: []string{"src/evidence.ts::Evidence.Lane", "src/config.ts::Config.Lane"}, confidence: 0.6, resolved: 1},
 	} {

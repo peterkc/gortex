@@ -98,7 +98,9 @@ func EmptyOnly(as []onlyAdapter) string { for _, a := range as { return a.Only()
 	want := map[string]struct {
 		to, receiver string
 	}{
-		local + "::Local":     {"unresolved::*.Name", ""},
+		local + "::Local": {"unresolved::*.Name", ""},
+		// The concrete Settled and Raw adapter targets: accepted known-wrong for now;
+		// a later link-accuracy change must fix or withhold it.
 		settled + "::Settled": {importedName, ""},
 		raw + "::Raw":         {importedName, ""},
 		empty + "::Empty":     {"unresolved::*.Name", ""},

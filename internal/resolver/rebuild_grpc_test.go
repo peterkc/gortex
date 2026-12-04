@@ -176,6 +176,8 @@ func TestRebuildGRPCNativeRows(t *testing.T) {
 			for _, e := range got {
 				at[e.Line] = e
 			}
+			// The Hello registration type tie break: accepted known-wrong for now; a
+			// later link-accuracy change must fix or withhold it.
 			require.Equal(t, "p/a.go::srv.Hello", at[10].To)
 			require.Equal(t, "native first", at[10].Meta["unrelated"])
 			require.Equal(t, "p/f.go::other.World", at[11].To)
@@ -292,6 +294,8 @@ func TestRebuildGRPCMoveWindows(t *testing.T) {
 			witnesses[e.Line][e.To] = e.Meta["window_witness"]
 		}
 	}
+	// The winning Hello registration type tie break: accepted known-wrong for now;
+	// a later link-accuracy change must fix or withhold it.
 	require.Equal(t, map[string]any{hello: "within first", world: "within second"}, witnesses[within])
 	require.Equal(t, map[string]any{world: "across second"}, witnesses[across])
 }
@@ -359,6 +363,8 @@ func TestRebuildGRPCNativeElection(t *testing.T) {
 		{"registration prefers sole same-repo type", []candidate{firstType, secondType}, "server", "", false, first, registered},
 		{"ambiguous same-repo types use interface fallback", []candidate{firstType, localSecond}, "server", "first", false, first, inferred},
 		{"ambiguous registration abstains", []candidate{firstType, localSecond}, "server", "", false, "", ""},
+		// The same-directory registration tie break: accepted known-wrong for now; a
+		// later link-accuracy change must fix or withhold it.
 		{"same directory uses node ID, not scoped index order", []candidate{nearSecond, nearFirst}, "server", "", false, first, registered},
 		{"no matching registration prefers same-repo handler", []candidate{firstType, secondType}, "", "all", false, first, inferred},
 		{"empty impl uses interface fallback", []candidate{firstType}, "empty", "all", false, first, inferred},
@@ -461,6 +467,8 @@ func TestRebuildGRPCExactReceiptProof(t *testing.T) {
 			want := rebuildGRPCNativeCalls(t, native, 1)
 			i := slices.IndexFunc(want, func(e *graph.Edge) bool { return e.From == caller })
 			require.NotEqual(t, -1, i)
+			// The native registration type tie break: accepted known-wrong for now; a
+			// later link-accuracy change must fix or withhold it.
 			require.Equal(t, handler, want[i].To)
 
 			b, _ := openRebuildGRPCFixture(t, facts)
@@ -576,6 +584,8 @@ func TestRebuildGRPCEarlyContractFallback(t *testing.T) {
 			s, err := RunRebuildGRPC(t.Context(), b, receipts, selection)
 			require.NoError(t, err)
 			require.Equal(t, uint64(tc.want), s.Resolved)
+			// The Hello registration type tie break: accepted known-wrong for now; a
+			// later link-accuracy change must fix or withhold it.
 			require.Equal(t, want, rebuildGRPCSavedCalls(t, b))
 			require.NoError(t, b.EndRebuildContractOverlay(t.Context()))
 			n, err := b.RebuildView().Node(t.Context(), contract)

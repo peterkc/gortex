@@ -154,6 +154,8 @@ func TestRebuildTypeNamespaceChoices(t *testing.T) {
 	}
 	// This alias itself warms its canonical short name in a PHP-visible scope.
 	edges[3].Meta["receiver_type"] = "User"
+	// The Vendor\User and Absent.Dialog qualifier misses: accepted known-wrong for
+	// now; a later link-accuracy change must fix or withhold it.
 	// The two UI.Dialog candidates tie for type selection and form a partial
 	// group in the cold tail. Keep the tie and supply its original facts.
 	checkRebuildTypeRows(t, nodes, edges, []string{"z-user", "a-decoy", "unresolved::Nickname", "z-user", "z-button", "a-dialog", "z-factory", "unresolved::Factory"}, "",

@@ -38,6 +38,8 @@ func run() { pkg.Watch(input) }
 			name: "bare_control", file: goFile, source: bareSource, target: bare,
 			held: heldValue, full: bare, isolated: bare,
 		},
+		// These two off-directory native watch binds: accepted known-wrong for now; a
+		// later link-accuracy change must fix or withhold it.
 		{
 			name: "arg_count", file: goFile, source: bareSource, target: bare,
 			meta: map[string]any{"arg_position": 0, "arg_count": 1},

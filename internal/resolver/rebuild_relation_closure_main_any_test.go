@@ -88,6 +88,8 @@ func run(cfg config, watch func(string)) string {
 		snap := sealFrameworkClosure(t, rules, facts...)
 		requireFrameworkClosure(t, snap, local, "")
 	})
+	// The native bind of the shadowed watch parameter: accepted known-wrong for
+	// now; a later link-accuracy change must fix or withhold it.
 	t.Run("bare_argument_with_held_callable", func(t *testing.T) {
 		for _, language := range []string{"python", ""} {
 			callee := closureFrameworkNode("config/callback.py", "watch", language, graph.KindFunction)

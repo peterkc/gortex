@@ -77,6 +77,8 @@ func TestRebuildMainTokenAndSource(t *testing.T) {
 			require.Equal(t, 0.9, e.Confidence)
 			require.False(t, edgeTerminalFlag(e))
 		case graph.EdgeConsumes:
+			// The off-directory token bind: accepted known-wrong for now; a later
+			// link-accuracy change must fix or withhold it.
 			require.Equal(t, "root", e.To, "missing caller reads exact empty repo")
 			require.Equal(t, 0.7, e.Confidence)
 		case graph.EdgeArgOf:
@@ -113,6 +115,8 @@ func TestRebuildMainBareAndVueDispatch(t *testing.T) {
 	render := rebuildVueTestRender(jsxFile, "Child", 3)
 	build.AddBatch(nodes, []*graph.Edge{read, rust, imp, ref, render})
 	require.NoError(t, runRebuildMain(ctx, build, opts, false, RebuildMainInputs{}))
+	// The unimported Child bind: accepted known-wrong for now; a later
+	// link-accuracy change must fix or withhold it.
 	want := rebuildVueSortedRows([]*graph.Edge{&promoted, rust, imp, rebuildVueTestSaved(ref, panelID, true), rebuildVueTestSaved(render, jsxID, false)})
 	require.Equal(t, want, rebuildFnPointerSaved(t, build))
 	checkFrontierScratch(t, opts.ScratchParent)

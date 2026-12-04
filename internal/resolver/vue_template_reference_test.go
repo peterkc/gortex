@@ -29,6 +29,8 @@ import Widget from './archive/Widget.vue';`, "Widget", "unresolved::Widget"},
 			{"typescript", `import Panel from './Panel.ts';`, "Panel", "Panel.ts::Panel"},
 			{"lazy binding", `import LazyPanel from './shop/Widget.vue';`, "LazyPanel", "shop/Widget.vue::Widget"},
 			{"kebab binding", `import MyPanel from './shop/Widget.vue';`, "my-panel", "shop/Widget.vue::Widget"},
+			// The unimported Widget bind: accepted known-wrong for now; a later
+			// link-accuracy change must fix or withhold it.
 			{"unimported type unchanged", "", "Widget", "Widget.php::Widget"},
 			{"no import", "", "UnknownPanel", "unresolved::UnknownPanel"},
 		} {

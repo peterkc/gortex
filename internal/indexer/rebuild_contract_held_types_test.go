@@ -173,6 +173,8 @@ def OnlyFunction(): pass
 	require.Equal(t, liveModels+"::BareModel", native.ByID("http::GET::/held-bare")[0].Meta["response_type"])
 	require.Equal(t, heldModels+"::PyOnly", native.ByID("http::GET::/held-py")[0].Meta["response_type"])
 	idx.resolveCallReturnTypes(native)
+	// The native response type pick from two matches: accepted known-wrong for
+	// now; a later link-accuracy change must fix or withhold it.
 	require.Len(t, native.ByID(callHeld.ID), 2)
 	for _, c := range native.ByID(callHeld.ID) {
 		require.Equal(t, heldLostModel+"::LostPayload", c.Meta["response_type"])

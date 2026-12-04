@@ -220,6 +220,8 @@ func TestGoModuleSameRepoFallback(t *testing.T) {
 	for _, route := range []string{"master", "cross_repo"} {
 		for _, tc := range []struct{ name, module, importPath, target string }{
 			{"nested", "k8s.io/kubernetes", "k8s.io/api/core", "mono/staging/src/k8s.io/api/core/types.go::Serve"},
+			// The master/replace last-component bind: accepted known-wrong for now; a
+			// later link-accuracy change must fix or withhold it.
 			{"replace", "example.org/mono", "example.org/third/lib", "mono/third_party/lib/lib.go::Serve"},
 			{"vendor", "example.org/mono", "example.org/third/lib", "mono/vendor/example.org/third/lib/lib.go::Serve"},
 		} {

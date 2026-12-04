@@ -33,12 +33,16 @@ func TestRebuildCallReturnTypeOrderUsesDecidingTier(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, want, got)
 		}
+		// The tied preferred Item type pick: accepted known-wrong for now; a later
+		// link-accuracy change must fix or withhold it.
 		check("r", "Item", "r/a.ts::Item")
 		check("r", "Item", "r/a.ts::Item") // One native lookup case, not two.
 		check("r", "Unique", "r/z.go::Unique")
 		check("r", "Interface", "Interface")
 		check("r", "absent", "absent")
 		check("r", "other.go::Item", "other.go::Item")
+		// The tied fallback Item type pick: accepted known-wrong for now; a later
+		// link-accuracy change must fix or withhold it.
 		check("absent", "Item", "a/a.go::Item")
 		return logRebuildCallReturnTypeOrder(records, zap.New(core))
 	}))

@@ -75,6 +75,8 @@ func TestRebuildDjangoDescriptorSQLiteOracle(t *testing.T) {
 				for _, e := range want.edges {
 					switch {
 					case e.Line == 7 && e.To != sibling.To:
+						// Both lowest-ID tie breaks: accepted known-wrong for now; a later
+						// link-accuracy change must fix or withhold it.
 						require.Equal(t, first.ID, e.To)
 						require.Equal(t, "receipt first", e.Meta["payload"])
 					case e.Line == 8:

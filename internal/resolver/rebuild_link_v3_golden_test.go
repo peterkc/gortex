@@ -130,6 +130,8 @@ func frontierGoldenMixed(t *testing.T) any {
 			kind = graph.EdgeRecvs
 		}
 		e := edge("a", target, kind, i+1)
+		// The concrete Reader dispatch: accepted known-wrong for now; a later
+		// link-accuracy change must fix or withhold it.
 		if target == "*.Work" {
 			e.Meta["receiver_type"] = "Reader"
 		}
@@ -202,6 +204,8 @@ func frontierGoldenTypes(t *testing.T) any {
 		typeTestEdge("cs", csFile, "User", graph.EdgeReferences, ""),
 		typeTestEdge("cs", csFile, "User", graph.EdgeImplements, "Model.User"),
 		rebuildVueTestRef(vueFile, "A", "A", 9),
+		// The unimported Vue B bind: accepted known-wrong for now; a later
+		// link-accuracy change must fix or withhold it.
 		rebuildVueTestRef(fallbackFile, "B", "B", 10),
 		typeTestEdge("go", goFile, "grpc::Skip", graph.EdgeReferences, ""),
 		typeTestEdge("go", goFile, "pyrel::Skip", graph.EdgeTypedAs, ""),

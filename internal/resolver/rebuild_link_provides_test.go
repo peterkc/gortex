@@ -201,6 +201,8 @@ func TestRebuildProvidesStationarityLaravel(t *testing.T) {
 
 	// Complete old-key order for the two rows at this same site is To order.
 	slices.SortFunc(providers, func(a, b *graph.Edge) int { return strings.Compare(a.To, b.To) })
+	// These off-directory token binds: accepted known-wrong for now; a later
+	// link-accuracy change must fix or withhold it.
 	wantTargets := map[string]string{
 		"unresolved::EloquentUserRepository": concretePath + "::EloquentUserRepository",
 		"unresolved::UserRepository":         abstractPath + "::UserRepository",

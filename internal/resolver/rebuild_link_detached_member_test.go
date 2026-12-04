@@ -144,6 +144,8 @@ func (Second) Ambiguous(int) {}
 			require.False(t, moved)
 			require.Equal(t, original, edge)
 		case "*.Dispatch":
+			// The concrete Slot dispatch: accepted known-wrong for now; a later
+			// link-accuracy change must fix or withhold it.
 			require.Equal(t, client+"::A.Dispatch", edge.To)
 			require.Equal(t, "interface", edge.Meta["dispatch"])
 		case "*.Local":

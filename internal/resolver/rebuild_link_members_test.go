@@ -72,6 +72,8 @@ func TestRebuildMemberNativeRows(t *testing.T) {
 		{"caller-go", goFile, "Slot", "T", writes, nil, "y-local-slot", writes, 0.95, graph.OriginASTInferred},
 		{"caller-go", goFile, "Far", "T", writes, nil, "z-far-field", writes, 0.85, graph.OriginASTInferred},
 		{"caller-go", goFile, "Owned", "", reads, nil, "z-owner-stamped", reads, 0.85, graph.OriginASTInferred},
+		// The Local bind to a different owner: accepted known-wrong for now; a later
+		// link-accuracy change must fix or withhold it.
 		{"caller-go", goFile, "Local", "T", reads, nil, "a-local-any", reads, 0.6, graph.OriginASTInferred},
 		{"caller-go", goFile, "Handle", "T", reads, nil, "z-exact-method", refs, 0.85, graph.OriginASTResolved},
 		{"caller-go", goFile, "Handle", "T", writes, nil, "z-exact-method", writes, 0.85, graph.OriginASTResolved},
@@ -154,6 +156,8 @@ func TestRebuildGoFieldReadAmbiguity(t *testing.T) {
 		{"known-receiver", "go-caller", goFile, "Lane", "Config", "z-config", reads, 0.95},
 		{"ambiguous-go-read-unmatched-receiver", "go-caller", goFile, "Lane", "Missing", "unresolved::*.Lane", reads, 0.42},
 		{"method-receiver-tier", "go-method", goFile, "Lane", "", "z-config", reads, 0.85},
+		// The Only, Solo and non-Go Lane directory fallbacks: accepted known-wrong
+		// for now; a later link-accuracy change must fix or withhold it.
 		{"unique-field", "go-caller", goFile, "Only", "", "only-go", reads, 0.6},
 		// A Go caller's lookup family is go plus "" (resolverCompatibleLanguages),
 		// so a Language "" field beside one Go field is still a second owner.

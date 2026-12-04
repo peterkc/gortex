@@ -258,6 +258,8 @@ func TestGoOwnershipRebindAndClearBeforeResolution(t *testing.T) {
 			t.Fatalf("provider rebind selected %s want %s", call.To, f.definitions[exact].ID)
 		}
 	}
+	// The last-component bind without ownership: accepted known-wrong for now; a
+	// later link-accuracy change must fix or withhold it.
 	f.r.SetGoPackageOwnership(nil)
 	call := &graph.Edge{From: f.caller.ID, FilePath: f.mainFile.FilePath, Kind: graph.EdgeCalls}
 	var stats ResolveStats

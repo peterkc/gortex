@@ -77,6 +77,9 @@ func TestRebuildFunctionNativeRows(t *testing.T) {
 	}{
 		{"go", goFile, "File", calls, "", nil, "z-file", calls, resolved, 0.9},
 		{"go", goFile, "File", calls, inferred, nil, "z-file", calls, inferred, 0.42},
+		// The Ambiguous, Neighbor, Far, Generic, detached EmptyRepo and wrong-arity
+		// Overload binds: accepted known-wrong for now; a later link-accuracy change
+		// must fix or withhold it.
 		{"go", goFile, "Ambiguous", calls, "", nil, "z-neutral", calls, "", 0.42},
 		{"go", goFile, "Neighbor", calls, "", nil, "a-neighbor", calls, resolved, 0.9},
 		{"go", goFile, "Far", reads, "", map[string]any{"resolution": "extension_method"}, "z-far", refs, text, 0.42},

@@ -10,6 +10,8 @@ func TestGoExternPrefersEligibleLocalPackageBeforeForeignDuplicate(t *testing.T)
 		name, language, localPath           string
 		omitLocal, rejectLocal, wantForeign bool
 	}{
+		// The last-component local directory win: accepted known-wrong for now; a
+		// later link-accuracy change must fix or withhold it.
 		{name: "foreign_first", language: "go", localPath: "repo/pkg/p.go"},
 		{name: "local_path_ineligible", language: "go", localPath: "repo/unimported/p.go", wantForeign: true},
 		{name: "local_ownership_ineligible", language: "go", localPath: "repo/pkg/p.go", rejectLocal: true, wantForeign: true},

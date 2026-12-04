@@ -84,6 +84,8 @@ func TestRebuildMainCandidateBatchRows(t *testing.T) {
 						kind = graph.EdgeRecvs
 					}
 					e := edge("a", target, kind, i+1)
+					// The concrete Reader dispatch: accepted known-wrong for now; a later
+					// link-accuracy change must fix or withhold it.
 					if target == "*.Work" {
 						e.Meta["receiver_type"] = "Reader"
 					}

@@ -37,6 +37,8 @@ func (o Outer) Forward() string { return o.Promoted() }
 	require.NoError(t, err)
 	t.Cleanup(facts.ReleaseTree)
 	want := map[string]rebuildMemberTierWant{
+		// The concrete Reader dispatch: accepted known-wrong for now; a later
+		// link-accuracy change must fix or withhold it.
 		file + "::Dispatch":      {to: file + "::Alpha.ReadName", receiver: "Reader", origin: graph.OriginASTInferred, confidence: 0.42, dispatch: "interface"},
 		file + "::Outer.Forward": {to: file + "::Base.Promoted", receiver: "Outer", origin: graph.OriginASTInferred, confidence: 0.7},
 	}

@@ -105,6 +105,8 @@ func TestRebuildContractHeldRepoTiers(t *testing.T) {
 				if tc.preferred {
 					require.Equal(t, "r/live.go::Payload", binding.TypeID)
 				} else {
+					// The tied live fallback type pick: accepted known-wrong for now; a later
+					// link-accuracy change must fix or withhold it.
 					require.Equal(t, "a/live.go::Payload", binding.TypeID)
 				}
 				return nil

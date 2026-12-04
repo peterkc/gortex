@@ -62,6 +62,8 @@ func TestRebuildExternNativeRows(t *testing.T) {
 		from, file, spec, to string
 		inCross, outCross    bool
 	}{
+		// The odd/pkg Emit, Keep and cross-workspace Foreign binds: accepted
+		// known-wrong for now; a later link-accuracy change must fix or withhold it.
 		{c, c, "odd/pkg::Emit", "repo/3", true, true},
 		{c, c, "example.test/aa/sdk/pkg::Cross", "aa/z", false, true},
 		{c, c, "pkg::Late", late.ID, false, false},
@@ -160,6 +162,8 @@ func TestRebuildGoExternEmptyTrackedNativeRows(t *testing.T) {
 		precise, keepCross, restub bool
 	}{
 		{caller, caller, pkg + "::Bind", "repo/2-precise", true, false, false},
+		// The Loose bind and the Bind recorded in site.txt: accepted known-wrong for
+		// now; a later link-accuracy change must fix or withhold it.
 		{caller, caller, pkg + "::Loose", "repo/4-unknown", false, false, false},
 		{caller, caller, pkg + "::Lang", "repo/z-blank", true, false, true},
 		{caller, "repo/site.txt", pkg + "::Bind", "repo/1-loose", false, false, false},
