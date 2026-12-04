@@ -428,16 +428,8 @@ func (p *rebuildReduxThunkPass) prepareReceiptCallers(ctx context.Context, recei
 		if err != nil || pick.caller == nil {
 			return err
 		}
-		for _, key := range pick.inputs {
-			if err := p.put(key, []byte{rebuildCapabilityWanted}); err != nil {
-				return err
-			}
-		}
-		if pick.getter {
-			if err := p.put(p.poolKey('g', 'u', binding), []byte{rebuildCapabilityWanted}); err != nil {
-				return err
-			}
-		}
+		// An equal-target receipt pick cannot need a new pool or getter.
+		// planCall marked those inputs; only the scoped buckets are new.
 		return p.wantCandidateBuckets(pick.buckets)
 	})
 }
