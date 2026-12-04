@@ -556,11 +556,8 @@ func (p *rebuildRTKQueryPass) prepareReceiptCallers(ctx context.Context, receipt
 		if err != nil || pick.caller == nil {
 			return err
 		}
-		if pick.getter != nil {
-			if err := p.put(pick.getter, []byte{rebuildCapabilityWanted}); err != nil {
-				return err
-			}
-		}
+		// planCall already wanted the getter: a pool that is ambiguous in
+		// the caller's workspace is ambiguous in the global pool too.
 		return p.wantCandidateBuckets(pick.buckets)
 	})
 }
