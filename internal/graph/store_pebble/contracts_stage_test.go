@@ -147,13 +147,18 @@ func TestContractsStagePublishesExactDiff(t *testing.T) {
 }
 
 func TestContractsStageRefusals(t *testing.T) {
-	for _, mode := range []string{"duplicate node", "duplicate edge", "duplicate shape", "duplicate omission", "missing omission", "uncounted omission", "collision", "missing endpoint", "missing shape type", "stale predecessor", "corrupt predecessor", "unclaimed node change", "unclaimed edge change", "empty", "only deferred"} {
+	for _, mode := range []string{"duplicate node", "duplicate edge", "duplicate shape", "duplicate omission", "missing omission", "uncounted omission", "collision", "missing endpoint", "unproved matches", "missing shape type", "stale predecessor", "corrupt predecessor", "unclaimed node change", "unclaimed edge change", "empty", "only deferred"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			worker, head, files, declared, _, _, _ := relationsStageFixture(t, FullProfile)
 			owner := *declared
 			owner.Kind = graph.KindType
 			worker.AddNode(&owner)
+			peer := owner
+			peer.ID += "Peer"
+			if mode == "unproved matches" {
+				worker.AddNode(&peer)
+			}
 			relations, err := worker.PrepareRelations(ctx, t.TempDir(), files, nil)
 			require.NoError(t, err)
 			if mode == "stale predecessor" {
@@ -194,6 +199,13 @@ func TestContractsStageRefusals(t *testing.T) {
 				contract.ID = owner.ID
 			case "missing endpoint":
 				e.To = "external::unproved"
+			case "unproved matches":
+				// Both endpoints exist. The offer must still refuse a
+				// late edge with no pre-restore contract record proof.
+				require.NotNil(t, pinned.GetNode(peer.ID), "fixture must supply a second sealed symbol")
+				batch.Edges = []*graph.Edge{{From: owner.ID, To: peer.ID,
+					Kind: graph.EdgeMatches, FilePath: owner.FilePath, Line: 2,
+					Origin: graph.OriginASTResolved, Confidence: 1, ConfidenceLabel: "EXTRACTED"}}
 			case "missing shape type":
 				batch.Shapes = map[string]*contracts.Shape{"absent": shape}
 			case "unclaimed node change":
@@ -231,6 +243,9 @@ func TestContractsStageRefusals(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, ErrContractsSeal)
+			if mode == "unproved matches" {
+				require.ErrorContains(t, err, "missing selected endpoint proof")
+			}
 			if mode == "collision" {
 				var collision *ContractIDCollisionError
 				require.ErrorAs(t, err, &collision)

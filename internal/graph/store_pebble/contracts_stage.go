@@ -420,6 +420,10 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContra
 		}
 		switch e.Kind {
 		case graph.EdgeProvides, graph.EdgeConsumes, graph.EdgeHandlesRoute, graph.EdgeReadsConfig:
+		case graph.EdgeMatches:
+			if err := b.checkMatchEndpoints(e); err != nil {
+				return err
+			}
 		case graph.EdgeCalls:
 			if e.Meta["via"] != "spring.Bean" {
 				return invalid("unproved contract Call emitter")

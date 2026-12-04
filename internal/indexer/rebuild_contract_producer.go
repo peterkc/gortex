@@ -98,12 +98,36 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				if err := r.captureRebuildContractRows(ctx, view, records, s, add); err != nil {
 					return err
 				}
+				var missingEndpointEdges int
+				matches, err := records.VisitMatchEdges(func(edge *graph.Edge, repo string) error {
+					first, err := records.FirstOutputEdge(edge)
+					if err != nil || !first {
+						return err
+					}
+					present, err := records.RememberMatchEndpoints(edge, repo)
+					if err != nil {
+						return err
+					}
+					if !present {
+						missingEndpointEdges++
+						return nil
+					}
+					return add(store_pebble.RebuildContractBatch{Edges: []*graph.Edge{edge}})
+				})
+				if err != nil {
+					return fmt.Errorf("%w: contract matches: %w", store_pebble.ErrContractsSeal, err)
+				}
+				r.idx.logger.Info("rebuild contract matches",
+					zap.Int("exact_bucket_max", matches.ExactBucketMax), zap.Int("rpc_service_max", matches.RPCServiceMax),
+					zap.Int("trpc_procedure_max", matches.TRPCProcedureMax), zap.Int("outside_service_consumers", matches.ServiceConsumers),
+					zap.Int("outside_service_providers", matches.ServiceProviders),
+					zap.Int("unresolved_missing_endpoint", missingEndpointEdges), zap.Int("unresolved_ambiguous", matches.AmbiguousConsumerRecords))
 				// Neither direct Spring delta supplies inputs to the late registry
 				// reducers. Classify at the same quiet cut, after D83 election.
 				if err := r.captureRebuildSpringBeanCalls(ctx, b, records, add); err != nil {
 					return err
 				}
-				err := r.visitSpringConfig(ctx, view, records, add)
+				err = r.visitSpringConfig(ctx, view, records, add)
 				*r.proofCache = rebuildContractReceiptCache{}
 				if err == nil && r.visitIsolationAffected != nil {
 					err = r.visitIsolationAffected(add)
@@ -198,6 +222,9 @@ func (r rebuildContractReceiptReader) captureRebuildContractRows(ctx context.Con
 				// A later sibling must never replace an omitted canonical
 				// winner or publish ownership of an absent target.
 				return add(store_pebble.RebuildContractBatch{Omitted: []store_pebble.RebuildContractOmission{rebuildContractRecordOmission(c)}})
+			}
+			if err := records.AddMatchRecord(c); err != nil {
+				return fmt.Errorf("%w: contract match record: %w", store_pebble.ErrContractsSeal, err)
 			}
 			return add(batch)
 		})
