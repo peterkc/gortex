@@ -1,0 +1,38 @@
+name: fork-bench-smoke
+
+# Fork-only (peterkc/gortex), not for upstream. Push probe/bench/<name> = a
+# head H plus this one commit to run ci.yml's benchmark smoke step on H
+# without a pull request. H is this commit's parent; the job checks it out.
+on:
+  push:
+    branches: ['probe/bench/**']
+
+permissions:
+  contents: read
+
+# ci.yml's workflow-level compiler flags, which its benchmark job inherits.
+env:
+  CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+  CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Check out the head under test
+        run: |
+          set -euo pipefail
+          git checkout --quiet --detach HEAD^
+          echo "HEAD_UNDER_TEST=$(git rev-parse HEAD)"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # ci.yml's benchmark job, verbatim.
+      - name: Run benchmarks
+        run: go test -run '^$' -bench=. -benchmem -count=1 -benchtime=1x -timeout=20m ./internal/parser/languages/ ./internal/query/ ./internal/graph/
