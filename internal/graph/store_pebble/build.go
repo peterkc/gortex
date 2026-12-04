@@ -12,6 +12,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 // BuildStore holds the private legacy mutation surface before a first publish.
@@ -310,6 +311,12 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 			return gold.add(bytes.Clone(r.key), bytes.Clone(r.value))
 		})
 	}
+	selectFallback := stage == StageRelations && rebuildfallbackaudit.ExactEnabled()
+	if selectFallback && b.profile != FullProfile {
+		// In a projected profile Contracts can change endpoint visibility.
+		rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V1)
+		selectFallback = false
+	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyEdge, edgeOut}, func(r row) error {
 		e, err := decodeEdge(r.value)
 		if err != nil {
@@ -344,6 +351,9 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		key, value := outEdgeKey(e, id), bytes.Clone(r.value)
 		if err := gold.add(key, value); err != nil {
 			return err
+		}
+		if selectFallback {
+			rebuildfallbackaudit.SelectLink(r.key, key, value)
 		}
 		for _, pair := range edgeIndexRows(e, id, owner, key, value) {
 			if err := gold.add(pair.key, pair.value); err != nil {

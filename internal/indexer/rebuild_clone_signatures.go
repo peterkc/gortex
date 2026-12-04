@@ -100,6 +100,9 @@ func visitRebuildCloneSignatures(ctx context.Context, build *store_pebble.BuildS
 	receipts iter.Seq2[store_pebble.ParseFacts, error], predecessors rebuildClonePredecessors,
 	yield func(row rebuildCloneInput, sig clones.Signature, kept bool) error,
 ) (rebuildCloneSignatureCounts, error) {
+	if err := w3HoldoutCloneIDs(predecessors); err != nil {
+		return rebuildCloneSignatureCounts{}, err
+	}
 	cms := clones.NewCMS(65536, 4)
 	corpus, signed := 0, 0
 	var affected, contracts, goModules, processes uint64
