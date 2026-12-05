@@ -1,0 +1,6 @@
+os ubuntu-24.04-arm
+race false
+count 1
+timeout 40
+evidence internal/indexer/testdata/w3-mini/evidence.txt
+pkg ./internal/indexer ^TestW3MiniFork$
