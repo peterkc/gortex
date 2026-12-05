@@ -12,6 +12,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -1286,7 +1287,7 @@ func (p *rebuildExternalCallPass) apply(ctx context.Context) error {
 		if e == nil {
 			return invalid("external-call planned deletion missing")
 		}
-		return p.b.deleteEdge(key, e)
+		return p.b.deleteEdge(key, e, rebuildfallbackaudit.WriterExternalCalls)
 	}); err != nil {
 		return err
 	}
@@ -1300,7 +1301,7 @@ func (p *rebuildExternalCallPass) apply(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return p.b.putEdgeWithCustody(e, custody)
+		return p.b.putEdgeWithCustody(e, custody, rebuildfallbackaudit.WriterExternalCalls)
 	})
 }
 

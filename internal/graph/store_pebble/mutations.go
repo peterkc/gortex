@@ -52,11 +52,11 @@ func (b *BuildStore) addEdge(e *graph.Edge) error {
 	return b.addEdgeWithCustody(e, rebuildEdgeCustody{})
 }
 
-func (b *BuildStore) addEdgeWithCustody(e *graph.Edge, custody rebuildEdgeCustody) error {
-	return b.addEdgeWithFallback(e, custody, 0)
+func (b *BuildStore) addEdgeWithCustody(e *graph.Edge, custody rebuildEdgeCustody, writer ...rebuildfallbackaudit.Writer) error {
+	return b.addEdgeWithFallback(e, custody, 0, writer...)
 }
 
-func (b *BuildStore) addEdgeWithFallback(e *graph.Edge, custody rebuildEdgeCustody, tags rebuildfallbackaudit.LinkTags) error {
+func (b *BuildStore) addEdgeWithFallback(e *graph.Edge, custody rebuildEdgeCustody, tags rebuildfallbackaudit.LinkTags, writer ...rebuildfallbackaudit.Writer) error {
 	if e == nil || graph.StructuralEdgeTargetInvalid(e.Kind, e.To) {
 		return nil
 	}
@@ -64,7 +64,7 @@ func (b *BuildStore) addEdgeWithFallback(e *graph.Edge, custody rebuildEdgeCusto
 	if err != nil {
 		return err
 	}
-	if err := b.writePendingEdgeWithFallback(e, custody, old != nil, tags); err != nil {
+	if err := b.writePendingEdgeWithFallback(e, custody, old != nil, tags, writer...); err != nil {
 		return err
 	}
 	if old != nil && old.Origin != e.Origin {

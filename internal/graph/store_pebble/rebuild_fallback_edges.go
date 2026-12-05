@@ -21,7 +21,7 @@ func keepFallbackTie(used *int, key string) bool {
 
 // Check only a winning move with an exact planned old identity. A raw
 // receipt key may predate the live row and is not a substitute for old.
-func checkFallbackMove(old []byte, after *graph.Edge, tags rebuildfallbackaudit.LinkTags) {
+func checkFallbackMove(old []byte, after *graph.Edge, tags rebuildfallbackaudit.LinkTags, writer rebuildfallbackaudit.Writer) {
 	if !rebuildfallbackaudit.ExactEnabled() || graph.StructuralEdgeTargetInvalid(after.Kind, after.To) {
 		return
 	}
@@ -30,7 +30,7 @@ func checkFallbackMove(old []byte, after *graph.Edge, tags rebuildfallbackaudit.
 		rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V1)
 		return
 	}
-	rebuildfallbackaudit.CheckLinkSuccessor(old, pendingEdgeKey(after), id.To == after.To, tags)
+	rebuildfallbackaudit.CheckLinkSuccessor(old, pendingEdgeKey(after), id.To == after.To, tags, writer)
 }
 
 // The Django and gRPC recipes bind exactly one planned after-image to this

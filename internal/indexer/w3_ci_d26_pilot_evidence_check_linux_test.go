@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 func TestW3D26PilotEvidenceInventory(t *testing.T) {
@@ -42,6 +43,10 @@ func TestW3D26PilotEvidenceInventory(t *testing.T) {
 			for _, tier := range w3D26PilotTiers {
 				peaks[tier] = 0
 			}
+			writers := map[string]uint64{}
+			for _, name := range w3D26PilotWriters {
+				writers[name] = 0
+			}
 			write := func(name string, obj any) []byte {
 				t.Helper()
 				raw, err := json.Marshal(obj)
@@ -56,10 +61,11 @@ func TestW3D26PilotEvidenceInventory(t *testing.T) {
 				}
 				require.NoError(t, os.WriteFile(filepath.Join(fallback, "lineage.ndjson"), nil, 0o600))
 				worker := write("worker.json", map[string]any{
-					"schema": "b2-fallback-exact-worker/2", "toggle_sha256": toggleSHA,
+					"schema": "b2-fallback-exact-worker/3", "toggle_sha256": toggleSHA,
 					"pid": 123, "lease": root, "lineage_sha256": w3D26PilotDigest(nil),
 					"chooser_event_diagnostics": counts,
-					"high_water_bytes": 0, "budget_bytes": 1<<30, "tier_high_water_bytes": peaks, "shared_high_water_bytes": 0,
+					"high_water_bytes": 0, "budget_bytes": rebuildfallbackaudit.DefaultExactBudgetBytes, "tier_high_water_bytes": peaks, "shared_high_water_bytes": 0,
+					"checked_writes_by_writer": writers, "lineage_encoded_bytes": 0, "lineage_limit_bytes": w3FallbackLineageLimit,
 					"report": map[string]any{"Counts": counts, "Completed": completed, "Invalid": map[string]bool{}, "Finished": true},
 				})
 				write("owner.json", map[string]any{
@@ -71,11 +77,13 @@ func TestW3D26PilotEvidenceInventory(t *testing.T) {
 			if tc.name == "refusal" || tc.name == "mixed" || tc.name == "malformed" {
 				peak := 17
 				if tc.name == "malformed" {
-					peak = (1 << 30) + 1
+					peak = rebuildfallbackaudit.DefaultExactBudgetBytes + 1
 				}
 				write("refusal.json", map[string]any{
-					"schema": "b2-fallback-exact-refusal/1", "toggle_sha256": toggleSHA,
-					"pid": 123, "reason": "budget", "tier": "V1", "high_water_bytes": peak, "budget_bytes": 1 << 30, "tier_high_water_bytes": peaks, "shared_high_water_bytes": 0,
+					"schema": "b2-fallback-exact-refusal/2", "toggle_sha256": toggleSHA,
+					"pid": 123, "reason": "budget", "tier": "V1", "tiers": []string{"V1"},
+					"site": "proposal_budget", "writer": "observer", "elapsed_ns": 5, "high_water_bytes": peak, "budget_bytes": rebuildfallbackaudit.DefaultExactBudgetBytes, "tier_high_water_bytes": peaks, "shared_high_water_bytes": 0,
+					"checked_writes_by_writer": writers, "lineage_encoded_bytes": nil, "lineage_limit_bytes": w3FallbackLineageLimit,
 				})
 			}
 			if tc.name == "symlink" {

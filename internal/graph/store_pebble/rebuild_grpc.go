@@ -585,7 +585,7 @@ func (p *rebuildGRPC) apply(ctx context.Context) error {
 					return err
 				}
 			}
-			return p.b.deleteEdge(key, e)
+			return p.b.deleteEdge(key, e, rebuildfallbackaudit.WriterGRPC)
 		}); err != nil {
 			return err
 		}
@@ -609,10 +609,10 @@ func (p *rebuildGRPC) apply(ctx context.Context) error {
 			if rebuildfallbackaudit.ExactEnabled() {
 				tags = takeFallbackMove([]byte(old), e)
 			}
-			if err := p.b.addEdgeWithFallback(e, custody, tags); err != nil {
+			if err := p.b.addEdgeWithFallback(e, custody, tags, rebuildfallbackaudit.WriterGRPC); err != nil {
 				return err
 			}
-			checkFallbackMove([]byte(old), e, tags)
+			checkFallbackMove([]byte(old), e, tags, rebuildfallbackaudit.WriterGRPC)
 			return nil
 		}); err != nil {
 			return err

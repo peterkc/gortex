@@ -457,7 +457,7 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContra
 		if err != nil {
 			return err
 		}
-		if err := b.writeEdgeRecord(e, key, val, rebuildEdgeCustody{}, false); err != nil {
+		if err := b.writeEdgeRecord(e, key, val, rebuildEdgeCustody{}, false, rebuildfallbackaudit.WriterContracts); err != nil {
 			return err
 		}
 		// Only inserted edges can authorize a primary-row change.

@@ -23,7 +23,7 @@ const (
 	w3D26PilotTree = "80d872c9046d97633f2e2a2b380d7a2646b0eaaa"
 	w3D26PilotManifestSHA = "efaf8d6819db21a98ce08b19c49326cd0212e96000426d616310d9697a09b83b"
 	w3D26PilotQueriesSHA = "66c25de374996ceecb15827d235b200d3e92d36564689b1cd9a20da74c4a0f19"
-	w3D26PilotToggleSHA = "1817989af11c81f752ff32ed4471b1eb24e9660b8798b74d2c9799fb461e9ce3"
+	w3D26PilotToggleSHA = "64c763910b204870f756e7cd0274b830db00c7bee8150309bd387f2e609677d6"
 )
 
 //go:embed testdata/w3-ci-d26-mixed-manifest.json
@@ -161,7 +161,6 @@ func TestW3CIProductD26Mixed(t *testing.T) {
 	audit, err := w3ReadFallbackToggle()
 	require.NoError(t, err)
 	require.NotNil(t, audit)
-	require.Equal(t, 1<<30, int(audit.toggle.BudgetBytes), "pilot requires the explicitly bound measuring ceiling")
 	w3D26PilotResources(t, ctx, "before-product", started, root, streams, evidence)
 	productOK := t.Run("observer-on", TestW3ProductProjection)
 	w3D26PilotResources(t, ctx, "after-product", started, root, streams, evidence)

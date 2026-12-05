@@ -271,7 +271,39 @@ FALLBACK_LABELS["V7"] = (
 )
 FALLBACK_V3_LABEL = "explicit-global PHP: not measured"
 FALLBACK_LIMIT = 64 << 10
-LINEAGE_LIMIT = 64 << 20
+FALLBACK_BUDGET_BYTES = 128 << 20
+FALLBACK_WRITERS = {
+    "pending", "relations", "call_moves", "factory_chain", "value_refs",
+    "django", "grpc", "external_calls", "fn_value", "restore", "contracts",
+    "observer", "lineage_encoder",
+}
+FALLBACK_ACCOUNTING_FIELDS = {
+    "budget_bytes", "high_water_bytes", "tier_high_water_bytes",
+    "shared_high_water_bytes", "lineage_limit_bytes",
+    "checked_writes_by_writer",
+}
+FALLBACK_REFUSAL_SITES = {
+    "invalid_tier": {
+        "coverage_invalid", "explicit_invalidate", "proposal_without_turn",
+        "proposal_bad_tier", "set_after_select", "untagged_overwrite",
+        "tombstone_successor", "select_untagged", "empty_field_payload",
+    },
+    "incomplete_tier": {"coverage_incomplete"},
+    "budget": {
+        "proposal_budget", "pending_key_budget", "selected_key_budget",
+        "field_key_budget", "field_site_budget",
+    },
+    "open_proposals": {"nested_turn", "open_turn"},
+    "unselected_key": {"empty_selected_key", "empty_field_key",
+                       "unselected_link"},
+    "duplicate_key": {"repeat_proposal", "repeat_selection",
+                      "repeat_field_key", "duplicate_selected_key"},
+    "digest_conflict": {"selection_digest", "field_link_digest"},
+    "not_finished": {"worker_not_finished"},
+    "serializer_limit": {"lineage_limit"},
+}
+LINEAGE_LIMIT = 128 << 20
+PHYSICAL_ROW_LIMIT = 64 << 20
 FALLBACK_FINAL = "publication-physical.ndjson.gz"
 FALLBACK_CONTRACTS = "published-contracts-physical.ndjson.gz"
 FALLBACK_PHYSICAL = (FALLBACK_FINAL, FALLBACK_CONTRACTS)
@@ -313,6 +345,28 @@ def exact_fields(doc, fields, name):
          f"wrong fields: {name}")
 
 
+def check_fallback_accounting(doc, name):
+    budget, peak = doc["budget_bytes"], doc["high_water_bytes"]
+    need(type(budget) is int and budget == FALLBACK_BUDGET_BYTES and
+         type(peak) is int and 0 <= peak <= budget,
+         f"invalid {name} byte accounting")
+    limit = doc["lineage_limit_bytes"]
+    need(type(limit) is int and limit == LINEAGE_LIMIT,
+         f"invalid {name} lineage limit")
+    writes = doc["checked_writes_by_writer"]
+    exact_fields(writes, FALLBACK_WRITERS, "checked_writes_by_writer")
+    need(all(type(n) is int and 0 <= n < 1 << 63 for n in writes.values()),
+         f"invalid {name} checked_writes_by_writer counter")
+    tiers = doc["tier_high_water_bytes"]
+    exact_fields(tiers, FALLBACK_KEYS, "tier_high_water_bytes")
+    # Peaks from different times need not sum to the overall peak.
+    for field, value in (*tiers.items(),
+                         ("shared_high_water_bytes",
+                          doc["shared_high_water_bytes"])):
+        need(type(value) is int and 0 <= value <= peak,
+             f"invalid {name} byte accounting: {field}")
+
+
 def fallback_toggle(run, spec):
     doc, desc = pinned_doc(run / "fallback-toggle.json",
                            spec["fallback_audit_sha256"], FALLBACK_LIMIT)
@@ -332,23 +386,29 @@ def fallback_toggle(run, spec):
             "profile", "manifest_sha256", "recipe_sha256",
         )},
     }
+    # This capture only admits the default budget, with no toggle override.
     need(isinstance(doc, dict) and type(doc.get("attempt")) is int and
          doc == expected, "foreign or malformed fallback toggle")
     return desc
 
 
-def check_fallback_receipts(owner_doc, worker_doc, worker_desc, toggle_sha,
-                            streams):
+def check_fallback_receipts(owner_doc, worker_doc, worker_desc, lineage_desc,
+                            toggle_sha, streams):
     exact_fields(owner_doc, {
         "schema", "toggle_sha256", "pid", "lease", "child_exit",
         "stage_sha256", "terminal_sha256", "worker_sha256",
     }, "fallback owner")
     exact_fields(worker_doc, {
         "schema", "toggle_sha256", "pid", "lease", "report",
-        "lineage_sha256", "chooser_event_diagnostics",
-    }, "fallback worker")
+        "lineage_sha256", "lineage_encoded_bytes", "chooser_event_diagnostics",
+    } | FALLBACK_ACCOUNTING_FIELDS, "fallback worker")
+    check_fallback_accounting(worker_doc, "fallback worker")
+    encoded = worker_doc["lineage_encoded_bytes"]
+    need(type(encoded) is int and 0 <= encoded <= LINEAGE_LIMIT and
+         encoded == lineage_desc["size"],
+         "lineage size differs from worker receipt or exceeds limit")
     need(owner_doc["schema"] == "b2-fallback-exact-owner/1" and
-         worker_doc["schema"] == "b2-fallback-exact-worker/2" and
+         worker_doc["schema"] == "b2-fallback-exact-worker/3" and
          owner_doc["toggle_sha256"] == worker_doc["toggle_sha256"] ==
          toggle_sha and owner_doc["worker_sha256"] == worker_desc["sha256"],
          "foreign fallback schema, toggle or worker digest")
@@ -460,11 +520,11 @@ class PhysicalReader:
 
 def match_physical(stream, expected, guard):
     previous, matched, index = "", 0, 0
-    while line := stream.readline(LINEAGE_LIMIT + 1):
+    while line := stream.readline(PHYSICAL_ROW_LIMIT + 1):
         if index % 1024 == 0:
             guard()
         index += 1
-        need(len(line) <= LINEAGE_LIMIT and line.endswith(b"\n"),
+        need(len(line) <= PHYSICAL_ROW_LIMIT and line.endswith(b"\n"),
              "truncated or over-budget physical row")
         row = decode(line.decode("utf-8"))
         need(isinstance(row, list) and len(row) == 2 and hex_key(row[0])
@@ -533,9 +593,11 @@ def fallback_inputs(owner):
     sidecars, raw_docs, failures = {}, {}, []
     directory = owner / "fallback"
     lineage, counts = None, None
-    for name, limit in (("owner.json", FALLBACK_LIMIT),
-                        ("worker.json", FALLBACK_LIMIT),
-                        ("lineage.ndjson", LINEAGE_LIMIT)):
+    limits = {"owner.json": FALLBACK_LIMIT, "worker.json": FALLBACK_LIMIT,
+              "lineage.ndjson": LINEAGE_LIMIT}
+    if os.path.lexists(directory / "refusal.json"):
+        limits = {"refusal.json": FALLBACK_LIMIT}
+    for name, limit in limits.items():
         try:
             raw_docs[name], sidecars[f"fallback/{name}"] = bound_bytes(
                 directory / name, limit)
@@ -546,13 +608,57 @@ def fallback_inputs(owner):
     try:
         need(stat.S_IMODE(directory.lstat().st_mode) == 0o700,
              "fallback receipt directory is not private")
-        need({path.name for path in directory.iterdir()} ==
-             {"owner.json", "worker.json", "lineage.ndjson"},
+        need({path.name for path in directory.iterdir()} == limits.keys(),
              "unexpected fallback receipt")
-        lineage, counts = parse_lineage(raw_docs.pop("lineage.ndjson"))
+        if "lineage.ndjson" in raw_docs:
+            lineage, counts = parse_lineage(raw_docs.pop("lineage.ndjson"))
     except (OSError, ValueError, RecursionError) as err:
         failures.append(str(err))
     return sidecars, raw_docs, lineage, counts, failures
+
+
+def parse_refusal(raw, toggle_sha):
+    doc = decode(raw.decode("utf-8"))
+    exact_fields(doc, {
+        "schema", "toggle_sha256", "pid", "reason", "site", "writer", "tier",
+        "tiers", "elapsed_ns", "lineage_encoded_bytes",
+    } | FALLBACK_ACCOUNTING_FIELDS, "fallback refusal")
+    need(doc["schema"] == "b2-fallback-exact-refusal/2" and
+         doc["toggle_sha256"] == toggle_sha and type(doc["pid"]) is int and
+         0 < doc["pid"] < 1 << 63, "foreign or malformed fallback refusal")
+    reason, site, writer = doc["reason"], doc["site"], doc["writer"]
+    need(isinstance(reason, str) and isinstance(site, str) and
+         site in FALLBACK_REFUSAL_SITES.get(reason, ()),
+         "invalid fallback refusal reason or site")
+    need(isinstance(writer, str) and writer in FALLBACK_WRITERS,
+         "invalid fallback refusal writer")
+    tier, tiers = doc["tier"], doc["tiers"]
+    need(isinstance(tier, str) and isinstance(tiers, list) and
+         all(isinstance(t, str) and t in FALLBACK_KEYS for t in tiers),
+         "invalid fallback refusal tier provenance")
+    if tier == "shared":
+        valid_tiers = len(tiers) >= 2 and tiers == sorted(set(tiers))
+    elif tier in ("unknown", "observer"):
+        valid_tiers = not tiers
+    else:
+        valid_tiers = tiers == [tier]
+    need(valid_tiers, "invalid fallback refusal tier provenance")
+    if reason == "not_finished":
+        need(tier == "observer" and writer == "observer",
+             "invalid fallback unfinished worker provenance")
+    elapsed = doc["elapsed_ns"]
+    need(type(elapsed) is int and 0 <= elapsed <= 28_800_000_000_000,
+         "invalid fallback refusal elapsed_ns")
+    encoded = doc["lineage_encoded_bytes"]
+    if reason == "serializer_limit":
+        need(writer == "lineage_encoder" and tier == "observer" and
+             type(encoded) is int and LINEAGE_LIMIT < encoded < 1 << 63,
+             "invalid fallback serializer limit refusal")
+    else:
+        need(encoded is None and writer != "lineage_encoder",
+             "unexpected lineage size or writer on observer refusal")
+    check_fallback_accounting(doc, "fallback refusal")
+    return doc
 
 
 def fallback_measurement(run, spec, toggle_desc, streams, evidence):
@@ -562,15 +668,21 @@ def fallback_measurement(run, spec, toggle_desc, streams, evidence):
               "v3_label": FALLBACK_V3_LABEL, "sidecars": sidecars}
     try:
         need(not failures, "; ".join(failures))
+        need(fallback_toggle(run, spec) == toggle_desc,
+             "fallback toggle changed after activation")
+        if "refusal.json" in raw_docs:
+            refusal = parse_refusal(raw_docs["refusal.json"],
+                                    toggle_desc["sha256"])
+            return {**result, "reason": refusal["reason"], "refusal": refusal}
         need(lineage is not None and all(name in streams for name in
                                          FALLBACK_PHYSICAL),
              "missing fallback physical publication stream")
-        need(fallback_toggle(run, spec) == toggle_desc,
-             "fallback toggle changed after activation")
         lineage_sha = check_fallback_receipts(
             decode(raw_docs["owner.json"].decode("utf-8")),
             decode(raw_docs["worker.json"].decode("utf-8")),
-            sidecars["fallback/worker.json"], toggle_desc["sha256"], streams)
+            sidecars["fallback/worker.json"],
+            sidecars["fallback/lineage.ndjson"], toggle_desc["sha256"],
+            streams)
         need(lineage_sha == sidecars["fallback/lineage.ndjson"]["sha256"],
              "lineage SHA differs from worker receipt")
     except (OSError, ValueError, RecursionError) as err:

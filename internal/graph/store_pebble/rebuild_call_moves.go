@@ -191,7 +191,14 @@ func (p *rebuildCallMoves) edge(key []byte) (*graph.Edge, error) {
 // apply runs inside the caller's write scope, after every move has proved.
 // Each window first frees all old keys, then admits claims in receipt order.
 // Read the planned payload and raw key from scratch, not from an earlier window.
-func (p *rebuildCallMoves) apply(ctx context.Context, planned uint64) error {
+func (p *rebuildCallMoves) apply(ctx context.Context, planned uint64, source ...rebuildfallbackaudit.Writer) error {
+	writer := rebuildfallbackaudit.WriterCallMoves
+	if len(source) != 0 {
+		writer = source[0]
+	}
+	if p.fallbackDjango {
+		writer = rebuildfallbackaudit.WriterDjango
+	}
 	if p.ordered != planned {
 		return invalid(p.label + " ordered move count does not match plan")
 	}
@@ -204,7 +211,7 @@ func (p *rebuildCallMoves) apply(ctx context.Context, planned uint64) error {
 			if prior == nil {
 				return invalid(p.label + " move has no old edge")
 			}
-			return p.b.deleteEdge(old, prior)
+			return p.b.deleteEdge(old, prior, writer)
 		}); err != nil {
 			return err
 		}
@@ -224,10 +231,10 @@ func (p *rebuildCallMoves) apply(ctx context.Context, planned uint64) error {
 			if p.fallbackDjango {
 				tags = takeFallbackMove(old, e)
 			}
-			if err := p.b.addEdgeWithFallback(e, rebuildEdgeCustody{raw: raw}, tags); err != nil {
+			if err := p.b.addEdgeWithFallback(e, rebuildEdgeCustody{raw: raw}, tags, writer); err != nil {
 				return err
 			}
-			checkFallbackMove(old, e, tags)
+			checkFallbackMove(old, e, tags, writer)
 			return nil
 		}); err != nil {
 			return err

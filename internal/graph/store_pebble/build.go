@@ -353,7 +353,7 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 			return err
 		}
 		if selectFallback {
-			rebuildfallbackaudit.SelectLink(r.key, key, value)
+			rebuildfallbackaudit.SelectLink(r.key, key, value, rebuildfallbackaudit.WriterRelations)
 		}
 		for _, pair := range edgeIndexRows(e, id, owner, key, value) {
 			if err := gold.add(pair.key, pair.value); err != nil {

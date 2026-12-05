@@ -11,6 +11,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 // ErrRebuildLinkIsolation marks a refused private holdout or restoration.
@@ -481,7 +482,7 @@ func (b *BuildStore) restoreRebuildDeclarations(ctx context.Context) (err error)
 		if err != nil {
 			return err
 		}
-		return b.writeEdgeRecord(e, r.key[len(prefix):], r.value, rebuildEdgeCustody{}, false)
+		return b.writeEdgeRecord(e, r.key[len(prefix):], r.value, rebuildEdgeCustody{}, false, rebuildfallbackaudit.WriterRestore)
 	}); err != nil {
 		return err
 	}

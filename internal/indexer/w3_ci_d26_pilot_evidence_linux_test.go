@@ -16,12 +16,11 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
-const (
-	w3D26PilotJSONLimit    = 64 << 10
-	w3D26PilotLineageLimit = 64 << 20
-)
+const w3D26PilotJSONLimit = 64 << 10
 
 // w3D26PilotPack runs only after the real Product process exits successfully.
 // It records stream sizes, not stream contents or exact-publication count credit.
@@ -82,7 +81,7 @@ func w3D26PilotPack(evidenceDir, outputDir, toggleSHA string) error {
 		for _, name := range names {
 			limit := int64(w3D26PilotJSONLimit)
 			if name == "lineage.ndjson" {
-				limit = w3D26PilotLineageLimit
+				limit = w3FallbackLineageLimit
 			}
 			raw, err := w3D26PilotRead(filepath.Join(fallbackDir, name), limit)
 			if err != nil {
@@ -195,7 +194,7 @@ func w3D26PilotFields(raw []byte, names ...string) (map[string]json.RawMessage, 
 		if err := decoder.Decode(&value); err != nil {
 			return nil, err
 		}
-		if bytes.Equal(value, []byte("null")) {
+		if bytes.Equal(value, []byte("null")) && name != "lineage_encoded_bytes" {
 			return nil, fmt.Errorf("null D26 pilot receipt field: %s", name)
 		}
 		fields[name] = value
@@ -224,49 +223,94 @@ func w3D26PilotDigest(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+var w3D26PilotWriters = []string{"pending", "relations", "call_moves", "factory_chain", "value_refs", "django", "grpc", "external_calls", "fn_value", "restore", "contracts", "observer", "lineage_encoder"}
+
+func w3D26PilotRefusalReason(site string) string {
+	switch site {
+	case "coverage_invalid", "explicit_invalidate", "proposal_without_turn", "proposal_bad_tier", "set_after_select", "untagged_overwrite", "tombstone_successor", "select_untagged", "empty_field_payload":
+		return "invalid_tier"
+	case "coverage_incomplete":
+		return "incomplete_tier"
+	case "proposal_budget", "pending_key_budget", "selected_key_budget", "field_key_budget", "field_site_budget":
+		return "budget"
+	case "nested_turn", "open_turn":
+		return "open_proposals"
+	case "empty_selected_key", "empty_field_key", "unselected_link":
+		return "unselected_key"
+	case "repeat_proposal", "repeat_selection", "repeat_field_key", "duplicate_selected_key":
+		return "duplicate_key"
+	case "selection_digest", "field_link_digest":
+		return "digest_conflict"
+	case "worker_not_finished":
+		return "not_finished"
+	case "lineage_limit":
+		return "serializer_limit"
+	default:
+		return ""
+	}
+}
+
 func w3D26PilotRefusal(raw []byte, toggleSHA string) error {
-	if _, err := w3D26PilotFields(raw, "schema", "toggle_sha256", "pid", "reason", "tier", "high_water_bytes", "budget_bytes", "tier_high_water_bytes", "shared_high_water_bytes"); err != nil {
+	if _, err := w3D26PilotFields(raw, "schema", "toggle_sha256", "pid", "reason", "tier", "tiers", "site", "writer", "elapsed_ns", "high_water_bytes", "budget_bytes", "tier_high_water_bytes", "shared_high_water_bytes", "checked_writes_by_writer", "lineage_encoded_bytes", "lineage_limit_bytes"); err != nil {
 		return err
 	}
 	var refusal struct {
-		Schema    string `json:"schema"`
-		ToggleSHA string `json:"toggle_sha256"`
-		PID       int64  `json:"pid"`
-		Reason    string `json:"reason"`
-		Tier      string `json:"tier"`
-		HighWater int64  `json:"high_water_bytes"`
-		Budget    int64  `json:"budget_bytes"`
+		Schema    string   `json:"schema"`
+		ToggleSHA string   `json:"toggle_sha256"`
+		PID       int64    `json:"pid"`
+		Reason    string   `json:"reason"`
+		Tier      string   `json:"tier"`
+		Tiers     []string `json:"tiers"`
+		Site      string   `json:"site"`
+		Writer    string   `json:"writer"`
+		ElapsedNS int64    `json:"elapsed_ns"`
+		Size      *int64   `json:"lineage_encoded_bytes"`
 	}
 	if err := json.Unmarshal(raw, &refusal); err != nil {
 		return err
 	}
-	if refusal.Schema != "b2-fallback-exact-refusal/1" || refusal.ToggleSHA != toggleSHA || refusal.PID <= 0 {
+	if refusal.Schema != "b2-fallback-exact-refusal/2" || refusal.ToggleSHA != toggleSHA || refusal.PID <= 0 {
 		return errors.New("foreign D26 pilot fallback refusal schema, toggle or PID")
 	}
-	switch refusal.Reason {
-	case "budget", "invalid_tier", "incomplete_tier", "open_proposals", "unselected_key", "duplicate_key", "digest_conflict", "not_finished":
-	default:
-		return errors.New("unknown D26 pilot fallback refusal reason")
+	if refusal.Reason == "" || w3D26PilotRefusalReason(refusal.Site) != refusal.Reason || !slices.Contains(w3D26PilotWriters, refusal.Writer) || refusal.ElapsedNS < 0 || refusal.ElapsedNS > 28800000000000 {
+		return errors.New("invalid D26 pilot refusal site, writer or time")
 	}
-	if (refusal.Tier != "" && !slices.Contains(w3D26PilotTiers, refusal.Tier)) ||
-		(refusal.Reason == "not_finished" && refusal.Tier != "") {
-		return errors.New("invalid D26 pilot fallback refusal tier")
+	for i, tier := range refusal.Tiers {
+		if !slices.Contains(w3D26PilotTiers, tier) || i > 0 && refusal.Tiers[i-1] >= tier {
+			return errors.New("invalid D26 pilot fallback refusal tiers")
+		}
+	}
+	switch refusal.Tier {
+	case "observer", "unknown":
+		if len(refusal.Tiers) != 0 { return errors.New("unexpected D26 pilot refusal tiers") }
+	case "shared":
+		if len(refusal.Tiers) < 2 { return errors.New("missing D26 pilot shared tiers") }
+	default:
+		if len(refusal.Tiers) != 1 || refusal.Tiers[0] != refusal.Tier { return errors.New("invalid D26 pilot sole tier") }
+	}
+	if refusal.Reason == "serializer_limit" {
+		if refusal.Size == nil || *refusal.Size <= w3FallbackLineageLimit || refusal.Writer != "lineage_encoder" || refusal.Tier != "observer" {
+			return errors.New("invalid D26 pilot lineage overflow")
+		}
+	} else if refusal.Size != nil || refusal.Writer == "lineage_encoder" {
+		return errors.New("unexpected D26 pilot encoded size or writer on observer refusal")
 	}
 	return w3D26PilotCapacity(raw)
 }
 
-// This pilot is explicitly measuring at 1 GiB, not measuring W1 at 32 MiB.
 func w3D26PilotCapacity(raw []byte) error {
 	var capacity struct {
 		HighWater int64           `json:"high_water_bytes"`
 		Budget    int64           `json:"budget_bytes"`
 		Tiers     json.RawMessage `json:"tier_high_water_bytes"`
 		Shared    int64           `json:"shared_high_water_bytes"`
+		Writers   json.RawMessage `json:"checked_writes_by_writer"`
+		Limit     int64           `json:"lineage_limit_bytes"`
 	}
 	if err := json.Unmarshal(raw, &capacity); err != nil {
 		return err
 	}
-	if capacity.Budget != 1<<30 || capacity.HighWater < 0 || capacity.HighWater > capacity.Budget || capacity.Shared < 0 || capacity.Shared > capacity.HighWater {
+	if capacity.Budget != rebuildfallbackaudit.DefaultExactBudgetBytes || capacity.Limit != w3FallbackLineageLimit || capacity.HighWater < 0 || capacity.HighWater > capacity.Budget || capacity.Shared < 0 || capacity.Shared > capacity.HighWater {
 		return errors.New("invalid D26 pilot capacity")
 	}
 	fields, err := w3D26PilotFields(capacity.Tiers, w3D26PilotTiers...)
@@ -279,11 +323,21 @@ func w3D26PilotCapacity(raw []byte) error {
 			return errors.New("invalid D26 pilot tier capacity")
 		}
 	}
+	writers, err := w3D26PilotFields(capacity.Writers, w3D26PilotWriters...)
+	if err != nil {
+		return err
+	}
+	for _, raw := range writers {
+		var value int64
+		if err := json.Unmarshal(raw, &value); err != nil || value < 0 {
+			return errors.New("invalid D26 pilot writer count")
+		}
+	}
 	return nil
 }
 
 func w3D26PilotWorker(workerRaw, ownerRaw, lineage []byte, toggleSHA string) error {
-	fields, err := w3D26PilotFields(workerRaw, "schema", "toggle_sha256", "pid", "lease", "report", "lineage_sha256", "chooser_event_diagnostics", "high_water_bytes", "budget_bytes", "tier_high_water_bytes", "shared_high_water_bytes")
+	fields, err := w3D26PilotFields(workerRaw, "schema", "toggle_sha256", "pid", "lease", "report", "lineage_sha256", "chooser_event_diagnostics", "high_water_bytes", "budget_bytes", "tier_high_water_bytes", "shared_high_water_bytes", "checked_writes_by_writer", "lineage_encoded_bytes", "lineage_limit_bytes")
 	if err != nil {
 		return err
 	}
@@ -296,6 +350,7 @@ func w3D26PilotWorker(workerRaw, ownerRaw, lineage []byte, toggleSHA string) err
 		PID        int64  `json:"pid"`
 		Lease      string `json:"lease"`
 		LineageSHA string `json:"lineage_sha256"`
+		Size *int64 `json:"lineage_encoded_bytes"`
 	}
 	var owner struct {
 		Schema    string `json:"schema"`
@@ -311,7 +366,7 @@ func w3D26PilotWorker(workerRaw, ownerRaw, lineage []byte, toggleSHA string) err
 	if err := json.Unmarshal(ownerRaw, &owner); err != nil {
 		return err
 	}
-	if worker.Schema != "b2-fallback-exact-worker/2" || owner.Schema != "b2-fallback-exact-owner/1" ||
+	if worker.Schema != "b2-fallback-exact-worker/3" || owner.Schema != "b2-fallback-exact-owner/1" ||
 		worker.ToggleSHA != toggleSHA || owner.ToggleSHA != toggleSHA || owner.WorkerSHA != w3D26PilotDigest(workerRaw) {
 		return errors.New("foreign D26 pilot owner or worker schema, toggle or worker digest")
 	}
@@ -319,7 +374,7 @@ func w3D26PilotWorker(workerRaw, ownerRaw, lineage []byte, toggleSHA string) err
 		!filepath.IsAbs(worker.Lease) || strings.ContainsRune(worker.Lease, 0) || owner.Lease != worker.Lease {
 		return errors.New("invalid D26 pilot worker PID, lease or exit")
 	}
-	if worker.LineageSHA != w3D26PilotDigest(lineage) {
+	if worker.Size == nil || *worker.Size != int64(len(lineage)) || *worker.Size > w3FallbackLineageLimit || worker.LineageSHA != w3D26PilotDigest(lineage) {
 		return errors.New("D26 pilot lineage SHA-256 mismatch")
 	}
 	if len(lineage) != 0 && lineage[len(lineage)-1] != '\n' {

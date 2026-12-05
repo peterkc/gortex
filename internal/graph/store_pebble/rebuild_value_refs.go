@@ -11,6 +11,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -81,7 +82,7 @@ func (b *BuildStore) RebuildValueRefs(ctx context.Context, receipts iter.Seq2[Pa
 	if err := p.order(ctx); err != nil {
 		return 0, err
 	}
-	return moves, b.withWrites(func() error { return p.apply(ctx, moves) })
+	return moves, b.withWrites(func() error { return p.apply(ctx, moves, rebuildfallbackaudit.WriterValueRefs) })
 }
 
 func (p *rebuildValueRefs) visit(ctx context.Context, prefix []byte, visit func(row) error) error {

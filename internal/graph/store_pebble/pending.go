@@ -173,8 +173,8 @@ func (b *BuildStore) putEdge(e *graph.Edge) error {
 	return b.writePendingEdge(e, rebuildEdgeCustody{}, false)
 }
 
-func (b *BuildStore) putEdgeWithCustody(e *graph.Edge, custody rebuildEdgeCustody) error {
-	return b.writePendingEdge(e, custody, false)
+func (b *BuildStore) putEdgeWithCustody(e *graph.Edge, custody rebuildEdgeCustody, writer ...rebuildfallbackaudit.Writer) error {
+	return b.writePendingEdge(e, custody, false, writer...)
 }
 
 // refreshPendingEdge verifies custody against the still-saved payload and
@@ -202,11 +202,11 @@ func (b *BuildStore) refreshPendingEdgeUnproved(e *graph.Edge) error {
 
 // clearRecorder lets a payload replacement invalidate the old key's
 // recorder when the incoming row has no lineage.
-func (b *BuildStore) writePendingEdge(e *graph.Edge, custody rebuildEdgeCustody, clearRecorder bool) error {
-	return b.writePendingEdgeWithFallback(e, custody, clearRecorder, 0)
+func (b *BuildStore) writePendingEdge(e *graph.Edge, custody rebuildEdgeCustody, clearRecorder bool, writer ...rebuildfallbackaudit.Writer) error {
+	return b.writePendingEdgeWithFallback(e, custody, clearRecorder, 0, writer...)
 }
 
-func (b *BuildStore) writePendingEdgeWithFallback(e *graph.Edge, custody rebuildEdgeCustody, clearRecorder bool, tags rebuildfallbackaudit.LinkTags) error {
+func (b *BuildStore) writePendingEdgeWithFallback(e *graph.Edge, custody rebuildEdgeCustody, clearRecorder bool, tags rebuildfallbackaudit.LinkTags, writer ...rebuildfallbackaudit.Writer) error {
 	if graph.IsProxyID(e.From) || graph.IsProxyID(e.To) {
 		return invalid("proxy edge cannot be published")
 	}
@@ -215,14 +215,14 @@ func (b *BuildStore) writePendingEdgeWithFallback(e *graph.Edge, custody rebuild
 	if err != nil {
 		return err
 	}
-	return b.writeEdgeRecordWithFallback(e, key, raw, custody, clearRecorder, tags)
+	return b.writeEdgeRecordWithFallback(e, key, raw, custody, clearRecorder, tags, writer...)
 }
 
-func (b *BuildStore) writeEdgeRecord(e *graph.Edge, key, raw []byte, custody rebuildEdgeCustody, clearRecorder bool) error {
-	return b.writeEdgeRecordWithFallback(e, key, raw, custody, clearRecorder, 0)
+func (b *BuildStore) writeEdgeRecord(e *graph.Edge, key, raw []byte, custody rebuildEdgeCustody, clearRecorder bool, writer ...rebuildfallbackaudit.Writer) error {
+	return b.writeEdgeRecordWithFallback(e, key, raw, custody, clearRecorder, 0, writer...)
 }
 
-func (b *BuildStore) writeEdgeRecordWithFallback(e *graph.Edge, key, raw []byte, custody rebuildEdgeCustody, clearRecorder bool, tags rebuildfallbackaudit.LinkTags) error {
+func (b *BuildStore) writeEdgeRecordWithFallback(e *graph.Edge, key, raw []byte, custody rebuildEdgeCustody, clearRecorder bool, tags rebuildfallbackaudit.LinkTags, writer ...rebuildfallbackaudit.Writer) error {
 	recorder, err := custody.encode(raw)
 	if err != nil {
 		return err
@@ -247,11 +247,13 @@ func (b *BuildStore) writeEdgeRecordWithFallback(e *graph.Edge, key, raw []byte,
 	if err := batch.Commit(pebble.NoSync); err != nil {
 		return err
 	}
-	rebuildfallbackaudit.SetLink(key, raw, tags)
+	if rebuildfallbackaudit.ExactEnabled() {
+		rebuildfallbackaudit.SetLink(key, raw, tags, writer...)
+	}
 	return nil
 }
 
-func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge) error {
+func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge, writer ...rebuildfallbackaudit.Writer) error {
 	// Central deletes also invalidate lineage for any later reuse of this key.
 	recorderKey := rebuildLinkRecorderKey(key)
 	recorded, err := pendingGet(b.pending, recorderKey, func([]byte) (bool, error) {
@@ -284,7 +286,9 @@ func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge) error {
 	if err := batch.Commit(pebble.NoSync); err != nil {
 		return err
 	}
-	rebuildfallbackaudit.SetLink(key, nil, 0)
+	if rebuildfallbackaudit.ExactEnabled() {
+		rebuildfallbackaudit.SetLink(key, nil, 0, writer...)
+	}
 	return nil
 }
 

@@ -14,31 +14,52 @@ import (
 	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
-const w3FallbackLineageLimit = 64 << 20
+// 128 MiB for writer and pilot reader. Mini-shaped extrapolation 52.7–65.0 MiB, not measured.
+const w3FallbackLineageLimit int64 = 128 << 20
 
-func w3WriteFallbackLineage(dir string, rows []rebuildfallbackaudit.PublishedRow) (digest string, err error) {
-	f, err := os.OpenFile(filepath.Join(dir, "lineage.ndjson"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	hash := sha256.New()
-	out := io.MultiWriter(f, hash)
-	remaining := w3FallbackLineageLimit
+var errW3FallbackLineageLimit = errors.New("chooser lineage receipt exceeded its limit")
+
+func w3EncodeFallbackLineage(out io.Writer, rows []rebuildfallbackaudit.PublishedRow, limit int64) (int64, error) {
+	var size int64
 	for _, row := range rows {
 		raw, err := json.Marshal(row)
 		if err != nil {
-			return "", err
+			return 0, err
 		}
-		if len(raw)+1 > remaining {
-			return "", errors.New("chooser lineage receipt exceeded its limit")
-		}
-		remaining -= len(raw) + 1
-		if _, err := out.Write(append(raw, '\n')); err != nil {
-			return "", err
+		size += int64(len(raw)) + 1
+		if size <= limit {
+			if _, err := out.Write(append(raw, '\n')); err != nil {
+				return 0, err
+			}
 		}
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	if size > limit {
+		return size, errW3FallbackLineageLimit
+	}
+	return size, nil
+}
+
+func w3WriteFallbackLineage(dir string, rows []rebuildfallbackaudit.PublishedRow, limit int64) (digest string, size int64, err error) {
+	path := filepath.Join(dir, "lineage.ndjson")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", 0, err
+	}
+	hash := sha256.New()
+	size, err = w3EncodeFallbackLineage(io.MultiWriter(f, hash), rows, limit)
+	closeErr := f.Close()
+	if err == errW3FallbackLineageLimit {
+		// Only remove the prefix created by this attempt. Never create a normal
+		// worker receipt or leave a partial lineage beside a valid refusal.
+		if cleanupErr := errors.Join(closeErr, os.Remove(path)); cleanupErr != nil {
+			return "", 0, cleanupErr
+		}
+		return "", size, err
+	}
+	if err := errors.Join(err, closeErr); err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), size, nil
 }
 
 // w3FallbackPublishedCounts reports claimed surviving writes. The owner-side
@@ -73,50 +94,75 @@ func w3FallbackPublishedCounts(rows []rebuildfallbackaudit.PublishedRow, report 
 // w3WritePublishedWorker serializes the qualified published counts, or refuses
 // to create a worker receipt if any claim is invalid.
 func w3WritePublishedWorker(audit *w3FallbackRun, lease string, rows []rebuildfallbackaudit.PublishedRow, report rebuildfallbackaudit.Report, capacity rebuildfallbackaudit.ExactCapacity) error {
+	_, err := w3WritePublishedWorkerWithLimit(audit, lease, rows, report, capacity, w3FallbackLineageLimit)
+	return err
+}
+
+func w3WritePublishedWorkerWithLimit(audit *w3FallbackRun, lease string, rows []rebuildfallbackaudit.PublishedRow, report rebuildfallbackaudit.Report, capacity rebuildfallbackaudit.ExactCapacity, limit int64) (int64, error) {
 	chooserEventDiagnostics := report.Counts
 	if err := w3FallbackPublishedCounts(rows, &report); err != nil {
-		return err
+		return 0, err
 	}
-	lineageSHA, err := w3WriteFallbackLineage(audit.dir, rows)
+	lineageSHA, size, err := w3WriteFallbackLineage(audit.dir, rows, limit)
 	if err != nil {
-		return err
+		return size, err
 	}
-	return w3FallbackWrite(audit.dir, "worker.json", w3FallbackWorkerReceipt{
-		Schema: "b2-fallback-exact-worker/2", ToggleSHA256: audit.digest,
+	return size, w3FallbackWrite(audit.dir, "worker.json", w3FallbackWorkerReceipt{
+		Schema: "b2-fallback-exact-worker/3", ToggleSHA256: audit.digest,
 		PID: os.Getpid(), Lease: lease, Report: report, LineageSHA256: lineageSHA,
 		ChooserEventDiagnostics: chooserEventDiagnostics, ExactCapacity: capacity,
+		LineageEncodedBytes: size, LineageLimitBytes: limit,
 	})
 }
 
-// A refused observer must never enter the normal lineage/receipt writer.
 func w3FinishFallbackWorker(audit *w3FallbackRun, lease string, observer *rebuildfallbackaudit.Observer, stderr io.Writer) error {
+	return w3FinishFallbackWorkerWithLimit(audit, lease, observer, stderr, w3FallbackLineageLimit)
+}
+
+func w3FinishFallbackWorkerWithLimit(audit *w3FallbackRun, lease string, observer *rebuildfallbackaudit.Observer, stderr io.Writer, limit int64) error {
 	rows, diagnostic := observer.InspectExactRows()
 	report := observer.Stop()
+	var encoded *int64
+	var writeErr error
+	if diagnostic.Reason == "" {
+		size, err := w3WritePublishedWorkerWithLimit(audit, lease, rows, report, diagnostic.ExactCapacity, limit)
+		writeErr = err
+		if err == nil || err == errW3FallbackLineageLimit {
+			encoded = &size
+		}
+		if err == errW3FallbackLineageLimit {
+			diagnostic.Reason, diagnostic.Site = "serializer_limit", "lineage_limit"
+			diagnostic.Writer, diagnostic.Tier = rebuildfallbackaudit.WriterLineageEncoder, "observer"
+			diagnostic.Tiers = []rebuildfallbackaudit.Tier{}
+			diagnostic.ElapsedNS = observer.ElapsedNS()
+		}
+	}
 	outcome := "qualified"
 	if diagnostic.Reason != "" {
 		outcome = "refused"
+	} else if writeErr != nil {
+		outcome = "write_error"
 	}
-	// The line describes the observer outcome, even when a receipt cannot
-	// be written. The tier map has only string keys and integer values.
 	peaks, _ := json.Marshal(diagnostic.TierHighWaterBytes)
-	_, printErr := fmt.Fprintf(stderr, "W3 fallback exact capacity: outcome=%s pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d tier_high_water_bytes=%s shared_high_water_bytes=%d\n",
-		outcome, os.Getpid(), audit.digest, diagnostic.HighWaterBytes, diagnostic.BudgetBytes, peaks, diagnostic.SharedHighWaterBytes)
+	writers, _ := json.Marshal(diagnostic.ExactCapacity.CheckedWritesByWriter)
+	encodedText, _ := json.Marshal(encoded)
+	_, printErr := fmt.Fprintf(stderr, "W3 fallback exact capacity: outcome=%s pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d tier_high_water_bytes=%s shared_high_water_bytes=%d lineage_encoded_bytes=%s lineage_limit_bytes=%d checked_writes_by_writer=%s\n",
+		outcome, os.Getpid(), audit.digest, diagnostic.HighWaterBytes, diagnostic.BudgetBytes, peaks, diagnostic.SharedHighWaterBytes, encodedText, limit, writers)
 	if diagnostic.Reason == "" {
-		if err := w3WritePublishedWorker(audit, lease, rows, report, diagnostic.ExactCapacity); err != nil {
-			return err
-		}
-		return printErr
+		return errors.Join(writeErr, printErr)
 	}
 	receipt := struct {
-		Schema       string `json:"schema"`
-		ToggleSHA256 string `json:"toggle_sha256"`
-		PID          int    `json:"pid"`
+		Schema              string `json:"schema"`
+		ToggleSHA256        string `json:"toggle_sha256"`
+		PID                 int    `json:"pid"`
+		LineageEncodedBytes *int64 `json:"lineage_encoded_bytes"`
+		LineageLimitBytes   int64  `json:"lineage_limit_bytes"`
 		rebuildfallbackaudit.ExactDiagnostic
-	}{"b2-fallback-exact-refusal/1", audit.digest, os.Getpid(), diagnostic}
+	}{"b2-fallback-exact-refusal/2", audit.digest, os.Getpid(), encoded, limit, diagnostic}
 	status := "exact fallback refused"
 	if err := w3FallbackWrite(audit.dir, "refusal.json", receipt); err != nil {
-		// Filesystem errors may include paths; expose only the bounded diagnostic.
+		// Do not leak the lease, key or filesystem path on this channel.
 		status = "exact fallback refusal write failed"
 	}
-	return fmt.Errorf("%s: reason=%s tier=%s pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d", status, diagnostic.Reason, diagnostic.Tier, receipt.PID, receipt.ToggleSHA256, diagnostic.HighWaterBytes, diagnostic.BudgetBytes)
+	return fmt.Errorf("%s: reason=%s site=%s writer=%s tier=%s elapsed_ns=%d pid=%d toggle_sha256=%s lineage_encoded_bytes=%s lineage_limit_bytes=%d", status, diagnostic.Reason, diagnostic.Site, diagnostic.Writer, diagnostic.Tier, diagnostic.ElapsedNS, receipt.PID, receipt.ToggleSHA256, encodedText, limit)
 }

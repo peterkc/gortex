@@ -145,7 +145,7 @@ func Invalidate(t Tier) {
 		o.mu.Lock()
 		o.report.Invalid[t] = true
 		if o.exact != nil {
-			o.exact.rememberFailure("invalid_tier", t)
+			o.rememberFailure("invalid_tier", SiteExplicitInvalidate, WriterObserver, t, tierProvenance(t))
 		}
 		o.mu.Unlock()
 	}

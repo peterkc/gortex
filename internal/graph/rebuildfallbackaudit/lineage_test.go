@@ -129,21 +129,24 @@ func TestExactBudgetExhaustionInvalidates(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		tier Tier
+		provenance Tier
+		site string
+		writer Writer
 		add  func(*Observer)
 	}{
-		{"proposal", V10, func(o *Observer) {
+		{"proposal", V10, V10, "proposal_budget", WriterObserver, func(o *Observer) {
 			done := BeginEdges()
 			defer done()
 			ObserveEdge(V10, "bare_scope.parameter", &graph.Edge{To: "old"}, &graph.Edge{To: "new"})
 		}},
-		{"live key", V1, func(o *Observer) { SetLink([]byte("x"), []byte("raw"), linkTag(V10)) }},
-		{"published key", V1, func(o *Observer) {
+		{"live key", V1, V10, "pending_key_budget", WriterPending, func(o *Observer) { SetLink([]byte("x"), []byte("raw"), linkTag(V10)) }},
+		{"published key", V1, V10, "selected_key_budget", WriterRelations, func(o *Observer) {
 			SetLink([]byte("x"), []byte("raw"), linkTag(V10))
 			o.exact.remaining = 0
 			SelectLink([]byte("x"), []byte("published"), []byte("raw"))
 		}},
-		{"field key", V7, func(o *Observer) { AcceptFields([]byte("x"), []byte("raw"), []FieldSite{{Name: "binding"}}) }},
-		{"field site", V7, func(o *Observer) {
+		{"field key", V7, V7, "field_key_budget", WriterContracts, func(o *Observer) { AcceptFields([]byte("x"), []byte("raw"), []FieldSite{{Name: "binding"}}) }},
+		{"field site", V7, V7, "field_site_budget", WriterContracts, func(o *Observer) {
 			o.exact.remaining = 128 + len("x")
 			AcceptFields([]byte("x"), []byte("raw"), []FieldSite{{Name: "binding"}})
 		}},
@@ -156,8 +159,13 @@ func TestExactBudgetExhaustionInvalidates(t *testing.T) {
 			}
 			tc.add(o)
 			finishExactTest()
-			_, ok := o.ExactRows()
-			require.False(t, ok)
+			rows, r := o.InspectExactRows()
+			require.Nil(t, rows)
+			require.Equal(t, "budget", r.Reason)
+			require.Equal(t, tc.site, r.Site)
+			require.Equal(t, tc.writer, r.Writer)
+			require.Equal(t, tc.provenance, r.Tier)
+			require.Equal(t, []Tier{tc.provenance}, r.Tiers)
 			require.True(t, o.Stop().Invalid[tc.tier])
 		})
 	}
@@ -176,10 +184,12 @@ func TestExactTaggedDeletionAndKeyReuse(t *testing.T) {
 			require.Zero(t, SavedLink(old))
 			require.Equal(t, charged, o.exact.remaining, "deleted key remains charged")
 			wantOK, wantRows := true, 0
+			var wantSite string
 			switch mode {
 			case "untagged successor":
-				SetLink(old, raw, 0)
+				SetLink(old, raw, 0, WriterFactoryChain)
 				wantOK = false
+				wantSite = "untagged_overwrite"
 			case "tagged successor":
 				SetLink(old, raw, tags)
 				SelectLink(old, old, raw)
@@ -189,11 +199,23 @@ func TestExactTaggedDeletionAndKeyReuse(t *testing.T) {
 				CheckLinkSuccessor(old, next, same, 0)
 				SetLink(next, raw, 0)
 				wantOK = !same
+				if same {
+					wantSite = "tombstone_successor"
+				}
 			}
 			finishExactTest()
-			rows, ok := o.ExactRows()
-			require.Equal(t, wantOK, ok)
+			rows, diagnostic := o.InspectExactRows()
+			require.Equal(t, wantOK, diagnostic.Reason == "")
 			require.Len(t, rows, wantRows)
+			if !wantOK {
+				require.Equal(t, "invalid_tier", diagnostic.Reason)
+				require.Equal(t, wantSite, diagnostic.Site)
+				require.Equal(t, V10, diagnostic.Tier)
+				require.Equal(t, []Tier{V10}, diagnostic.Tiers)
+			} else if wantRows == 1 {
+				sum := sha256.Sum256(raw)
+				require.Equal(t, []PublishedRow{{Key: "6f6c64", SHA256: hex.EncodeToString(sum[:]), Links: []Tier{V10}}}, rows)
+			}
 		})
 	}
 }

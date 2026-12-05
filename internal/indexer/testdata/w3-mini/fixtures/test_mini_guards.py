@@ -12,11 +12,25 @@ import mini
 import exact_rehearsal
 from capture import (
     FALLBACK_STAGES, FALLBACK_TERMINAL, check_fallback_receipts,
-    decode, save, sha,
+    decode, match_physical, parse_refusal, save, sha,
 )
 
 # Fixed protocol inventory, independent of the validator's FALLBACK_KEYS.
 TIERS = ("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V10")
+WRITERS = (
+    "pending", "relations", "call_moves", "factory_chain", "value_refs",
+    "django", "grpc", "external_calls", "fn_value", "restore", "contracts",
+    "observer", "lineage_encoder",
+)
+TERMINAL_ACCOUNTING = {
+    "lineage_limit_bytes": 134217728,
+    "checked_writes_by_writer": dict.fromkeys(WRITERS, 0) | {"pending": 129},
+}
+BYTE_ACCOUNTING = {
+    "high_water_bytes": 2000, "budget_bytes": 134217728,
+    "tier_high_water_bytes": dict.fromkeys(TIERS, 0) | {"V7": 1400},
+    "shared_high_water_bytes": 1000,
+}
 
 
 class MiniGuardTests(unittest.TestCase):
@@ -194,9 +208,10 @@ class MiniGuardTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "zero physical threshold spill"):
                 spill("captureLateContractSources", 1, invalid)
 
-    def test_chooser_diagnostic_keys_and_values(self):
+    def test_worker_diagnostics_and_byte_accounting(self):
         toggle = "a" * 64
         sealed = {"sha256": "b" * 64}
+        lineage = {"size": 134217728, "sha256": "c" * 64}
         names = (*FALLBACK_STAGES, FALLBACK_TERMINAL)
         streams = dict.fromkeys(names, sealed)
         owner = {"schema": "b2-fallback-exact-owner/1",
@@ -207,14 +222,18 @@ class MiniGuardTests(unittest.TestCase):
                  "worker_sha256": sealed["sha256"]}
         counts = dict.fromkeys(TIERS, 0)
         diagnostics = counts | {"V2": 2}
-        worker = {"schema": "b2-fallback-exact-worker/2",
+        worker = {"schema": "b2-fallback-exact-worker/3",
                   "toggle_sha256": toggle, "pid": 7, "lease": "/lease",
                   "report": {"Counts": counts, "Invalid": {}, "Finished": True,
                              "Completed": dict.fromkeys(TIERS, True)},
                   "lineage_sha256": "c" * 64,
-                  "chooser_event_diagnostics": diagnostics}
+                  "chooser_event_diagnostics": diagnostics,
+                  "lineage_encoded_bytes": 134217728,
+                  **BYTE_ACCOUNTING, **TERMINAL_ACCOUNTING}
         self.assertEqual(
-            check_fallback_receipts(owner, worker, sealed, toggle, streams),
+            check_fallback_receipts(
+                owner, worker, sealed, lineage, toggle, streams,
+            ),
             "c" * 64,
         )
         for invalid, reason in (
@@ -231,8 +250,76 @@ class MiniGuardTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     check_fallback_receipts(
                         owner, dict(worker, chooser_event_diagnostics=invalid),
-                        sealed, toggle, streams,
+                        sealed, lineage, toggle, streams,
                     )
+
+        bare_worker = {key: value for key, value in worker.items()
+                       if key not in BYTE_ACCOUNTING}
+        metrics = {**BYTE_ACCOUNTING, "high_water_bytes": 134217728}
+        self.assertEqual(check_fallback_receipts(
+            owner, bare_worker | metrics, sealed, lineage, toggle, streams,
+        ), "c" * 64)
+        for invalid in (
+            {},
+            metrics | {"budget_bytes": 1 << 30},
+            metrics | {"high_water_bytes": 134217729},
+            metrics | {"tier_high_water_bytes": dict.fromkeys(TIERS[:-1], 0)},
+            metrics | {"shared_high_water_bytes": -1},
+        ):
+            with self.subTest(metrics=invalid), self.assertRaises(ValueError):
+                check_fallback_receipts(
+                    owner, bare_worker | invalid, sealed, lineage, toggle,
+                    streams)
+
+        writes = worker["checked_writes_by_writer"]
+        without_observer = {k: n for k, n in writes.items() if k != "observer"}
+        for changes, size in (
+            ({"lineage_encoded_bytes": 134217729}, 134217729),
+            ({"lineage_encoded_bytes": 3}, 4),
+            ({"lineage_encoded_bytes": True}, 1),
+            ({"checked_writes_by_writer": without_observer}, 134217728),
+            ({"checked_writes_by_writer": writes | {"pending": True}},
+             134217728),
+            ({"lineage_limit_bytes": 64 << 20}, 134217728),
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                check_fallback_receipts(
+                    owner, worker | changes, sealed, lineage | {"size": size},
+                    toggle, streams,
+                )
+
+    def test_physical_read_limit_stays_64_mib(self):
+        stream = Mock()
+        stream.readline.return_value = b""
+        match_physical(stream, {}, Mock())
+        stream.readline.assert_called_once_with((64 << 20) + 1)
+
+    def test_refusal_requires_exact_serializer_size_and_provenance(self):
+        path = self.root / "refusal.json"
+        toggle = "a" * 64
+        refusal = {
+            "schema": "b2-fallback-exact-refusal/2", "toggle_sha256": toggle,
+            "pid": 7, "reason": "serializer_limit", "site": "lineage_limit",
+            "writer": "lineage_encoder", "tier": "observer", "tiers": [],
+            "elapsed_ns": 28_800_000_000_000,
+            "lineage_encoded_bytes": 134217729,
+            **BYTE_ACCOUNTING, **TERMINAL_ACCOUNTING,
+        }
+        save(path, refusal)
+        self.assertEqual(parse_refusal(path.read_bytes(), toggle), refusal)
+        writes = refusal["checked_writes_by_writer"]
+        for changes in (
+            {"lineage_encoded_bytes": 134217728},
+            {"elapsed_ns": 28_800_000_000_001},
+            {"site": "worker_not_finished"},
+            {"writer": "observer"}, {"tiers": ["V7"]},
+            {"checked_writes_by_writer": {k: writes[k] for k in WRITERS[:-1]}},
+        ):
+            with self.subTest(changes=changes):
+                path.unlink()
+                save(path, refusal | changes)
+                with self.assertRaises(ValueError):
+                    parse_refusal(path.read_bytes(), toggle)
 
 
 if __name__ == "__main__":

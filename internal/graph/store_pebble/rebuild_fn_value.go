@@ -12,6 +12,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -81,7 +82,7 @@ func (b *BuildStore) RebuildFnValueCallbacks(ctx context.Context, receipts iter.
 	}
 	err = b.withWrites(func() error {
 		return visitRebuildScratchKeyedEdges(ctx, b.pending, p.column('w'), 0, "function-value registration key", func(e *graph.Edge) error {
-			if err := b.addEdgeWithCustody(e, rebuildEdgeCustody{proof: rebuildProofFnValueCallback}); err != nil {
+			if err := b.addEdgeWithCustody(e, rebuildEdgeCustody{proof: rebuildProofFnValueCallback}, rebuildfallbackaudit.WriterFnValue); err != nil {
 				return err
 			}
 			count++
