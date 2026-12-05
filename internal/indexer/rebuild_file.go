@@ -289,11 +289,12 @@ func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel stri
 	if result == nil {
 		return store_pebble.ParseFacts{}, fmt.Errorf("extract %s: no parse facts", rel)
 	}
+	if stream == nil && !skipped && !extractionDispositionFor(result).omitSecondarySourceScans() {
+		idx.applyCoverageDomains(graphPath, lang, prepared, result)
+	}
 	if stream == nil && !skipped {
-		if !extractionDispositionFor(result).omitSecondarySourceScans() {
-			idx.applyCoverageDomains(graphPath, lang, prepared, result)
-		}
 		stampRebuildExtractionGraphFingerprint(result)
+		canonicalizeRebuildExtractionEdges(graphPath, lang, result.Edges)
 		idx.stampContractDependencyInputs(graphPath, lang, prepared, result)
 	}
 	// ParseFacts v2 stores the literal receipt origin in File.FilePath and

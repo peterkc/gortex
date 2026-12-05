@@ -146,6 +146,10 @@ func (idx *Indexer) rebuildExtractorRecipe(base rebuildDigest, input rebuildInpu
 		b = binary.AppendUvarint(b, rebuildBuiltinReceiverCaptureVersion)
 	}
 	b = binary.AppendUvarint(b, rebuildContractCaptureVersion)
+	// Only Elixir receipts change; reject a cached pre-canonicalization slice.
+	if input.Language == "elixir" {
+		b = binary.AppendUvarint(b, 1) // unordered Elixir extraction groups
+	}
 	b = binary.AppendUvarint(b, postExtractionPolicyVersion)
 	b = binary.AppendUvarint(b, uint64(extractorVersionForLang(input.Language)))
 	if parser.ExtensionNeedsContentProbe(input.Path) {

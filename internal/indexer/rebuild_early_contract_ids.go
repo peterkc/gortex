@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/contracts"
@@ -124,7 +125,7 @@ func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebbl
 	if err := f.bindRouterHandlerIDs(ctx, view); err != nil {
 		return nil, err
 	}
-	if err := w3HoldoutEarly("pre-router-join", repo, map[string]any{"records": f.registry.All(), "facts": f.routers}); err != nil {
+	if err := w3HoldoutRouterJoin("pre-router-join", repo, map[string]any{"facts": f.routers}, f.registry.All()); err != nil {
 		return nil, err
 	}
 	overlapFiles, err := joinRebuildRouterPrefixes(ctx, view, f.registry, repo, workspace, f.routers)
@@ -132,7 +133,7 @@ func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebbl
 		return nil, err
 	}
 	f.routerOverlapFiles = overlapFiles
-	if err := w3HoldoutEarly("post-router-join", repo, map[string]any{"records": f.registry.All(), "overlap": overlapFiles}); err != nil {
+	if err := w3HoldoutRouterJoin("post-router-join", repo, map[string]any{"overlap": overlapFiles}, f.registry.All()); err != nil {
 		return nil, err
 	}
 	ids := make(rebuildEarlyContractIDs)
@@ -143,6 +144,18 @@ func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebbl
 		}
 	}
 	return ids, ctx.Err()
+}
+
+// w3HoldoutRouterJoin writes the disposable pre/post join witness, not graph input.
+func w3HoldoutRouterJoin(family, repo string, payload map[string]any, records []contracts.Contract) error {
+	// Registry.All ranges ID buckets in map order. Preserve receipt order
+	// inside each bucket and never pass this copy back to the registry.
+	records = slices.Clone(records)
+	slices.SortStableFunc(records, func(a, b contracts.Contract) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	payload["records"] = records
+	return w3HoldoutEarly(family, repo, payload)
 }
 
 // bindRouterHandlerIDs replays the symbol moves that can change the native
