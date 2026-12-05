@@ -1,0 +1,4 @@
+os ubuntu-24.04-arm
+race false
+count 1
+pkg ./internal/indexer ^TestW3EarlyRouterWitnessOrder$
