@@ -253,8 +253,8 @@ func (b *BuildStore) writeEdgeRecordWithFallback(e *graph.Edge, key, raw []byte,
 	return nil
 }
 
-func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge, writer ...rebuildfallbackaudit.Writer) error {
-	// Central deletes also invalidate lineage for any later reuse of this key.
+func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge, origin rebuildfallbackaudit.DeleteOrigin, writer ...rebuildfallbackaudit.Writer) error {
+	// Central deletes remove live lineage and record the caller’s reason.
 	recorderKey := rebuildLinkRecorderKey(key)
 	recorded, err := pendingGet(b.pending, recorderKey, func([]byte) (bool, error) {
 		return true, nil
@@ -287,7 +287,7 @@ func (b *BuildStore) deleteEdge(key []byte, edge *graph.Edge, writer ...rebuildf
 		return err
 	}
 	if rebuildfallbackaudit.ExactEnabled() {
-		rebuildfallbackaudit.SetLink(key, nil, 0, writer...)
+		rebuildfallbackaudit.DeleteLink(key, origin, writer...)
 	}
 	return nil
 }
@@ -311,7 +311,7 @@ func (b *BuildStore) evict(prefix []byte) (nodes, edges int, err error) {
 			if err != nil {
 				return err
 			}
-			if err := b.deleteEdge(r.key, e); err != nil {
+			if err := b.deleteEdge(r.key, e, rebuildfallbackaudit.DeleteOriginNodeRemoval); err != nil {
 				return err
 			}
 			edges++
@@ -328,7 +328,7 @@ func (b *BuildStore) evict(prefix []byte) (nodes, edges int, err error) {
 			if e == nil {
 				return invalid("missing edge in private reverse index")
 			}
-			if err := b.deleteEdge(r.value, e); err != nil {
+			if err := b.deleteEdge(r.value, e, rebuildfallbackaudit.DeleteOriginNodeRemoval); err != nil {
 				return err
 			}
 			edges++

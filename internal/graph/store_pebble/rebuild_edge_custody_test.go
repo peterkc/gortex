@@ -6,6 +6,7 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 func TestRebuildEdgeCustodyDeletedOrReplaced(t *testing.T) {
@@ -23,7 +24,7 @@ func TestRebuildEdgeCustodyDeletedOrReplaced(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, rebuildProofReceiver, got.proof)
 			if !replace {
-				require.NoError(t, b.deleteEdge(key, e))
+				require.NoError(t, b.deleteEdge(key, e, rebuildfallbackaudit.DeleteOriginUnknown))
 				got, err = readRebuildEdgeCustody(b.pending, key)
 				require.NoError(t, err)
 				require.Zero(t, got)

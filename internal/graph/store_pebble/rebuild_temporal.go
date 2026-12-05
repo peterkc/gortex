@@ -13,6 +13,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
@@ -657,7 +658,7 @@ func (p *RebuildTemporalPass) deleteIfPresent(key []byte) error {
 	if err != nil || e == nil {
 		return err
 	}
-	return p.build.deleteEdge(key, e)
+	return p.build.deleteEdge(key, e, rebuildfallbackaudit.DeleteOriginTemporal)
 }
 
 func (p *RebuildTemporalPass) insertIfAbsent(e *graph.Edge, custody rebuildEdgeCustody, inheritedRaw bool) error {

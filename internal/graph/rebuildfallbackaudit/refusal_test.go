@@ -115,6 +115,13 @@ func TestExactRefusalPredicates(t *testing.T) {
 			require.Equal(t, tc.tiers, r.Tiers)
 			require.Equal(t, tc.site, r.Site)
 			require.Equal(t, tc.writer, r.Writer)
+			if tc.site == SiteTombstoneSuccessor || tc.site == SiteSelectUntagged {
+				require.Equal(t, DeleteOriginUnknown, r.DeleteOrigin)
+				require.Equal(t, WriterPending, r.DeleteWriter)
+			} else {
+				require.Equal(t, DeleteOriginNone, r.DeleteOrigin)
+				require.Empty(t, r.DeleteWriter)
+			}
 			require.GreaterOrEqual(t, r.ElapsedNS, int64(0))
 			encoded, err := json.Marshal(r.Tiers)
 			require.NoError(t, err)
@@ -158,6 +165,9 @@ func TestExactRefusalBudgetPeak(t *testing.T) {
 				HighWaterBytes: tc.booked, BudgetBytes: tc.budget,
 				TierHighWaterBytes: exactTestTierPeaks(map[Tier]int{V7: tc.booked}),
 				CheckedWritesByWriter: exactTestWriterCounts(nil),
+				EvaluatedWritesByWriter:  exactTestWriterCounts(nil),
+				AfterLatchWritesByWriter: exactTestWriterCounts(nil),
+				V2ReassertedByWriter:     exactTestWriterCounts(nil),
 			}, r.ExactCapacity)
 		})
 	}
@@ -200,12 +210,16 @@ func TestExactRefusalPeakAcrossRefund(t *testing.T) {
 		HighWaterBytes: 449, BudgetBytes: 134217728,
 		TierHighWaterBytes: exactTestTierPeaks(map[Tier]int{V2: 449, V4: 160}),
 		CheckedWritesByWriter: exactTestWriterCounts(map[Writer]uint64{WriterPending: 1}),
+		EvaluatedWritesByWriter:  exactTestWriterCounts(map[Writer]uint64{WriterPending: 1}),
+		AfterLatchWritesByWriter: exactTestWriterCounts(nil),
+		V2ReassertedByWriter:     exactTestWriterCounts(nil),
 	}
 	require.Equal(t, want, r.ExactCapacity)
 	SelectLink([]byte("k"), []byte("K"), []byte("v"))
 	rows, r = o.InspectExactRows()
 	require.Empty(t, r.Reason)
 	want.CheckedWritesByWriter[WriterRelations] = 1
+	want.EvaluatedWritesByWriter[WriterRelations] = 1
 	require.Equal(t, want, r.ExactCapacity)
 	require.Len(t, rows, 1)
 }
@@ -234,6 +248,9 @@ func TestExactCapacityAttributesRetainedAndSelectedKeysAtChargeTime(t *testing.T
 		HighWaterBytes: 650, BudgetBytes: 134217728, SharedHighWaterBytes: 262,
 		TierHighWaterBytes: exactTestTierPeaks(map[Tier]int{V4: 2, V7: 257, V10: 129}),
 		CheckedWritesByWriter: exactTestWriterCounts(map[Writer]uint64{WriterPending: 6, WriterRelations: 3, WriterContracts: 1}),
+		EvaluatedWritesByWriter:  exactTestWriterCounts(map[Writer]uint64{WriterPending: 6, WriterRelations: 3, WriterContracts: 1}),
+		AfterLatchWritesByWriter: exactTestWriterCounts(nil),
+		V2ReassertedByWriter:     exactTestWriterCounts(nil),
 	}, r.ExactCapacity)
 }
 
@@ -278,11 +295,20 @@ func TestExactRefusalKeepsFirstDurationAndWriter(t *testing.T) {
 	require.Equal(t, int64(40), o.ElapsedNS())
 	want := exactTestWriterCounts(map[Writer]uint64{WriterRestore: 1, WriterGRPC: 1, WriterValueRefs: 1, WriterRelations: 1, WriterExternalCalls: 1, WriterContracts: 1})
 	require.Equal(t, want, r.CheckedWritesByWriter)
+	require.Equal(t, exactTestWriterCounts(map[Writer]uint64{WriterRestore: 1, WriterGRPC: 1}), r.EvaluatedWritesByWriter)
+	require.Equal(t, exactTestWriterCounts(map[Writer]uint64{WriterValueRefs: 1, WriterRelations: 1, WriterExternalCalls: 1, WriterContracts: 1}), r.AfterLatchWritesByWriter)
+	require.Equal(t, exactTestWriterCounts(nil), r.V2ReassertedByWriter)
 	r.Tiers[0] = V1
 	r.CheckedWritesByWriter[WriterGRPC] = 123
+	r.EvaluatedWritesByWriter[WriterGRPC] = 123
+	r.AfterLatchWritesByWriter[WriterGRPC] = 123
+	r.V2ReassertedByWriter[WriterGRPC] = 123
 	_, again := o.InspectExactRows()
 	require.Equal(t, []Tier{V10, V4}, again.Tiers)
 	require.Equal(t, want, again.CheckedWritesByWriter)
+	require.Equal(t, uint64(1), again.EvaluatedWritesByWriter[WriterGRPC])
+	require.Zero(t, again.AfterLatchWritesByWriter[WriterGRPC])
+	require.Zero(t, again.V2ReassertedByWriter[WriterGRPC])
 	require.Equal(t, int64(17), again.ElapsedNS)
 }
 
@@ -365,6 +391,7 @@ func TestExactCapacityOffDoesNotObserve(t *testing.T) {
 	// The OFF observer does not dereference sites, retain keys, or collect fields.
 	ObserveEdge(V1, "", nil, nil)
 	SetLink([]byte("k"), []byte("v"), linkTag(V1))
+	DeleteLink([]byte("k"), DeleteOriginPolicyRevert)
 	require.Zero(t, SavedLink([]byte("k")))
 	require.Zero(t, TakeEdge(nil, nil))
 	SelectLink([]byte("k"), []byte("K"), []byte("v"))
@@ -372,4 +399,41 @@ func TestExactCapacityOffDoesNotObserve(t *testing.T) {
 	CheckLinkSuccessor([]byte("k"), []byte("other"), true, 0, WriterRestore)
 	done()
 	require.False(t, Enabled())
+}
+
+func TestExactWriteSplitAfterInvalidationAndLatch(t *testing.T) {
+	o := StartExact(nil)
+	defer o.Stop()
+	key, raw := []byte("key"), []byte("raw")
+	SetLink(key, raw, linkTag(V2))
+	DeleteLink(key, DeleteOriginSourceReindex)
+	Invalidate(V8)                      // first diagnostic but no exact latch
+	SetLink(key, raw, 0, WriterFnValue) // checked and latches
+	CheckLinkSuccessor(key, []byte("different"), true, 0, WriterCallMoves)
+	DeleteLink(key, DeleteOriginPolicyRevert)
+	SetLink(key, raw, 0, WriterFnValue)
+	finishExactTest()
+	_, r := o.InspectExactRows()
+	require.Equal(t, SiteExplicitInvalidate, r.Site)
+	require.Equal(t, DeleteOriginNone, r.DeleteOrigin)
+	require.Empty(t, r.DeleteWriter)
+	require.Equal(t, exactTestWriterCounts(map[Writer]uint64{WriterPending: 3, WriterFnValue: 2, WriterCallMoves: 1}), r.CheckedWritesByWriter)
+	require.Equal(t, exactTestWriterCounts(map[Writer]uint64{WriterPending: 2, WriterFnValue: 1}), r.EvaluatedWritesByWriter)
+	require.Equal(t, exactTestWriterCounts(map[Writer]uint64{WriterPending: 1, WriterFnValue: 1, WriterCallMoves: 1}), r.AfterLatchWritesByWriter)
+	require.Equal(t, exactTestWriterCounts(nil), r.V2ReassertedByWriter)
+}
+
+func TestExactSuccessorAfterLatchDoesNotAddInvalidTier(t *testing.T) {
+	o := StartExact(nil)
+	defer o.Stop()
+	key, raw := []byte("key"), []byte("raw")
+	SetLink(key, raw, linkTag(V2))
+	DeleteLink(key, DeleteOriginPolicyRevert)
+	AcceptFields(key, nil, []FieldSite{{}}) // latch V7, not V1
+	CheckLinkSuccessor(key, []byte("other"), true, 0)
+	finishExactTest()
+	_, r := o.InspectExactRows()
+	require.Equal(t, SiteEmptyFieldPayload, r.Site)
+	require.Equal(t, uint64(1), r.AfterLatchWritesByWriter[WriterCallMoves])
+	require.Equal(t, map[Tier]bool{V7: true}, o.Stop().Invalid)
 }

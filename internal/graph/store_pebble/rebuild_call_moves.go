@@ -211,7 +211,7 @@ func (p *rebuildCallMoves) apply(ctx context.Context, planned uint64, source ...
 			if prior == nil {
 				return invalid(p.label + " move has no old edge")
 			}
-			return p.b.deleteEdge(old, prior, writer)
+			return p.b.deleteEdge(old, prior, rebuildfallbackaudit.DeleteOriginCallMove, writer)
 		}); err != nil {
 			return err
 		}

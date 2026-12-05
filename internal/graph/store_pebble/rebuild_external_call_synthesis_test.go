@@ -10,6 +10,7 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 func TestRebuildExternalCallOptionalCreator(t *testing.T) {
@@ -598,7 +599,7 @@ func TestRebuildExternalCallMovedDuplicatePayload(t *testing.T) {
 				moved.Line++
 				// Deliberately install a recorder at a different recording site.
 				require.NoError(t, b.withWrites(func() error {
-					if err := b.deleteEdge(pendingEdgeKey(&live), &live); err != nil {
+					if err := b.deleteEdge(pendingEdgeKey(&live), &live, rebuildfallbackaudit.DeleteOriginUnknown); err != nil {
 						return err
 					}
 					return b.addEdgeWithCustody(&moved, rebuildEdgeCustody{raw: pendingEdgeKey(first)})

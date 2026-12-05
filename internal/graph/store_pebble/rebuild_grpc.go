@@ -585,7 +585,7 @@ func (p *rebuildGRPC) apply(ctx context.Context) error {
 					return err
 				}
 			}
-			return p.b.deleteEdge(key, e, rebuildfallbackaudit.WriterGRPC)
+			return p.b.deleteEdge(key, e, rebuildfallbackaudit.DeleteOriginGRPC, rebuildfallbackaudit.WriterGRPC)
 		}); err != nil {
 			return err
 		}

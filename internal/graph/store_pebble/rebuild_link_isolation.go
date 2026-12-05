@@ -285,7 +285,7 @@ func (b *BuildStore) holdRebuildEdge(ctx context.Context, r row) error {
 	if err := b.captureRebuildFrameworkHeldMarker(e, r.key, deferred); err != nil {
 		return err
 	}
-	if err := b.deleteEdge(r.key, e); err != nil {
+	if err := b.deleteEdge(r.key, e, rebuildfallbackaudit.DeleteOriginIsolation); err != nil {
 		return err
 	}
 	// A supported receipt may point to a held-out winner. Remove its

@@ -8,6 +8,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/rebuildfallbackaudit"
 )
 
 var ErrRebuildFrameworkFamilyGate = errors.New("pebble rebuild framework family gate failed")
@@ -78,7 +79,7 @@ func (b *BuildStore) RebuildFrameworkFamilyGate(ctx context.Context, ordinarySyn
 			return err
 		}
 		return visitRebuildScratchKeyedEdges(ctx, b.pending, prefix, 0, "framework family drop identity", func(e *graph.Edge) error {
-			if err := b.deleteEdge(pendingEdgeKey(e), e); err != nil {
+			if err := b.deleteEdge(pendingEdgeKey(e), e, rebuildfallbackaudit.DeleteOriginFamilyGate); err != nil {
 				return err
 			}
 			removed++

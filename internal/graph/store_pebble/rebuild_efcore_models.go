@@ -584,7 +584,7 @@ func (p *rebuildEFCore) apply(ctx context.Context) error {
 		if rebuildfallbackaudit.ExactEnabled() && rebuildfallbackaudit.SavedLink(key) != 0 {
 			rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V1)
 		}
-		return p.b.deleteEdge(key, e)
+		return p.b.deleteEdge(key, e, rebuildfallbackaudit.DeleteOriginEFCore)
 	}); err != nil {
 		return err
 	}

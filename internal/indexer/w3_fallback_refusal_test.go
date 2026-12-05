@@ -33,13 +33,18 @@ func TestW3FallbackRefusalHandoff(t *testing.T) {
 	require.NoError(t, err)
 	var doc map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(body, &doc))
-	require.Equal(t, `"b2-fallback-exact-refusal/2"`, string(doc["schema"]))
+	require.Equal(t, `"b2-fallback-exact-refusal/3"`, string(doc["schema"]))
 	require.Equal(t, `"explicit_invalidate"`, string(doc["site"]))
 	require.Equal(t, `"observer"`, string(doc["writer"]))
+	require.Equal(t, `"none"`, string(doc["delete_origin"]))
+	require.Equal(t, `""`, string(doc["delete_writer"]))
 	require.Equal(t, `["V8"]`, string(doc["tiers"]))
 	require.Equal(t, "null", string(doc["lineage_encoded_bytes"]))
 	require.Equal(t, "405", string(doc["high_water_bytes"]))
-	require.Contains(t, string(doc["checked_writes_by_writer"]), `"pending":1`)
+	require.JSONEq(t, `{"pending":1,"relations":0,"call_moves":0,"factory_chain":0,"value_refs":0,"django":0,"grpc":0,"external_calls":0,"fn_value":0,"restore":0,"contracts":1,"observer":0,"lineage_encoder":0}`, string(doc["checked_writes_by_writer"]))
+	require.JSONEq(t, string(doc["checked_writes_by_writer"]), string(doc["evaluated_writes_by_writer"]))
+	require.JSONEq(t, `{"pending":0,"relations":0,"call_moves":0,"factory_chain":0,"value_refs":0,"django":0,"grpc":0,"external_calls":0,"fn_value":0,"restore":0,"contracts":0,"observer":0,"lineage_encoder":0}`, string(doc["after_latch_writes_by_writer"]))
+	require.JSONEq(t, string(doc["after_latch_writes_by_writer"]), string(doc["v2_reasserted_by_writer"]))
 	require.ErrorContains(t, refuse(rebuildfallbackaudit.V2), "exact fallback refusal write failed:")
 	again, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -78,13 +83,16 @@ func TestW3FallbackQualifiedHandoff(t *testing.T) {
 	worker, err := os.ReadFile(filepath.Join(a.dir, "worker.json"))
 	require.NoError(t, err)
 	require.JSONEq(t, fmt.Sprintf(`{
-		"schema":"b2-fallback-exact-worker/3","toggle_sha256":%q,"pid":%d,"lease":"lease",
+		"schema":"b2-fallback-exact-worker/4","toggle_sha256":%q,"pid":%d,"lease":"lease",
 		"report":{"Counts":{"V1":1,"V2":0,"V3":0,"V4":1,"V5":0,"V6":0,"V7":1,"V8":0,"V10":0},
 			"Completed":{"V1":true,"V2":true,"V3":true,"V4":true,"V5":true,"V6":true,"V7":true,"V8":true,"V10":true},"Invalid":{},"Finished":true},
 		"chooser_event_diagnostics":{"V1":1,"V2":0,"V3":0,"V4":1,"V5":0,"V6":0,"V7":2,"V8":0,"V10":0},
 		"lineage_sha256":"%x","high_water_bytes":387,"budget_bytes":%d,
 		"lineage_encoded_bytes":%d,"lineage_limit_bytes":%d,
 		"checked_writes_by_writer":{"pending":1,"relations":1,"call_moves":0,"factory_chain":0,"value_refs":0,"django":0,"grpc":0,"external_calls":0,"fn_value":0,"restore":0,"contracts":1,"observer":0,"lineage_encoder":0},
+		"evaluated_writes_by_writer":{"pending":1,"relations":1,"call_moves":0,"factory_chain":0,"value_refs":0,"django":0,"grpc":0,"external_calls":0,"fn_value":0,"restore":0,"contracts":1,"observer":0,"lineage_encoder":0},
+		"after_latch_writes_by_writer":{"pending":0,"relations":0,"call_moves":0,"factory_chain":0,"value_refs":0,"django":0,"grpc":0,"external_calls":0,"fn_value":0,"restore":0,"contracts":0,"observer":0,"lineage_encoder":0},
+		"v2_reasserted_by_writer":{"pending":0,"relations":0,"call_moves":0,"factory_chain":0,"value_refs":0,"django":0,"grpc":0,"external_calls":0,"fn_value":0,"restore":0,"contracts":0,"observer":0,"lineage_encoder":0},
 		"tier_high_water_bytes":{"V1":160,"V2":0,"V3":0,"V4":0,"V5":0,"V6":0,"V7":257,"V8":0,"V10":0},"shared_high_water_bytes":130
 	}`, a.digest, os.Getpid(), sha256.Sum256(lineage), rebuildfallbackaudit.DefaultExactBudgetBytes, len(lineage), w3FallbackLineageLimit), string(worker))
 	require.NoFileExists(t, filepath.Join(a.dir, "refusal.json"))
@@ -171,10 +179,67 @@ func TestW3FallbackSerializerRefusalHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(body, &doc))
 	require.Equal(t, `"lineage_limit"`, string(doc["site"]))
+	require.Equal(t, `"none"`, string(doc["delete_origin"]))
+	require.Equal(t, `""`, string(doc["delete_writer"]))
 	require.Equal(t, "1", string(doc["lineage_limit_bytes"]))
 	var size int64
 	require.NoError(t, json.Unmarshal(doc["lineage_encoded_bytes"], &size))
 	require.Greater(t, size, int64(1))
 	require.NoFileExists(t, filepath.Join(a.dir, "worker.json"))
 	require.NoFileExists(t, filepath.Join(a.dir, "lineage.ndjson"))
+}
+
+func TestW3FallbackReassertedWorkerAndRefusalWire(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refuse=%t", refuse), func(t *testing.T) {
+			a := &w3FallbackRun{dir: t.TempDir(), digest: w3FallbackSHA([]byte("toggle"))}
+			o := rebuildfallbackaudit.StartExact(nil)
+			defer o.Stop()
+			w3FinishExactTestCoverage()
+			done := rebuildfallbackaudit.BeginEdges()
+			edge := &graph.Edge{}
+			rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V2, "", edge, edge)
+			tags := rebuildfallbackaudit.TakeEdge(edge, edge)
+			done()
+			key, raw := []byte("private key"), []byte("private payload")
+			rebuildfallbackaudit.SetLink(key, raw, tags)
+			rebuildfallbackaudit.DeleteLink(key, rebuildfallbackaudit.DeleteOriginPolicyRevert)
+			writer := rebuildfallbackaudit.WriterFnValue
+			if refuse {
+				writer = rebuildfallbackaudit.WriterPending
+			}
+			rebuildfallbackaudit.SetLink(key, raw, 0, writer)
+			rebuildfallbackaudit.SelectLink(key, key, raw)
+			var stderr bytes.Buffer
+			err := w3FinishFallbackWorker(a, "lease", o, &stderr)
+			name := "worker.json"
+			if refuse {
+				require.ErrorContains(t, err, "site=untagged_overwrite")
+				name = "refusal.json"
+				require.NoFileExists(t, filepath.Join(a.dir, "lineage.ndjson"))
+			} else {
+				require.NoError(t, err)
+				lineage, err := os.ReadFile(filepath.Join(a.dir, "lineage.ndjson"))
+				require.NoError(t, err)
+				require.Empty(t, lineage)
+			}
+			var doc map[string]json.RawMessage
+			body, err := os.ReadFile(filepath.Join(a.dir, name))
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(body, &doc))
+			if refuse {
+				require.Equal(t, `"policy_revert"`, string(doc["delete_origin"]))
+				require.Equal(t, `"pending"`, string(doc["delete_writer"]))
+				require.Contains(t, string(doc["after_latch_writes_by_writer"]), `"relations":1`)
+				require.Contains(t, string(doc["v2_reasserted_by_writer"]), `"fn_value":0`)
+			} else {
+				require.Contains(t, string(doc["v2_reasserted_by_writer"]), `"fn_value":1`)
+				require.Contains(t, string(doc["evaluated_writes_by_writer"]), `"relations":1`)
+				require.Contains(t, string(doc["chooser_event_diagnostics"]), `"V2":1`)
+				require.Contains(t, string(doc["report"]), `"V2":0`)
+			}
+			require.NotContains(t, string(body), "private")
+			require.NotContains(t, stderr.String(), "private")
+		})
+	}
 }

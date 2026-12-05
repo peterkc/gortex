@@ -277,10 +277,18 @@ FALLBACK_WRITERS = {
     "django", "grpc", "external_calls", "fn_value", "restore", "contracts",
     "observer", "lineage_encoder",
 }
+FALLBACK_WRITE_FIELDS = (
+    "checked_writes_by_writer", "evaluated_writes_by_writer",
+    "after_latch_writes_by_writer", "v2_reasserted_by_writer",
+)
 FALLBACK_ACCOUNTING_FIELDS = {
     "budget_bytes", "high_water_bytes", "tier_high_water_bytes",
     "shared_high_water_bytes", "lineage_limit_bytes",
-    "checked_writes_by_writer",
+} | set(FALLBACK_WRITE_FIELDS)
+FALLBACK_DELETE_ORIGINS = {
+    "none", "unknown", "policy_revert", "source_reindex", "reindex",
+    "explicit", "node_removal", "call_move", "csharp_partial", "efcore",
+    "external_calls", "family_gate", "grpc", "isolation", "temporal",
 }
 FALLBACK_REFUSAL_SITES = {
     "invalid_tier": {
@@ -353,10 +361,17 @@ def check_fallback_accounting(doc, name):
     limit = doc["lineage_limit_bytes"]
     need(type(limit) is int and limit == LINEAGE_LIMIT,
          f"invalid {name} lineage limit")
-    writes = doc["checked_writes_by_writer"]
-    exact_fields(writes, FALLBACK_WRITERS, "checked_writes_by_writer")
-    need(all(type(n) is int and 0 <= n < 1 << 63 for n in writes.values()),
-         f"invalid {name} checked_writes_by_writer counter")
+    for field in FALLBACK_WRITE_FIELDS:
+        writes = doc[field]
+        exact_fields(writes, FALLBACK_WRITERS, field)
+        need(all(type(n) is int and 0 <= n < 1 << 63
+                 for n in writes.values()), f"invalid {name} {field} counter")
+    checked, evaluated, after_latch, reasserted = (
+        doc[field] for field in FALLBACK_WRITE_FIELDS
+    )
+    need(all(checked[w] == evaluated[w] + after_latch[w] and
+             reasserted[w] <= evaluated[w] for w in FALLBACK_WRITERS),
+         f"inconsistent {name} write accounting")
     tiers = doc["tier_high_water_bytes"]
     exact_fields(tiers, FALLBACK_KEYS, "tier_high_water_bytes")
     # Peaks from different times need not sum to the overall peak.
@@ -408,7 +423,7 @@ def check_fallback_receipts(owner_doc, worker_doc, worker_desc, lineage_desc,
          encoded == lineage_desc["size"],
          "lineage size differs from worker receipt or exceeds limit")
     need(owner_doc["schema"] == "b2-fallback-exact-owner/1" and
-         worker_doc["schema"] == "b2-fallback-exact-worker/3" and
+         worker_doc["schema"] == "b2-fallback-exact-worker/4" and
          owner_doc["toggle_sha256"] == worker_doc["toggle_sha256"] ==
          toggle_sha and owner_doc["worker_sha256"] == worker_desc["sha256"],
          "foreign fallback schema, toggle or worker digest")
@@ -621,9 +636,10 @@ def parse_refusal(raw, toggle_sha):
     doc = decode(raw.decode("utf-8"))
     exact_fields(doc, {
         "schema", "toggle_sha256", "pid", "reason", "site", "writer", "tier",
-        "tiers", "elapsed_ns", "lineage_encoded_bytes",
+        "tiers", "elapsed_ns", "lineage_encoded_bytes", "delete_origin",
+        "delete_writer",
     } | FALLBACK_ACCOUNTING_FIELDS, "fallback refusal")
-    need(doc["schema"] == "b2-fallback-exact-refusal/2" and
+    need(doc["schema"] == "b2-fallback-exact-refusal/3" and
          doc["toggle_sha256"] == toggle_sha and type(doc["pid"]) is int and
          0 < doc["pid"] < 1 << 63, "foreign or malformed fallback refusal")
     reason, site, writer = doc["reason"], doc["site"], doc["writer"]
@@ -632,6 +648,12 @@ def parse_refusal(raw, toggle_sha):
          "invalid fallback refusal reason or site")
     need(isinstance(writer, str) and writer in FALLBACK_WRITERS,
          "invalid fallback refusal writer")
+    origin, delete_writer = doc["delete_origin"], doc["delete_writer"]
+    need(isinstance(origin, str) and origin in FALLBACK_DELETE_ORIGINS and
+         isinstance(delete_writer, str) and
+         (delete_writer == "" if origin == "none" else
+          delete_writer in FALLBACK_WRITERS),
+         "invalid fallback refusal delete provenance")
     tier, tiers = doc["tier"], doc["tiers"]
     need(isinstance(tier, str) and isinstance(tiers, list) and
          all(isinstance(t, str) and t in FALLBACK_KEYS for t in tiers),

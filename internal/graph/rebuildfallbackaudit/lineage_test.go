@@ -283,3 +283,158 @@ func TestExactUnequalFieldAndLinkDigestCannotQualify(t *testing.T) {
 	_, ok := o.ExactRows()
 	require.False(t, ok)
 }
+
+func TestExactPolicyRevertRetirementByDifferentWriter(t *testing.T) {
+	o := StartExact(nil)
+	defer o.Stop()
+	// Equal and changed bytes both qualify; neither carries the old chooser.
+	for _, tc := range []struct {
+		key, raw string
+		writer   Writer
+	}{
+		{"equal", "old", WriterFnValue},
+		{"changed", "new", WriterValueRefs},
+	} {
+		key := []byte(tc.key)
+		SetLink(key, []byte("old"), linkTag(V2))
+		charged := o.exact.remaining
+		DeleteLink(key, DeleteOriginPolicyRevert)
+		DeleteLink(key, DeleteOriginExplicit, tc.writer) // duplicate cannot replace provenance
+		require.Equal(t, charged, o.exact.remaining)
+		require.Zero(t, SavedLink(key))
+		SetLink(key, []byte(tc.raw), 0, tc.writer)
+		require.Zero(t, SavedLink(key))
+		SelectLink(key, key, []byte(tc.raw))
+	}
+	finishExactTest()
+	rows, r := o.InspectExactRows()
+	require.Empty(t, r.Reason)
+	require.Empty(t, rows)
+	require.Equal(t, exactTestWriterCounts(map[Writer]uint64{WriterFnValue: 1, WriterValueRefs: 1}), r.V2ReassertedByWriter)
+	require.Equal(t, exactTestWriterCounts(map[Writer]uint64{WriterPending: 4, WriterFnValue: 2, WriterValueRefs: 2, WriterRelations: 2}), r.EvaluatedWritesByWriter)
+	require.Equal(t, r.EvaluatedWritesByWriter, r.CheckedWritesByWriter)
+	require.Equal(t, exactTestWriterCounts(nil), r.AfterLatchWritesByWriter)
+}
+
+func TestExactRetirementRejectsMissingConjunct(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		tags                    LinkTags
+		deleteOrigin            DeleteOrigin
+		deleteWriter, putWriter Writer
+		wantOrigin              DeleteOrigin
+	}{
+		{"live equal refresh", linkTag(V2), "", WriterPending, WriterFnValue, DeleteOriginNone},
+		{"same writer", linkTag(V2), DeleteOriginPolicyRevert, WriterFnValue, WriterFnValue, DeleteOriginPolicyRevert},
+		{"unrecognized writer", linkTag(V2), DeleteOriginPolicyRevert, WriterFnValue, Writer("private"), DeleteOriginPolicyRevert},
+		{"legacy deletion", linkTag(V2), DeleteOriginUnknown, WriterPending, WriterFnValue, DeleteOriginUnknown},
+		{"invalid origin", linkTag(V2), DeleteOrigin("private-origin"), WriterPending, WriterFnValue, DeleteOriginUnknown},
+		{"diagnostic-only origin", linkTag(V2), DeleteOriginNone, WriterPending, WriterFnValue, DeleteOriginUnknown},
+		{"explicit", linkTag(V2), DeleteOriginExplicit, WriterPending, WriterFnValue, DeleteOriginExplicit},
+		{"source reindex", linkTag(V2), DeleteOriginSourceReindex, WriterPending, WriterFnValue, DeleteOriginSourceReindex},
+		{"other tier", linkTag(V10), DeleteOriginPolicyRevert, WriterPending, WriterFnValue, DeleteOriginPolicyRevert},
+		{"mixed tiers", linkTag(V2) | linkTag(V10), DeleteOriginPolicyRevert, WriterPending, WriterFnValue, DeleteOriginPolicyRevert},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := StartExact(nil)
+			defer o.Stop()
+			key, raw := []byte("key"), []byte("equal")
+			SetLink(key, raw, tc.tags)
+			if tc.deleteOrigin == DeleteOriginUnknown {
+				SetLink(key, nil, 0) // undocumented legacy route
+			} else if tc.deleteOrigin != "" {
+				DeleteLink(key, tc.deleteOrigin, tc.deleteWriter)
+			}
+			SetLink(key, raw, 0, tc.putWriter)
+			finishExactTest()
+			rows, r := o.InspectExactRows()
+			require.Nil(t, rows)
+			require.Equal(t, "invalid_tier", r.Reason)
+			require.Equal(t, SiteUntaggedOverwrite, r.Site)
+			require.Equal(t, tc.wantOrigin, r.DeleteOrigin)
+			if tc.wantOrigin == DeleteOriginNone {
+				require.Empty(t, r.DeleteWriter)
+			} else {
+				require.Equal(t, tc.deleteWriter, r.DeleteWriter)
+			}
+			require.Equal(t, exactTestWriterCounts(nil), r.V2ReassertedByWriter)
+		})
+	}
+}
+
+func TestExactRetiredRowSelectionAndMutation(t *testing.T) {
+	for _, tc := range []struct {
+		name, site string
+		mutate     func([]byte, []byte)
+	}{
+		{"missing selection", SiteUnselectedLink, func(key, raw []byte) {}},
+		{"wrong selection bytes", SiteSelectionDigest, func(key, raw []byte) { SelectLink(key, key, []byte("old")) }},
+		{"repeat selection", SiteRepeatSelection, func(key, raw []byte) { SelectLink(key, key, raw); SelectLink(key, key, raw) }},
+		{"selected delete", SiteSetAfterSelect, func(key, raw []byte) { SelectLink(key, key, raw); DeleteLink(key, DeleteOriginPolicyRevert) }},
+		{"selected put", SiteSetAfterSelect, func(key, raw []byte) { SelectLink(key, key, raw); SetLink(key, raw, linkTag(V2)) }},
+		{"duplicate untagged put", SiteUntaggedOverwrite, func(key, raw []byte) { SetLink(key, raw, 0, WriterGRPC) }},
+		{"reasserted delete then reuse", SiteUntaggedOverwrite, func(key, raw []byte) { DeleteLink(key, DeleteOriginPolicyRevert); SetLink(key, raw, 0, WriterGRPC) }},
+		{"duplicate selection destination", SiteDuplicateSelectedKey, func(key, raw []byte) {
+			SelectLink(key, key, raw)
+			SetLink([]byte("other"), raw, linkTag(V10))
+			SelectLink([]byte("other"), key, raw)
+		}},
+		{"conflicting independent field digest", SiteFieldLinkDigest, func(key, raw []byte) {
+			SelectLink(key, key, raw)
+			AcceptFields(key, []byte("different"), []FieldSite{{}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := StartExact(nil)
+			defer o.Stop()
+			key, raw := []byte("key"), []byte("new")
+			SetLink(key, []byte("old"), linkTag(V2))
+			DeleteLink(key, DeleteOriginPolicyRevert)
+			SetLink(key, raw, 0, WriterFnValue)
+			tc.mutate(key, raw)
+			finishExactTest()
+			rows, r := o.InspectExactRows()
+			require.Nil(t, rows)
+			require.Equal(t, tc.site, r.Site)
+			require.Equal(t, exactTestWriterCounts(map[Writer]uint64{WriterFnValue: 1}), r.V2ReassertedByWriter)
+		})
+	}
+}
+
+func TestExactTaggedSuccessorCannotReuseStalePolicyRevert(t *testing.T) {
+	for _, origin := range []DeleteOrigin{DeleteOriginNone, DeleteOriginSourceReindex} {
+		t.Run(string(origin), func(t *testing.T) {
+			o := StartExact(nil)
+			defer o.Stop()
+			key, raw := []byte("key"), []byte("raw")
+			SetLink(key, raw, linkTag(V2))
+			DeleteLink(key, DeleteOriginPolicyRevert)
+			SetLink(key, raw, linkTag(V2))
+			if origin != DeleteOriginNone {
+				DeleteLink(key, origin)
+			}
+			SetLink(key, raw, 0, WriterFnValue)
+			finishExactTest()
+			_, r := o.InspectExactRows()
+			require.Equal(t, SiteUntaggedOverwrite, r.Site)
+			require.Equal(t, origin, r.DeleteOrigin)
+			require.Equal(t, exactTestWriterCounts(nil), r.V2ReassertedByWriter)
+		})
+	}
+}
+
+func TestExactDuplicateDeleteCannotUpgradeProvenance(t *testing.T) {
+	o := StartExact(nil)
+	defer o.Stop()
+	key, raw := []byte("key"), []byte("raw")
+	SetLink(key, raw, linkTag(V2))
+	SetLink(key, nil, 0)
+	DeleteLink(key, DeleteOriginPolicyRevert)
+	SetLink(key, raw, 0, WriterFnValue)
+	finishExactTest()
+	_, r := o.InspectExactRows()
+	require.Equal(t, SiteUntaggedOverwrite, r.Site)
+	require.Equal(t, DeleteOriginUnknown, r.DeleteOrigin)
+	require.Equal(t, WriterPending, r.DeleteWriter)
+	require.Equal(t, exactTestWriterCounts(nil), r.V2ReassertedByWriter)
+}

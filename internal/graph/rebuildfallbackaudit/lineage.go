@@ -28,8 +28,12 @@ type liveLink struct {
 	tags          LinkTags
 	digest        [32]byte
 	selectedKey   string
-	tombstoned    bool
+	tombstoned    bool // historical planned-successor guard
+	reasserted    bool // live, untagged and still subject to exact selection
 	tombstoneTags LinkTags
+	// Bounded IDs fit the former padding; no retained string headers.
+	deleteOrigin uint8 // zero unless currently deleted
+	deleteWriter uint8
 }
 
 type fieldRow struct {
@@ -46,6 +50,9 @@ type exactLineage struct {
 	started           time.Time
 	now               func() time.Time
 	checkedWrites     map[Writer]uint64
+	evaluatedWrites  map[Writer]uint64
+	afterLatchWrites map[Writer]uint64
+	v2Reasserted     map[Writer]uint64
 	failed            bool
 	proposals         map[edgeProposal]LinkTags
 	links             map[string]liveLink
@@ -71,12 +78,15 @@ func startExact(consume func(Decision), now func() time.Time) *Observer {
 		checked[w] = 0
 	}
 	return start(consume, &exactLineage{
-		remaining:     DefaultExactBudgetBytes,
-		links:         make(map[string]liveLink),
-		fields:        make(map[string]fieldRow),
-		started:       now(),
-		now:           now,
-		checkedWrites: checked,
+		remaining:        DefaultExactBudgetBytes,
+		links:            make(map[string]liveLink),
+		fields:           make(map[string]fieldRow),
+		started:          now(),
+		now:              now,
+		checkedWrites:    checked,
+		evaluatedWrites:  maps.Clone(checked),
+		afterLatchWrites: maps.Clone(checked),
+		v2Reasserted:     maps.Clone(checked),
 	})
 }
 
@@ -150,12 +160,14 @@ const (
 // ExactDiagnostic contains no site data or row keys. An empty reason means
 // qualification. Refusals distinguish unknown provenance from the whole worker.
 type ExactDiagnostic struct {
-	Reason    string `json:"reason"`
-	Tier      Tier   `json:"tier"`
-	Tiers     []Tier `json:"tiers"`
-	Site      string `json:"site"`
-	Writer    Writer `json:"writer"`
-	ElapsedNS int64  `json:"elapsed_ns"`
+	Reason       string       `json:"reason"`
+	Tier         Tier         `json:"tier"`
+	Tiers        []Tier       `json:"tiers"`
+	Site         string       `json:"site"`
+	Writer       Writer       `json:"writer"`
+	ElapsedNS    int64        `json:"elapsed_ns"`
+	DeleteOrigin DeleteOrigin `json:"delete_origin"`
+	DeleteWriter Writer       `json:"delete_writer"`
 	ExactCapacity
 }
 
@@ -166,9 +178,13 @@ type ExactCapacity struct {
 	BudgetBytes          int          `json:"budget_bytes"`
 	TierHighWaterBytes   map[Tier]int `json:"tier_high_water_bytes"`
 	SharedHighWaterBytes int          `json:"shared_high_water_bytes"`
-	// Count one invocation per checked SetLink, SelectLink, CheckLinkSuccessor
-	// or AcceptFields, including no-op paths and checks after refusal.
-	CheckedWritesByWriter map[Writer]uint64 `json:"checked_writes_by_writer"`
+	// Count one invocation per checked SetLink, DeleteLink, SelectLink,
+	// CheckLinkSuccessor or AcceptFields, including no-op paths and checks after refusal.
+	CheckedWritesByWriter    map[Writer]uint64 `json:"checked_writes_by_writer"`
+	EvaluatedWritesByWriter  map[Writer]uint64 `json:"evaluated_writes_by_writer"`
+	AfterLatchWritesByWriter map[Writer]uint64 `json:"after_latch_writes_by_writer"`
+	// Accepted reinsertion events, not surviving rows or V2 publication credit.
+	V2ReassertedByWriter map[Writer]uint64 `json:"v2_reasserted_by_writer"`
 }
 
 // checkedWriter defaults legacy callers and never records an arbitrary code.
@@ -178,7 +194,47 @@ func (x *exactLineage) checkedWriter(fallback Writer, source []Writer) Writer {
 		w = source[0]
 	}
 	x.checkedWrites[w]++
+	if x.failed {
+		x.afterLatchWrites[w]++
+	} else {
+		x.evaluatedWrites[w]++
+	}
 	return w
+}
+
+// DeleteOrigin identifies the committed deletion's cause, not the put writer.
+type DeleteOrigin string
+
+const (
+	DeleteOriginUnknown       DeleteOrigin = "unknown"
+	DeleteOriginNone          DeleteOrigin = "none" // diagnostic only
+	DeleteOriginPolicyRevert  DeleteOrigin = "policy_revert"
+	DeleteOriginSourceReindex DeleteOrigin = "source_reindex"
+	DeleteOriginReindex       DeleteOrigin = "reindex"
+	DeleteOriginExplicit      DeleteOrigin = "explicit"
+	DeleteOriginNodeRemoval   DeleteOrigin = "node_removal"
+	DeleteOriginCallMove      DeleteOrigin = "call_move"
+	DeleteOriginCSharpPartial DeleteOrigin = "csharp_partial"
+	DeleteOriginEFCore        DeleteOrigin = "efcore"
+	DeleteOriginExternalCalls DeleteOrigin = "external_calls"
+	DeleteOriginFamilyGate    DeleteOrigin = "family_gate"
+	DeleteOriginGRPC          DeleteOrigin = "grpc"
+	DeleteOriginIsolation     DeleteOrigin = "isolation"
+	DeleteOriginTemporal      DeleteOrigin = "temporal"
+)
+
+var deleteOrigins = [...]DeleteOrigin{
+	DeleteOriginNone, DeleteOriginUnknown, DeleteOriginPolicyRevert, DeleteOriginSourceReindex,
+	DeleteOriginReindex, DeleteOriginExplicit, DeleteOriginNodeRemoval, DeleteOriginCallMove,
+	DeleteOriginCSharpPartial, DeleteOriginEFCore, DeleteOriginExternalCalls, DeleteOriginFamilyGate,
+	DeleteOriginGRPC, DeleteOriginIsolation, DeleteOriginTemporal,
+}
+
+func deleteOriginID(origin DeleteOrigin) uint8 {
+	if i := slices.Index(deleteOrigins[:], origin); i > 0 {
+		return uint8(i)
+	}
+	return 1 // unknown; "none" is diagnostic-only
 }
 
 func tierProvenance(t Tier) LinkTags {
@@ -189,7 +245,7 @@ func tierProvenance(t Tier) LinkTags {
 }
 
 func (o *Observer) diagnostic(reason, site string, writer Writer, whole Tier, tags LinkTags) ExactDiagnostic {
-	d := ExactDiagnostic{Reason: reason, Site: site, Writer: writer, ElapsedNS: o.ElapsedNS(), Tiers: []Tier{}}
+	d := ExactDiagnostic{Reason: reason, Site: site, Writer: writer, ElapsedNS: o.ElapsedNS(), Tiers: []Tier{}, DeleteOrigin: DeleteOriginNone}
 	for i, t := range tiers {
 		if tags&(1<<i) != 0 {
 			d.Tiers = append(d.Tiers, t)
@@ -225,6 +281,16 @@ func (o *Observer) failExact(reason, site string, w Writer, t Tier, tags LinkTag
 		t = V1
 	}
 	o.report.Invalid[t] = true
+}
+
+// Preserve first-failure provenance only when the relevant row is actually deleted.
+func (o *Observer) failLinkExact(reason, site string, w Writer, tags LinkTags, row liveLink) {
+	first := o.exact.failure.Reason == ""
+	o.failExact(reason, site, w, "", tags)
+	if first && row.deleteOrigin != 0 {
+		o.exact.failure.DeleteOrigin = deleteOrigins[row.deleteOrigin]
+		o.exact.failure.DeleteWriter = writers[row.deleteWriter]
+	}
 }
 
 func tierBucket(t Tier) int {
@@ -354,7 +420,17 @@ func SavedLink(pendingKey []byte) LinkTags {
 	return o.exact.links[string(pendingKey)].tags
 }
 
+// DeleteLink observes an actual committed deletion. Legacy SetLink(nil) has
+// unknown provenance. Repeated deletion cannot replace the original cause.
+func DeleteLink(pendingKey []byte, origin DeleteOrigin, source ...Writer) {
+	setLink(pendingKey, nil, 0, origin, source)
+}
+
 func SetLink(pendingKey, raw []byte, tags LinkTags, source ...Writer) {
+	setLink(pendingKey, raw, tags, DeleteOriginUnknown, source)
+}
+
+func setLink(pendingKey, raw []byte, tags LinkTags, origin DeleteOrigin, source []Writer) {
 	o := active.Load()
 	if o == nil || o.exact == nil {
 		return
@@ -371,30 +447,41 @@ func SetLink(pendingKey, raw []byte, tags LinkTags, source ...Writer) {
 		// After Relations selects a primary row, no pending mutation has a
 		// proved publication rule.
 		if old.selectedKey != "" {
-			o.failExact("invalid_tier", SiteSetAfterSelect, w, "", old.tags)
+			o.failLinkExact("invalid_tier", SiteSetAfterSelect, w, old.tags, old)
 			return
 		}
 		if raw == nil {
-			// Planned writers can delete first and recreate later. Keep the
-			// charged key but not its live attribution.
-			if old.tags != 0 {
-				old.tombstoneTags = old.tags
+			if old.deleteOrigin != 0 {
+				return
 			}
-			o.exact.links[key] = liveLink{tombstoned: true, tombstoneTags: old.tombstoneTags}
+			// Retain the charged key and the actual deletion provenance, not
+			// the live digest or attribution.
+			o.exact.links[key] = liveLink{tombstoned: true, tombstoneTags: old.tags, deleteOrigin: deleteOriginID(origin), deleteWriter: uint8(slices.Index(writers[:], w))}
 			return
 		}
 		if tags == 0 {
+			// Only a currently deleted sole-V2 policy revert can be replaced
+			// by an independent untagged writer. The new row has no V2 tag.
+			if deleteOrigins[old.deleteOrigin] == DeleteOriginPolicyRevert && old.tombstoneTags == linkTag(V2) &&
+				old.tags == 0 && w != writers[old.deleteWriter] &&
+				(len(source) == 0 || len(source) == 1 && slices.Contains(writers[:], source[0])) {
+				o.exact.links[key] = liveLink{reasserted: true, digest: sha256.Sum256(raw)}
+				o.exact.v2Reasserted[w]++
+				return
+			}
 			provenance := old.tags
 			if provenance == 0 {
 				provenance = old.tombstoneTags
 			}
-			o.exact.links[key] = liveLink{tombstoned: old.tombstoned, tombstoneTags: old.tombstoneTags}
-			o.failExact("invalid_tier", SiteUntaggedOverwrite, w, "", provenance)
+			o.exact.links[key] = liveLink{tombstoned: old.tombstoned, tombstoneTags: old.tombstoneTags, deleteOrigin: old.deleteOrigin, deleteWriter: old.deleteWriter}
+			o.failLinkExact("invalid_tier", SiteUntaggedOverwrite, w, provenance, old)
 			return
 		}
 	} else if raw == nil || tags == 0 || !o.chargeExact(128+len(key), soleLinkTier(tags), "", SitePendingKeyBudget, w, tags) {
 		return
 	}
+	// Retain historical tags for the existing planned-successor check, but
+	// clear actual deletion provenance on every accepted tagged put.
 	o.exact.links[key] = liveLink{tags: tags, digest: sha256.Sum256(raw), tombstoned: old.tombstoned, tombstoneTags: old.tombstoneTags}
 }
 
@@ -409,11 +496,11 @@ func CheckLinkSuccessor(oldKey, newKey []byte, sameTarget bool, tags LinkTags, s
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	w := o.exact.checkedWriter(WriterCallMoves, source)
-	if !sameTarget || tags != 0 || string(oldKey) == string(newKey) {
+	if o.exact.failed || !sameTarget || tags != 0 || string(oldKey) == string(newKey) {
 		return
 	}
 	if old := o.exact.links[string(oldKey)]; old.tombstoned {
-		o.failExact("invalid_tier", SiteTombstoneSuccessor, w, "", old.tombstoneTags)
+		o.failLinkExact("invalid_tier", SiteTombstoneSuccessor, w, old.tombstoneTags, old)
 	}
 }
 
@@ -434,8 +521,8 @@ func SelectLink(pendingKey, publishedKey, raw []byte, source ...Writer) {
 		return
 	}
 	switch {
-	case row.tags == 0:
-		o.failExact("invalid_tier", SiteSelectUntagged, w, "", row.tombstoneTags)
+	case row.tags == 0 && !row.reasserted:
+		o.failLinkExact("invalid_tier", SiteSelectUntagged, w, row.tombstoneTags, row)
 		return
 	case row.selectedKey != "":
 		o.failExact("duplicate_key", SiteRepeatSelection, w, "", row.tags)
@@ -506,13 +593,19 @@ func (o *Observer) InspectExactRows() ([]PublishedRow, ExactDiagnostic) {
 	defer o.mu.Unlock()
 	x := o.exact
 	d := x.failure
+	if d.DeleteOrigin == "" {
+		d.DeleteOrigin = DeleteOriginNone
+	}
 	d.Tiers = slices.Clone(d.Tiers)
 	d.ExactCapacity = ExactCapacity{
-		HighWaterBytes:        x.highWater,
-		BudgetBytes:           DefaultExactBudgetBytes,
-		TierHighWaterBytes:    make(map[Tier]int, len(tiers)),
-		SharedHighWaterBytes:  x.peak[sharedBucket],
-		CheckedWritesByWriter: maps.Clone(x.checkedWrites),
+		HighWaterBytes:           x.highWater,
+		BudgetBytes:              DefaultExactBudgetBytes,
+		TierHighWaterBytes:       make(map[Tier]int, len(tiers)),
+		SharedHighWaterBytes:     x.peak[sharedBucket],
+		CheckedWritesByWriter:    maps.Clone(x.checkedWrites),
+		EvaluatedWritesByWriter:  maps.Clone(x.evaluatedWrites),
+		AfterLatchWritesByWriter: maps.Clone(x.afterLatchWrites),
+		V2ReassertedByWriter:     maps.Clone(x.v2Reasserted),
 	}
 	for i, t := range tiers {
 		d.TierHighWaterBytes[t] = x.peak[i]
@@ -539,9 +632,10 @@ func (o *Observer) InspectExactRows() ([]PublishedRow, ExactDiagnostic) {
 		}
 	}
 	rows := make(map[string]PublishedRow, len(x.links)+len(x.fields))
+	reassertedKeys := make(map[string]bool)
 	for _, pending := range slices.Sorted(maps.Keys(x.links)) {
 		link := x.links[pending]
-		if link.tags == 0 {
+		if link.tags == 0 && !link.reasserted {
 			continue
 		}
 		key := link.selectedKey
@@ -562,6 +656,9 @@ func (o *Observer) InspectExactRows() ([]PublishedRow, ExactDiagnostic) {
 			}
 		}
 		rows[key] = row
+		if link.reasserted {
+			reassertedKeys[key] = true
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(x.fields)) {
 		field := x.fields[key]
@@ -580,8 +677,11 @@ func (o *Observer) InspectExactRows() ([]PublishedRow, ExactDiagnostic) {
 		rows[key] = row
 	}
 	out := make([]PublishedRow, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, row)
+	for key, row := range rows {
+		// Reasserted untagged rows are checked above but carry no chooser claim.
+		if !reassertedKeys[key] || len(row.Fields) != 0 {
+			out = append(out, row)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, d

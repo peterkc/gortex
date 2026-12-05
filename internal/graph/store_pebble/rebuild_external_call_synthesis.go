@@ -1287,7 +1287,7 @@ func (p *rebuildExternalCallPass) apply(ctx context.Context) error {
 		if e == nil {
 			return invalid("external-call planned deletion missing")
 		}
-		return p.b.deleteEdge(key, e, rebuildfallbackaudit.WriterExternalCalls)
+		return p.b.deleteEdge(key, e, rebuildfallbackaudit.DeleteOriginExternalCalls, rebuildfallbackaudit.WriterExternalCalls)
 	}); err != nil {
 		return err
 	}

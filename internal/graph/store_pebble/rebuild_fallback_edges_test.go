@@ -95,6 +95,21 @@ func TestRebuildFallbackEdgeWriterSurvival(t *testing.T) {
 					require.Equal(t, off, rows)
 					marks, ok := finishFallbackEdgeFixture(o)
 					require.Equal(t, !tc.invalid, ok)
+					if tc.name == "unproved equal refresh" || tc.name == "unproved same-key add" {
+						_, d := o.InspectExactRows()
+						if tc.name == "unproved equal refresh" {
+							// The adapter invalidates V1 before attempting the unproved write.
+							require.Equal(t, rebuildfallbackaudit.SiteExplicitInvalidate, d.Site)
+							require.Equal(t, rebuildfallbackaudit.WriterObserver, d.Writer)
+							require.Equal(t, []rebuildfallbackaudit.Tier{rebuildfallbackaudit.V1}, d.Tiers)
+						} else {
+							require.Equal(t, rebuildfallbackaudit.SiteUntaggedOverwrite, d.Site)
+							require.Equal(t, rebuildfallbackaudit.WriterPending, d.Writer)
+							require.Equal(t, []rebuildfallbackaudit.Tier{rebuildfallbackaudit.V2}, d.Tiers)
+						}
+						require.Equal(t, rebuildfallbackaudit.DeleteOriginNone, d.DeleteOrigin)
+						require.Empty(t, d.DeleteWriter)
+					}
 					if len(tc.want) == 0 {
 						require.Empty(t, marks)
 						return
@@ -483,5 +498,76 @@ func TestRebuildFallbackTieByteLimit(t *testing.T) {
 			require.Empty(t, marks)
 			require.True(t, o.Stop().Invalid[rebuildfallbackaudit.V8])
 		}()
+	}
+}
+
+// The existing guard reducer may delete a row named by an aliased move, but
+// the alias did not supply that row as a real policy-revert predecessor.
+func TestRebuildFallbackGuardDeleteOrigins(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		origin rebuildfallbackaudit.DeleteOrigin
+		writer rebuildfallbackaudit.Writer
+	}{
+		{"same writer", rebuildfallbackaudit.DeleteOriginPolicyRevert, rebuildfallbackaudit.WriterPending},
+		{"later alias", rebuildfallbackaudit.DeleteOriginReindex, rebuildfallbackaudit.WriterFnValue},
+		{"source reindex", rebuildfallbackaudit.DeleteOriginSourceReindex, rebuildfallbackaudit.WriterFnValue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			o := rebuildfallbackaudit.StartExact(nil)
+			defer o.Stop()
+			ctx := t.Context()
+			raw := graph.Edge{From: "caller", To: "unresolved::X", Kind: graph.EdgeCalls, FilePath: "site.go", Line: 5}
+			if tc.name == "source reindex" {
+				raw.Kind = graph.EdgeArgOf
+			}
+			bound := raw
+			bound.To = "resolved"
+			b.AddEdge(&raw)
+			func() {
+				defer rebuildfallbackaudit.BeginEdges()()
+				rebuildfallbackaudit.ObserveEdge(rebuildfallbackaudit.V2, "first_callable", &raw, &bound)
+				require.NoError(t, b.ApplyLinkReindexes(ctx, []graph.EdgeReindex{{Edge: &bound, OldTo: raw.To}}))
+			}()
+			key := pendingEdgeKey(&bound)
+			require.NotZero(t, rebuildfallbackaudit.SavedLink(key))
+			switch tc.name {
+			case "same writer":
+				_, err := b.ApplyRebuildGuardPage(ctx, []graph.EdgeReindex{{Edge: &raw, OldTo: bound.To}}, nil)
+				require.NoError(t, err)
+			case "later alias":
+				prior := bound
+				prior.To = "prior"
+				b.AddEdge(&prior)
+				moves := []graph.EdgeReindex{{Edge: &raw, OldTo: prior.To}, {Edge: &raw, OldTo: bound.To}}
+				_, err := b.ApplyRebuildGuardPage(ctx, moves, nil)
+				require.NoError(t, err)
+			case "source reindex":
+				call := graph.Edge{From: "invoke", To: bound.From, Kind: graph.EdgeCalls, FilePath: bound.FilePath, Line: bound.Line}
+				b.AddEdge(&call)
+				revert := call
+				revert.To = "unresolved::caller"
+				count, err := b.ApplyRebuildGuardPage(ctx, []graph.EdgeReindex{{Edge: &revert, OldTo: call.To}},
+					[]graph.PlaceholderRepoint{{OldFrom: call.To, NewFrom: revert.To, FilePath: call.FilePath, Line: call.Line}})
+				require.NoError(t, err)
+				require.Equal(t, 1, count)
+				moved := bound
+				moved.From = revert.To
+				require.NotZero(t, rebuildfallbackaudit.SavedLink(pendingEdgeKey(&moved)))
+			}
+			got, err := b.pendingEdge(key)
+			require.NoError(t, err)
+			require.Nil(t, got)
+			require.Zero(t, rebuildfallbackaudit.SavedLink(key))
+			require.NoError(t, b.addEdgeWithCustody(&bound, rebuildEdgeCustody{}, tc.writer))
+			_, d := o.InspectExactRows()
+			require.Equal(t, rebuildfallbackaudit.SiteUntaggedOverwrite, d.Site)
+			require.Equal(t, tc.writer, d.Writer)
+			require.Equal(t, tc.origin, d.DeleteOrigin)
+			require.Equal(t, rebuildfallbackaudit.WriterPending, d.DeleteWriter)
+			require.Equal(t, []rebuildfallbackaudit.Tier{rebuildfallbackaudit.V2}, d.Tiers)
+			require.Zero(t, d.V2ReassertedByWriter[tc.writer])
+		})
 	}
 }

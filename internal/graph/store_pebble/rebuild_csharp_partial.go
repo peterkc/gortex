@@ -725,7 +725,7 @@ func (p *rebuildCSharpPartial) apply(ctx context.Context) error {
 		if rebuildfallbackaudit.ExactEnabled() && rebuildfallbackaudit.SavedLink(key) != 0 {
 			rebuildfallbackaudit.Invalidate(rebuildfallbackaudit.V1)
 		}
-		return p.b.deleteEdge(key, prior)
+		return p.b.deleteEdge(key, prior, rebuildfallbackaudit.DeleteOriginCSharpPartial)
 	}); err != nil {
 		return err
 	}

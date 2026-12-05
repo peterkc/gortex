@@ -24,7 +24,13 @@ WRITERS = (
 )
 TERMINAL_ACCOUNTING = {
     "lineage_limit_bytes": 134217728,
-    "checked_writes_by_writer": dict.fromkeys(WRITERS, 0) | {"pending": 129},
+    "checked_writes_by_writer": (dict.fromkeys(WRITERS, 0)
+                                 | {"pending": 129, "external_calls": 3}),
+    "evaluated_writes_by_writer": (dict.fromkeys(WRITERS, 0)
+                                   | {"pending": 129, "external_calls": 3}),
+    "after_latch_writes_by_writer": dict.fromkeys(WRITERS, 0),
+    "v2_reasserted_by_writer": (dict.fromkeys(WRITERS, 0)
+                                | {"external_calls": 1}),
 }
 BYTE_ACCOUNTING = {
     "high_water_bytes": 2000, "budget_bytes": 134217728,
@@ -222,7 +228,7 @@ class MiniGuardTests(unittest.TestCase):
                  "worker_sha256": sealed["sha256"]}
         counts = dict.fromkeys(TIERS, 0)
         diagnostics = counts | {"V2": 2}
-        worker = {"schema": "b2-fallback-exact-worker/3",
+        worker = {"schema": "b2-fallback-exact-worker/4",
                   "toggle_sha256": toggle, "pid": 7, "lease": "/lease",
                   "report": {"Counts": counts, "Invalid": {}, "Finished": True,
                              "Completed": dict.fromkeys(TIERS, True)},
@@ -281,6 +287,12 @@ class MiniGuardTests(unittest.TestCase):
             ({"checked_writes_by_writer": writes | {"pending": True}},
              134217728),
             ({"lineage_limit_bytes": 64 << 20}, 134217728),
+            ({"schema": "b2-fallback-exact-worker/3"}, 134217728),
+            ({"evaluated_writes_by_writer": writes | {"pending": 128}},
+             134217728),
+            ({"after_latch_writes_by_writer": without_observer}, 134217728),
+            ({"v2_reasserted_by_writer": dict.fromkeys(WRITERS, 0)
+              | {"external_calls": 4}}, 134217728),
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 check_fallback_receipts(
@@ -298,11 +310,12 @@ class MiniGuardTests(unittest.TestCase):
         path = self.root / "refusal.json"
         toggle = "a" * 64
         refusal = {
-            "schema": "b2-fallback-exact-refusal/2", "toggle_sha256": toggle,
+            "schema": "b2-fallback-exact-refusal/3", "toggle_sha256": toggle,
             "pid": 7, "reason": "serializer_limit", "site": "lineage_limit",
             "writer": "lineage_encoder", "tier": "observer", "tiers": [],
             "elapsed_ns": 28_800_000_000_000,
             "lineage_encoded_bytes": 134217729,
+            "delete_origin": "none", "delete_writer": "",
             **BYTE_ACCOUNTING, **TERMINAL_ACCOUNTING,
         }
         save(path, refusal)
@@ -318,6 +331,36 @@ class MiniGuardTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 path.unlink()
                 save(path, refusal | changes)
+                with self.assertRaises(ValueError):
+                    parse_refusal(path.read_bytes(), toggle)
+
+
+    def test_refusal_requires_normalized_delete_provenance(self):
+        toggle = "a" * 64
+        refusal = {
+            "schema": "b2-fallback-exact-refusal/3", "toggle_sha256": toggle,
+            "pid": 7, "reason": "invalid_tier", "site": "untagged_overwrite",
+            "writer": "external_calls", "tier": "V2", "tiers": ["V2"],
+            "delete_origin": "unknown", "delete_writer": "pending",
+            "elapsed_ns": 0, "lineage_encoded_bytes": None,
+            **BYTE_ACCOUNTING, **TERMINAL_ACCOUNTING,
+        }
+        path = self.root / "refusal.json"
+        save(path, refusal)
+        self.assertEqual(parse_refusal(path.read_bytes(), toggle), refusal)
+        base = {k: v for k, v in refusal.items() if k != "delete_origin"}
+        for invalid in (
+            base, refusal | {"schema": "b2-fallback-exact-refusal/2"},
+            refusal | {"delete_origin": "future_origin"},
+            refusal | {"delete_origin": "none"},
+            refusal | {"delete_writer": ""},
+            refusal | {"delete_writer": "custom_writer"},
+            refusal | {"v2_reasserted_by_writer": dict.fromkeys(WRITERS, 0)
+                       | {"relations": 1}},
+        ):
+            with self.subTest(invalid=invalid):
+                path.unlink()
+                save(path, invalid)
                 with self.assertRaises(ValueError):
                     parse_refusal(path.read_bytes(), toggle)
 

@@ -231,8 +231,13 @@ func (b *BuildStore) rebuildGuardReindex(ctx context.Context, moves []graph.Edge
 	origins := make(map[*graph.Edge]string, len(moves))
 	moving := make(map[string]bool, len(moves))
 	var saved map[string]rebuildfallbackaudit.LinkTags
-	if sourceOnly && rebuildfallbackaudit.ExactEnabled() {
-		saved = make(map[string]rebuildfallbackaudit.LinkTags)
+	var policyOldKeys map[string]struct{}
+	if rebuildfallbackaudit.ExactEnabled() {
+		if sourceOnly {
+			saved = make(map[string]rebuildfallbackaudit.LinkTags)
+		} else {
+			policyOldKeys = make(map[string]struct{}, len(moves))
+		}
 	}
 	var size int
 	load := func(key string) error {
@@ -278,6 +283,9 @@ func (b *BuildStore) rebuildGuardReindex(ctx context.Context, moves []graph.Edge
 		// later old key does not identify the row that supplied that payload.
 		if _, seen := origins[m.Edge]; !seen {
 			origins[m.Edge] = k.old
+			if policyOldKeys != nil && old.To != m.Edge.To && old.From == m.Edge.From {
+				policyOldKeys[k.old] = struct{}{}
+			}
 		}
 		for _, key := range [...]string{k.old, k.next} {
 			if err := load(key); err != nil {
@@ -326,7 +334,14 @@ func (b *BuildStore) rebuildGuardReindex(ctx context.Context, moves []graph.Edge
 				continue
 			}
 			if after == nil {
-				if err := b.deleteEdge([]byte(key), before); err != nil {
+				// before is non-nil and no winner keeps this old key live.
+				origin := rebuildfallbackaudit.DeleteOriginReindex
+				if _, proved := policyOldKeys[key]; proved {
+					origin = rebuildfallbackaudit.DeleteOriginPolicyRevert
+				} else if sourceOnly {
+					origin = rebuildfallbackaudit.DeleteOriginSourceReindex
+				}
+				if err := b.deleteEdge([]byte(key), before, origin); err != nil {
 					return err
 				}
 				continue

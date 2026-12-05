@@ -137,7 +137,7 @@ func (b *BuildStore) RemoveEdge(from, to string, kind graph.EdgeKind) (removed b
 			if err != nil {
 				return err
 			}
-			if err := b.deleteEdge(r.key, e); err != nil {
+			if err := b.deleteEdge(r.key, e, rebuildfallbackaudit.DeleteOriginExplicit); err != nil {
 				return err
 			}
 			removed = true
@@ -168,7 +168,7 @@ func (b *BuildStore) RemoveEdgesExact(edges []*graph.Edge) (removed int) {
 			if !bytes.Equal(key, pendingEdgeKey(stored)) {
 				return invalid("working removal edge identity does not match key")
 			}
-			if err := b.deleteEdge(key, stored); err != nil {
+			if err := b.deleteEdge(key, stored, rebuildfallbackaudit.DeleteOriginExplicit); err != nil {
 				return err
 			}
 			removed++
@@ -318,7 +318,11 @@ func (b *BuildStore) reindexChunkWithProof(batch []graph.EdgeReindex, capture, g
 					}
 				}
 			}
-			if err := b.deleteEdge(oldKey, old); err != nil {
+			origin := rebuildfallbackaudit.DeleteOriginReindex
+			if old.From != e.From && old.To == e.To && old.Kind == e.Kind && old.FilePath == e.FilePath && old.Line == e.Line {
+				origin = rebuildfallbackaudit.DeleteOriginSourceReindex
+			}
+			if err := b.deleteEdge(oldKey, old, origin); err != nil {
 				return err
 			}
 			if r.RefreshIdentity {

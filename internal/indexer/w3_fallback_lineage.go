@@ -108,7 +108,7 @@ func w3WritePublishedWorkerWithLimit(audit *w3FallbackRun, lease string, rows []
 		return size, err
 	}
 	return size, w3FallbackWrite(audit.dir, "worker.json", w3FallbackWorkerReceipt{
-		Schema: "b2-fallback-exact-worker/3", ToggleSHA256: audit.digest,
+		Schema: "b2-fallback-exact-worker/4", ToggleSHA256: audit.digest,
 		PID: os.Getpid(), Lease: lease, Report: report, LineageSHA256: lineageSHA,
 		ChooserEventDiagnostics: chooserEventDiagnostics, ExactCapacity: capacity,
 		LineageEncodedBytes: size, LineageLimitBytes: limit,
@@ -145,9 +145,12 @@ func w3FinishFallbackWorkerWithLimit(audit *w3FallbackRun, lease string, observe
 	}
 	peaks, _ := json.Marshal(diagnostic.TierHighWaterBytes)
 	writers, _ := json.Marshal(diagnostic.ExactCapacity.CheckedWritesByWriter)
+	evaluated, _ := json.Marshal(diagnostic.EvaluatedWritesByWriter)
+	afterLatch, _ := json.Marshal(diagnostic.AfterLatchWritesByWriter)
+	reasserted, _ := json.Marshal(diagnostic.V2ReassertedByWriter)
 	encodedText, _ := json.Marshal(encoded)
-	_, printErr := fmt.Fprintf(stderr, "W3 fallback exact capacity: outcome=%s pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d tier_high_water_bytes=%s shared_high_water_bytes=%d lineage_encoded_bytes=%s lineage_limit_bytes=%d checked_writes_by_writer=%s\n",
-		outcome, os.Getpid(), audit.digest, diagnostic.HighWaterBytes, diagnostic.BudgetBytes, peaks, diagnostic.SharedHighWaterBytes, encodedText, limit, writers)
+	_, printErr := fmt.Fprintf(stderr, "W3 fallback exact capacity: outcome=%s pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d tier_high_water_bytes=%s shared_high_water_bytes=%d lineage_encoded_bytes=%s lineage_limit_bytes=%d checked_writes_by_writer=%s evaluated_writes_by_writer=%s after_latch_writes_by_writer=%s v2_reasserted_by_writer=%s\n",
+		outcome, os.Getpid(), audit.digest, diagnostic.HighWaterBytes, diagnostic.BudgetBytes, peaks, diagnostic.SharedHighWaterBytes, encodedText, limit, writers, evaluated, afterLatch, reasserted)
 	if diagnostic.Reason == "" {
 		return errors.Join(writeErr, printErr)
 	}
@@ -158,7 +161,7 @@ func w3FinishFallbackWorkerWithLimit(audit *w3FallbackRun, lease string, observe
 		LineageEncodedBytes *int64 `json:"lineage_encoded_bytes"`
 		LineageLimitBytes   int64  `json:"lineage_limit_bytes"`
 		rebuildfallbackaudit.ExactDiagnostic
-	}{"b2-fallback-exact-refusal/2", audit.digest, os.Getpid(), encoded, limit, diagnostic}
+	}{"b2-fallback-exact-refusal/3", audit.digest, os.Getpid(), encoded, limit, diagnostic}
 	status := "exact fallback refused"
 	if err := w3FallbackWrite(audit.dir, "refusal.json", receipt); err != nil {
 		// Do not leak the lease, key or filesystem path on this channel.
