@@ -1,0 +1,7 @@
+# W1 fallback diagnostic D26 pilot. Disposable CI only; never land.
+os ubuntu-24.04-arm
+race false
+count 1
+timeout 90
+evidence internal/indexer/testdata/w3-ci-d26-pilot-evidence.txt
+pkg ./internal/indexer ^TestW3CIProductD26Mixed$
