@@ -53,7 +53,10 @@ func (r *Resolver) resolveVueTemplateImport(e *graph.Edge, name string, stats *R
 				}
 				id = n.ID
 			}
-			if id == "" && strings.HasSuffix(path, ".vue") {
+			// A relative path names a file in this repository, so a miss means
+			// the target is missing, not somewhere else. An alias the resolver
+			// does not know cannot prove that, so it keeps the name fallback.
+			if id == "" && (strings.HasSuffix(path, ".vue") || strings.HasPrefix(path, ".")) {
 				invalid = true
 			}
 		} else {
