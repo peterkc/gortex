@@ -284,10 +284,11 @@ func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel stri
 	if result == nil {
 		return store_pebble.ParseFacts{}, fmt.Errorf("extract %s: no parse facts", rel)
 	}
+	if stream == nil && !skipped && !extractionDispositionFor(result).omitSecondarySourceScans() {
+		idx.applyCoverageDomains(graphPath, lang, prepared, result)
+	}
+	canonicalizeRebuildExtractionEdges(graphPath, lang, result.Edges)
 	if stream == nil && !skipped {
-		if !extractionDispositionFor(result).omitSecondarySourceScans() {
-			idx.applyCoverageDomains(graphPath, lang, prepared, result)
-		}
 		stampRebuildExtractionGraphFingerprint(result)
 		idx.stampContractDependencyInputs(graphPath, lang, prepared, result)
 	}
