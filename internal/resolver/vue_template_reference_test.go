@@ -30,7 +30,7 @@ import Widget from './archive/Widget.vue';`, "Widget", "unresolved::Widget"},
 			{"typescript", `import Panel from './Panel.ts';`, "Panel", "Panel.ts::Panel"},
 			{"lazy binding", `import LazyPanel from './shop/Widget.vue';`, "LazyPanel", "shop/Widget.vue::Widget"},
 			{"kebab binding", `import MyPanel from './shop/Widget.vue';`, "my-panel", "shop/Widget.vue::Widget"},
-			{"unimported type unchanged", "", "Widget", "Widget.php::Widget"},
+			{"unimported name with two components", "", "Widget", "unresolved::Widget"},
 			{"no import", "", "UnknownPanel", "unresolved::UnknownPanel"},
 		} {
 			t.Run(lang+"/"+tc.name, func(t *testing.T) {
@@ -58,6 +58,50 @@ import Widget from './archive/Widget.vue';`, "Widget", "unresolved::Widget"},
 				}
 			})
 		}
+	}
+}
+
+// TestVueTemplateReferenceNameFallback pins the fallback for a tag with no
+// matching default import (Nuxt auto-imports, global components): it binds
+// only a unique Vue/JS/TS component by name, and only as a name match.
+func TestVueTemplateReferenceNameFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, tag, want, origin string
+	}{
+		{"unique Vue component", "NavBar", "nav/NavBar.vue::NavBar", graph.OriginTextMatched},
+		{"unique JSX component", "Card", "Card.jsx::Card", graph.OriginTextMatched},
+		{"two same-named components", "Widget", "unresolved::Widget", ""},
+		{"non-component same name", "Panel", "unresolved::Panel", ""},
+		{"other language only", "Invoice", "unresolved::Invoice", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := buildGraphFromSources(t, map[string]string{
+				"Shop.vue":           "<template><" + tc.tag + " /></template>",
+				"nav/NavBar.vue":     `<template><nav /></template>`,
+				"shop/Widget.vue":    `<template><div /></template>`,
+				"archive/Widget.vue": `<template><div /></template>`,
+				"Card.jsx":           `export default function Card() { return <div />; }`,
+				"Panel.ts":           `export default class Panel {}`,
+			})
+			g.AddNode(&graph.Node{ID: "Invoice.php::Invoice", Name: "Invoice", Kind: graph.KindType, Language: "php", FilePath: "Invoice.php"})
+			New(g).ResolveAll()
+			var found bool
+			for _, e := range g.GetOutEdges("Shop.vue::Shop") {
+				if e.Kind != graph.EdgeReferences || e.Meta["template"] != true {
+					continue
+				}
+				found = true
+				if e.To != tc.want {
+					t.Errorf("template reference = %q, want %q", e.To, tc.want)
+				}
+				if tc.origin != "" && e.Origin != tc.origin {
+					t.Errorf("origin = %q, want %q", e.Origin, tc.origin)
+				}
+			}
+			if !found {
+				t.Fatal("missing template reference")
+			}
+		})
 	}
 }
 

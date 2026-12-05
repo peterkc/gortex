@@ -132,6 +132,12 @@ func (r *Resolver) guardCrossPackageCallEdges(jobs []reindexJob, closure map[str
 		if r.loneMemberDefnKeep(target, j.edge, j.oldTo, callerFile) {
 			continue
 		}
+		// A Vue template tag bound by name is a Nuxt auto-import or a globally
+		// registered component, which no import edge names. The bind already
+		// required the only Vue/JS/TS component of that name.
+		if isVueTemplateNameBind(j.edge) {
+			continue
+		}
 		// A C# extension-method bind is corroborated by namespace
 		// visibility, not imports: the extension enters scope via the
 		// caller's enclosing namespace or a project-scoped `global using`

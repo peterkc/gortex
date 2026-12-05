@@ -81,3 +81,47 @@ func (r *Resolver) resolveVueTemplateImport(e *graph.Edge, name string, stats *R
 	stats.Resolved++
 	return true
 }
+
+// resolveVueTemplateName binds a template tag that no default import names
+// (Nuxt auto-imports, globally registered components). With no import as
+// evidence it binds only a unique Vue/JS/TS component of that name, as a
+// name match: another language's symbol or a non-component is not a
+// component, and two same-named components leave the tag unresolved.
+func (r *Resolver) resolveVueTemplateName(e *graph.Edge, name string, stats *ResolveStats) {
+	var match *graph.Node
+	for _, n := range r.cachedFindNodesByNameInRepoForEdge(name, r.callerRepoPrefix(e), e) {
+		if !isVueTemplateComponent(n) {
+			continue
+		}
+		if match != nil && match.ID != n.ID {
+			stats.Unresolved++
+			return
+		}
+		match = n
+	}
+	if match == nil {
+		stats.Unresolved++
+		return
+	}
+	e.To = match.ID
+	e.Origin = graph.OriginTextMatched
+	e.Meta["resolution"] = vueTemplateNameResolution
+	stats.Resolved++
+}
+
+// vueTemplateNameResolution tags a template tag bound by name alone.
+const vueTemplateNameResolution = "component_name"
+
+func isVueTemplateNameBind(e *graph.Edge) bool {
+	return e.Meta["template"] == true && e.Meta["resolution"] == vueTemplateNameResolution
+}
+
+func isVueTemplateComponent(n *graph.Node) bool {
+	switch n.Language {
+	case "vue", "javascript", "typescript":
+	default:
+		return false
+	}
+	ui, _ := n.Meta["ui_component"].(string)
+	return ui != "" || n.Meta["component"] == true
+}

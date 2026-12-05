@@ -52,7 +52,8 @@ import (
 // A Go field read or write whose only evidence is a same-directory match among
 // two or more same-named fields stays unresolved.
 // A Vue template tag whose default import names a missing relative path stays
-// unresolved.
+// unresolved; a tag with no matching import binds only a unique Vue/JS/TS
+// component, as a text_matched name match.
 const ResolutionSemanticsVersion = 13
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two

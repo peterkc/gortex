@@ -4076,7 +4076,7 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 		r.resolveTokenRef(e, target, stats)
 	case e.Kind == graph.EdgeReferences && strings.HasSuffix(e.FilePath, ".vue") && e.Meta["template"] == true:
 		if !r.resolveVueTemplateImport(e, target, stats) {
-			r.resolveTypeOrFunc(e, target, stats)
+			r.resolveVueTemplateName(e, target, stats)
 		}
 	case e.Kind == graph.EdgeRendersChild:
 		// A rendered child component (`<Button/>`) binds FIRST against the
