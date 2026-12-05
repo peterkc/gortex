@@ -225,7 +225,7 @@ func w3D26PilotDigest(raw []byte) string {
 }
 
 func w3D26PilotRefusal(raw []byte, toggleSHA string) error {
-	if _, err := w3D26PilotFields(raw, "schema", "toggle_sha256", "pid", "reason", "tier", "high_water_bytes", "budget_bytes"); err != nil {
+	if _, err := w3D26PilotFields(raw, "schema", "toggle_sha256", "pid", "reason", "tier", "high_water_bytes", "budget_bytes", "tier_high_water_bytes", "shared_high_water_bytes"); err != nil {
 		return err
 	}
 	var refusal struct {
@@ -252,14 +252,38 @@ func w3D26PilotRefusal(raw []byte, toggleSHA string) error {
 		(refusal.Reason == "not_finished" && refusal.Tier != "") {
 		return errors.New("invalid D26 pilot fallback refusal tier")
 	}
-	if refusal.Budget != 32<<20 || refusal.HighWater < 0 || refusal.HighWater > refusal.Budget {
-		return errors.New("invalid D26 pilot fallback refusal byte accounting")
+	return w3D26PilotCapacity(raw)
+}
+
+// This pilot is explicitly measuring at 1 GiB, not measuring W1 at 32 MiB.
+func w3D26PilotCapacity(raw []byte) error {
+	var capacity struct {
+		HighWater int64           `json:"high_water_bytes"`
+		Budget    int64           `json:"budget_bytes"`
+		Tiers     json.RawMessage `json:"tier_high_water_bytes"`
+		Shared    int64           `json:"shared_high_water_bytes"`
+	}
+	if err := json.Unmarshal(raw, &capacity); err != nil {
+		return err
+	}
+	if capacity.Budget != 1<<30 || capacity.HighWater < 0 || capacity.HighWater > capacity.Budget || capacity.Shared < 0 || capacity.Shared > capacity.HighWater {
+		return errors.New("invalid D26 pilot capacity")
+	}
+	fields, err := w3D26PilotFields(capacity.Tiers, w3D26PilotTiers...)
+	if err != nil {
+		return err
+	}
+	for _, raw := range fields {
+		var value int64
+		if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > capacity.HighWater {
+			return errors.New("invalid D26 pilot tier capacity")
+		}
 	}
 	return nil
 }
 
 func w3D26PilotWorker(workerRaw, ownerRaw, lineage []byte, toggleSHA string) error {
-	fields, err := w3D26PilotFields(workerRaw, "schema", "toggle_sha256", "pid", "lease", "report", "lineage_sha256", "chooser_event_diagnostics")
+	fields, err := w3D26PilotFields(workerRaw, "schema", "toggle_sha256", "pid", "lease", "report", "lineage_sha256", "chooser_event_diagnostics", "high_water_bytes", "budget_bytes", "tier_high_water_bytes", "shared_high_water_bytes")
 	if err != nil {
 		return err
 	}
@@ -303,6 +327,9 @@ func w3D26PilotWorker(workerRaw, ownerRaw, lineage []byte, toggleSHA string) err
 	}
 	// Check the worker's own qualification. The pilot cannot reconcile its
 	// claims against physical publication because it never reads large streams.
+	if err := w3D26PilotCapacity(workerRaw); err != nil {
+		return err
+	}
 	report, err := w3D26PilotFields(fields["report"], "Counts", "Completed", "Invalid", "Finished")
 	if err != nil {
 		return err

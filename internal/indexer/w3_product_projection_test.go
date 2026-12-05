@@ -308,7 +308,8 @@ func TestW3ProductProjectionChild(t *testing.T) {
 		audit, err = w3ReadFallbackToggle()
 		w3FallbackWarning(err)
 		if audit != nil && audit.digest == marker {
-			observer = rebuildfallbackaudit.StartExact(nil)
+			observer, err = rebuildfallbackaudit.StartExactWithBudget(nil, int(audit.toggle.BudgetBytes))
+			w3FallbackWarning(err)
 		}
 	}
 	if err := RunRebuildBuildWorker(t.Context(), lease, os.Stdin, os.Stdout, logger, link); err != nil {

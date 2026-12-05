@@ -72,7 +72,7 @@ func w3FallbackPublishedCounts(rows []rebuildfallbackaudit.PublishedRow, report 
 
 // w3WritePublishedWorker serializes the qualified published counts, or refuses
 // to create a worker receipt if any claim is invalid.
-func w3WritePublishedWorker(audit *w3FallbackRun, lease string, rows []rebuildfallbackaudit.PublishedRow, report rebuildfallbackaudit.Report) error {
+func w3WritePublishedWorker(audit *w3FallbackRun, lease string, rows []rebuildfallbackaudit.PublishedRow, report rebuildfallbackaudit.Report, capacity rebuildfallbackaudit.ExactCapacity) error {
 	chooserEventDiagnostics := report.Counts
 	if err := w3FallbackPublishedCounts(rows, &report); err != nil {
 		return err
@@ -84,7 +84,7 @@ func w3WritePublishedWorker(audit *w3FallbackRun, lease string, rows []rebuildfa
 	return w3FallbackWrite(audit.dir, "worker.json", w3FallbackWorkerReceipt{
 		Schema: "b2-fallback-exact-worker/2", ToggleSHA256: audit.digest,
 		PID: os.Getpid(), Lease: lease, Report: report, LineageSHA256: lineageSHA,
-		ChooserEventDiagnostics: chooserEventDiagnostics,
+		ChooserEventDiagnostics: chooserEventDiagnostics, ExactCapacity: capacity,
 	})
 }
 
@@ -92,12 +92,20 @@ func w3WritePublishedWorker(audit *w3FallbackRun, lease string, rows []rebuildfa
 func w3FinishFallbackWorker(audit *w3FallbackRun, lease string, observer *rebuildfallbackaudit.Observer, stderr io.Writer) error {
 	rows, diagnostic := observer.InspectExactRows()
 	report := observer.Stop()
+	outcome := "qualified"
+	if diagnostic.Reason != "" {
+		outcome = "refused"
+	}
+	// The line describes the observer outcome, even when a receipt cannot
+	// be written. The tier map has only string keys and integer values.
+	peaks, _ := json.Marshal(diagnostic.TierHighWaterBytes)
+	_, printErr := fmt.Fprintf(stderr, "W3 fallback exact capacity: outcome=%s pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d tier_high_water_bytes=%s shared_high_water_bytes=%d\n",
+		outcome, os.Getpid(), audit.digest, diagnostic.HighWaterBytes, diagnostic.BudgetBytes, peaks, diagnostic.SharedHighWaterBytes)
 	if diagnostic.Reason == "" {
-		if err := w3WritePublishedWorker(audit, lease, rows, report); err != nil {
+		if err := w3WritePublishedWorker(audit, lease, rows, report, diagnostic.ExactCapacity); err != nil {
 			return err
 		}
-		_, err := fmt.Fprintf(stderr, "W3 fallback exact capacity: pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d\n", os.Getpid(), audit.digest, diagnostic.HighWaterBytes, diagnostic.BudgetBytes)
-		return err
+		return printErr
 	}
 	receipt := struct {
 		Schema       string `json:"schema"`

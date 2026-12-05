@@ -17,6 +17,21 @@ import (
 
 const w3FallbackLimit = 64 << 10
 
+type w3FallbackBudget int
+
+func (b *w3FallbackBudget) UnmarshalJSON(raw []byte) error {
+	if *b != 0 {
+		return errors.New("duplicate chooser budget_bytes")
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err != nil ||
+		(n != rebuildfallbackaudit.DefaultExactBudgetBytes && n != rebuildfallbackaudit.PilotExactBudgetBytes) {
+		return errors.New("chooser budget_bytes must be 33554432 or 1073741824")
+	}
+	*b = w3FallbackBudget(n)
+	return nil
+}
+
 type w3FallbackToggle struct {
 	Schema         string `json:"schema"`
 	Arm            string `json:"arm"`
@@ -26,6 +41,8 @@ type w3FallbackToggle struct {
 	Commit         string `json:"commit"`
 	ManifestSHA256 string `json:"manifest_sha256"`
 	RecipeSHA256   string `json:"recipe_sha256"`
+
+	BudgetBytes w3FallbackBudget `json:"budget_bytes,omitempty"`
 }
 
 type w3FallbackRun struct {
@@ -54,6 +71,7 @@ type w3FallbackWorkerReceipt struct {
 	Report                  rebuildfallbackaudit.Report          `json:"report"`
 	ChooserEventDiagnostics map[rebuildfallbackaudit.Tier]uint64 `json:"chooser_event_diagnostics"`
 	LineageSHA256           string                               `json:"lineage_sha256"`
+	rebuildfallbackaudit.ExactCapacity
 }
 
 // The test driver owns one synchronous transport call. This pointer is nil
@@ -127,6 +145,19 @@ func w3ReadFallbackToggle() (*w3FallbackRun, error) {
 		toggle.Corpus != os.Getenv("W3_CORPUS") || toggle.Scope != os.Getenv("W3_SCOPE") ||
 		toggle.Profile != os.Getenv("W3_PROFILE") || os.Getenv("W3_SPILL_BYTES") != "1048576" {
 		return nil, errors.New("chooser toggle is not for this Product arm")
+	}
+	if toggle.BudgetBytes == 0 {
+		toggle.BudgetBytes = rebuildfallbackaudit.DefaultExactBudgetBytes
+	} else {
+		// encoding/json accepts case-folded struct keys; the cap selector
+		// is only supported under its exact spelling.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, err
+		}
+		if _, present := fields["budget_bytes"]; !present {
+			return nil, errors.New("expected exact chooser budget_bytes key")
+		}
 	}
 	return &w3FallbackRun{dir: dir, digest: digest, toggle: toggle}, nil
 }

@@ -1,5 +1,6 @@
 {
   "arm": "PRODUCT",
+  "budget_bytes": 1073741824,
   "commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
   "corpus": "gortex",
   "manifest_sha256": "efaf8d6819db21a98ce08b19c49326cd0212e96000426d616310d9697a09b83b",

@@ -46,6 +46,7 @@ func TestW3FallbackToggleRequiresBoundSelectedArm(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	require.Equal(t, lease, got.owner.Lease)
+	require.Equal(t, 33554432, int(got.toggle.BudgetBytes), "absent budget stays at W1 default")
 	got, err = w3StartFallbackOwner(lease, "input", []byte("wrong manifest"), witness)
 	require.Error(t, err)
 	require.Nil(t, got)
@@ -59,6 +60,42 @@ func TestW3FallbackToggleRequiresBoundSelectedArm(t *testing.T) {
 	got, err = w3ReadFallbackToggle()
 	require.Error(t, err)
 	require.Nil(t, got)
+
+	// Only the two exact integer literals are accepted, and budget changes
+	// require the digest of the changed toggle bytes.
+	for _, tc := range []struct {
+		name, fields string
+		budget       int
+	}{
+		{"explicit default", `,"budget_bytes":33554432`, 33554432},
+		{"pilot", `,"budget_bytes":1073741824`, 1073741824},
+		{"zero", `,"budget_bytes":0`, 0},
+		{"negative", `,"budget_bytes":-1`, 0},
+		{"between caps", `,"budget_bytes":536870912`, 0},
+		{"above pilot cap", `,"budget_bytes":1073741825`, 0},
+		{"null", `,"budget_bytes":null`, 0},
+		{"string", `,"budget_bytes":"1073741824"`, 0},
+		{"decimal", `,"budget_bytes":1073741824.0`, 0},
+		{"duplicate", `,"budget_bytes":33554432,"budget_bytes":1073741824`, 0},
+		{"case alias", `,"Budget_Bytes":1073741824`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(string(body[:len(body)-1]) + tc.fields + "}")
+			require.NoError(t, os.WriteFile(path, raw, 0o600))
+			run, err := w3ReadFallbackToggle()
+			require.ErrorContains(t, err, "SHA-256 mismatch")
+			require.Nil(t, run)
+			t.Setenv("W3_FALLBACK_SHA256", w3FallbackSHA(raw))
+			run, err = w3ReadFallbackToggle()
+			if tc.budget == 0 {
+				require.ErrorContains(t, err, "budget_bytes")
+				require.Nil(t, run)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.budget, int(run.toggle.BudgetBytes))
+		})
+	}
 }
 
 func TestW3FallbackReceiptCannotReplaceAnEarlierReceipt(t *testing.T) {
@@ -106,8 +143,9 @@ func TestW3FallbackPublishedWorkerRefusesInvalidCounts(t *testing.T) {
 			report := rebuildfallbackaudit.Report{Counts: map[rebuildfallbackaudit.Tier]uint64{rebuildfallbackaudit.V7: 0}}
 			rows := []rebuildfallbackaudit.PublishedRow{{Key: "01", Links: []rebuildfallbackaudit.Tier{tier}}}
 			require.Error(t, w3FallbackPublishedCounts(rows, &report))
-			require.Error(t, w3WritePublishedWorker(&w3FallbackRun{dir: dir}, dir, rows, report))
+			require.Error(t, w3WritePublishedWorker(&w3FallbackRun{dir: dir}, dir, rows, report, rebuildfallbackaudit.ExactCapacity{}))
 			require.NoFileExists(t, filepath.Join(dir, "worker.json"))
+			require.NoFileExists(t, filepath.Join(dir, "lineage.ndjson"))
 		})
 	}
 }

@@ -3,6 +3,7 @@ package rebuildfallbackaudit
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"sort"
 
@@ -13,8 +14,12 @@ import (
 type LinkTags uint16
 
 const (
-	exactBytes    = 32 << 20 // logical observer-only budget, not an RSS limit
+	// Logical observer-only budgets, not RSS limits.
+	DefaultExactBudgetBytes = 32 << 20
+	PilotExactBudgetBytes   = 1 << 30
+
 	proposalTaken = LinkTags(1 << 15)
+	sharedBucket  = len(tiers)
 )
 
 type edgeProposal struct{ before, after EdgeSite }
@@ -32,12 +37,16 @@ type fieldRow struct {
 }
 
 type exactLineage struct {
-	used, remaining int
-	diagnostic      ExactDiagnostic
-	failed          bool
-	proposals       map[edgeProposal]LinkTags
-	links           map[string]liveLink
-	fields          map[string]fieldRow
+	budget, remaining int
+	highWater         int
+	live, peak        [sharedBucket + 1]int
+	turnUsed          [sharedBucket + 1]int
+	reason            string
+	refusalTier       Tier
+	failed            bool
+	proposals         map[edgeProposal]LinkTags
+	links             map[string]liveLink
+	fields            map[string]fieldRow
 }
 
 // PublishedRow is observer evidence about an actual primary write. It is
@@ -50,11 +59,23 @@ type PublishedRow struct {
 }
 
 func StartExact(consume func(Decision)) *Observer {
+	return startExact(consume, DefaultExactBudgetBytes)
+}
+
+// StartExactWithBudget admits only the default and the isolated measurement cap.
+func StartExactWithBudget(consume func(Decision), budget int) (*Observer, error) {
+	if budget != DefaultExactBudgetBytes && budget != PilotExactBudgetBytes {
+		return nil, errors.New("unsupported exact fallback budget_bytes")
+	}
+	return startExact(consume, budget), nil
+}
+
+func startExact(consume func(Decision), budget int) *Observer {
 	return start(consume, &exactLineage{
-		remaining:  exactBytes,
-		diagnostic: ExactDiagnostic{BudgetBytes: exactBytes},
-		links:      make(map[string]liveLink),
-		fields:     make(map[string]fieldRow),
+		budget:    budget,
+		remaining: budget,
+		links:     make(map[string]liveLink),
+		fields:    make(map[string]fieldRow),
 	})
 }
 
@@ -66,19 +87,27 @@ func ExactEnabled() bool {
 // ExactDiagnostic contains no site data or row keys. An empty reason means
 // qualification. A refusal without a unique chooser tier has an empty tier.
 type ExactDiagnostic struct {
-	Reason         string `json:"reason"`
-	Tier           Tier   `json:"tier"`
-	HighWaterBytes int    `json:"high_water_bytes"`
-	BudgetBytes    int    `json:"budget_bytes"`
+	Reason string `json:"reason"`
+	Tier   Tier   `json:"tier"`
+	ExactCapacity
+}
+
+// ExactCapacity reports independent peaks of successfully booked live bytes.
+// Tier and shared peaks need not occur together at the overall peak.
+type ExactCapacity struct {
+	HighWaterBytes       int          `json:"high_water_bytes"`
+	BudgetBytes          int          `json:"budget_bytes"`
+	TierHighWaterBytes   map[Tier]int `json:"tier_high_water_bytes"`
+	SharedHighWaterBytes int          `json:"shared_high_water_bytes"`
 }
 
 func (x *exactLineage) rememberFailure(reason string, t Tier) {
-	if x.diagnostic.Reason != "" {
+	if x.reason != "" {
 		return
 	}
-	x.diagnostic.Reason = reason
+	x.reason = reason
 	if slices.Contains(tiers[:], t) {
-		x.diagnostic.Tier = t
+		x.refusalTier = t
 	}
 }
 
@@ -93,13 +122,24 @@ func (o *Observer) failExact(reason string, t Tier) {
 	o.report.Invalid[t] = true
 }
 
-func (o *Observer) chargeExact(n int, t Tier) bool {
-	if n > o.exact.remaining {
-		o.failExact("budget", t)
+func tierBucket(t Tier) int {
+	if i := slices.Index(tiers[:], t); i >= 0 {
+		return i
+	}
+	return sharedBucket
+}
+
+func (o *Observer) chargeExact(n int, owner, refusalTier Tier) bool {
+	x := o.exact
+	if n > x.remaining {
+		o.failExact("budget", refusalTier)
 		return false
 	}
-	o.exact.remaining -= n
-	o.exact.diagnostic.HighWaterBytes = max(o.exact.diagnostic.HighWaterBytes, exactBytes-o.exact.remaining)
+	x.remaining -= n
+	x.highWater = max(x.highWater, x.budget-x.remaining)
+	bucket := tierBucket(owner)
+	x.live[bucket] += n
+	x.peak[bucket] = max(x.peak[bucket], x.live[bucket])
 	return true
 }
 
@@ -110,6 +150,15 @@ func linkTag(t Tier) LinkTags {
 		}
 	}
 	return 0
+}
+
+func soleLinkTier(tags LinkTags) Tier {
+	for i, t := range tiers {
+		if t != V7 && tags == 1<<i {
+			return t
+		}
+	}
+	return ""
 }
 
 // BeginEdges opens a single synchronous chooser/writer turn in the worker.
@@ -130,8 +179,11 @@ func BeginEdges() func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		o.exact.proposals = nil
-		o.exact.remaining += o.exact.used
-		o.exact.used = 0
+		for bucket, n := range o.exact.turnUsed {
+			o.exact.remaining += n
+			o.exact.live[bucket] -= n
+			o.exact.turnUsed[bucket] = 0
+		}
 	}
 }
 
@@ -154,10 +206,11 @@ func (o *Observer) rememberProposal(d Decision) {
 	}
 	if !present {
 		n := 160 + siteBytes(p.before) + siteBytes(p.after)
-		if !o.chargeExact(n, d.Tier) {
+		if !o.chargeExact(n, d.Tier, d.Tier) {
 			return
 		}
-		o.exact.used += n
+		// A later tag on this pair must not move the original booking.
+		o.exact.turnUsed[tierBucket(d.Tier)] += n
 	}
 	o.exact.proposals[p] = prior | flag
 }
@@ -222,7 +275,7 @@ func SetLink(pendingKey, raw []byte, tags LinkTags) {
 			o.failExact("invalid_tier", "")
 			return
 		}
-	} else if raw == nil || tags == 0 || !o.chargeExact(128+len(key), "") {
+	} else if raw == nil || tags == 0 || !o.chargeExact(128+len(key), soleLinkTier(tags), "") {
 		return
 	}
 	o.exact.links[key] = liveLink{tags: tags, digest: sha256.Sum256(raw), tombstoned: old.tombstoned}
@@ -272,7 +325,7 @@ func SelectLink(pendingKey, publishedKey, raw []byte) {
 		o.failExact("unselected_key", "")
 		return
 	}
-	if !o.chargeExact(len(publishedKey), "") {
+	if !o.chargeExact(len(publishedKey), soleLinkTier(row.tags), "") {
 		return
 	}
 	row.selectedKey = string(publishedKey)
@@ -301,12 +354,12 @@ func AcceptFields(publishedKey, raw []byte, decisions []FieldSite) {
 		o.failExact("duplicate_key", V7)
 		return
 	}
-	if !o.chargeExact(128+len(key), V7) {
+	if !o.chargeExact(128+len(key), V7, V7) {
 		return
 	}
 	for _, d := range decisions {
 		if !o.chargeExact(128+len(d.Repo)+len(d.FilePath)+len(d.SymbolID)+len(d.Name)+
-			len(d.ContractID)+len(d.Field)+len(d.TypeID), V7) {
+			len(d.ContractID)+len(d.Field)+len(d.TypeID), V7, V7) {
 			return
 		}
 	}
@@ -329,7 +382,19 @@ func (o *Observer) InspectExactRows() ([]PublishedRow, ExactDiagnostic) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	x := o.exact
-	d := x.diagnostic
+	d := ExactDiagnostic{
+		Reason: x.reason,
+		Tier:   x.refusalTier,
+		ExactCapacity: ExactCapacity{
+			HighWaterBytes:       x.highWater,
+			BudgetBytes:          x.budget,
+			TierHighWaterBytes:   make(map[Tier]int, len(tiers)),
+			SharedHighWaterBytes: x.peak[sharedBucket],
+		},
+	}
+	for i, t := range tiers {
+		d.TierHighWaterBytes[t] = x.peak[i]
+	}
 	if d.Reason != "" {
 		return nil, d
 	}
@@ -350,14 +415,7 @@ func (o *Observer) InspectExactRows() ([]PublishedRow, ExactDiagnostic) {
 		}
 		key := link.selectedKey
 		if key == "" {
-			var tier Tier
-			for _, t := range tiers {
-				if link.tags == linkTag(t) {
-					tier = t
-					break
-				}
-			}
-			return refuse("unselected_key", tier)
+			return refuse("unselected_key", soleLinkTier(link.tags))
 		}
 		if rows[key].Key != "" {
 			return refuse("duplicate_key", "")

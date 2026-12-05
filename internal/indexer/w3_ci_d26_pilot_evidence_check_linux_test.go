@@ -38,6 +38,10 @@ func TestW3D26PilotEvidenceInventory(t *testing.T) {
 			stream := filepath.Join(streams, "product-complete.ndjson")
 			require.NoError(t, os.WriteFile(stream, []byte("abc"), 0o600))
 			toggleSHA := strings.Repeat("a", 64)
+			peaks := map[string]uint64{}
+			for _, tier := range w3D26PilotTiers {
+				peaks[tier] = 0
+			}
 			write := func(name string, obj any) []byte {
 				t.Helper()
 				raw, err := json.Marshal(obj)
@@ -55,6 +59,7 @@ func TestW3D26PilotEvidenceInventory(t *testing.T) {
 					"schema": "b2-fallback-exact-worker/2", "toggle_sha256": toggleSHA,
 					"pid": 123, "lease": root, "lineage_sha256": w3D26PilotDigest(nil),
 					"chooser_event_diagnostics": counts,
+					"high_water_bytes": 0, "budget_bytes": 1<<30, "tier_high_water_bytes": peaks, "shared_high_water_bytes": 0,
 					"report": map[string]any{"Counts": counts, "Completed": completed, "Invalid": map[string]bool{}, "Finished": true},
 				})
 				write("owner.json", map[string]any{
@@ -66,11 +71,11 @@ func TestW3D26PilotEvidenceInventory(t *testing.T) {
 			if tc.name == "refusal" || tc.name == "mixed" || tc.name == "malformed" {
 				peak := 17
 				if tc.name == "malformed" {
-					peak = (32 << 20) + 1
+					peak = (1 << 30) + 1
 				}
 				write("refusal.json", map[string]any{
 					"schema": "b2-fallback-exact-refusal/1", "toggle_sha256": toggleSHA,
-					"pid": 123, "reason": "budget", "tier": "V1", "high_water_bytes": peak, "budget_bytes": 32 << 20,
+					"pid": 123, "reason": "budget", "tier": "V1", "high_water_bytes": peak, "budget_bytes": 1 << 30, "tier_high_water_bytes": peaks, "shared_high_water_bytes": 0,
 				})
 			}
 			if tc.name == "symlink" {
