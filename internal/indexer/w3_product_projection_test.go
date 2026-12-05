@@ -316,11 +316,7 @@ func TestW3ProductProjectionChild(t *testing.T) {
 		os.Exit(1)
 	}
 	if observer != nil {
-		rows, qualified := observer.ExactRows()
-		report := observer.Stop()
-		if qualified {
-			w3FallbackWarning(w3WritePublishedWorker(audit, lease, rows, report))
-		}
+		w3FallbackWarning(w3FinishFallbackWorker(audit, lease, observer, os.Stderr))
 	}
 	if err := w3selfeqprobe.WorkerHWM(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

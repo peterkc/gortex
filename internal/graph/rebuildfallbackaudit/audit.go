@@ -51,15 +51,23 @@ type Report struct {
 // Qualified checks observer coverage, not the separate build or publication
 // receipt. A completed zero is different from an unobserved tier.
 func (r Report) Qualified() bool {
+	reason, _ := r.coverageRefusal()
+	return reason == ""
+}
+
+func (r Report) coverageRefusal() (string, Tier) {
 	if !r.Finished {
-		return false
+		return "not_finished", ""
 	}
 	for _, tier := range tiers {
-		if _, seen := r.Counts[tier]; !seen || !r.Completed[tier] || r.Invalid[tier] {
-			return false
+		if r.Invalid[tier] {
+			return "invalid_tier", tier
+		}
+		if _, seen := r.Counts[tier]; !seen || !r.Completed[tier] {
+			return "incomplete_tier", tier
 		}
 	}
-	return true
+	return "", ""
 }
 
 func emptyReport() Report {
@@ -136,6 +144,9 @@ func Invalidate(t Tier) {
 	if o := active.Load(); o != nil {
 		o.mu.Lock()
 		o.report.Invalid[t] = true
+		if o.exact != nil {
+			o.exact.rememberFailure("invalid_tier", t)
+		}
 		o.mu.Unlock()
 	}
 }

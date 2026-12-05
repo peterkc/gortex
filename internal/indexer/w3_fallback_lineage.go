@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -85,4 +86,29 @@ func w3WritePublishedWorker(audit *w3FallbackRun, lease string, rows []rebuildfa
 		PID: os.Getpid(), Lease: lease, Report: report, LineageSHA256: lineageSHA,
 		ChooserEventDiagnostics: chooserEventDiagnostics,
 	})
+}
+
+// A refused observer must never enter the normal lineage/receipt writer.
+func w3FinishFallbackWorker(audit *w3FallbackRun, lease string, observer *rebuildfallbackaudit.Observer, stderr io.Writer) error {
+	rows, diagnostic := observer.InspectExactRows()
+	report := observer.Stop()
+	if diagnostic.Reason == "" {
+		if err := w3WritePublishedWorker(audit, lease, rows, report); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintf(stderr, "W3 fallback exact capacity: pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d\n", os.Getpid(), audit.digest, diagnostic.HighWaterBytes, diagnostic.BudgetBytes)
+		return err
+	}
+	receipt := struct {
+		Schema       string `json:"schema"`
+		ToggleSHA256 string `json:"toggle_sha256"`
+		PID          int    `json:"pid"`
+		rebuildfallbackaudit.ExactDiagnostic
+	}{"b2-fallback-exact-refusal/1", audit.digest, os.Getpid(), diagnostic}
+	status := "exact fallback refused"
+	if err := w3FallbackWrite(audit.dir, "refusal.json", receipt); err != nil {
+		// Filesystem errors may include paths; expose only the bounded diagnostic.
+		status = "exact fallback refusal write failed"
+	}
+	return fmt.Errorf("%s: reason=%s tier=%s pid=%d toggle_sha256=%s high_water_bytes=%d budget_bytes=%d", status, diagnostic.Reason, diagnostic.Tier, receipt.PID, receipt.ToggleSHA256, diagnostic.HighWaterBytes, diagnostic.BudgetBytes)
 }

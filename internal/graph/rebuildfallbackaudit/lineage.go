@@ -3,6 +3,7 @@ package rebuildfallbackaudit
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"sort"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -32,6 +33,7 @@ type fieldRow struct {
 
 type exactLineage struct {
 	used, remaining int
+	diagnostic      ExactDiagnostic
 	failed          bool
 	proposals       map[edgeProposal]LinkTags
 	links           map[string]liveLink
@@ -49,9 +51,10 @@ type PublishedRow struct {
 
 func StartExact(consume func(Decision)) *Observer {
 	return start(consume, &exactLineage{
-		remaining: exactBytes,
-		links:     make(map[string]liveLink),
-		fields:    make(map[string]fieldRow),
+		remaining:  exactBytes,
+		diagnostic: ExactDiagnostic{BudgetBytes: exactBytes},
+		links:      make(map[string]liveLink),
+		fields:     make(map[string]fieldRow),
 	})
 }
 
@@ -60,17 +63,43 @@ func ExactEnabled() bool {
 	return o != nil && o.exact != nil
 }
 
-func (o *Observer) failExact(t Tier) {
+// ExactDiagnostic contains no site data or row keys. An empty reason means
+// qualification. A refusal without a unique chooser tier has an empty tier.
+type ExactDiagnostic struct {
+	Reason         string `json:"reason"`
+	Tier           Tier   `json:"tier"`
+	HighWaterBytes int    `json:"high_water_bytes"`
+	BudgetBytes    int    `json:"budget_bytes"`
+}
+
+func (x *exactLineage) rememberFailure(reason string, t Tier) {
+	if x.diagnostic.Reason != "" {
+		return
+	}
+	x.diagnostic.Reason = reason
+	if slices.Contains(tiers[:], t) {
+		x.diagnostic.Tier = t
+	}
+}
+
+func (o *Observer) failExact(reason string, t Tier) {
+	o.exact.rememberFailure(reason, t)
 	o.exact.failed = true
+	// The existing report marks shared link/turn failures against V1. Do
+	// not claim V1 in the refusal when the failure has no unique tier.
+	if t == "" {
+		t = V1
+	}
 	o.report.Invalid[t] = true
 }
 
 func (o *Observer) chargeExact(n int, t Tier) bool {
 	if n > o.exact.remaining {
-		o.failExact(t)
+		o.failExact("budget", t)
 		return false
 	}
 	o.exact.remaining -= n
+	o.exact.diagnostic.HighWaterBytes = max(o.exact.diagnostic.HighWaterBytes, exactBytes-o.exact.remaining)
 	return true
 }
 
@@ -93,7 +122,7 @@ func BeginEdges() func() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.exact.proposals != nil {
-		o.failExact(V1)
+		o.failExact("open_proposals", "")
 		return func() {}
 	}
 	o.exact.proposals = make(map[edgeProposal]LinkTags)
@@ -115,8 +144,12 @@ func (o *Observer) rememberProposal(d Decision) {
 	p := edgeProposal{d.Before, d.After}
 	flag := linkTag(d.Tier)
 	prior, present := o.exact.proposals[p]
-	if o.exact.proposals == nil || flag == 0 || prior&flag != 0 {
-		o.failExact(d.Tier)
+	if o.exact.proposals == nil || flag == 0 {
+		o.failExact("invalid_tier", d.Tier)
+		return
+	}
+	if prior&flag != 0 {
+		o.failExact("duplicate_key", d.Tier)
 		return
 	}
 	if !present {
@@ -175,7 +208,7 @@ func SetLink(pendingKey, raw []byte, tags LinkTags) {
 		// After Relations selects a primary row, no pending mutation has a
 		// proved publication rule.
 		if old.selectedKey != "" {
-			o.failExact(V1)
+			o.failExact("invalid_tier", "")
 			return
 		}
 		if raw == nil {
@@ -186,10 +219,10 @@ func SetLink(pendingKey, raw []byte, tags LinkTags) {
 		}
 		if tags == 0 {
 			o.exact.links[key] = liveLink{tombstoned: old.tombstoned}
-			o.failExact(V1)
+			o.failExact("invalid_tier", "")
 			return
 		}
-	} else if raw == nil || tags == 0 || !o.chargeExact(128+len(key), V1) {
+	} else if raw == nil || tags == 0 || !o.chargeExact(128+len(key), "") {
 		return
 	}
 	o.exact.links[key] = liveLink{tags: tags, digest: sha256.Sum256(raw), tombstoned: old.tombstoned}
@@ -206,7 +239,7 @@ func CheckLinkSuccessor(oldKey, newKey []byte, sameTarget bool, tags LinkTags) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.exact.links[string(oldKey)].tombstoned {
-		o.failExact(V1)
+		o.failExact("invalid_tier", "")
 	}
 }
 
@@ -225,11 +258,21 @@ func SelectLink(pendingKey, publishedKey, raw []byte) {
 	if !ok {
 		return
 	}
-	if row.tags == 0 || row.selectedKey != "" || row.digest != sha256.Sum256(raw) || len(publishedKey) == 0 {
-		o.failExact(V1)
+	switch {
+	case row.tags == 0:
+		o.failExact("invalid_tier", "")
+		return
+	case row.selectedKey != "":
+		o.failExact("duplicate_key", "")
+		return
+	case row.digest != sha256.Sum256(raw):
+		o.failExact("digest_conflict", "")
+		return
+	case len(publishedKey) == 0:
+		o.failExact("unselected_key", "")
 		return
 	}
-	if !o.chargeExact(len(publishedKey), V1) {
+	if !o.chargeExact(len(publishedKey), "") {
 		return
 	}
 	row.selectedKey = string(publishedKey)
@@ -247,8 +290,15 @@ func AcceptFields(publishedKey, raw []byte, decisions []FieldSite) {
 		return
 	}
 	key := string(publishedKey)
-	if len(key) == 0 || len(raw) == 0 || o.exact.fields[key].decisions != nil {
-		o.failExact(V7)
+	switch {
+	case len(key) == 0:
+		o.failExact("unselected_key", V7)
+		return
+	case len(raw) == 0:
+		o.failExact("invalid_tier", V7)
+		return
+	case o.exact.fields[key].decisions != nil:
+		o.failExact("duplicate_key", V7)
 		return
 	}
 	if !o.chargeExact(128+len(key), V7) {
@@ -266,11 +316,32 @@ func AcceptFields(publishedKey, raw []byte, decisions []FieldSite) {
 // ExactRows is read after worker success and before Stop. The qualification
 // flag also requires every still-tagged link to reach the FullProfile seal.
 func (o *Observer) ExactRows() ([]PublishedRow, bool) {
+	if o.exact == nil {
+		return nil, false
+	}
+	rows, diagnostic := o.InspectExactRows()
+	return rows, diagnostic.Reason == ""
+}
+
+// InspectExactRows inspects an observer from StartExact. Inspection alone
+// never makes a repairable condition permanent.
+func (o *Observer) InspectExactRows() ([]PublishedRow, ExactDiagnostic) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	x := o.exact
-	if x == nil || x.failed || x.proposals != nil || !o.report.Qualified() {
-		return nil, false
+	d := x.diagnostic
+	if d.Reason != "" {
+		return nil, d
+	}
+	refuse := func(reason string, t Tier) ([]PublishedRow, ExactDiagnostic) {
+		d.Reason, d.Tier = reason, t
+		return nil, d
+	}
+	if x.proposals != nil {
+		return refuse("open_proposals", "")
+	}
+	if reason, t := o.report.coverageRefusal(); reason != "" {
+		return refuse(reason, t)
 	}
 	rows := make(map[string]PublishedRow, len(x.links)+len(x.fields))
 	for _, link := range x.links {
@@ -278,8 +349,18 @@ func (o *Observer) ExactRows() ([]PublishedRow, bool) {
 			continue
 		}
 		key := link.selectedKey
-		if key == "" || rows[key].Key != "" {
-			return nil, false
+		if key == "" {
+			var tier Tier
+			for _, t := range tiers {
+				if link.tags == linkTag(t) {
+					tier = t
+					break
+				}
+			}
+			return refuse("unselected_key", tier)
+		}
+		if rows[key].Key != "" {
+			return refuse("duplicate_key", "")
 		}
 		row := PublishedRow{Key: hex.EncodeToString([]byte(key)), SHA256: hex.EncodeToString(link.digest[:])}
 		for _, t := range tiers {
@@ -295,7 +376,7 @@ func (o *Observer) ExactRows() ([]PublishedRow, bool) {
 		if !ok {
 			row = PublishedRow{Key: hex.EncodeToString([]byte(key)), SHA256: digest}
 		} else if row.SHA256 != digest {
-			return nil, false
+			return refuse("digest_conflict", "")
 		}
 		row.Fields = append([]FieldSite(nil), field.decisions...)
 		rows[key] = row
@@ -305,5 +386,5 @@ func (o *Observer) ExactRows() ([]PublishedRow, bool) {
 		out = append(out, row)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
-	return out, true
+	return out, d
 }
