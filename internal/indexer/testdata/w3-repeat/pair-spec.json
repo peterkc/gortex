@@ -1,0 +1,1235 @@
+{
+  "accepted_maps_sha256": {
+    "files": "fb0ac266a16975e2522fe8316806693cafcbdcf17e2cb89de0d6ed9c7e33dca7",
+    "skips": "85d48ed7bd20acf6b712527927611b386ae9d7dafffc4d2ddccf6d628c89735f"
+  },
+  "binary_sha256": "c4dcc5b98d7b4515f670705e553638c03af42e0a4bc39b73d5f77a3b4246fb85",
+  "c5_source_cut": "NOT COMPARED",
+  "capture_spec_sha256": "b63756606bbf6892df10d278016ca5cf5b1bf1a232fb7e791f2febf6694f02f1",
+  "logical": {
+    "accepted-inputs.ndjson": {
+      "file": "positive"
+    },
+    "after-main-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "after-main.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "before-restore-held.ndjson.gz": {
+      "E": "positive",
+      "N": "positive",
+      "restore-E": "positive"
+    },
+    "c5-rank.ndjson": {
+      "hits": "positive",
+      "prefix-counts": "positive"
+    },
+    "contract-batches.ndjson": {
+      "E": "optional",
+      "N": "optional",
+      "omission": "optional",
+      "shape": "optional"
+    },
+    "holdout-checked-receipts.ndjson": {
+      "held-receipt": "positive"
+    },
+    "holdout-early-sources.ndjson": {
+      "constant-refresh": "positive",
+      "post-main-DI": "optional",
+      "post-router-join": "positive",
+      "pre-router-join": "positive",
+      "root-dependencies": "positive"
+    },
+    "holdout-receipt-opens.ndjson": {
+      "D83-raw-omission-checked": "positive",
+      "D83-raw-omission-open": "positive",
+      "forbidden-open": "zero"
+    },
+    "holdout-restored.ndjson.gz": {
+      "E": "positive",
+      "N": "positive",
+      "restore-summary": "positive"
+    },
+    "late-complete-ids.ndjson": {
+      "contract-ID": "optional"
+    },
+    "late-selected-ids.ndjson": {
+      "contract-ID": "optional"
+    },
+    "post-05-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-05.ndjson.gz": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "post-12-pre-13-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-12-pre-13.ndjson.gz": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "post-13-pre-14-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-13-pre-14.ndjson.gz": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "post-14-pre-15-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-14-pre-15.ndjson.gz": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "post-15-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-15.ndjson.gz": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "post-external-calls-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-external-calls.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "post-frameworks-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-frameworks.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "post-isolation-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-isolation-held.ndjson.gz": {
+      "E": "positive",
+      "N": "positive",
+      "restore-E": "positive"
+    },
+    "post-isolation.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "post-restore-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "post-restore.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "pre-05-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "pre-05.ndjson.gz": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "pre-12-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "pre-12.ndjson.gz": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "pre-framework-1-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "pre-framework-1.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "profile-families.ndjson.gz": {
+      "counter": "positive",
+      "doc": "positive",
+      "exact": "positive",
+      "posting": "positive",
+      "prefix-df": "positive",
+      "stats": "positive",
+      "term": "positive"
+    },
+    "publication-families.ndjson.gz": {
+      "counter-physical": "positive",
+      "omission": "optional",
+      "search-doc": "positive",
+      "search-stats": "positive",
+      "shape": "optional",
+      "shape-owner-full-N": "optional",
+      "typed-E-meta": "optional",
+      "typed-N-meta": "optional"
+    },
+    "publication.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "published-contracts-families.ndjson.gz": {
+      "counter-physical": "positive",
+      "omission": "optional",
+      "search-doc": "zero",
+      "search-stats": "zero",
+      "shape": "optional",
+      "shape-owner-full-N": "optional",
+      "typed-E-meta": "optional",
+      "typed-N-meta": "optional"
+    },
+    "published-contracts.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "published-derived-families.ndjson.gz": {
+      "counter-physical": "positive",
+      "omission": "optional",
+      "search-doc": "zero",
+      "search-stats": "zero",
+      "shape": "optional",
+      "shape-owner-full-N": "optional",
+      "typed-E-meta": "optional",
+      "typed-N-meta": "optional"
+    },
+    "published-derived.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "published-file_graph-families.ndjson.gz": {
+      "counter-physical": "positive",
+      "omission": "zero",
+      "search-doc": "zero",
+      "search-stats": "zero",
+      "shape": "zero",
+      "shape-owner-full-N": "zero",
+      "typed-E-meta": "zero",
+      "typed-N-meta": "optional"
+    },
+    "published-file_graph.ndjson": {
+      "E": "zero",
+      "N": "positive"
+    },
+    "published-manifest-families.ndjson.gz": {
+      "counter-physical": "zero",
+      "omission": "zero",
+      "search-doc": "zero",
+      "search-stats": "zero",
+      "shape": "zero",
+      "shape-owner-full-N": "zero",
+      "typed-E-meta": "zero",
+      "typed-N-meta": "zero"
+    },
+    "published-manifest.ndjson": {
+      "E": "zero",
+      "N": "zero"
+    },
+    "published-relations-families.ndjson.gz": {
+      "counter-physical": "positive",
+      "omission": "zero",
+      "search-doc": "zero",
+      "search-stats": "zero",
+      "shape": "zero",
+      "shape-owner-full-N": "zero",
+      "typed-E-meta": "optional",
+      "typed-N-meta": "optional"
+    },
+    "published-relations.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "raw-admission-edge-custody.ndjson.gz": {
+      "E": "positive"
+    },
+    "raw-admission-held.ndjson.gz": {
+      "E": "positive",
+      "N": "positive",
+      "restore-E": "zero"
+    },
+    "raw-admission.ndjson": {
+      "E": "positive",
+      "N": "positive"
+    },
+    "search-inputs.ndjson.gz": {
+      "search-text": "positive"
+    }
+  },
+  "max_record_bytes": 67108864,
+  "max_scratch_bytes": 32212254720,
+  "object_streams": [
+    "census.ndjson",
+    "contract-trace.ndjson",
+    "frozen-inputs.ndjson.gz",
+    "owner-inputs.ndjson",
+    "parse-receipts.ndjson",
+    "stage-results.ndjson"
+  ],
+  "observed_streams": {
+    "after-main-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "fr47-option-a.ndjson": "One; actual charge/threshold/page/receiver stats each arm; adapter checks.",
+    "fr47-pending-flush.ndjson": "Actual per-stage pending bytes, non-equality.",
+    "fr47-worker.ndjson": "One source/binding/PID/threshold; FR47 adapter checks.",
+    "post-05-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-12-pre-13-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-13-pre-14-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-14-pre-15-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-15-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-external-calls-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-frameworks-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-isolation-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-restore-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "pre-05-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "pre-12-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "pre-framework-1-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "process-rss.ndjson": "Linux child lifecycle/RSS.",
+    "product-complete.ndjson": "One; stage order and positive elapsed; checked by comparator.",
+    "product-input.ndjson": "Identity and recipe plus mutable/private paths; one; checked by comparator and capture.",
+    "publication-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-contracts-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-derived-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-file_graph-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-manifest-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-relations-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "raw-admission-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "source-extraction-events.ndjson": "Timing/PID dependent; observer only.",
+    "stage-samples.ndjson": "FR47 stage/RSS/timing observation; no equality.",
+    "stream-digests.ndjson": "Exactly 3 receipt/hash presence rows; capture verifies; not direct equality.",
+    "worker-hwm.ndjson": "Linux worker high water separate pending-child peak; no whole-worker cap."
+  },
+  "optional_streams": {
+    "ac54-framework.ndjson": "object",
+    "ac54-held-endpoints.ndjson": "object",
+    "ac54-held-host.ndjson": "object",
+    "ac54-import-sites.ndjson": "object",
+    "holdout-position-1-ids.ndjson": "ordered"
+  },
+  "ordered": {
+    "before-restore-holdout-scopes.ndjson": {
+      "witness_rows": "post-isolation-f-t-v"
+    },
+    "early-contract-ids.ndjson": {
+      "max_rows": 2,
+      "min_rows": 2
+    },
+    "holdout-clone-ids.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "holdout-position-1-dispatch.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "holdout-raw-winners.ndjson.gz": {
+      "witness_rows": "raw-admission-n-e"
+    },
+    "post-isolation-holdout-scopes.ndjson": {
+      "witness_rows": "post-isolation-f-t-v"
+    },
+    "profile-ranks.ndjson": {
+      "max_rows": 7,
+      "min_rows": 7
+    },
+    "publication-ac54.ndjson": {
+      "witness_rows": "publication-families-L-O"
+    },
+    "publication-witness.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "published-contracts-ac54.ndjson": {
+      "witness_rows": "published-contracts-families-L-O"
+    },
+    "published-contracts-witness.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "published-derived-witness.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "published-file_graph-witness.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "published-manifest-witness.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "published-relations-ac54.ndjson": {
+      "witness_rows": "published-relations-families-L-O"
+    },
+    "published-relations-witness.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "raw-admission-holdout-scopes.ndjson": {
+      "max_rows": 1,
+      "min_rows": 1
+    },
+    "root-lock-observations.ndjson": {
+      "max_rows": 0,
+      "min_rows": 0
+    }
+  },
+  "ordered_witnesses": {
+    "before-restore-holdout-scopes.ndjson": {
+      "class": "cross-cut",
+      "field": "1 + count(g!f/t/v key prefixes)",
+      "source_proof": "Only writer isolation marker capture; g! cleared after before-restore. Existing per-arm ordered equality across the two cuts remains mandatory.",
+      "stream": "post-isolation-physical.ndjson.gz",
+      "writer": "internal/graph/store_pebble/w3_product_observer.go:90\u201397; rebuild_link_isolation.go:165\u2013287,412\u2013488; internal/indexer/rebuild_build_worker.go:587\u2013605"
+    },
+    "holdout-raw-winners.ndjson.gz": {
+      "class": "consistency-only",
+      "field": "count(g!n/e key prefixes)",
+      "stream": "raw-admission-physical.ndjson.gz",
+      "writer": "internal/graph/store_pebble/w3_product_observer.go:90\u201397; internal/indexer/w3_holdout_observer.go:31\u201381"
+    },
+    "post-isolation-holdout-scopes.ndjson": {
+      "class": "consistency-only",
+      "field": "1 + count(g!f/t/v key prefixes)",
+      "stream": "post-isolation-physical.ndjson.gz",
+      "writer": "internal/graph/store_pebble/w3_product_observer.go:90\u201397; rebuild_link_isolation.go:165\u2013287,412\u2013488; internal/indexer/rebuild_build_worker.go:587\u2013605"
+    },
+    "publication-ac54.ndjson": {
+      "class": "independent",
+      "field": "1 + Families[L/O].Count",
+      "stream": "publication-witness.ndjson",
+      "writer": "internal/indexer/w3_product_projection_test.go:195\u2013211; internal/graph/store_pebble/w3_product_observer.go:170\u2013198,300\u2013341"
+    },
+    "published-contracts-ac54.ndjson": {
+      "class": "independent",
+      "field": "1 + Families[L/O].Count",
+      "stream": "published-contracts-witness.ndjson",
+      "writer": "internal/indexer/w3_product_projection_test.go:195\u2013211; internal/graph/store_pebble/w3_product_observer.go:170\u2013198,300\u2013341"
+    },
+    "published-relations-ac54.ndjson": {
+      "class": "independent",
+      "field": "1 + Families[L/O].Count",
+      "stream": "published-relations-witness.ndjson",
+      "writer": "internal/indexer/w3_product_projection_test.go:195\u2013211; internal/graph/store_pebble/w3_product_observer.go:170\u2013198,300\u2013341"
+    }
+  },
+  "packet_sha256": "72b723a0889f3f0754406e7d20e683dddb41e01ef2ccd3b135407077499f2b21",
+  "physical": {
+    "after-main-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "zero",
+      "49": "zero",
+      "4b": "zero",
+      "4c": "zero",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "optional",
+      "57": "zero",
+      "67": "positive",
+      "69": "optional",
+      "70": "zero"
+    },
+    "post-external-calls-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "zero",
+      "49": "zero",
+      "4b": "zero",
+      "4c": "zero",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "optional",
+      "57": "zero",
+      "67": "positive",
+      "69": "optional",
+      "70": "zero"
+    },
+    "post-frameworks-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "zero",
+      "49": "zero",
+      "4b": "zero",
+      "4c": "zero",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "optional",
+      "57": "zero",
+      "67": "positive",
+      "69": "optional",
+      "70": "zero"
+    },
+    "post-isolation-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "zero",
+      "49": "zero",
+      "4b": "zero",
+      "4c": "zero",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "zero",
+      "57": "zero",
+      "67": "positive",
+      "69": "optional",
+      "70": "zero"
+    },
+    "post-restore-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "zero",
+      "49": "zero",
+      "4b": "zero",
+      "4c": "zero",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "optional",
+      "57": "zero",
+      "67": "positive",
+      "69": "optional",
+      "70": "zero"
+    },
+    "pre-framework-1-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "zero",
+      "49": "zero",
+      "4b": "zero",
+      "4c": "zero",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "optional",
+      "57": "zero",
+      "67": "positive",
+      "69": "optional",
+      "70": "zero"
+    },
+    "publication-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "positive",
+      "49": "zero",
+      "4b": "positive",
+      "4c": "optional",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "optional",
+      "52": "positive",
+      "53": "positive",
+      "54": "optional",
+      "56": "zero",
+      "57": "positive",
+      "67": "zero",
+      "69": "zero",
+      "70": "zero"
+    },
+    "published-contracts-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "positive",
+      "49": "zero",
+      "4b": "positive",
+      "4c": "optional",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "optional",
+      "52": "positive",
+      "53": "zero",
+      "54": "optional",
+      "56": "zero",
+      "57": "positive",
+      "67": "zero",
+      "69": "zero",
+      "70": "zero"
+    },
+    "published-derived-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "positive",
+      "49": "zero",
+      "4b": "positive",
+      "4c": "optional",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "optional",
+      "52": "positive",
+      "53": "zero",
+      "54": "optional",
+      "56": "zero",
+      "57": "positive",
+      "67": "zero",
+      "69": "zero",
+      "70": "zero"
+    },
+    "published-file_graph-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "zero",
+      "46": "positive",
+      "48": "positive",
+      "49": "zero",
+      "4b": "positive",
+      "4c": "zero",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "zero",
+      "57": "positive",
+      "67": "zero",
+      "69": "zero",
+      "70": "zero"
+    },
+    "published-manifest-physical.ndjson.gz": {
+      "41": "zero",
+      "42": "zero",
+      "43": "zero",
+      "44": "zero",
+      "45": "zero",
+      "46": "zero",
+      "48": "positive",
+      "49": "zero",
+      "4b": "zero",
+      "4c": "zero",
+      "4d": "zero",
+      "4e": "zero",
+      "4f": "zero",
+      "52": "zero",
+      "53": "zero",
+      "54": "zero",
+      "56": "zero",
+      "57": "positive",
+      "67": "zero",
+      "69": "zero",
+      "70": "zero"
+    },
+    "published-relations-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "positive",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "positive",
+      "49": "zero",
+      "4b": "positive",
+      "4c": "optional",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "zero",
+      "57": "positive",
+      "67": "zero",
+      "69": "zero",
+      "70": "zero"
+    },
+    "raw-admission-physical.ndjson.gz": {
+      "41": "positive",
+      "42": "zero",
+      "43": "zero",
+      "44": "zero",
+      "45": "positive",
+      "46": "positive",
+      "48": "zero",
+      "49": "zero",
+      "4b": "zero",
+      "4c": "zero",
+      "4d": "positive",
+      "4e": "positive",
+      "4f": "zero",
+      "52": "positive",
+      "53": "zero",
+      "54": "zero",
+      "56": "zero",
+      "57": "zero",
+      "67": "positive",
+      "69": "zero",
+      "70": "zero"
+    }
+  },
+  "stage_results": {
+    "excluded_envelope_fields": {
+      "effective_spill_threshold_bytes": "only Temporal and source capture follow arm selector, validated then omitted; capability retains common fixed 1048576",
+      "spill_threshold": "arm selectors differ by design, validated on both arms; w3_product_hooks.go:163\u2013175"
+    },
+    "excluded_value_fields": {
+      "RebuildCapabilities": {
+        "MaxSpilledSortPhysicalBytes": "physical spill size, rebuild_receiver_mutations.go:157\u2013170,208\u2013212",
+        "SpillBytes": "physical spill size, rebuild_receiver_mutations.go:157\u2013170,208\u2013212"
+      },
+      "RunRebuildTemporal": {
+        "PeakAddChargeBytes": "threshold flush/physical file size, rebuild_temporal.go:116\u2013118,488\u2013523",
+        "SpillBytes": "threshold flush/physical file size, rebuild_temporal.go:116\u2013118,488\u2013523",
+        "SpillRuns": "threshold flush/physical file size, rebuild_temporal.go:116\u2013118,488\u2013523"
+      },
+      "applyRebuildCloneRelations": {
+        "Signatures.Claims.SpillBytes": "asynchronous Pebble L0 flush delta, rebuild_shadowed_ids.go:14\u201317,50\u201358"
+      },
+      "contractSourceCapture": {
+        "PeakBatchBytes": "spill threshold/physical file sizes, rebuild_contract_sources.go:48,115\u2013135",
+        "SpillBytes": "spill threshold/physical file sizes, rebuild_contract_sources.go:48,115\u2013135",
+        "SpillRuns": "spill threshold/physical file sizes, rebuild_contract_sources.go:48,115\u2013135"
+      },
+      "relationClosureDiagnostics": {
+        "guard_reexport_elapsed_ns": "timing from ProjectionTime and time counters, worker:432",
+        "logged": "timing from ProjectionTime and time counters, worker:432",
+        "name_elapsed_ns": "timing from ProjectionTime and time counters, worker:432",
+        "pass_elapsed_ns": "timing from ProjectionTime and time counters, worker:432",
+        "path_elapsed_ns": "timing from ProjectionTime and time counters, worker:432",
+        "projection_elapsed_ns": "timing from ProjectionTime and time counters, worker:432"
+      }
+    },
+    "schemas": {
+      "RebuildCapabilities": {
+        "Emitted": "uint",
+        "Facts": "uint",
+        "Matches": "uint",
+        "MaxChargedSortBytes": "uint",
+        "MaxSpilledSortInputBytes": "uint",
+        "MaxSpilledSortPhysicalBytes": "uint",
+        "RoundBound": "uint",
+        "Rounds": "uint",
+        "SpillBytes": "uint"
+      },
+      "RunRebuildCSharpDIIfaces": "uint",
+      "RunRebuildCSharpIfaceDispatch": "uint",
+      "RunRebuildCelery": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildClosureCollection": {
+        "Edges": "uint"
+      },
+      "RunRebuildDjangoDescriptor": {
+        "Claims": "uint"
+      },
+      "RunRebuildEFCoreModels": "uint",
+      "RunRebuildEventChannel": {
+        "Pairs": "uint"
+      },
+      "RunRebuildExpoModuleBridge": {
+        "Edges": "uint"
+      },
+      "RunRebuildExpress": {
+        "Moves": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildExternalCallSynthesis": {
+        "Calls": "uint"
+      },
+      "RunRebuildFabric": {
+        "Edges": "uint"
+      },
+      "RunRebuildFactoryChain": {
+        "Moves": "uint"
+      },
+      "RunRebuildFastAPI": "uint",
+      "RunRebuildFlutterSetState": {
+        "Edges": "uint"
+      },
+      "RunRebuildFnPointerStage": {
+        "Adds": "uint",
+        "CallMoves": "uint",
+        "RefMoves": "uint",
+        "Resolved": "uint",
+        "Sweeps": "uint"
+      },
+      "RunRebuildFnValueCallbacks": {
+        "Adds": "uint"
+      },
+      "RunRebuildFrameworkFamilyGate": {
+        "Drops": "uint"
+      },
+      "RunRebuildGDScriptReceiverGate": "uint",
+      "RunRebuildGRPC": {
+        "Moves": "uint",
+        "Registrations": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildGinMiddleware": {
+        "Offers": "uint"
+      },
+      "RunRebuildGoFrame": {
+        "Moves": "uint"
+      },
+      "RunRebuildGodotAutoload": "uint",
+      "RunRebuildGodotPreloadAlias": "uint",
+      "RunRebuildKMPExpectActual": {
+        "Edges": "uint"
+      },
+      "RunRebuildLaravelEvent": {
+        "Adds": "uint",
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildMacroExpansion": {
+        "Adds": "uint",
+        "Owned": "uint",
+        "Sites": "uint"
+      },
+      "RunRebuildMediatR": {
+        "Adds": "uint",
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildMyBatis": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildNgRxEffect": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildObjectRegistry": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildObserver": {
+        "Edges": "uint"
+      },
+      "RunRebuildRTKQuery": {
+        "Moves": "uint",
+        "Resolved": "uint"
+      },
+      "RunRebuildRails": {
+        "Moves": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildReactNativeBridge": {
+        "Edges": "uint"
+      },
+      "RunRebuildReactNativeNativePairing": {
+        "Edges": "uint"
+      },
+      "RunRebuildReactResolve": {
+        "Moves": "uint"
+      },
+      "RunRebuildReactSetState": {
+        "Edges": "uint"
+      },
+      "RunRebuildReduxThunk": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildSQLCallsites": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildSidekiq": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildSpringEvents": {
+        "Adds": "uint",
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildStoreFactory": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "RunRebuildSvelteKitLoad": {
+        "Adds": "uint"
+      },
+      "RunRebuildSwiftObjC": {
+        "Edges": "uint"
+      },
+      "RunRebuildSwiftUI": "uint",
+      "RunRebuildTemporal": {
+        "InputDecision": [
+          "not-selected",
+          "inactive",
+          "no-dispatch",
+          "active"
+        ],
+        "Moves": "uint",
+        "PeakAddChargeBytes": "uint",
+        "Resolved": "uint",
+        "SpillBytes": "uint",
+        "SpillRuns": "uint",
+        "WrapperCapped": "bool",
+        "WrapperRounds": "uint",
+        "Wrappers": "uint"
+      },
+      "RunRebuildUIKit": "uint",
+      "RunRebuildValueRefs": {
+        "Moves": "uint"
+      },
+      "RunRebuildVapor": "uint",
+      "RunRebuildVuexDispatch": {
+        "Moves": "uint",
+        "Resolved": "uint",
+        "Stubs": "uint"
+      },
+      "applyRebuildCloneRelations": {
+        "Diffused": "uint",
+        "DiffusionCapped": "bool",
+        "Direct": {
+          "Pairs": "uint",
+          "SkippedBucketItems": "uint",
+          "SkippedBuckets": "uint"
+        },
+        "Signatures": {
+          "Claims": {
+            "PeakRowBytes": "uint",
+            "ScratchBytes": "uint",
+            "Shadowed": "uint",
+            "ShadowedEdges": "uint",
+            "SpillBytes": "uint"
+          },
+          "Corpus": "uint",
+          "Kept": "uint",
+          "Signed": "uint"
+        }
+      },
+      "contractSourceCapture": {
+        "PeakBatchBytes": "uint",
+        "Records": "uint",
+        "SpillBytes": "uint",
+        "SpillRuns": "uint"
+      },
+      "isolationAffectedOmissions": "uint",
+      "relationClosureDiagnostics": {
+        "guard_reexport_elapsed_ns": "uint",
+        "guard_reexport_hits": "uint",
+        "held_imports_exempted": "uint",
+        "held_imports_seeded": "uint",
+        "logged": "bool",
+        "name_elapsed_ns": "uint",
+        "name_hits": "uint",
+        "pass_elapsed_ns": "uint",
+        "pass_hits": "uint",
+        "path_elapsed_ns": "uint",
+        "path_hits": "uint",
+        "projection_elapsed_ns": "uint"
+      }
+    }
+  },
+  "streams": {
+    "PRODUCT": [
+      "accepted-inputs.ndjson",
+      "after-main-edge-custody.ndjson.gz",
+      "after-main-local-closure.ndjson",
+      "after-main-physical.ndjson.gz",
+      "after-main.ndjson",
+      "before-restore-held.ndjson.gz",
+      "before-restore-holdout-scopes.ndjson",
+      "c5-rank.ndjson",
+      "census.ndjson",
+      "contract-batches.ndjson",
+      "contract-trace.ndjson",
+      "early-contract-ids.ndjson",
+      "fr47-option-a.ndjson",
+      "fr47-pending-flush.ndjson",
+      "fr47-worker.ndjson",
+      "frozen-inputs.ndjson.gz",
+      "holdout-checked-receipts.ndjson",
+      "holdout-clone-ids.ndjson",
+      "holdout-early-sources.ndjson",
+      "holdout-position-1-dispatch.ndjson",
+      "holdout-raw-winners.ndjson.gz",
+      "holdout-receipt-opens.ndjson",
+      "holdout-restored.ndjson.gz",
+      "late-complete-ids.ndjson",
+      "late-selected-ids.ndjson",
+      "owner-inputs.ndjson",
+      "parse-receipts.ndjson",
+      "post-05-edge-custody.ndjson.gz",
+      "post-05-local-closure.ndjson",
+      "post-05.ndjson.gz",
+      "post-12-pre-13-edge-custody.ndjson.gz",
+      "post-12-pre-13-local-closure.ndjson",
+      "post-12-pre-13.ndjson.gz",
+      "post-13-pre-14-edge-custody.ndjson.gz",
+      "post-13-pre-14-local-closure.ndjson",
+      "post-13-pre-14.ndjson.gz",
+      "post-14-pre-15-edge-custody.ndjson.gz",
+      "post-14-pre-15-local-closure.ndjson",
+      "post-14-pre-15.ndjson.gz",
+      "post-15-edge-custody.ndjson.gz",
+      "post-15-local-closure.ndjson",
+      "post-15.ndjson.gz",
+      "post-external-calls-edge-custody.ndjson.gz",
+      "post-external-calls-local-closure.ndjson",
+      "post-external-calls-physical.ndjson.gz",
+      "post-external-calls.ndjson",
+      "post-frameworks-edge-custody.ndjson.gz",
+      "post-frameworks-local-closure.ndjson",
+      "post-frameworks-physical.ndjson.gz",
+      "post-frameworks.ndjson",
+      "post-isolation-edge-custody.ndjson.gz",
+      "post-isolation-held.ndjson.gz",
+      "post-isolation-holdout-scopes.ndjson",
+      "post-isolation-local-closure.ndjson",
+      "post-isolation-physical.ndjson.gz",
+      "post-isolation.ndjson",
+      "post-restore-edge-custody.ndjson.gz",
+      "post-restore-local-closure.ndjson",
+      "post-restore-physical.ndjson.gz",
+      "post-restore.ndjson",
+      "pre-05-edge-custody.ndjson.gz",
+      "pre-05-local-closure.ndjson",
+      "pre-05.ndjson.gz",
+      "pre-12-edge-custody.ndjson.gz",
+      "pre-12-local-closure.ndjson",
+      "pre-12.ndjson.gz",
+      "pre-framework-1-edge-custody.ndjson.gz",
+      "pre-framework-1-local-closure.ndjson",
+      "pre-framework-1-physical.ndjson.gz",
+      "pre-framework-1.ndjson",
+      "process-rss.ndjson",
+      "product-complete.ndjson",
+      "product-input.ndjson",
+      "profile-families.ndjson.gz",
+      "profile-ranks.ndjson",
+      "publication-ac54.ndjson",
+      "publication-families.ndjson.gz",
+      "publication-local-closure.ndjson",
+      "publication-physical.ndjson.gz",
+      "publication-witness.ndjson",
+      "publication.ndjson",
+      "published-contracts-ac54.ndjson",
+      "published-contracts-families.ndjson.gz",
+      "published-contracts-local-closure.ndjson",
+      "published-contracts-physical.ndjson.gz",
+      "published-contracts-witness.ndjson",
+      "published-contracts.ndjson",
+      "published-derived-families.ndjson.gz",
+      "published-derived-local-closure.ndjson",
+      "published-derived-physical.ndjson.gz",
+      "published-derived-witness.ndjson",
+      "published-derived.ndjson",
+      "published-file_graph-families.ndjson.gz",
+      "published-file_graph-local-closure.ndjson",
+      "published-file_graph-physical.ndjson.gz",
+      "published-file_graph-witness.ndjson",
+      "published-file_graph.ndjson",
+      "published-manifest-families.ndjson.gz",
+      "published-manifest-local-closure.ndjson",
+      "published-manifest-physical.ndjson.gz",
+      "published-manifest-witness.ndjson",
+      "published-manifest.ndjson",
+      "published-relations-ac54.ndjson",
+      "published-relations-families.ndjson.gz",
+      "published-relations-local-closure.ndjson",
+      "published-relations-physical.ndjson.gz",
+      "published-relations-witness.ndjson",
+      "published-relations.ndjson",
+      "raw-admission-edge-custody.ndjson.gz",
+      "raw-admission-held.ndjson.gz",
+      "raw-admission-holdout-scopes.ndjson",
+      "raw-admission-local-closure.ndjson",
+      "raw-admission-physical.ndjson.gz",
+      "raw-admission.ndjson",
+      "root-lock-observations.ndjson",
+      "search-inputs.ndjson.gz",
+      "source-extraction-events.ndjson",
+      "stage-results.ndjson",
+      "stage-samples.ndjson",
+      "stream-digests.ndjson",
+      "worker-hwm.ndjson"
+    ],
+    "PRODUCT-1": [
+      "accepted-inputs.ndjson",
+      "after-main-edge-custody.ndjson.gz",
+      "after-main-local-closure.ndjson",
+      "after-main-physical.ndjson.gz",
+      "after-main.ndjson",
+      "before-restore-held.ndjson.gz",
+      "before-restore-holdout-scopes.ndjson",
+      "c5-rank.ndjson",
+      "census.ndjson",
+      "contract-batches.ndjson",
+      "contract-trace.ndjson",
+      "early-contract-ids.ndjson",
+      "fr47-option-a.ndjson",
+      "fr47-pending-flush.ndjson",
+      "fr47-worker.ndjson",
+      "frozen-inputs.ndjson.gz",
+      "holdout-checked-receipts.ndjson",
+      "holdout-clone-ids.ndjson",
+      "holdout-early-sources.ndjson",
+      "holdout-position-1-dispatch.ndjson",
+      "holdout-raw-winners.ndjson.gz",
+      "holdout-receipt-opens.ndjson",
+      "holdout-restored.ndjson.gz",
+      "late-complete-ids.ndjson",
+      "late-selected-ids.ndjson",
+      "owner-inputs.ndjson",
+      "parse-receipts.ndjson",
+      "post-05-edge-custody.ndjson.gz",
+      "post-05-local-closure.ndjson",
+      "post-05.ndjson.gz",
+      "post-12-pre-13-edge-custody.ndjson.gz",
+      "post-12-pre-13-local-closure.ndjson",
+      "post-12-pre-13.ndjson.gz",
+      "post-13-pre-14-edge-custody.ndjson.gz",
+      "post-13-pre-14-local-closure.ndjson",
+      "post-13-pre-14.ndjson.gz",
+      "post-14-pre-15-edge-custody.ndjson.gz",
+      "post-14-pre-15-local-closure.ndjson",
+      "post-14-pre-15.ndjson.gz",
+      "post-15-edge-custody.ndjson.gz",
+      "post-15-local-closure.ndjson",
+      "post-15.ndjson.gz",
+      "post-external-calls-edge-custody.ndjson.gz",
+      "post-external-calls-local-closure.ndjson",
+      "post-external-calls-physical.ndjson.gz",
+      "post-external-calls.ndjson",
+      "post-frameworks-edge-custody.ndjson.gz",
+      "post-frameworks-local-closure.ndjson",
+      "post-frameworks-physical.ndjson.gz",
+      "post-frameworks.ndjson",
+      "post-isolation-edge-custody.ndjson.gz",
+      "post-isolation-held.ndjson.gz",
+      "post-isolation-holdout-scopes.ndjson",
+      "post-isolation-local-closure.ndjson",
+      "post-isolation-physical.ndjson.gz",
+      "post-isolation.ndjson",
+      "post-restore-edge-custody.ndjson.gz",
+      "post-restore-local-closure.ndjson",
+      "post-restore-physical.ndjson.gz",
+      "post-restore.ndjson",
+      "pre-05-edge-custody.ndjson.gz",
+      "pre-05-local-closure.ndjson",
+      "pre-05.ndjson.gz",
+      "pre-12-edge-custody.ndjson.gz",
+      "pre-12-local-closure.ndjson",
+      "pre-12.ndjson.gz",
+      "pre-framework-1-edge-custody.ndjson.gz",
+      "pre-framework-1-local-closure.ndjson",
+      "pre-framework-1-physical.ndjson.gz",
+      "pre-framework-1.ndjson",
+      "process-rss.ndjson",
+      "product-complete.ndjson",
+      "product-input.ndjson",
+      "profile-families.ndjson.gz",
+      "profile-ranks.ndjson",
+      "publication-ac54.ndjson",
+      "publication-families.ndjson.gz",
+      "publication-local-closure.ndjson",
+      "publication-physical.ndjson.gz",
+      "publication-witness.ndjson",
+      "publication.ndjson",
+      "published-contracts-ac54.ndjson",
+      "published-contracts-families.ndjson.gz",
+      "published-contracts-local-closure.ndjson",
+      "published-contracts-physical.ndjson.gz",
+      "published-contracts-witness.ndjson",
+      "published-contracts.ndjson",
+      "published-derived-families.ndjson.gz",
+      "published-derived-local-closure.ndjson",
+      "published-derived-physical.ndjson.gz",
+      "published-derived-witness.ndjson",
+      "published-derived.ndjson",
+      "published-file_graph-families.ndjson.gz",
+      "published-file_graph-local-closure.ndjson",
+      "published-file_graph-physical.ndjson.gz",
+      "published-file_graph-witness.ndjson",
+      "published-file_graph.ndjson",
+      "published-manifest-families.ndjson.gz",
+      "published-manifest-local-closure.ndjson",
+      "published-manifest-physical.ndjson.gz",
+      "published-manifest-witness.ndjson",
+      "published-manifest.ndjson",
+      "published-relations-ac54.ndjson",
+      "published-relations-families.ndjson.gz",
+      "published-relations-local-closure.ndjson",
+      "published-relations-physical.ndjson.gz",
+      "published-relations-witness.ndjson",
+      "published-relations.ndjson",
+      "raw-admission-edge-custody.ndjson.gz",
+      "raw-admission-held.ndjson.gz",
+      "raw-admission-holdout-scopes.ndjson",
+      "raw-admission-local-closure.ndjson",
+      "raw-admission-physical.ndjson.gz",
+      "raw-admission.ndjson",
+      "root-lock-observations.ndjson",
+      "search-inputs.ndjson.gz",
+      "source-extraction-events.ndjson",
+      "stage-results.ndjson",
+      "stage-samples.ndjson",
+      "stream-digests.ndjson",
+      "worker-hwm.ndjson"
+    ]
+  }
+}

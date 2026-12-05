@@ -170,6 +170,7 @@ func TestW3CIProductD26Mixed(t *testing.T) {
 	w3D26PilotResources(t, ctx, "before-evidence", started, root, streams, evidence)
 	require.NoError(t, w3D26PilotPack(evidence, arm, w3D26PilotToggleSHA), "INCONCLUSIVE no accepted terminal artifact")
 	w3D26PilotResources(t, ctx, "after-evidence", started, root, streams, evidence)
+	w3D26RepeatDigests(t, streams, evidence, deadline)
 }
 
 // These are stage samples, not peak usage. Use the runner log for custody.

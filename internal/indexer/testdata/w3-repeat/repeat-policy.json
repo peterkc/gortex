@@ -1,0 +1,1417 @@
+{
+  "observed": {
+    "after-main-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "fr47-option-a.ndjson": "One; actual charge/threshold/page/receiver stats each arm; adapter checks.",
+    "fr47-pending-flush.ndjson": "Actual per-stage pending bytes, non-equality.",
+    "fr47-worker.ndjson": "One source/binding/PID/threshold; FR47 adapter checks.",
+    "post-05-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-12-pre-13-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-13-pre-14-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-14-pre-15-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-15-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-external-calls-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-frameworks-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-isolation-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "post-restore-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "pre-05-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "pre-12-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "pre-framework-1-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "process-rss.ndjson": "Linux child lifecycle/RSS.",
+    "product-complete.ndjson": "One; stage order and positive elapsed; checked by comparator.",
+    "product-input.ndjson": "Identity and recipe plus mutable/private paths; one; checked by comparator and capture.",
+    "publication-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-contracts-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-derived-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-file_graph-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-manifest-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "published-relations-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "raw-admission-local-closure.ndjson": "Exactly one PASS per arm; G10 node/edge counts reconcile to graph and witness. Timing is not equality.",
+    "source-extraction-events.ndjson": "Timing/PID dependent; observer only.",
+    "stage-samples.ndjson": "FR47 stage/RSS/timing observation; no equality.",
+    "stream-digests.ndjson": "Exactly 3 receipt/hash presence rows; capture verifies; not direct equality.",
+    "worker-hwm.ndjson": "Linux worker high water separate pending-child peak; no whole-worker cap."
+  },
+  "pair_spec_sha256": "6d235fb41931f1a82c5f0eec83e4edfa9ae2b906456e9d5ee582da4e7baf2a61",
+  "primitives": {
+    "compare_pair.py": "0e0a3ea25b17f71b60b74c59e3e0722ae8a3027608a4fc08cbf8f0b04194a986",
+    "object_pair.py": "25548d5652298ae7f39974d0df046c7ff4f0a34ae41a454374ea2d29ba70d88e",
+    "ordered_witness.py": "a021af9b8ca2dc23c1e25264e162f6f03730cf52cb1e6ff20ab614cefb63e092",
+    "w1-policy.json": "cb0a72e2d6372b85dfc69dd12e4f0962125fe9fa6518f97d529022ce25056dbb"
+  },
+  "schema": "gortex-d26-repeat-policy/v1",
+  "streams": {
+    "ac54-framework.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "optional_streams",
+      "optional": true,
+      "priority": 3
+    },
+    "ac54-held-endpoints.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "optional_streams",
+      "optional": true,
+      "priority": 3
+    },
+    "ac54-held-host.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "optional_streams",
+      "optional": true,
+      "priority": 3
+    },
+    "ac54-import-sites.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "optional_streams",
+      "optional": true,
+      "priority": 3
+    },
+    "accepted-inputs.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "file"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "after-main-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "after-main-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 3
+    },
+    "after-main.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "before-restore-held.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N",
+        "restore-E"
+      ],
+      "keyed": "held",
+      "mode": "logical",
+      "optional": false,
+      "priority": 1
+    },
+    "before-restore-holdout-scopes.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 3
+    },
+    "c5-rank.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "hits",
+        "prefix-counts"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "census.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "object_streams",
+      "optional": false,
+      "priority": 3
+    },
+    "contract-batches.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N",
+        "omission",
+        "shape"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "contract-trace.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "object_streams",
+      "optional": false,
+      "priority": 3
+    },
+    "early-contract-ids.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 3
+    },
+    "frozen-inputs.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "object_streams",
+      "optional": false,
+      "priority": 3
+    },
+    "holdout-checked-receipts.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "held-receipt"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 1
+    },
+    "holdout-clone-ids.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 1
+    },
+    "holdout-early-sources.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "constant-refresh",
+        "post-main-DI",
+        "post-router-join",
+        "pre-router-join",
+        "root-dependencies"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 1
+    },
+    "holdout-position-1-dispatch.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 1
+    },
+    "holdout-position-1-ids.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "optional_streams",
+      "optional": true,
+      "priority": 1
+    },
+    "holdout-raw-winners.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": "held",
+      "mode": "ordered",
+      "optional": false,
+      "priority": 1
+    },
+    "holdout-receipt-opens.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "D83-raw-omission-checked",
+        "D83-raw-omission-open",
+        "forbidden-open"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 1
+    },
+    "holdout-restored.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N",
+        "restore-summary"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 1
+    },
+    "late-complete-ids.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "contract-ID"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "late-selected-ids.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "contract-ID"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "owner-inputs.ndjson": {
+      "compare": false,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "object_streams",
+      "optional": false,
+      "priority": 3
+    },
+    "parse-receipts.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": "receipt",
+      "mode": "object_streams",
+      "optional": false,
+      "priority": 1
+    },
+    "post-05-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-05.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-12-pre-13-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-12-pre-13.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-13-pre-14-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-13-pre-14.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-14-pre-15-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-14-pre-15.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-15-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-15.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-external-calls-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-external-calls-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-external-calls.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-frameworks-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-frameworks-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-frameworks.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-isolation-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-isolation-held.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N",
+        "restore-E"
+      ],
+      "keyed": "held",
+      "mode": "logical",
+      "optional": false,
+      "priority": 1
+    },
+    "post-isolation-holdout-scopes.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 3
+    },
+    "post-isolation-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-isolation.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-restore-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-restore-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 3
+    },
+    "post-restore.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "pre-05-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "pre-05.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "pre-12-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "pre-12.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "pre-framework-1-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "pre-framework-1-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 3
+    },
+    "pre-framework-1.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "profile-families.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "counter",
+        "doc",
+        "exact",
+        "posting",
+        "prefix-df",
+        "stats",
+        "term"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "profile-ranks.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 3
+    },
+    "publication-ac54.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "publication-families.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "counter-physical",
+        "omission",
+        "search-doc",
+        "search-stats",
+        "shape",
+        "shape-owner-full-N",
+        "typed-E-meta",
+        "typed-N-meta"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "publication-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 2
+    },
+    "publication-witness.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "publication.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-contracts-ac54.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "published-contracts-families.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "counter-physical",
+        "omission",
+        "search-doc",
+        "search-stats",
+        "shape",
+        "shape-owner-full-N",
+        "typed-E-meta",
+        "typed-N-meta"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-contracts-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-contracts-witness.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "published-contracts.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-derived-families.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "counter-physical",
+        "omission",
+        "search-doc",
+        "search-stats",
+        "shape",
+        "shape-owner-full-N",
+        "typed-E-meta",
+        "typed-N-meta"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-derived-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-derived-witness.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "published-derived.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-file_graph-families.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "counter-physical",
+        "omission",
+        "search-doc",
+        "search-stats",
+        "shape",
+        "shape-owner-full-N",
+        "typed-E-meta",
+        "typed-N-meta"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-file_graph-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-file_graph-witness.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "published-file_graph.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-manifest-families.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "counter-physical",
+        "omission",
+        "search-doc",
+        "search-stats",
+        "shape",
+        "shape-owner-full-N",
+        "typed-E-meta",
+        "typed-N-meta"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-manifest-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-manifest-witness.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "published-manifest.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-relations-ac54.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "published-relations-families.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "counter-physical",
+        "omission",
+        "search-doc",
+        "search-stats",
+        "shape",
+        "shape-owner-full-N",
+        "typed-E-meta",
+        "typed-N-meta"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-relations-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 2
+    },
+    "published-relations-witness.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 2
+    },
+    "published-relations.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 2
+    },
+    "raw-admission-edge-custody.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "raw-admission-held.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N",
+        "restore-E"
+      ],
+      "keyed": "held",
+      "mode": "logical",
+      "optional": false,
+      "priority": 1
+    },
+    "raw-admission-holdout-scopes.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 3
+    },
+    "raw-admission-physical.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "48",
+        "49",
+        "4b",
+        "4c",
+        "4d",
+        "4e",
+        "4f",
+        "52",
+        "53",
+        "54",
+        "56",
+        "57",
+        "67",
+        "69",
+        "70"
+      ],
+      "keyed": null,
+      "mode": "physical",
+      "optional": false,
+      "priority": 3
+    },
+    "raw-admission.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "E",
+        "N"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "root-lock-observations.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "ordered",
+      "optional": false,
+      "priority": 3
+    },
+    "search-inputs.ndjson.gz": {
+      "compare": true,
+      "groups": [
+        "@all",
+        "search-text"
+      ],
+      "keyed": null,
+      "mode": "logical",
+      "optional": false,
+      "priority": 3
+    },
+    "stage-results.ndjson": {
+      "compare": true,
+      "groups": [
+        "@all"
+      ],
+      "keyed": null,
+      "mode": "object_streams",
+      "optional": false,
+      "priority": 3
+    }
+  }
+}
