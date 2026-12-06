@@ -1,6 +1,8 @@
 package languages
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -10,8 +12,8 @@ import (
 
 // emitJSXRenderEdges walks a function/method/arrow body for JSX child
 // components rendered inside it and emits one EdgeRendersChild per
-// unique child component. The parent ID is the enclosing function's
-// graph ID (passed in by the caller).
+// unique child component, ordered by name. The parent ID is the enclosing
+// function's graph ID (passed in by the caller).
 //
 // Detection:
 //   - jsx_element  → `<Foo>...</Foo>` — read opening element's name.
@@ -54,7 +56,7 @@ func emitJSXRenderEdges(parentID string, body *sitter.Node, src []byte, filePath
 		}
 		return true
 	})
-	for name, line := range seen {
+	for _, name := range slices.Sorted(maps.Keys(seen)) {
 		if !isJSXComponentName(name) {
 			continue
 		}
@@ -63,7 +65,7 @@ func emitJSXRenderEdges(parentID string, body *sitter.Node, src []byte, filePath
 			To:       "unresolved::" + name,
 			Kind:     graph.EdgeRendersChild,
 			FilePath: filePath,
-			Line:     line,
+			Line:     seen[name],
 			Origin:   graph.OriginASTInferred,
 			Meta: map[string]any{
 				"child_name": name,
