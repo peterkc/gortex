@@ -2,6 +2,7 @@ package languages
 
 import (
 	"maps"
+	"slices"
 	"strings"
 
 	sitter "github.com/zzet/gortex/internal/parser/tsitter"
@@ -129,14 +130,10 @@ var goSQLDriverDialects = map[string]string{
 	"github.com/denisenkom/go-mssqldb": "mssql",
 }
 
-// inferGoSQLDialect picks the most likely SQL dialect for a Go
-// file given its import map. Returns "generic" when no driver
-// import is recognised. Multiple drivers in one file is rare in
-// practice; when it happens we pick the first match in iteration
-// order — agents can disambiguate via the import edges if the
-// dialect tag matters and is wrong.
+// inferGoSQLDialect uses the lexicographically first recognised driver
+// import path for the file. It returns "generic" if none is recognised.
 func inferGoSQLDialect(imports map[string]string) string {
-	for _, path := range imports {
+	for _, path := range slices.Sorted(maps.Values(imports)) {
 		if dialect, ok := goSQLDriverDialects[path]; ok {
 			return dialect
 		}
