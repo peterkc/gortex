@@ -8,9 +8,10 @@ import (
 )
 
 // sameDirectoryFieldGraph has two Go types in src with a field Lane each, a
-// field Pair on two Go types after one with no language, a
+// field Pair on two Go types after one with no language, a field Mixed on
+// one type with no language and one Go type, a
 // Go field Only beside a rival in another directory, the same Lane shape in
-// TypeScript, and a Go method named Lane.
+// TypeScript, two fields Loose with no language, and a Go method named Lane.
 func sameDirectoryFieldGraph() *graph.Graph {
 	field := func(id, name, file, lang, receiver string) *graph.Node {
 		return &graph.Node{ID: id, Name: name, Kind: graph.KindField, FilePath: file, Language: lang,
@@ -19,6 +20,8 @@ func sameDirectoryFieldGraph() *graph.Graph {
 	g := graph.New()
 	g.AddBatch([]*graph.Node{
 		field("src/gen.go::Gen.Pair", "Pair", "src/gen.go", "", "Gen"),
+		field("src/a_blank.go::Blank.Mixed", "Mixed", "src/a_blank.go", "", "Blank"),
+		field("src/z_go.go::Go.Mixed", "Mixed", "src/z_go.go", "go", "Go"),
 		field("src/evidence.go::Evidence.Pair", "Pair", "src/evidence.go", "go", "Evidence"),
 		field("src/config.go::Config.Pair", "Pair", "src/config.go", "go", "Config"),
 		{ID: "src/use.go::caller", Name: "caller", Kind: graph.KindFunction, FilePath: "src/use.go", Language: "go"},
@@ -31,6 +34,8 @@ func sameDirectoryFieldGraph() *graph.Graph {
 		field("other/x.go::X.Only", "Only", "other/x.go", "go", "X"),
 		field("src/evidence.ts::Evidence.Lane", "Lane", "src/evidence.ts", "typescript", "Evidence"),
 		field("src/config.ts::Config.Lane", "Lane", "src/config.ts", "typescript", "Config"),
+		field("src/a_loose.txt::A.Loose", "Loose", "src/a_loose.txt", "", "A"),
+		field("src/b_loose.txt::B.Loose", "Loose", "src/b_loose.txt", "", "B"),
 		{ID: "src/thing.go::Thing.Lane", Name: "Lane", Kind: graph.KindMethod, FilePath: "src/thing.go", Language: "go",
 			Meta: map[string]any{"receiver": "Thing"}},
 	}, nil)
@@ -56,6 +61,8 @@ func TestSameDirectoryFieldFallbackRefusesAnAmbiguousGoOwner(t *testing.T) {
 			kind: graph.EdgeWrites, want: []string{"unresolved::*.Lane"}, unresolved: 1},
 		{name: "a field with no language does not hide a Go pair", from: "src/use.go::caller", to: "unresolved::*.Pair", file: "src/use.go",
 			kind: graph.EdgeReads, want: []string{"unresolved::*.Pair"}, unresolved: 1},
+		{name: "a field with no language competes with a Go field for a Go caller", from: "src/use.go::caller", to: "unresolved::*.Mixed", file: "src/use.go",
+			kind: graph.EdgeReads, want: []string{"unresolved::*.Mixed"}, unresolved: 1},
 		{name: "unique same-directory field", from: "src/use.go::caller", to: "unresolved::*.Only", file: "src/use.go",
 			kind: graph.EdgeReads, want: []string{"src/config.go::Config.Only"}, confidence: 0.6, resolved: 1},
 		{name: "exact receiver", from: "src/use.go::caller", to: "unresolved::*.Lane", file: "src/use.go", receiver: "Config",
@@ -64,6 +71,8 @@ func TestSameDirectoryFieldFallbackRefusesAnAmbiguousGoOwner(t *testing.T) {
 			kind: graph.EdgeReads, want: []string{"src/config.go::Config.Lane"}, confidence: 0.85, resolved: 1},
 		{name: "other language keeps the first same-directory field", from: "src/use.ts::caller", to: "unresolved::*.Lane", file: "src/use.ts",
 			kind: graph.EdgeReads, want: []string{"src/evidence.ts::Evidence.Lane", "src/config.ts::Config.Lane"}, confidence: 0.6, resolved: 1},
+		{name: "fields with no language do not compete for a TypeScript caller", from: "src/use.ts::caller", to: "unresolved::*.Loose", file: "src/use.ts",
+			kind: graph.EdgeReads, want: []string{"src/a_loose.txt::A.Loose", "src/b_loose.txt::B.Loose"}, confidence: 0.6, resolved: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := sameDirectoryFieldGraph()
