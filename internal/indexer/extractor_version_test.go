@@ -235,9 +235,14 @@ func TestStaleLangsDetection(t *testing.T) {
 		}
 
 		policySalt := "_post_extraction_policy@2"
-		for _, path := range []string{"model.py", "Model.java", "model.rb", "schema.ex"} {
+		for _, path := range []string{"model.py", "Model.java", "model.rb"} {
 			if got := merkleSaltFor(path); got != policySalt {
 				t.Errorf("global policy salt for %s = %q, want %q", path, got, policySalt)
+			}
+		}
+		for _, path := range []string{"schema.ex", "script.exs"} {
+			if got, want := merkleSaltFor(path), policySalt+"|elixir@2"; got != want {
+				t.Errorf("Elixir extractor salt for %s = %q, want %q", path, got, want)
 			}
 		}
 		// Renamed per-binding JavaScript and TypeScript imports now persist

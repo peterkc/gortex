@@ -1,6 +1,7 @@
 package languages
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -118,6 +119,39 @@ func TestExExtractor_LanguageAndExtensions(t *testing.T) {
 	e := NewElixirExtractor()
 	assert.Equal(t, "elixir", e.Language())
 	assert.Equal(t, []string{".ex", ".exs"}, e.Extensions())
+}
+
+func TestExExtractor_PhoenixPlugActionOrder(t *testing.T) {
+	src, err := os.ReadFile("../../../bench/fixtures/di/phoenix/lib/my_app_web/controllers/user_controller.ex")
+	require.NoError(t, err)
+
+	const path = "user_controller.ex"
+	const controller = path + "::MyAppWeb.UserController."
+	e := NewElixirExtractor()
+	var first []string
+	for i := range 64 {
+		result, err := e.Extract(path, src)
+		require.NoError(t, err)
+		var got []string
+		for _, ed := range edgesOfKind(result.Edges, graph.EdgeCalls) {
+			if ed.Meta["dispatch_macro"] == "plug" {
+				got = append(got, ed.From+" -> "+ed.To)
+			}
+		}
+		if i == 0 {
+			first = got
+		}
+		require.Equal(t, first, got, "Phoenix plug edge order changed on extraction %d", i+1)
+	}
+	require.Equal(t, []string{
+		controller + "index -> " + controller + "authenticate",
+		controller + "show -> " + controller + "authenticate",
+		controller + "update -> " + controller + "authenticate",
+		controller + "delete -> " + controller + "authenticate",
+		controller + "show -> " + controller + "load_user",
+		controller + "update -> " + controller + "load_user",
+		controller + "delete -> " + controller + "load_user",
+	}, first)
 }
 
 func TestExExtractor_PhoenixPlugDispatch(t *testing.T) {

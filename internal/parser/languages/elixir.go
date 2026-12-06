@@ -482,7 +482,8 @@ func (e *ElixirExtractor) emitPhoenixPlugBindings(body *sitter.Node, src []byte,
 		filter map[string]struct{} // empty = applies to all actions
 	}
 	var plugs []plugEntry
-	actions := make(map[string]int) // name → start line
+	var actions []string // first definition of each action, in source order
+	seenActions := make(map[string]struct{})
 	allPlugs := make(map[string]struct{})
 
 	for i, _nc := 0, int(body.ChildCount()); i < _nc; i++ {
@@ -505,7 +506,10 @@ func (e *ElixirExtractor) emitPhoenixPlugBindings(body *sitter.Node, src []byte,
 			allPlugs[entry.name] = struct{}{}
 		case "def":
 			if name := e.extractFuncName(c, src); name != "" {
-				actions[name] = int(c.StartPoint().Row) + 1
+				if _, dup := seenActions[name]; !dup {
+					seenActions[name] = struct{}{}
+					actions = append(actions, name)
+				}
 			}
 		}
 	}
@@ -514,7 +518,7 @@ func (e *ElixirExtractor) emitPhoenixPlugBindings(body *sitter.Node, src []byte,
 	}
 	for _, p := range plugs {
 		plugID := filePath + "::" + modName + "." + p.name
-		for action := range actions {
+		for _, action := range actions {
 			// Plug functions themselves aren't actions — don't guard
 			// them with other plugs.
 			if _, isPlug := allPlugs[action]; isPlug {

@@ -99,6 +99,7 @@ var extractorVersions = map[string]int{
 	"julia":      3,                                      // callee and macro decoding from CST children (chained/parametric callees, Base.@time, Base.:(==)), macro/operator exports, member_of for module consts and nested modules, @doc and public metadata (was: bespoke tree-sitter extractor replaced the regex extractor)
 	"javascript": 2,                                      // renamed per-binding imports persist import_alias Meta; older rows keyed a renamed import by its original name
 	"typescript": 3,                                      // gRPC consumer contracts require an actual gRPC import
+	"elixir":     2,                                      // Phoenix plug edges follow action source order
 }
 
 // extractorSaltExtLang maps a lower-case file extension to the language
