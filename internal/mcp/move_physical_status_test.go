@@ -250,7 +250,7 @@ func TestMovePhysicalStatusTracksRealQueuedPointPublicationWithoutReparse(t *tes
 		var status map[string]any
 		// Ticket completion precedes the callback's actual return. Its P/B
 		// finalizers publish immutable evidence afterward; graph-fresh alone
-		// cannot make two successive full status snapshots comparable yet.
+		// does not establish that this evidence is present.
 		t.Cleanup(func() {
 			if t.Failed() {
 				t.Logf("last physical completion status for %s: %#v", path, status)
@@ -271,7 +271,8 @@ func TestMovePhysicalStatusTracksRealQueuedPointPublicationWithoutReparse(t *tes
 			return child["requested_background"] != nil || child["requested_background_unavailable"] != nil
 		}, 5*time.Second, time.Millisecond)
 		child := status["physical_commit"].(map[string]any)
-		require.Equal(t, s.mutationStatusPayload(physical[path]), child)
+		// Projection retirement can change file liveness between status reads.
+		require.Equal(t, physical[path].id, child["receipt"])
 		phases, ok := child["publication_phases"].(indexer.PublicationPhaseSnapshot)
 		require.True(t, ok)
 		require.True(t, phases.Terminal)
