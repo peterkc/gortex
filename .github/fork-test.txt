@@ -1,0 +1,6 @@
+# PR #138 (gtx-k878) on b599a94d: whole internal/resolver, race on amd64
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver
