@@ -1,0 +1,6 @@
+# PR #139 (gtx-xblb.1) on b076f722: whole internal/resolver, race on amd64
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver
