@@ -13,6 +13,7 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 func TestRendersChildRelativeImportMissAcrossRoutes(t *testing.T) {
@@ -59,7 +60,7 @@ export function Free() { return <span/>; }`)
 					"MissingApp": "unresolved::MissingProvider", "ConventionApp": "providers/decoy.jsx::Free",
 				} {
 					// The incremental path does not run React convention synthesis.
-					if stage == "incremental" && from == "ConventionApp" {
+					if stage != "cold" && from == "ConventionApp" {
 						want = "unresolved::FreeProvider"
 					}
 					var targets []string
@@ -75,6 +76,55 @@ export function Free() { return <span/>; }`)
 			writeFile(t, appPath, "// change\n"+app)
 			require.NoError(t, idx.IndexFile(appPath))
 			check("incremental")
+			// Retry the re-extracted edges once the caller's imports have settled.
+			idx.resolver.ResolveFilesAndIncoming([]string{"app.jsx"})
+			check("retry")
+		})
+	}
+}
+
+func TestRendersChildRetryMissingExport(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite-direct"} {
+		t.Run(backend, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "app.jsx"), `import { Child } from './real.jsx';
+export function App() { return <Child/>; }`)
+			realPath := filepath.Join(dir, "real.jsx")
+			writeFile(t, realPath, `export function Other() { return <span/>; }`)
+			var g graph.Store = graph.New()
+			if backend == "sqlite-direct" {
+				t.Setenv("GORTEX_SHADOW_MAX_FILES", "0")
+				g = newFTSStore(t)
+			}
+			reg := parser.NewRegistry()
+			reg.Register(languages.NewJavaScriptExtractor())
+			idx := New(g, reg, config.Default().Index, zap.NewNop())
+			t.Cleanup(idx.Close)
+			_, err := idx.Index(dir)
+			require.NoError(t, err)
+
+			rendered := func() *graph.Edge {
+				t.Helper()
+				for _, e := range g.GetOutEdges("app.jsx::App") {
+					if e.Kind == graph.EdgeRendersChild {
+						return e
+					}
+				}
+				t.Fatal("missing renders-child edge")
+				return nil
+			}
+			const miss = "jsx_relative_import_miss"
+			edge := rendered()
+			require.Equal(t, "unresolved::Child", edge.To)
+			require.Equal(t, "./real.jsx::Child", edge.Meta[miss])
+
+			// The caller is unchanged: retry its stored binding, not a fresh import.
+			writeFile(t, realPath, `export function Child() { return <span/>; }`)
+			require.NoError(t, idx.IndexFile(realPath))
+			resolver.New(g).ResolveFile("app.jsx")
+			edge = rendered()
+			assert.Equal(t, "real.jsx::Child", edge.To)
+			assert.NotContains(t, edge.Meta, miss)
 		})
 	}
 }

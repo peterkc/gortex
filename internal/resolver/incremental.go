@@ -32,7 +32,8 @@ func (r *Resolver) SetIncrementalSkip(priorUnresolved []*graph.Edge) {
 	skip := make(map[string]struct{}, len(priorUnresolved))
 	terminalOverflow := false
 	for _, e := range priorUnresolved {
-		if e != nil {
+		// Recompute JSX misses against fresh imports before the named edges settle.
+		if e != nil && e.Meta[jsxRelativeImportMiss] == nil {
 			skip[r.edgeShape(e)] = struct{}{}
 			if !terminalOverflow && edgeTerminalFlag(e) && e.FilePath != "" && e.Line > 0 {
 				if r.incrementalTerminals == nil {

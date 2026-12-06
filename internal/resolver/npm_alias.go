@@ -99,8 +99,7 @@ const jsxRelativeImportMiss = "jsx_relative_import_miss"
 // resolveRendersChild binds an EdgeRendersChild (`<Button/>`) to the exact
 // component the caller file imported under that name. Import bindings are
 // ground truth — they pin the right component even when the name is ambiguous
-// repo-wide — so this runs ahead of the name/dir-proximity cascade, which only
-// takes over for a locally-defined component (no matching import).
+// repo-wide — so try the binding before the name/dir-proximity fallback.
 func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stats *ResolveStats) {
 	var importPath, exportName string
 	if saved, _ := e.Meta[jsxRelativeImportMiss].(string); saved != "" {
@@ -109,7 +108,8 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 		importPath, exportName = r.importBindingTarget(e.FilePath, componentName)
 	}
 	if importPath != "" {
-		if targetID := r.resolveImportedComponent(e.FilePath, importPath, exportName); targetID != "" {
+		file := probeJSTSFile(r.cachedGetNode, expandJSTSSpecifier(nil, e.FilePath, importPath))
+		if targetID := file + "::" + exportName; file != "" && r.cachedGetNode(targetID) != nil {
 			e.To = targetID
 			e.Origin = graph.OriginASTResolved
 			e.Confidence = 0.95
@@ -120,7 +120,7 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 			delete(e.Meta, jsxRelativeImportMiss)
 			return
 		}
-		if strings.HasPrefix(importPath, ".") {
+		if strings.HasPrefix(importPath, ".") && (file == "" || !r.hasModuleReExport(file)) {
 			// A relative binding is evidence against a same-named decoy.
 			if e.Meta == nil {
 				e.Meta = map[string]any{}
@@ -130,7 +130,8 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 			return
 		}
 	}
-	// Locally defined or non-relative import: retain the existing fallback.
+	// A wildcard or over-cap barrel has no named binding nodes to check.
+	delete(e.Meta, jsxRelativeImportMiss)
 	r.resolveTypeOrFunc(e, componentName, stats)
 }
 
@@ -191,15 +192,24 @@ func importPathBasename(p string) string {
 	return p
 }
 
-// resolveImportedComponent resolves a relative import through the same file
-// candidates as JS/TS import resolution, then looks for its named component.
-// Bare/aliased module specifiers are outside this local-file lookup.
-func (r *Resolver) resolveImportedComponent(filePath, importPath, name string) string {
-	file := probeJSTSFile(r.cachedGetNode, expandJSTSSpecifier(nil, filePath, importPath))
-	if file != "" {
-		if id := file + "::" + name; r.cachedGetNode(id) != nil {
-			return id
+// hasModuleReExport recognizes a re-export of a whole module, before or
+// after its import target resolves. Named re-exports target symbol nodes.
+func (r *Resolver) hasModuleReExport(file string) bool {
+	for _, edge := range r.graph.GetOutEdges(file) {
+		if edge.Kind != graph.EdgeReExports {
+			continue
+		}
+		spec, ok := strings.CutPrefix(graph.UnresolvedName(edge.To), "import::")
+		if !ok {
+			spec, ok = strings.CutPrefix(edge.To, "external::")
+		}
+		if ok {
+			if _, symbol := splitImportSpecSymbol(spec); symbol == "" {
+				return true
+			}
+		} else if n := r.cachedGetNode(edge.To); n != nil && n.Kind == graph.KindFile {
+			return true
 		}
 	}
-	return ""
+	return false
 }
