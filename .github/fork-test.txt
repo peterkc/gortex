@@ -1,0 +1,6 @@
+# PR #137 (gtx-57qu) on 3257a5b6: TestMovePhysicalStatus* x20, race on amd64
+os ubuntu-24.04
+race true
+timeout 40
+count 20
+pkg ./internal/mcp ^TestMovePhysicalStatus
