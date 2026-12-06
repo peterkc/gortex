@@ -112,6 +112,40 @@ export function Call() { return helper(); }`,
 	}
 }
 
+func TestRendersChildNamedBarrelImport(t *testing.T) {
+	const binding = "components/index.ts::Button"
+	const definition = "components/Button.tsx::Button"
+	g := buildGraphFromSources(t, map[string]string{
+		"Page.tsx": `import { Button } from './components';
+export function Page() { return <Button/>; }
+export function callButton() { return Button(); }`,
+		"components/index.ts":   `export { Button } from './Button';`,
+		"components/Button.tsx": `export function Button() { return <span/>; }`,
+	})
+	New(g).ResolveAll()
+
+	assertRenderedTarget(t, g, "Page.tsx::Page", binding, true)
+	if got := callEdgeTo(g, "Page.tsx::callButton", 3); got != definition {
+		t.Errorf("Button() calls %q, want %q", got, definition)
+	}
+	for _, e := range g.GetOutEdges(binding) {
+		if e.Kind == graph.EdgeReExports && e.To == definition {
+			return
+		}
+	}
+	t.Errorf("missing re-export from %s to %s", binding, definition)
+}
+
+func TestRendersChildWildcardBarrelImport(t *testing.T) {
+	g := buildGraphFromSources(t, map[string]string{
+		"Page.tsx":              `import { Button } from './components'; export function Page() { return <Button/>; }`,
+		"components/index.ts":   `export * from './Button';`,
+		"components/Button.tsx": `export function Button() { return <span/>; }`,
+	})
+	New(g).ResolveAll()
+	assertRenderedTarget(t, g, "Page.tsx::Page", "components/Button.tsx::Button", false)
+}
+
 func TestRendersChildEmittedModuleExtension(t *testing.T) {
 	for _, tc := range []struct{ spec, target string }{
 		{"./Button.mjs", "Button.mts"},

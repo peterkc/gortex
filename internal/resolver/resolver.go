@@ -3415,7 +3415,7 @@ func (r *Resolver) resolvePreparedFileEdgesLocked(
 			origin:     edge.Origin,
 		})
 	}
-	pageEdges := append([]*graph.Edge(nil), detached...)
+	var pageEdges []*graph.Edge
 	for _, filePath := range filePaths {
 		for _, node := range nodesByFile[filePath] {
 			if node != nil {
@@ -3423,19 +3423,18 @@ func (r *Resolver) resolvePreparedFileEdgesLocked(
 			}
 		}
 	}
+	pageEdges = append(pageEdges, detached...)
 	r.prefetchImportEdges(pageEdges, outByNode)
-	for _, filePath := range filePaths {
-		for _, node := range nodesByFile[filePath] {
-			if node == nil {
-				continue
-			}
-			for _, edge := range outByNode[node.ID] {
-				resolveOne(edge)
-			}
+	// JSX needs the original named Imports before this pass retargets them.
+	for _, edge := range pageEdges {
+		if edge != nil && edge.Kind == graph.EdgeRendersChild {
+			resolveOne(edge)
 		}
 	}
-	for _, edge := range detached {
-		resolveOne(edge)
+	for _, edge := range pageEdges {
+		if edge != nil && edge.Kind != graph.EdgeRendersChild {
+			resolveOne(edge)
+		}
 	}
 	legs.lap("resolve_edges")
 	r.applyIncrementalReindexesLocked(reindexBatch, jobs, stats)
@@ -4081,9 +4080,7 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 	case e.Kind == graph.EdgeRendersChild:
 		// A rendered child component (`<Button/>`) binds FIRST against the
 		// caller file's import bindings — ground truth that pins the exact
-		// component even when the name is ambiguous repo-wide — and only
-		// falls through to the name / dir-proximity cascade when the
-		// component is locally defined (no matching import).
+		// component even when the name is ambiguous repo-wide.
 		before, _ := e.Meta[jsxRelativeImportMiss].(string)
 		r.resolveRendersChild(e, target, stats)
 		// A missed import keeps the same target; persist its binding evidence
