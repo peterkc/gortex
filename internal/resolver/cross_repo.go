@@ -1039,6 +1039,11 @@ func (cr *CrossRepoResolver) warmLookupCache(pending []*graph.Edge) {
 		if name := identifierFromTarget(bare); name != "" {
 			nameSet[name] = struct{}{}
 		}
+		if strings.HasSuffix(e.FilePath, ".go") && strings.HasPrefix(bare, "*.") {
+			if recv := edgeReceiverType(e); recv != "" {
+				nameSet[recv] = struct{}{}
+			}
+		}
 		// Seed the RAW unresolved name too. This is pure scan-avoidance and
 		// changes no resolution outcome: the legit cross-repo matches use the
 		// bare identifier (seeded above) and resolve fine. The problem is the
@@ -1702,6 +1707,17 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 	callerWS := cr.callerWorkspaceID(e)
 	receiverType := edgeReceiverType(e)
 	reachable := cr.reachabilityChecker(e)
+
+	// As in the main resolver, a local Go interface is not evidence for
+	// choosing one implementation over another, even in the same repo.
+	if strings.HasSuffix(e.FilePath, ".go") && receiverType != "" && hasMultipleMethods(candidates) {
+		for _, n := range cr.scopedCandidates(e, receiverType) {
+			if n.Kind == graph.KindInterface && n.RepoPrefix == callerRepo && filePathDir(n.FilePath) == filePathDir(e.FilePath) {
+				stats.Unresolved++
+				return
+			}
+		}
+	}
 
 	// If we have a type hint, try exact type match first. Both exact-type
 	// tiers stamp OriginASTResolved like the main resolver's Passes 1/2 —

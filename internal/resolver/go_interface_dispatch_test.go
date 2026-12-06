@@ -45,12 +45,19 @@ func (Other) Run() {}
 			// Go interfaces expose method names in Meta, not separate method nodes.
 			require.NotNil(t, g.GetNode("pkg/call.go::Runner"))
 			require.Nil(t, g.GetNode("pkg/call.go::Runner.Run"))
-			stats := resolver.New(g).ResolveAll()
+			master := resolver.New(g)
+			master.SetStampTerminal(true)
+			stats := master.ResolveAll()
 			for _, name := range []string{"Dispatch", "Worker.Forward"} {
 				assertGoDispatchCallTarget(t, g, "pkg/call.go::"+name, "unresolved::*.Run")
 			}
 			assertGoDispatchCallTarget(t, g, "pkg/call.go::Direct", tc.workerFile+"::Worker.Run")
 			assert.GreaterOrEqual(t, stats.Unresolved, 2)
+
+			// Warmup runs the cross-repo resolver over the master's unresolved edges.
+			_, err := resolver.NewCrossRepo(g).ResolveAllContext(t.Context())
+			require.NoError(t, err)
+			assertGoDispatchCallTarget(t, g, "pkg/call.go::Dispatch", "unresolved::*.Run")
 		})
 	}
 }

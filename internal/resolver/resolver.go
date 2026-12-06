@@ -5212,17 +5212,9 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// The extractor records its method set on the interface node, not as
 	// callable declarations. With multiple candidates, abstain before the
 	// exact-type, caller-receiver and locality heuristics can pick one.
-	if filepath.Ext(e.FilePath) == ".go" && len(candidates) > 1 && r.receiverIsInterface(e, receiverType) {
-		methodCount := 0
-		for _, c := range candidates {
-			if c.Kind == graph.KindMethod {
-				methodCount++
-				if methodCount > 1 {
-					stats.Unresolved++
-					return
-				}
-			}
-		}
+	if filepath.Ext(e.FilePath) == ".go" && receiverType != "" && hasMultipleMethods(candidates) && r.receiverIsInterface(e, receiverType) {
+		stats.Unresolved++
+		return
 	}
 
 	// If we have a type hint, try exact type match first. These passes scan
@@ -5521,6 +5513,19 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		return
 	}
 	stats.Unresolved++
+}
+
+func hasMultipleMethods(candidates []*graph.Node) bool {
+	found := false
+	for _, c := range candidates {
+		if c.Kind == graph.KindMethod {
+			if found {
+				return true
+			}
+			found = true
+		}
+	}
+	return false
 }
 
 // receiverIsInterface returns true when the named receiver type
