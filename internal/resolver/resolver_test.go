@@ -1000,50 +1000,54 @@ func TestResolveMethodCall_InterfaceDispatchFanOut(t *testing.T) {
 // receiver type names a TypeScript interface and multiple reachable methods
 // exist, the legacy interface dispatch annotation is preserved.
 func TestResolveMethodCall_InterfaceDispatchFanOutNonGo(t *testing.T) {
-	g := graph.New()
+	for _, ifaceDir := range []string{"pkg", "other"} {
+		t.Run(ifaceDir, func(t *testing.T) {
+			g := graph.New()
 
-	g.AddNode(&graph.Node{ID: "pkg/main.ts", Kind: graph.KindFile, FilePath: "pkg/main.ts", Language: "ts"})
-	g.AddNode(&graph.Node{ID: "pkg/main.ts::Caller", Kind: graph.KindFunction, Name: "Caller", FilePath: "pkg/main.ts", Language: "ts"})
+			g.AddNode(&graph.Node{ID: "pkg/main.ts", Kind: graph.KindFile, FilePath: "pkg/main.ts", Language: "ts"})
+			g.AddNode(&graph.Node{ID: "pkg/main.ts::Caller", Kind: graph.KindFunction, Name: "Caller", FilePath: "pkg/main.ts", Language: "ts"})
 
-	// Interface "Notifier" with method "Notify".
-	g.AddNode(&graph.Node{
-		ID: "pkg/notifier.ts::Notifier", Kind: graph.KindInterface, Name: "Notifier",
-		FilePath: "pkg/notifier.ts", Language: "ts",
-	})
+			// Interface "Notifier" with method "Notify".
+			g.AddNode(&graph.Node{
+				ID: ifaceDir + "/notifier.ts::Notifier", Kind: graph.KindInterface, Name: "Notifier",
+				FilePath: ifaceDir + "/notifier.ts", Language: "ts",
+			})
 
-	// Two implementations of Notify in the same package as the caller.
-	g.AddNode(&graph.Node{
-		ID: "pkg/email.ts::EmailNotifier.Notify", Kind: graph.KindMethod, Name: "Notify",
-		FilePath: "pkg/email.ts", Language: "ts",
-		Meta: map[string]any{"receiver": "EmailNotifier"},
-	})
-	g.AddNode(&graph.Node{
-		ID: "pkg/sms.ts::SMSNotifier.Notify", Kind: graph.KindMethod, Name: "Notify",
-		FilePath: "pkg/sms.ts", Language: "ts",
-		Meta: map[string]any{"receiver": "SMSNotifier"},
-	})
+			// Two implementations of Notify in the same package as the caller.
+			g.AddNode(&graph.Node{
+				ID: "pkg/email.ts::EmailNotifier.Notify", Kind: graph.KindMethod, Name: "Notify",
+				FilePath: "pkg/email.ts", Language: "ts",
+				Meta: map[string]any{"receiver": "EmailNotifier"},
+			})
+			g.AddNode(&graph.Node{
+				ID: "pkg/sms.ts::SMSNotifier.Notify", Kind: graph.KindMethod, Name: "Notify",
+				FilePath: "pkg/sms.ts", Language: "ts",
+				Meta: map[string]any{"receiver": "SMSNotifier"},
+			})
 
-	// Receiver type is the interface itself — ambiguous dispatch.
-	callEdge := &graph.Edge{
-		From:     "pkg/main.ts::Caller",
-		To:       "unresolved::*.Notify",
-		Kind:     graph.EdgeCalls,
-		FilePath: "pkg/main.ts",
-		Line:     10,
-		Meta:     map[string]any{"receiver_type": "Notifier"},
+			// Receiver type is the interface itself — ambiguous dispatch.
+			callEdge := &graph.Edge{
+				From:     "pkg/main.ts::Caller",
+				To:       "unresolved::*.Notify",
+				Kind:     graph.EdgeCalls,
+				FilePath: "pkg/main.ts",
+				Line:     10,
+				Meta:     map[string]any{"receiver_type": "Notifier"},
+			}
+			g.AddEdge(callEdge)
+
+			r := New(g)
+			stats := r.ResolveAll()
+
+			assert.Equal(t, 1, stats.Resolved)
+			assert.Equal(t, "pkg/email.ts::EmailNotifier.Notify", callEdge.To)
+			require.NotNil(t, callEdge.Meta)
+			assert.Equal(t, "interface", callEdge.Meta["dispatch"],
+				"edge should be marked as interface dispatch when receiver is an interface and multiple impls exist")
+			assert.Equal(t, graph.OriginASTInferred, callEdge.Origin,
+				"a locality-heuristic pick is ast_inferred — stamping an LSP tier without server evidence poisons min_tier filtering")
+		})
 	}
-	g.AddEdge(callEdge)
-
-	r := New(g)
-	stats := r.ResolveAll()
-
-	assert.Equal(t, 1, stats.Resolved)
-	assert.Equal(t, "pkg/email.ts::EmailNotifier.Notify", callEdge.To)
-	require.NotNil(t, callEdge.Meta)
-	assert.Equal(t, "interface", callEdge.Meta["dispatch"],
-		"edge should be marked as interface dispatch when receiver is an interface and multiple impls exist")
-	assert.Equal(t, graph.OriginASTInferred, callEdge.Origin,
-		"a locality-heuristic pick is ast_inferred — stamping an LSP tier without server evidence poisons min_tier filtering")
 }
 
 type phaseWriteSource struct {

@@ -65,6 +65,13 @@ type Worker struct{}
 func (Worker) Run() {}
 func Dispatch(r Runner) { r.Run() }
 `, "", "pkg/call.go::Worker.Run"},
+		{"single-implementation-with-function", `package gp
+type Runner interface{ Run() }
+type Worker struct{}
+func (Worker) Run() {}
+func Run() {}
+func Dispatch(r Runner) { r.Run() }
+`, "", "pkg/call.go::Worker.Run"},
 		{"promoted", `package gp
 type Base struct{}
 func (Base) Promoted() {}
