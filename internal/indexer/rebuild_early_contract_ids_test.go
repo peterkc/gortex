@@ -418,7 +418,7 @@ func TestRebuildEarlyInventoryChargeRows(t *testing.T) {
 	const routerScratch = 1024 + 64*len(path)
 	// Two stored rows share one representative key. The snapshot reserves
 	// space for both before dedup, but finish elects one ID and one path.
-	snapshot := uint64(2 * (152 + 19 + len(id) + len(path) + len(symbol) + len(c.Role)) + boolMap)
+	snapshot := uint64(2*(152+19+len(id)+len(path)+len(symbol)+len(c.Role)) + boolMap)
 	const survivor = stringMap + idString + pathString + 16
 
 	for _, tt := range []struct {
@@ -429,9 +429,9 @@ func TestRebuildEarlyInventoryChargeRows(t *testing.T) {
 	}{
 		{"duplicate registry row", "registry indexes", func(f *rebuildEarlyContractFacts) error { return f.add(c) },
 			func(f *rebuildEarlyContractFacts) error { return f.add(c) }, 2 * record, 2 * record},
-		{"DI edge", "registry indexes", nil, func(f *rebuildEarlyContractFacts) error { return f.addDI(edge, "", "", "") }, di, di},
+		{"DI edge", "registry indexes", nil, func(f *rebuildEarlyContractFacts) error { return f.addDI(edge, "", "", "") }, uint64(di), uint64(di)},
 		{"router facts", "router facts", nil, func(f *rebuildEarlyContractFacts) error { return f.addRouter(path, router) },
-			routerScratch + routerLive, routerLive},
+			uint64(routerScratch + routerLive), uint64(routerLive)},
 		{"finish snapshot and vector", "sorted ID vector", func(f *rebuildEarlyContractFacts) error {
 			if err := f.add(c); err != nil {
 				return err
@@ -444,7 +444,7 @@ func TestRebuildEarlyInventoryChargeRows(t *testing.T) {
 				require.Equal(t, []string{id}, f.ordered)
 			}
 			return err
-		}, 2*record + snapshot + survivor, 2*record + survivor},
+		}, 2*record + snapshot + uint64(survivor), 2*record + uint64(survivor)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, short := range []uint64{0, 1} {
