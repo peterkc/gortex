@@ -14,7 +14,6 @@ import (
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
-	"github.com/zzet/gortex/internal/pathkey"
 	querypkg "github.com/zzet/gortex/internal/query"
 )
 
@@ -148,7 +147,7 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 	ownerAllowed := false
 	if read != nil {
 		ownerAllowed = rebuildFileScopeAllows(scopeOpts, read.checkout) && (!sessionBound || rebuildFileScopeAllows(sessionOpts, read.checkout))
-		if ownerAllowed && !read.manifestOnly {
+		if ownerAllowed {
 			files = read.snapshot.NodesByKind(graph.KindFile)
 		}
 	} else if projection, ok := reader.(graph.ScopedNodeProjectionSequencer); ok && len(resolved.RepoAllow) > 0 {
@@ -224,24 +223,6 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 			score:    score,
 			depth:    strings.Count(rel, "/"),
 		})
-	}
-	if read != nil && read.manifestOnly && ownerAllowed {
-		repo := read.checkout.RepoPrefix
-		err := read.snapshot.ManifestFiles(ctx, func(row store_pebble.ManifestFile) error {
-			if debug {
-				visited++
-			}
-			rel := pathkey.Normalize(row.Path)
-			id := rel
-			if repo != "" {
-				id = repo + "/" + rel
-			}
-			match(strings.ReplaceAll(rel, "\\", "/"), repo, row.Language, id)
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
 	}
 	if files != nil {
 		for n := range files {
