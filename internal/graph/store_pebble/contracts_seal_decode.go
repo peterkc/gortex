@@ -228,9 +228,6 @@ func (d *sealDecodeScan) array(n int, elem int64, growing bool) {
 	}
 	d.shape.Arrays++
 	d.add(int64(n) * elem)
-	if growing {
-		d.add(2 * int64(n) * elem)
-	}
 }
 
 // No decoded map deletes entries. At each Swiss table depth at most n/896
