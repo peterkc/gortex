@@ -409,7 +409,7 @@ func (b *BuildStore) checkContractChange(budget *contractsSealBudget, r row) err
 		if len(r.key) < 2 || r.key[1] != edgeOut {
 			return nil
 		}
-		e, releaseDecode, err := borrowSealValue(budget, "diff-edge", r, decodeEdge)
+		e, releaseDecode, err := borrowSealValue(nil, "diff-edge", r, decodeEdge)
 		if err != nil {
 			return err
 		}
