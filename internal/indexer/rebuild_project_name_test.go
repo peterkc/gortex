@@ -2,9 +2,12 @@ package indexer
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/gob"
 	"encoding/json"
+	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +25,7 @@ import (
 	"github.com/zzet/gortex/internal/indexer/source"
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
+	"github.com/zzet/gortex/internal/parser/tsalias"
 	"github.com/zzet/gortex/internal/search"
 	"go.uber.org/zap"
 )
@@ -564,11 +568,81 @@ func TestRebuildCloneCutoffRecipe(t *testing.T) {
 
 func TestRebuildProjectRecipeIsolationVersion(t *testing.T) {
 	req := rebuildBuildRequest{BaseRecipe: store_pebble.HeadDigest{1}, Witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest{2}}}
-	// Independent byte pin for the v13 recipe at threshold 0.5. The two
+	// Independent byte pin for the v14 recipe at threshold 0.5. The two
 	// preceding zero bytes are the default placeholder and external flags.
-	want := []byte("gortex/rebuild/project-name/v13\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00\x3f\xe0\x00\x00\x00\x00\x00\x00")
+	want := []byte("gortex/rebuild/project-name/v14\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00\x3f\xe0\x00\x00\x00\x00\x00\x00")
 	frozen, base := [32]byte{2}, [32]byte{1}
 	want = append(want, frozen[:]...)
 	want = append(want, base[:]...)
 	require.Equal(t, store_pebble.HeadDigest(blake3.Sum256(want)), req.projectRecipe(0.5))
+}
+
+func TestRebuildJSTSRecipeIdentity(t *testing.T) {
+	t.Setenv("GORTEX_RESOLVE_FROM_RECONCILE", "")
+	const raw = `{"compilerOptions":{"paths":{"@f":["lib/f.ts"]}}}`
+	for _, tc := range []struct {
+		name, source string
+		paths        bool
+	}{
+		{"paths", "import { F } from '@f'; F();", true},
+		{"noConfig", "export function F() {}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, src := rebuildInputFixture(t)
+			input := store_pebble.HeadDigest(blake3.Sum256([]byte(tc.source)))
+			lease := t.TempDir()
+			base := store_pebble.HeadDigest{2}
+			var rows []byte
+			bound, err := sealRebuildBuildInputs(t.Context(), lease, src, rebuildBuildRequest{
+				Root: root, Witness: store_pebble.Witness{Recipe: base},
+			}, func(_ *int64, emit func(rebuildSidecarRow) error) (string, store_pebble.HeadDigest, error) {
+				if !tc.paths {
+					return "fixture", input, nil
+				}
+				config, err := tsalias.ParseFrozenAliasConfig([]byte(raw))
+				require.NoError(t, err)
+				digest := blake3.Sum256([]byte(raw))
+				row, err := rebuildTSAliasConfigSidecarRow(rebuildTSAliasFact{
+					Kind: rebuildTSAliasConfig, Path: "tsconfig.json", Present: true, Digest: digest, Config: config,
+				})
+				require.NoError(t, err)
+				// Independently encode the config row: tag 12, base64 path,
+				// a decimal digest array and one concrete paths substitution.
+				digestJSON, err := json.Marshal(digest)
+				require.NoError(t, err)
+				rows = fmt.Appendf(nil, `{"kind":12,"path":"dHNjb25maWcuanNvbg==","present":true,"digest":%s,"config":{"alias":{"BaseURL":"","Entries":[{"AliasPrefix":"@f","AliasSuffix":"","TargetPrefix":"lib/f.ts","TargetSuffix":"","Targets":[{"Prefix":"lib/f.ts","Suffix":""}],"HasWildcard":false}]}}}`+"\n", digestJSON)
+				return "fixture", input, emit(row)
+			})
+			require.NoError(t, err)
+			model := func(domain, header string) (w store_pebble.Witness) {
+				w = store_pebble.Witness{Input: input, PlatformCatalogRevision: graph.PlatformCatalogRevision}
+				if tc.paths {
+					w.FrozenInputs = blake3.Sum256(append([]byte(header), rows...))
+				}
+				b := []byte(domain + "\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00semantic:off\x00resolver-lsp:off\x00")
+				b = binary.BigEndian.AppendUint64(b, math.Float64bits(0.82))
+				b = append(b, w.FrozenInputs[:]...)
+				b = append(b, base[:]...)
+				w.Recipe = blake3.Sum256(append(b, "fixture"...))
+				return w
+			}
+			want := model("gortex/rebuild/project-name/v14", "gortex/build-inputs/v2\n")
+			require.Equal(t, want.Input, bound.Witness.Input)
+			require.Equal(t, want.FrozenInputs, bound.Witness.FrozenInputs)
+			require.Equal(t, want.Recipe, bound.Witness.Recipe)
+			for _, domain := range []string{"gortex/rebuild/project-name/v12", "gortex/rebuild/project-name/v13"} {
+				old := model(domain, "gortex/build-inputs/v1\n")
+				require.NotEqual(t, old.Recipe, bound.Witness.Recipe)
+				require.NotEqual(t, old.Version(), bound.Witness.Version())
+			}
+			if tc.paths {
+				old := append([]byte("gortex/build-inputs/v1\n"), rows...)
+				writeFile(t, filepath.Join(lease, rebuildInputSidecarName), string(old))
+				require.ErrorContains(t, visitRebuildInputSidecar(t.Context(), lease, blake3.Sum256(old), func(rebuildSidecarRow) error {
+					t.Fatal("visited a v1 row")
+					return nil
+				}), "sidecar format")
+			}
+		})
+	}
 }
