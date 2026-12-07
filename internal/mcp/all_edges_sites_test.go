@@ -33,6 +33,7 @@ var allEdgesDocumentedSites = map[string]int{
 	"tools_outline.go|mostImportedFiles":                                     1,
 	"tools_surprising.go|(*Server).collectSurprisingEdges":                   2,
 	"view_request.go|(*baseGraphReader).derivedStats":                        1,
+	"rebuild_export.go|(*Server).handleRebuildInlineCypher":                  1,
 }
 
 // TestNonTestAllEdgesCallsAreDocumented keeps the whole-store edge scans in

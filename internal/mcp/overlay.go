@@ -237,7 +237,17 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		legacyName, _ := s.legacyToolName(&req)
 		countRead := legacyName == "graph_stats" || legacyName == "audit_health" ||
 			legacyName == "analyze" && rebuildAnalyzeCounts(requestedAnalyzeKind(req.GetArguments()))
-		if s.pinRebuildSnapshot != nil && (countRead || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief") {
+		inlineCypher := false
+		if s.pinRebuildSnapshot != nil && legacyName == "export_graph" {
+			leaf := s.contractConsumerRequest(req)
+			inlineCypher = rebuildInlineCypher(leaf.GetArguments())
+			if inlineCypher {
+				if refused := s.refuseRoutedViewMutation(ctx, req.Params.Name); refused != nil {
+					return refused, nil
+				}
+			}
+		}
+		if s.pinRebuildSnapshot != nil && (countRead || inlineCypher || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief") {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
 			res, hErr := s.serveRebuildRead(ctx, req, unsupported, capabilities, h)
 			// TODO(b3, TAIL.md step 2): fit pinned replies with the native budget policy.
