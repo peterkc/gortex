@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -39,7 +40,11 @@ func pendingOptions(onBackgroundError func(error)) *pebble.Options {
 	return options
 }
 
-func pendingGet[T any](db pebble.Reader, key []byte, decode decodeRow[T]) (v T, err error) {
+type pendingGetter interface {
+	Get([]byte) ([]byte, io.Closer, error)
+}
+
+func pendingGet[T any](db pendingGetter, key []byte, decode decodeRow[T]) (v T, err error) {
 	raw, closer, err := db.Get(key)
 	if errors.Is(err, pebble.ErrNotFound) {
 		return v, nil

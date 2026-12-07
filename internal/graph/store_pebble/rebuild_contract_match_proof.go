@@ -73,7 +73,7 @@ func (b *BuildStore) matchEndpointProof(budget *contractsSealBudget, e *graph.Ed
 	}
 	present := true
 	for _, id := range []string{e.From, e.To} {
-		n, releaseDecode, err := pendingSealValue(b, budget, "match-node", pendingNodeKey(id), decodeNode)
+		n, releaseDecode, err := pendingSealValue(b.pending, budget, "match-node", pendingNodeKey(id), decodeNode)
 		if err != nil {
 			return HeadDigest{}, false, err
 		}

@@ -89,8 +89,8 @@ func borrowSealValue[T any](b *contractsSealBudget, path string, r row, decode f
 	return v, release, nil
 }
 
-func pendingSealValue[T any](b *BuildStore, budget *contractsSealBudget, path string, key []byte, decode func([]byte) (T, error)) (v T, release func(), err error) {
-	v, err = pendingGet(b.pending, key, func(raw []byte) (T, error) {
+func pendingSealValue[T any](db pendingGetter, budget *contractsSealBudget, path string, key []byte, decode func([]byte) (T, error)) (v T, release func(), err error) {
+	v, err = pendingGet(db, key, func(raw []byte) (T, error) {
 		var err error
 		var value T
 		value, release, err = borrowSealValue(budget, path, row{key, raw}, decode)
@@ -121,7 +121,15 @@ func sealDecodePrice(raw []byte) (ContractsSealDecode, error) {
 		}
 		d.strings(6)
 		_ = d.boolean()
-		_ = d.bytes() // Timestamp payload is borrowed; format validation remains in readNode.
+		if stamp := d.bytes(); len(stamp) != 0 {
+			// time.UnmarshalBinary may allocate FixedZone("", offset).
+			// Go 1.27.3 time/zoneinfo.go:23–61,130–139: a 104 B
+			// Location, one 32 B zone and one 16 B transition.
+			// The empty name has no separate backing.
+			d.add(104)
+			d.add(32)
+			d.add(16)
+		}
 	case edgeFormat:
 		d.add(int64(unsafe.Sizeof(graph.Edge{})))
 		d.strings(4)
@@ -457,9 +465,9 @@ func (d *sealDecodeScan) jsonLeaf(raw []byte, depth int, typedShape bool) {
 }
 
 type sealJSONScan struct {
-	owner *sealDecodeScan
-	raw []byte
-	depth int
+	owner      *sealDecodeScan
+	raw        []byte
+	depth      int
 	typedShape bool
 }
 
@@ -529,7 +537,7 @@ func (j *sealJSONScan) value(depth int) bool {
 				if object && (!j.string() || !j.take(':')) {
 					return false
 				}
-				if !j.value(depth+1) {
+				if !j.value(depth + 1) {
 					return false
 				}
 				n++

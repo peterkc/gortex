@@ -496,7 +496,7 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, budget *contractsSe
 		if err := b.claimContractRow('c', key); err != nil {
 			return err
 		}
-		old, releaseDecode, err := pendingSealValue(b, budget, "batch-edge", key, decodeEdge)
+		old, releaseDecode, err := pendingSealValue(b.pending, budget, "batch-edge", key, decodeEdge)
 		if err != nil {
 			return err
 		}
@@ -572,7 +572,7 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, budget *contractsSe
 }
 
 func (b *BuildStore) writeContractNode(budget *contractsSealBudget, n *graph.Node) error {
-	prev, releaseDecode, err := pendingSealValue(b, budget, "batch-node", pendingNodeKey(n.ID), decodeNode)
+	prev, releaseDecode, err := pendingSealValue(b.pending, budget, "batch-node", pendingNodeKey(n.ID), decodeNode)
 	if err != nil {
 		return err
 	}
@@ -595,7 +595,7 @@ func rebuildDependencySeed(n *graph.Node) bool {
 func (b *BuildStore) checkContractEndpoints(ctx context.Context, budget *contractsSealBudget, revision uint32) error {
 	prefix := contractBatchKey('e', nil)
 	return pendingVisit(ctx, b.pending, prefix, func(r row) error {
-		e, releaseDecode, err := pendingSealValue(b, budget, "endpoint-edge", r.key[len(prefix):], decodeEdge)
+		e, releaseDecode, err := pendingSealValue(b.pending, budget, "endpoint-edge", r.key[len(prefix):], decodeEdge)
 		if err != nil {
 			return err
 		}
@@ -607,7 +607,7 @@ func (b *BuildStore) checkContractEndpoints(ctx context.Context, budget *contrac
 			return err
 		}
 		for _, id := range []string{e.From, e.To} {
-			n, releaseNode, err := pendingSealValue(b, budget, "endpoint-node", pendingNodeKey(id), decodeNode)
+			n, releaseNode, err := pendingSealValue(b.pending, budget, "endpoint-node", pendingNodeKey(id), decodeNode)
 			if err != nil {
 				return err
 			}
@@ -632,7 +632,7 @@ func (b *BuildStore) writeContractShapes(ctx context.Context, gold *sortedRuns) 
 		if err != nil || id == "" || len(rest) != 0 {
 			return invalid("contract shape key")
 		}
-		n, releaseDecode, err := pendingSealValue(b, gold.budget, "shape-owner", pendingNodeKey(id), decodeNode)
+		n, releaseDecode, err := pendingSealValue(b.pending, gold.budget, "shape-owner", pendingNodeKey(id), decodeNode)
 		if err != nil {
 			return err
 		}
