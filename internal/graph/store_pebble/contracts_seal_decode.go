@@ -268,12 +268,6 @@ func (d *sealDecodeScan) mapStorage(n int, elem int64, hinted bool) {
 				d.add(s / 8 * group)
 			}
 		}
-		if n > 896 {
-			d.shape.SplitMaps++
-			splits := int64(64) * int64((n-1)/896)
-			both := 2 * (v3Alloc(table) + v3Alloc(128*group))
-			d.shape.ChargedBytes = uint64(v3Add(int64(d.shape.ChargedBytes), splits*both))
-		}
 	}
 }
 
