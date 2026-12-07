@@ -1,0 +1,6 @@
+# b3 patch 1 MUTANT on d90c95a9 (= 9ae99eab + impl's patch1/mutant.diff, folder 57db903a); expected to FAIL at :558 on "first leaf must read the original pin"
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^TestRebuildMCPReadPinAcrossPublish$
