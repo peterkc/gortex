@@ -338,7 +338,7 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		})
 	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyEdge, edgeOut}, func(r row) error {
-		e, releaseDecode, err := borrowSealValue(gold.budget, "collect-edge", r, decodeEdge)
+		e, releaseDecode, err := borrowSealValue(nil, "collect-edge", r, decodeEdge)
 		if err != nil {
 			return err
 		}
