@@ -141,13 +141,14 @@ type Server struct {
 	editOperations editOperationCounters
 	editCPU        *editCPUObservation
 	mcpServer      *server.MCPServer
+	// pinRebuildSnapshot leases the selected serving checkout for pinned
+	// rebuild reads; nil keeps the native read path.
+	pinRebuildSnapshot func(context.Context) (*store_pebble.Snapshot, func(), error)
 	// connSessions tracks daemon-socket connections registered as live
 	// mcp-go client sessions so server-initiated notifications reach
 	// them (ConnectSession / DisconnectSession / WithClientSession in
 	// conn_session.go). Keyed by daemon session id.
 	connSessions  sync.Map
-	pinRebuildSnapshot func(context.Context) (*store_pebble.Snapshot, func(), error)
-
 	engine        *query.Engine
 	graph         graph.Store
 	indexer       *indexer.Indexer

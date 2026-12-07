@@ -124,7 +124,7 @@ func walkBudgetTokens(bytesEstimate int) int {
 // expansion. Unresolved / external neighbours are skipped, and the
 // workspace/project scope in opts is enforced exactly as bfs does.
 func (e *Engine) WalkBudgeted(startID string, opts WalkOptions) *SubGraph {
-	sg, _ := e.walkBudgeted(nil, startID, opts, nil)
+	sg, _ := e.walkBudgeted(context.Background(), startID, opts, nil)
 	return sg
 }
 
