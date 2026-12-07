@@ -57,7 +57,16 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		return finishRebuildRead(ctx, req, read, nil, fmt.Errorf("buffer overlay: %w", errors.ErrUnsupported))
 	}
 	read.engine = s.engine.WithSnapshotSearch(ctx, snap)
-	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
+	late, releaseLate, err := s.pinRebuildSnapshot(ctx)
+	if err != nil {
+		return finishRebuildRead(ctx, req, read, nil, err)
+	}
+	defer releaseLate()
+	defer late.Close()
+	leafRead := *read
+	leafRead.snapshot = late
+	leafRead.engine = s.engine.WithSnapshotSearch(ctx, late)
+	ctx = context.WithValue(ctx, rebuildReadKey{}, &leafRead)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 	return finishRebuildRead(ctx, req, read, res, err)
 }
