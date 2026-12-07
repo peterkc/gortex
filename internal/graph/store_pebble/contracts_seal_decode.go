@@ -573,7 +573,7 @@ func (j *sealJSONScan) value(depth int) bool {
 		n := 0
 		for n < len(j.raw) {
 			b := j.raw[n]
-			if b != '-' && b != '+' && b != '.' && !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'z') && b != 'E' {
+			if b != '-' && b != '+' && b != '.' && (b < '0' || b > '9') && (b < 'a' || b > 'z') && b != 'E' {
 				break
 			}
 			n++

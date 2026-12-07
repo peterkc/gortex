@@ -943,9 +943,10 @@ func TestContractsSealReceipt(t *testing.T) {
 		paths, err := filepath.Glob(filepath.Join(dir, name+"-[0-9]*.sst"))
 		require.NoError(t, err)
 		stats := receipt.Diff
-		if name == "contracts" {
+		switch name {
+		case "contracts":
 			stats = receipt.Gold
-		} else if name == "contracts-refs" {
+		case "contracts-refs":
 			stats = receipt.Refs
 		}
 		check(stats, paths)
