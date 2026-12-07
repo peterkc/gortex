@@ -40,11 +40,8 @@ func (s *Server) prepareRebuildCounts(ctx context.Context, read *rebuildRead, op
 		return err
 	}
 
-	for repo := range s.multiIndexer.ReposInWorkspace(read.checkout.WorkspaceID) {
-		if repo != owner {
-			read.partial, read.coverage = true, rebuildCountCrossRepoCoverage
-			break
-		}
+	if s.rebuildWorkspaceHasOtherRepo(read.checkout) {
+		read.partial, read.coverage = true, rebuildCountCrossRepoCoverage
 	}
 	g := &rebuildCountGraph{Reader: snap, ctx: ctx, byID: make(map[string]*graph.Node)}
 	session, bound := s.sessionScopeOptions(ctx)
@@ -59,6 +56,15 @@ func (s *Server) prepareRebuildCounts(ctx context.Context, read *rebuildRead, op
 	}
 	read.counts = g
 	return errors.Join(ctx.Err(), snap.ReadError())
+}
+
+func (s *Server) rebuildWorkspaceHasOtherRepo(lease RebuildSnapshotPin) bool {
+	for repo := range s.multiIndexer.ReposInWorkspace(lease.WorkspaceID) {
+		if repo != lease.RepoPrefix {
+			return true
+		}
+	}
+	return false
 }
 
 // rebuildCountGraph admits nodes and incident edges before the native count
