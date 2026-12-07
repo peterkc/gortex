@@ -666,7 +666,10 @@ func TestRebuildMCPReadRefusals(t *testing.T) {
 	t.Run("off_group_before_stage", func(t *testing.T) {
 		got := rebuildWireJSON(t, rebuildFixtureServer(t, pending, pending.pin), "walk_graph", map[string]any{"id": "seed", "edge_kinds": "defines"}, true)
 		require.Equal(t, "group_off", got["error_code"])
-		requireRebuildProfile(t, got, pending.profile)
+		require.Equal(t, map[string]any{"profile": string(pending.profile)}, got["index"])
+		require.Equal(t, map[string]any{
+			"stage": "file_graph", "pending": []any{"relations", "contracts", "derived", "search"},
+		}, got["freshness"])
 		require.NotContains(t, got, "nodes")
 	})
 	t.Run("community", func(t *testing.T) {
@@ -779,9 +782,6 @@ func TestRebuildMCPFacadeOptions(t *testing.T) {
 	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil)
 	f.counts(t, 3, 3)
 	srv := rebuildFixtureServer(t, f, f.pin)
-	const session = "rebuild-facade-options"
-	srv.NoteSessionToolPolicy(session, FacadeSurfaceVersion, "hide")
-	ctx := WithSessionID(t.Context(), session)
 	for _, tc := range []struct {
 		name string
 		caps []any
@@ -790,6 +790,8 @@ func TestRebuildMCPFacadeOptions(t *testing.T) {
 		{"hybrid", []any{"search.text", "search.vector"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			srv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+			ctx := WithSessionID(t.Context(), t.Name())
 			for _, args := range []map[string]any{
 				{"operation": "symbols", "query": "ctx", requiredCapabilitiesArgName: tc.caps},
 				{"operation": "symbols", "query": "ctx", "options": map[string]any{requiredCapabilitiesArgName: tc.caps}},
@@ -810,6 +812,8 @@ func TestRebuildMCPFacadeOptions(t *testing.T) {
 		{"dot", "// ", "digraph gortex {\n"},
 	} {
 		t.Run(tc.format, func(t *testing.T) {
+			srv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+			ctx := WithSessionID(t.Context(), t.Name())
 			var texts []string
 			for _, output := range []map[string]any{{"format": tc.format}, {"output": map[string]any{"format": tc.format}}} {
 				output["operation"] = "walk"

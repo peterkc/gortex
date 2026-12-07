@@ -108,14 +108,7 @@ func (s *Server) mergeDocChannel(ctx context.Context, query string, nodes []*gra
 	}
 
 	start := time.Now()
-	eng := s.engineFor(ctx)
-	var wide []*graph.Node
-	if rebuildReadFromContext(ctx) != nil {
-		// Pinned docs requests cannot reach this arm today: checkSearch refuses includesContent().
-		wide = searchSymbolsScopedContext(ctx, eng, query, docLimit, scope)
-	} else {
-		wide = eng.SearchSymbolsScoped(query, docLimit, scope)
-	}
+	wide := s.engineFor(ctx).SearchSymbolsScoped(query, docLimit, scope)
 	if timings != nil {
 		timings.BM25ExpansionMS += time.Since(start).Milliseconds()
 	}

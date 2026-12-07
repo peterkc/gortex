@@ -606,11 +606,10 @@ func (s *Server) resolveNodePath(ctx context.Context, node *graph.Node) (string,
 	return "", fmt.Errorf("%w: node=%q file=%q", errPathUnresolved, node.ID, node.FilePath)
 }
 
-// withAbsPath returns a shallow copy of n with AbsoluteFilePath populated
-// from the indexer roots. The canonical graph node is never mutated, so
-// this is safe to call from concurrent request handlers; AbsoluteFilePath
-// is left empty when the path cannot be resolved (callers still carry the
-// repo-relative file_path).
+// withAbsPath returns a shallow copy of n without changing the graph node.
+// Pinned reads use the leased checkout root when it owns the path; otherwise
+// they omit AbsoluteFilePath. Native reads use the indexer roots. Callers
+// still carry the repo-relative file_path when no root resolves the path.
 func (s *Server) withAbsPath(ctx context.Context, n *graph.Node) *graph.Node {
 	if n == nil {
 		return nil
