@@ -112,6 +112,9 @@ func (s *Server) handleRebuildRepoOutline(ctx context.Context, req mcp.CallToolR
 		"sections":     sections,
 		"entry_points": entryPointsForNodes(counts.Mains, nil, 10),
 	}
+	if sections["relations"] == "pending" {
+		summary["total_edges"] = counts.TotalEdges
+	}
 	if withRelations {
 		summary["total_edges"] = counts.TotalEdges
 		imports := make(map[string]int, len(counts.FileImports))
