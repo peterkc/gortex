@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/seal.go b/internal/graph/store_pebble/seal.go
+--- a/internal/graph/store_pebble/seal.go
++++ b/internal/graph/store_pebble/seal.go
+@@ -44,7 +44,7 @@
+ 	}
+ 	switch r.key[0] {
+ 	case familyNode:
+-		n, releaseDecode, err := borrowSealValue(s.refs.budget, "gold-node", r, decodeNode)
++		n, releaseDecode, err := borrowSealValue(nil, "gold-node", r, decodeNode)
+ 		if err != nil {
+ 			return err
+ 		}

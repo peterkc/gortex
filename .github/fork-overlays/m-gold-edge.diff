@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/seal.go b/internal/graph/store_pebble/seal.go
+--- a/internal/graph/store_pebble/seal.go
++++ b/internal/graph/store_pebble/seal.go
+@@ -73,7 +73,7 @@
+ 		if r.key[1] != edgeOut {
+ 			return s.relation(r.key, r.value, true)
+ 		}
+-		e, releaseDecode, err := borrowSealValue(s.refs.budget, "gold-edge", r, decodeEdge)
++		e, releaseDecode, err := borrowSealValue(nil, "gold-edge", r, decodeEdge)
+ 		if err != nil {
+ 			return err
+ 		}

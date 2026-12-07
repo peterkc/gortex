@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/contracts_stage.go b/internal/graph/store_pebble/contracts_stage.go
+--- a/internal/graph/store_pebble/contracts_stage.go
++++ b/internal/graph/store_pebble/contracts_stage.go
+@@ -496,7 +496,7 @@
+ 		if err := b.claimContractRow('c', key); err != nil {
+ 			return err
+ 		}
+-		old, releaseDecode, err := pendingSealValue(b.pending, budget, "batch-edge", key, decodeEdge)
++		old, releaseDecode, err := pendingSealValue(b.pending, nil, "batch-edge", key, decodeEdge)
+ 		if err != nil {
+ 			return err
+ 		}
