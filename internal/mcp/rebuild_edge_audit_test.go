@@ -1,8 +1,13 @@
 package mcp
 
 import (
+	"bytes"
+	"context"
+	"path/filepath"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/bloom"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -78,4 +83,60 @@ func TestRebuildMCPEdgeAuditLease(t *testing.T) {
 	require.Equal(t, map[string]any{}, obj["call_tiers"])
 	require.Equal(t, map[string]any{"status": "supported", "total_rows": float64(0)}, obj["graph_integrity"].(map[string]any)["persisted"])
 	require.Equal(t, "cross-repository links not included (deferred to b4)", obj["freshness"].(map[string]any)["coverage"])
+}
+
+func TestRebuildMCPEdgeAuditIntegrityReadError(t *testing.T) {
+	f := stageRebuildArchitecture(t, false, false, "")
+	f.publish(t, f.outlineRelations)
+	f.publish(t, f.outlineContracts)
+	path := filepath.Join(t.TempDir(), "audit-head")
+	require.NoError(t, f.head.Checkpoint(path))
+
+	func() {
+		// Alter only a private checkpoint. Keep the decodable payload and
+		// change the primary key's identity suffix, not its source prefix.
+		filter := bloom.FilterPolicy(10)
+		db, err := pebble.Open(path, &pebble.Options{Filters: map[string]pebble.FilterPolicy{filter.Name(): filter}})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, db.Close()) }()
+		// Primary outgoing edge family, from store_pebble/keys.go.
+		it, err := db.NewIter(&pebble.IterOptions{LowerBound: []byte{'E', 1}, UpperBound: []byte{'E', 2}})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, it.Close()) }()
+		require.True(t, it.First())
+		key := bytes.Clone(it.Key())
+		raw, err := it.ValueAndErr()
+		require.NoError(t, err)
+		value := bytes.Clone(raw)
+		require.False(t, it.Next(), "fixture must have one materialized primary edge")
+		require.NoError(t, it.Error())
+		wrongKey := bytes.Clone(key)
+		wrongKey[len(wrongKey)-1] ^= 1
+		batch := db.NewBatch()
+		defer func() { require.NoError(t, batch.Close()) }()
+		require.NoError(t, batch.Delete(key, nil))
+		require.NoError(t, batch.Set(wrongKey, value, nil))
+		require.NoError(t, batch.Commit(pebble.Sync))
+	}()
+
+	head, err := store_pebble.OpenHead(path, rebuildTestIncarnation, f.profile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, head.Close()) })
+	snap := head.OpenSnapshot()
+	edges := snap.AllEdges()
+	require.Len(t, edges, 1)
+	require.Equal(t, graph.EdgeCalls, edges[0].Kind)
+	require.NoError(t, snap.ReadError())
+	require.NoError(t, snap.Close())
+
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		return RebuildSnapshotPin{Snapshot: head.OpenSnapshot(), Release: func() {}, RepoPrefix: "repo"}, nil
+	}
+	args := map[string]any{"kind": "edge_audit", "format": "json"}
+	obj := rebuildWireJSON(t, srv, "analyze", args, true) // mutant: swallow integrity error
+	require.Equal(t, "read_error", obj["error_code"])
+	require.Contains(t, obj["message"], "structural audit edge differs from its key")
+	require.NotContains(t, obj, "summary")
+	require.NotContains(t, obj, "graph_integrity")
 }
