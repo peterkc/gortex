@@ -962,7 +962,7 @@ func TestContractsSealFlushedEdgeValues(t *testing.T) {
 	require.NoError(t, err)
 	b.pending = pending
 	for i := range 128 {
-		target := fmt.Sprintf("call-%04d-%s", i, strings.Repeat("x", 512))
+		target := fmt.Sprintf("unresolved::call-%04d-%s", i, strings.Repeat("x", 512))
 		b.AddEdge(&graph.Edge{From: node.ID, To: target, Kind: graph.EdgeCalls, FilePath: node.FilePath, Line: i + 3})
 	}
 	require.NoError(t, b.first)
