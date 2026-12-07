@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/sstable"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/contracts"
@@ -650,6 +651,25 @@ func TestContractsSealRetainedPredecessorWidths(t *testing.T) {
 func TestContractsSealRetainedPredecessorBudget(t *testing.T) {
 	b, _, base := contractsSealFixture(t)
 	ctx := t.Context()
+	// Keep a complete serving head separate from the refused build candidate.
+	serving, head, prior := contractsSealFixture(t)
+	tables, err := serving.PrepareContracts(ctx, t.TempDir(), prior, contractBatches(), ContractCoverage{})
+	require.NoError(t, err)
+	_, err = head.PublishStage(ctx, tables)
+	require.NoError(t, err)
+	derived, err := PrepareDeferredDerived(t.TempDir(), tables)
+	require.NoError(t, err)
+	_, err = head.PublishStage(ctx, derived)
+	require.NoError(t, err)
+	search, err := serving.PrepareSearch(ctx, t.TempDir(), derived.Witness, testHeadIncarnation, func(n *graph.Node) (string, bool) { return n.Name, true })
+	require.NoError(t, err)
+	_, err = head.PublishStage(ctx, search)
+	require.NoError(t, err)
+	before, digest, err := head.currentWitness()
+	require.NoError(t, err)
+	require.Equal(t, StageSearch, before.Stage)
+	beforeRows := relationsSavedRows(t, stageRead(t, head))
+	require.NotEmpty(t, beforeRows)
 	measure := contractsSealBudget{limit: contractsSealWorkspaceBytes}
 	required, err := base.reserveSealReaders(ctx, &measure)
 	require.NoError(t, err)
@@ -674,6 +694,30 @@ func TestContractsSealRetainedPredecessorBudget(t *testing.T) {
 	require.ErrorContains(t, err, "retained predecessor readers")
 	require.Zero(t, stage)
 	require.ErrorContains(t, b.first, "retained predecessor readers")
+	second, err := b.PrepareContracts(ctx, t.TempDir(), base, contractBatches(), ContractCoverage{})
+	require.ErrorIs(t, err, ErrContractsSeal)
+	require.ErrorContains(t, err, "retained predecessor readers")
+	require.Zero(t, second)
+	err = b.VisitPreparedContractIDs(ctx, tables, func(string) error {
+		t.Fatal("ID visitor ran after a seal refusal")
+		return nil
+	})
+	require.ErrorIs(t, err, ErrContractsSeal)
+	require.ErrorContains(t, err, "retained predecessor readers")
+	after, afterDigest, err := head.currentWitness()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	require.Equal(t, digest, afterDigest)
+	require.Equal(t, beforeRows, relationsSavedRows(t, stageRead(t, head)))
+
+	// An identical SST at the same retained path is not the retained inode.
+	path := base.paths[0]
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(path, path+".original"))
+	require.NoError(t, os.WriteFile(path, raw, 0o600))
+	_, err = base.reserveSealReaders(ctx, &measure)
+	require.ErrorContains(t, err, "predecessor width provenance")
 
 	wrong := base
 	wrong.widths = nil
@@ -864,7 +908,7 @@ func TestContractsSealReceipt(t *testing.T) {
 			stats = receipt.Refs
 		}
 		check(stats, paths)
-		require.Positive(t, stats.MaxRawBytes)
+		require.Positive(t, stats.MaxRawChargeBytes)
 		require.GreaterOrEqual(t, stats.MaxTableKeyBytes, stats.MaxKeyBytes)
 		if name != "gold" {
 			require.Positive(t, stats.ThresholdRuns)
@@ -892,6 +936,7 @@ func TestContractsSealReceipt(t *testing.T) {
 		case "contracts-run-close", "contracts-refs-run-close", "contracts-diff-close":
 			require.Positive(t, cut.Writers)
 		case "exit":
+			require.Equal(t, cuts[0].UsedBytes, cut.UsedBytes)
 			require.Zero(t, cut.Writers)
 			require.Zero(t, cut.Iterators)
 		}
@@ -900,4 +945,165 @@ func TestContractsSealReceipt(t *testing.T) {
 		require.True(t, seen[cut], cut)
 	}
 	require.Positive(t, peak)
+}
+
+func TestContractsSealFlushedEdgeValues(t *testing.T) {
+	ctx := t.Context()
+	b, _, files, node, _, _, _ := relationsStageFixture(t, FullProfile)
+	opts := pendingOptions(nil)
+	opts.CacheSize = 32 << 10
+	// The existing pending DB was created without a WAL. Flush before
+	// closing it, then reopen just that DB with a smaller block cache.
+	pendingPath := filepath.Join(b.scratchParent, "pending")
+	require.NoError(t, b.pending.Flush())
+	require.NoError(t, b.pending.Close())
+	opts.ErrorIfExists = false
+	pending, err := pebble.Open(pendingPath, opts)
+	require.NoError(t, err)
+	b.pending = pending
+	for i := range 128 {
+		target := fmt.Sprintf("call-%04d-%s", i, strings.Repeat("x", 512))
+		b.AddEdge(&graph.Edge{From: node.ID, To: target, Kind: graph.EdgeCalls, FilePath: node.FilePath, Line: i + 3})
+	}
+	require.NoError(t, b.first)
+	require.NoError(t, b.pending.Flush())
+	stage, err := b.PrepareRelations(ctx, t.TempDir(), files, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, stage.Files)
+	require.NoError(t, b.Publish(ctx))
+	snapshot, err := b.OpenSnapshot()
+	require.NoError(t, err)
+	defer func() { require.NoError(t, snapshot.Close()) }()
+	require.Len(t, snapshot.GetOutEdges(node.ID), 129)
+}
+
+func TestContractsSealDerivedKeysBeforeGrowth(t *testing.T) {
+	n := &graph.Node{ID: strings.Repeat("a", 256), Name: strings.Repeat("Ab\x00é", 64), Kind: graph.KindImport}
+	b := &contractsSealBudget{limit: 1, rowLimit: contractsSealRowBytes}
+	var calls int
+	visit := func([]byte) error { calls++; return nil }
+	require.ErrorContains(t, visitNodeIndexKeys(n, b, visit), "name grams")
+	require.Zero(t, calls)
+	require.Zero(t, b.used)
+	b.limit = contractsSealWorkspaceBytes
+	var seen [][]byte
+	require.NoError(t, visitNodeIndexKeys(n, b, func(key []byte) error {
+		seen = append(seen, bytes.Clone(key))
+		return nil
+	}))
+	require.ElementsMatch(t, nodeIndexKeys(n), seen)
+	require.Zero(t, b.used)
+}
+
+func TestContractsSealDiffRotation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw, rows uint64
+	}{
+		{"raw", 256, sealTableRows},
+		{"entries", goldBufferBytes, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, maxTables := range []int{1, 2} {
+				budget := contractsSealBudget{limit: contractsSealWorkspaceBytes, rowLimit: contractsSealRowBytes, tableBytes: tc.raw, tableRows: tc.rows}
+				s := sortedRuns{dir: t.TempDir(), name: "contracts", options: headOptions(), format: sstable.TableFormatPebblev3, limit: goldBufferBytes, budget: &budget}
+				for _, key := range []string{"a", "b"} {
+					require.NoError(t, s.addCopy([]byte(key), make([]byte, 207))) // Exactly 256 B including the row slot.
+				}
+				paths, err := writeCheckedGoldDiff(t.Context(), nil, &s, maxTables, func(row) error { return nil }, func(context.Context) error { return nil }, nil)
+				if maxTables == 1 {
+					require.ErrorIs(t, err, ErrStageTableLimit)
+					require.Empty(t, paths)
+				} else {
+					require.NoError(t, err)
+					require.Len(t, paths, 2)
+				}
+				for i := range maxTables {
+					table, err := openGoldTable(t.Context(), filepath.Join(s.dir, fmt.Sprintf("gold-%04d.sst", i)), s.options)
+					require.NoError(t, err)
+					p, err := table.ReadPropertiesBlock(t.Context(), nil)
+					require.NoError(t, err)
+					require.NoError(t, table.Close())
+					require.Equal(t, uint64(1), p.NumEntries, "reject or rotate before the second write")
+				}
+				s.release()
+				require.Zero(t, budget.used)
+			}
+		})
+	}
+}
+
+func TestContractsSealBudgetUnwind(t *testing.T) {
+	budget := contractsSealBudget{limit: contractsSealWorkspaceBytes, rowLimit: contractsSealRowBytes}
+	s := sortedRuns{dir: t.TempDir(), name: "contracts", options: headOptions(), format: sstable.TableFormatPebblev3, limit: goldBufferBytes, budget: &budget}
+	require.Panics(t, func() {
+		_ = s.addSized(1, 1, func(row) { panic("stop filling row") })
+	})
+	require.Zero(t, budget.used)
+	require.NoError(t, s.addCopy([]byte("a"), []byte("a")))
+	before := budget.used
+	budget.limit = before + uint64(len(s.dir)+len(s.name)+256)
+	require.ErrorContains(t, s.flush(), "fresh writer and close")
+	require.Equal(t, before, budget.used, "failed flush rolls back path allocation")
+	budget.limit = contractsSealWorkspaceBytes
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, s.merge(ctx, func(row) error {
+		t.Fatal("visited after cancellation")
+		return nil
+	}), context.Canceled)
+	s.release()
+	require.Zero(t, budget.used)
+}
+
+func TestContractsSealLiveDiffAndRefs(t *testing.T) {
+	_, _, base := contractsSealFixture(t)
+	dir := t.TempDir()
+	stats := &ContractsSealReceipt{}
+	var overlap bool
+	var cuts []string
+	budget := contractsSealBudget{limit: contractsSealWorkspaceBytes, rowLimit: contractsSealRowBytes, receipt: stats,
+		report: func(cut ContractsSealCut) {
+			cuts = append(cuts, cut.Name)
+			if cut.Name == "contracts-refs-run-close" && cut.Writers == 2 {
+				require.Equal(t, uint64(3), cut.Iterators, "one Gold run and both retained predecessors")
+				path := filepath.Join(dir, "contracts-refs-0000.sst")
+				table, err := openGoldTable(t.Context(), path, headOptions())
+				require.NoError(t, err, "refs-close cut must see a readable completed SST")
+				p, err := table.ReadPropertiesBlock(t.Context(), nil)
+				require.NoError(t, err)
+				require.NoError(t, table.Close())
+				require.Equal(t, uint64(1), p.NumEntries)
+				overlap = true
+			}
+		},
+	}
+	old := base.cursor(t.Context())
+	old.base.sealBudget, old.delta.sealBudget = &budget, &budget
+	gold := sortedRuns{dir: dir, name: "contracts", options: headOptions(), format: sstable.TableFormatPebblev3, limit: goldBufferBytes, budget: &budget, sstStats: &stats.Gold}
+	refs := sortedRuns{dir: dir, name: "contracts-refs", options: gold.options, format: gold.format, limit: 1, budget: &budget, sstStats: &stats.Refs}
+	// Both rows sort before every predecessor family. The first opens the
+	// diff writer; the second spills refs before either base cursor moves.
+	for _, key := range []string{"!", "."} {
+		require.NoError(t, gold.addCopy([]byte(key), []byte(key)))
+	}
+	paths, err := writeCheckedGoldDiff(t.Context(), old, &gold, 1, func(r row) error {
+		return refs.addCopy(r.key, r.value)
+	}, func(ctx context.Context) error { return refs.merge(ctx, func(row) error { return nil }) }, nil)
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	require.Equal(t, uint64(2), stats.Diff.Rows-stats.Diff.Deletes)
+	require.Positive(t, stats.Diff.Deletes)
+	require.Equal(t, uint64(2), stats.Refs.Tables)
+	require.True(t, overlap)
+	want := []string{"contracts-merge", "contracts-readers-live", "contracts-refs-run-close", "threshold-spill", "contracts-diff-close", "contracts-refs-merge", "contracts-refs-readers-live"}
+	for _, cut := range cuts {
+		if len(want) != 0 && cut == want[0] {
+			want = want[1:]
+		}
+	}
+	require.Empty(t, want, "expected ordered cut subsequence; observed %v", cuts)
+	gold.release()
+	refs.release()
+	require.Zero(t, budget.used)
 }

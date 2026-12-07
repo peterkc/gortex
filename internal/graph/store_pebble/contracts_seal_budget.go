@@ -29,12 +29,13 @@ type contractsSealLimits struct {
 }
 
 type contractsSealBudget struct {
-	limit, used, peak uint64
-	rowLimit          int
-	observe           func(cut string, used, peak uint64)
-	report            func(ContractsSealCut)
-	receipt           *ContractsSealReceipt
-	writers, iters    uint64
+	limit, used, peak     uint64
+	rowLimit              int
+	observe               func(cut string, used, peak uint64)
+	report                func(ContractsSealCut)
+	receipt               *ContractsSealReceipt
+	writers, iters        uint64
+	tableBytes, tableRows uint64 // Tighter diff limits for focused tests only.
 }
 
 func (b *contractsSealBudget) sample(cut string) {
@@ -70,7 +71,12 @@ func (b *contractsSealBudget) reserve(what string, n uint64) error {
 	return nil
 }
 
-func (b *contractsSealBudget) release(n uint64) { b.used -= n }
+func (b *contractsSealBudget) release(n uint64) {
+	if n > b.used {
+		panic("Contracts seal workspace underflow")
+	}
+	b.used -= n
+}
 
 func (b *contractsSealBudget) checkRow(keyBytes, valueBytes int) error {
 	if b != nil && (keyBytes > b.rowLimit-sealRowSlotBytes || valueBytes > b.rowLimit-sealRowSlotBytes-keyBytes) {

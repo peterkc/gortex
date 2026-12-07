@@ -195,7 +195,9 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 	defer func() {
 		if err != nil {
 			tables = StageTables{}
-			err = fmt.Errorf("%w: %w", ErrContractsSeal, err)
+			if !errors.Is(err, ErrContractsSeal) {
+				err = fmt.Errorf("%w: %w", ErrContractsSeal, err)
+			}
 		}
 	}()
 	if base.files.build != b || !filepath.IsAbs(dir) || batches == nil {
@@ -215,7 +217,14 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 	}
 	defer func() {
 		if err != nil {
-			_ = b.withWrites(func() error { return err })
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.first == nil {
+				b.first = fmt.Errorf("pebble build mutation: %w", err)
+			}
+			if !errors.Is(b.first, ErrContractsSeal) {
+				b.first = fmt.Errorf("%w: %w", ErrContractsSeal, b.first)
+			}
 		}
 	}()
 	for batch, err := range batches {
@@ -256,6 +265,13 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 		return StageTables{}, err
 	}
 	defer budget.release(baseBytes)
+	// reserveSealReaders only visits properties; neither seek nor witness
+	// construction can begin before the auxiliary debit fits too.
+	release, err := reserveSealScratch(budget, "Contracts witness and fixed keys", sealWitnessScratch(base.witness))
+	if err != nil {
+		return StageTables{}, err
+	}
+	defer release()
 	format := b.db.FormatMajorVersion().MaxTableFormat()
 	gold := sortedRuns{dir: dir, name: "contracts", options: b.options, format: format, limit: limits.spillBytes, budget: budget}
 	refs := sortedRuns{dir: dir, name: "contracts-refs", options: b.options, format: format, limit: limits.spillBytes, budget: budget}
@@ -263,6 +279,8 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 		gold.sstStats, refs.sstStats = &stats.Gold, &stats.Refs
 	}
 	seal := &goldSeal{refs: refs, owner: b.keptOwner, edgeOwner: b.rebuildEdgeSourceOwner}
+	defer gold.release()
+	defer seal.refs.release()
 	if err := b.writeRows(ctx, &gold, StageContracts); err != nil {
 		return StageTables{}, err
 	}
@@ -302,14 +320,14 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 			// The GoFrame parse-only KindContract row has language go;
 			// native registry contract nodes and dependency seeds use contract.
 			if n.Kind == graph.KindContract && n.Language == "contract" {
-				if err := b.pending.Set(contractBatchKey('w', keyStrings(nil, n.ID)), nil, pebble.NoSync); err != nil {
+				if err := b.markPreparedContractID(budget, n.ID); err != nil {
 					return err
 				}
 			}
 		}
 		stream.add(r)
 		return nil
-	}, seal.finish, b.checkContractChange)
+	}, seal.finish, func(r row) error { return b.checkContractChange(budget, r) })
 	if err != nil {
 		return StageTables{}, err
 	}
@@ -334,6 +352,18 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 		paths[i] = filepath.Base(path)
 	}
 	return StageTables{Dir: dir, Files: paths, Incarnation: base.files.incarnation, Base: base.digest, Witness: w}, nil
+}
+
+func (b *BuildStore) markPreparedContractID(budget *contractsSealBudget, id string) error {
+	n := sealKeySize(uint64(len(contractBatchPrefix)+1), id)
+	release, err := reserveSealScratch(budget, "prepared contract ID key", n)
+	if err != nil {
+		return err
+	}
+	defer release()
+	key := append(make([]byte, 0, int(n)), contractBatchPrefix...)
+	key = append(key, 'w')
+	return b.pending.Set(appendKeyString(key, id), nil, pebble.NoSync)
 }
 
 // VisitPreparedContractIDs streams registry and dependency IDs from the
@@ -365,7 +395,7 @@ func (b *BuildStore) VisitPreparedContractIDs(ctx context.Context, tables StageT
 
 // The normal graph writer emits full rows. Only claimed primary changes are
 // authorized after Relations; secondary and count rows follow that graph.
-func (b *BuildStore) checkContractChange(r row) error {
+func (b *BuildStore) checkContractChange(budget *contractsSealBudget, r row) error {
 	var tag byte
 	var key []byte
 	switch r.key[0] {
@@ -381,10 +411,20 @@ func (b *BuildStore) checkContractChange(r row) error {
 		if err != nil {
 			return err
 		}
+		release, err := reserveSealScratch(budget, "derived edge claim keys", sealEdgeScratch(e, ""))
+		if err != nil {
+			return err
+		}
+		defer release()
 		tag, key = 'e', pendingEdgeKey(e)
 	default:
 		return nil
 	}
+	release, err := reserveSealScratch(budget, "contract claim key", 2*sealSliceCapacity(uint64(len(key)+len(contractBatchPrefix)+1)))
+	if err != nil {
+		return err
+	}
+	defer release()
 	claimed, err := pendingGet(b.pending, contractBatchKey(tag, key), func([]byte) (bool, error) { return true, nil })
 	if err != nil {
 		return err
@@ -570,6 +610,11 @@ func (b *BuildStore) checkContractEndpoints(ctx context.Context, revision uint32
 
 func (b *BuildStore) writeContractShapes(ctx context.Context, gold *sortedRuns) error {
 	return pendingVisit(ctx, b.pending, []byte{familyShape}, func(r row) error {
+		release, err := reserveSealScratch(gold.budget, "derived shape owner key", 4*sealSliceCapacity(uint64(len(r.key))))
+		if err != nil {
+			return err
+		}
+		defer release()
 		id, rest, err := readKeyString(r.key[1:])
 		if err != nil || id == "" || len(rest) != 0 {
 			return invalid("contract shape key")
@@ -584,6 +629,6 @@ func (b *BuildStore) writeContractShapes(ctx context.Context, gold *sortedRuns) 
 		if err := gold.addCopy(r.key, r.value); err != nil {
 			return err
 		}
-		return addPendingCount(b.pending, countKey("repo node bytes", n.RepoPrefix), len(r.value))
+		return addSealPendingCount(b.pending, gold.budget, len(r.value), "repo node bytes", n.RepoPrefix)
 	})
 }

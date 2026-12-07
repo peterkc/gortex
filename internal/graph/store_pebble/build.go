@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -106,26 +107,42 @@ func (b *BuildStore) OpenSnapshot() (*Snapshot, error) {
 }
 
 func nodeIndexKeys(n *graph.Node) [][]byte {
-	keys := [][]byte{
-		keyStrings([]byte{familyFile}, n.RepoPrefix, n.FilePath, n.ID),
-		keyStrings([]byte{familyName, nameExact}, n.Name, n.ID),
-		keyStrings([]byte{familyRepo}, n.RepoPrefix, n.ID),
-		keyStrings([]byte{familyNodeKind}, string(n.Kind), n.ID),
-	}
-	keys = append(keys,
-		keyStrings([]byte{familyName, nameLanguage}, n.Language, n.ID),
-		keyStrings([]byte{familyName, nameRepoLanguage}, n.RepoPrefix, n.Language, n.ID),
-	)
-	if !graph.IsContentNode(n) {
-		keys = append(keys, keyStrings([]byte{familyName, nameNonContent}, n.RepoPrefix, n.ID))
-	}
-	if n.QualName != "" {
-		keys = append(keys, keyStrings([]byte{familyName, nameQualified}, n.QualName, n.ID))
-	}
+	var keys [][]byte
+	_ = visitFixedNodeIndexKeys(n, func(prefix []byte, fields ...string) error {
+		keys = append(keys, keyStrings(prefix, fields...))
+		return nil
+	})
 	for _, gram := range nameGrams(strings.ToLower(n.Name)) {
 		keys = append(keys, keyStrings([]byte{familyName, nameGram}, gram, n.ID))
 	}
 	return keys
+}
+
+func visitFixedNodeIndexKeys(n *graph.Node, key func([]byte, ...string) error) error {
+	for _, record := range []struct {
+		prefix []byte
+		fields []string
+	}{
+		{[]byte{familyFile}, []string{n.RepoPrefix, n.FilePath, n.ID}},
+		{[]byte{familyName, nameExact}, []string{n.Name, n.ID}},
+		{[]byte{familyRepo}, []string{n.RepoPrefix, n.ID}},
+		{[]byte{familyNodeKind}, []string{string(n.Kind), n.ID}},
+		{[]byte{familyName, nameLanguage}, []string{n.Language, n.ID}},
+		{[]byte{familyName, nameRepoLanguage}, []string{n.RepoPrefix, n.Language, n.ID}},
+	} {
+		if err := key(record.prefix, record.fields...); err != nil {
+			return err
+		}
+	}
+	if !graph.IsContentNode(n) {
+		if err := key([]byte{familyName, nameNonContent}, n.RepoPrefix, n.ID); err != nil {
+			return err
+		}
+	}
+	if n.QualName != "" {
+		return key([]byte{familyName, nameQualified}, n.QualName, n.ID)
+	}
+	return nil
 }
 
 func edgeIndexRows(e *graph.Edge, id [16]byte, owner sourceOwner, outKey, value []byte) []row {
@@ -264,9 +281,12 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 	if err := b.pending.DeleteRange(prefix, prefixEnd(prefix), pebble.NoSync); err != nil {
 		return err
 	}
-	addCounts := func(keys ...[]byte) error {
-		for _, key := range keys {
-			if err := addPendingCount(b.pending, key, 1); err != nil {
+	addCount := func(increment int, fields ...string) error {
+		return addSealPendingCount(b.pending, gold.budget, increment, fields...)
+	}
+	addCounts := func(fields ...[]string) error {
+		for _, keyFields := range fields {
+			if err := addCount(1, keyFields...); err != nil {
 				return err
 			}
 		}
@@ -286,20 +306,26 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		if err := gold.addCopy(r.key, r.value); err != nil {
 			return err
 		}
-		for _, key := range nodeIndexKeys(n) {
-			if err := gold.add(key, []byte(n.ID)); err != nil {
-				return err
+		if err := visitNodeIndexKeys(n, gold.budget, func(key []byte) error {
+			if gold.budget != nil {
+				return gold.addSized(len(key), len(n.ID), func(r row) {
+					copy(r.key, key)
+					copy(r.value, n.ID)
+				})
 			}
-		}
-		repo, kind := n.RepoPrefix, string(n.Kind)
-		if err := addPendingCount(b.pending, countKey("repo node bytes", repo), len(r.value)); err != nil {
+			return gold.add(key, []byte(n.ID))
+		}); err != nil {
 			return err
 		}
-		if err := addCounts(countKey("nodes"), countKey("repo", repo), countKey("node kind", kind), countKey("repo kind", repo, kind)); err != nil {
+		repo, kind := n.RepoPrefix, string(n.Kind)
+		if err := addCount(len(r.value), "repo node bytes", repo); err != nil {
+			return err
+		}
+		if err := addCounts([]string{"nodes"}, []string{"repo", repo}, []string{"node kind", kind}, []string{"repo kind", repo, kind}); err != nil {
 			return err
 		}
 		if n.Language != "" {
-			return addCounts(countKey("language", n.Language), countKey("repo language", repo, n.Language))
+			return addCounts([]string{"language", n.Language}, []string{"repo language", repo, n.Language})
 		}
 		return nil
 	}); err != nil {
@@ -315,6 +341,13 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		if err != nil {
 			return err
 		}
+		if gold.budget != nil {
+			release, err := reserveSealScratch(gold.budget, "derived edge keys", sealEdgeScratch(e, ""))
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		var owner sourceOwner
 		if b.profile != FullProfile {
 			var keep bool
@@ -324,7 +357,7 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 			}
 		}
 		kind := string(e.Kind)
-		if err := addCounts(countKey("out total", e.From), countKey("in total", e.To), countKey("out kind", e.From, kind), countKey("in kind", e.To, kind)); err != nil {
+		if err := addCounts([]string{"out total", e.From}, []string{"in total", e.To}, []string{"out kind", e.From, kind}, []string{"in kind", e.To, kind}); err != nil {
 			return err
 		}
 		if !b.profile.keepsEdge(e.Kind) {
@@ -337,23 +370,35 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 			}
 		}
 		repo := owner.repo
+		if gold.budget != nil && repo != "" {
+			release, err := reserveSealScratch(gold.budget, "derived edge owner keys", 6*sealSliceCapacity(sealKeySize(0, repo)))
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		if !owner.present {
 			repo = "" // Keep existing accounting for valid node-free sources.
 		}
 		id := edgeIdentity(e)
-		key := outEdgeKey(e, id)
-		if err := gold.addCopy(key, r.value); err != nil {
+		key, value := outEdgeKey(e, id), r.value
+		if gold.budget == nil {
+			// Unchecked rows transfer ownership. The primary and secondary
+			// rows share one clone, not the pending iterator's value.
+			value = bytes.Clone(value)
+		}
+		if err := gold.add(key, value); err != nil {
 			return err
 		}
-		for _, pair := range edgeIndexRows(e, id, owner, key, r.value) {
+		for _, pair := range edgeIndexRows(e, id, owner, key, value) {
 			if err := gold.add(pair.key, pair.value); err != nil {
 				return err
 			}
 		}
-		if err := addPendingCount(b.pending, countKey("repo edge bytes", repo), len(r.value)); err != nil {
+		if err := addCount(len(r.value), "repo edge bytes", repo); err != nil {
 			return err
 		}
-		return addCounts(countKey("edges"), countKey("repo edges", repo), countKey("edge kind", kind))
+		return addCounts([]string{"edges"}, []string{"repo edges", repo}, []string{"edge kind", kind})
 	}); err != nil {
 		return err
 	}
@@ -373,7 +418,7 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 	if err != nil {
 		return err
 	}
-	if err := gold.add(countKey("revisions"), encodeCount(revisions)); err != nil {
+	if err := gold.addRevisionCount(revisions); err != nil {
 		return err
 	}
 	return pendingVisit(ctx, b.pending, prefix, func(r row) error {

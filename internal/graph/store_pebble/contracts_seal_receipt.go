@@ -42,10 +42,12 @@ type ContractsSealSSTStats struct {
 	ThresholdRuns    uint64 `json:"threshold_runs"`
 	MaxKeyBytes      uint64 `json:"max_key_bytes"`
 	MaxRowBytes      uint64 `json:"max_row_bytes"`
-	MaxRawBytes      uint64 `json:"max_raw_bytes"`
 	MaxTableKeyBytes uint64 `json:"max_table_key_bytes"`
 	IndexBytes       uint64 `json:"index_bytes"`
 	MaxIndexBytes    uint64 `json:"max_index_bytes"`
+
+	// MaxRawChargeBytes is the maximum per table of sum(key + value + 48 B).
+	MaxRawChargeBytes uint64 `json:"max_raw_charge_bytes"`
 }
 
 func (s *ContractsSealSSTStats) addProperties(p *sstable.Properties, key, row uint64) {
@@ -70,6 +72,6 @@ func (s *ContractsSealSSTStats) addWriter(w *sstable.Writer, charge sealWriterCh
 		return
 	}
 	s.addProperties(&m.Properties, charge.key, charge.row)
-	s.MaxRawBytes = max(s.MaxRawBytes, charge.raw)
+	s.MaxRawChargeBytes = max(s.MaxRawChargeBytes, charge.raw)
 	s.MaxTableKeyBytes = max(s.MaxTableKeyBytes, charge.keys)
 }

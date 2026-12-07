@@ -49,7 +49,8 @@ func openGoldTable(ctx context.Context, path string, opts *pebble.Options) (*sst
 }
 
 // sortedRuns owns its private scratch SSTs. The caller removes their scratch
-// directory on success or failure. Key and value slices become run-owned.
+// directory on success or failure. Unchecked add transfers slices; addCopy
+// clones borrowed rows. Checked add always owns a separately charged copy.
 type sortedRuns struct {
 	dir, name string
 	options   *pebble.Options
@@ -61,6 +62,8 @@ type sortedRuns struct {
 
 	budget       *contractsSealBudget
 	payloadBytes uint64
+	pathBytes    uint64
+	outputBytes  uint64
 	widths       []sealedTableWidths
 	trackWidths  bool
 	outputWidths []sealedTableWidths
@@ -116,21 +119,27 @@ func (s *sortedRuns) addSized(keyBytes, valueBytes int, fill func(row)) error {
 	if err := s.budget.reserve("sort row payload", payload); err != nil {
 		return err
 	}
-	if len(s.rows) == cap(s.rows) {
-		next := min(sealTableRows, max(8, 2*cap(s.rows)))
-		if err := s.budget.reserve("sort row slots", uint64(next*sealRowSlotBytes)); err != nil {
-			s.budget.release(payload)
+	var slots uint64
+	defer func() { s.budget.release(payload + slots) }()
+	rows := s.rows
+	if len(rows) == cap(rows) {
+		next := min(sealTableRows, max(8, 2*cap(rows)))
+		charge := uint64(next * sealRowSlotBytes)
+		if err := s.budget.reserve("sort row slots", charge); err != nil {
 			return err
 		}
-		rows := make([]row, len(s.rows), next)
+		slots = charge
+		rows = make([]row, len(rows), next)
 		copy(rows, s.rows)
-		s.budget.release(uint64(cap(s.rows) * sealRowSlotBytes))
-		s.rows = rows
 	}
 	r := row{key: make([]byte, keyBytes), value: make([]byte, valueBytes)}
 	fill(r)
-	s.rows = append(s.rows, r)
+	if slots != 0 {
+		slots = uint64(cap(s.rows) * sealRowSlotBytes)
+	}
+	s.rows = append(rows, r)
 	s.payloadBytes += payload
+	payload = 0
 	s.bytes += size
 	return nil
 }
@@ -148,18 +157,30 @@ func (s *sortedRuns) flush() error {
 	if len(s.paths) >= goldFileCap {
 		return &sortedRunLimitError{name: s.name}
 	}
+	var inventory uint64
 	if s.budget != nil {
 		// Covers the path, both slots, and transient old/new slice capacity.
-		if err := s.budget.reserve("sort run inventory", uint64(len(s.dir)+len(s.name)+256)); err != nil {
+		inventory = uint64(len(s.dir) + len(s.name) + 256)
+		if err := s.budget.reserve("sort run inventory", inventory); err != nil {
 			return err
 		}
+		defer func() { s.budget.release(inventory) }()
 	}
 	path := filepath.Join(s.dir, fmt.Sprintf("%s-%04d.sst", s.name, len(s.paths)))
 	if err := s.writeRun(path); err != nil {
 		return err
 	}
 	s.paths = append(s.paths, path)
+	s.pathBytes += inventory
+	inventory = 0
 	return nil
+}
+
+// release ends the checked sorter's ownership, including on refusal.
+func (s *sortedRuns) release() {
+	s.budget.release(s.payloadBytes + uint64(cap(s.rows)*sealRowSlotBytes) + s.pathBytes + s.outputBytes)
+	s.rows, s.paths, s.widths = nil, nil, nil
+	s.payloadBytes, s.pathBytes, s.outputBytes, s.bytes = 0, 0, 0, 0
 }
 
 // writeRun writes just one buffer. The owner tracks its path for a merge or
@@ -193,12 +214,12 @@ func (s *sortedRuns) writeRun(path string) (err error) {
 	}
 	if s.sstStats != nil {
 		s.budget.writers++
+		defer func() { s.budget.writers-- }()
 	}
 	defer func() {
 		closeErr := w.Close()
 		s.budget.sample(s.name + "-run-close")
 		if s.sstStats != nil {
-			s.budget.writers--
 			if closeErr == nil {
 				s.sstStats.addWriter(w, charge)
 			}
@@ -416,19 +437,19 @@ func writeCheckedGoldDiff(
 			return nil
 		}
 		old := w
+		w = nil // Do not close again if an observer panics after Close.
+		if rows.budget != nil {
+			defer charge.release()
+		}
+		if diffStats != nil {
+			defer func() { rows.budget.writers-- }()
+		}
 		err := old.Close()
 		rows.budget.sample("contracts-diff-close")
-		if diffStats != nil {
-			rows.budget.writers--
-			if err == nil {
-				diffStats.addWriter(old, charge)
-			}
+		if diffStats != nil && err == nil {
+			diffStats.addWriter(old, charge)
 		}
 		runtime.KeepAlive(old)
-		w = nil
-		if rows.budget != nil {
-			charge.release()
-		}
 		if rows.trackWidths && err == nil {
 			widths.info, _ = os.Lstat(outputPath) // Missing provenance refuses only in Contracts.
 			rows.outputWidths = append(rows.outputWidths, widths)
@@ -476,7 +497,14 @@ func writeCheckedGoldDiff(
 		rotate := w == nil || w.Raw().EstimatedSize() >= goldBufferBytes
 		if rows.budget != nil {
 			next := charge.prospective(key, value)
-			rotate = rotate || next.raw > goldBufferBytes || next.rows > sealTableRows
+			rawLimit, rowLimit := uint64(goldBufferBytes), uint64(sealTableRows)
+			if rows.budget.tableBytes != 0 {
+				rawLimit = min(rawLimit, rows.budget.tableBytes)
+			}
+			if rows.budget.tableRows != 0 {
+				rowLimit = min(rowLimit, rows.budget.tableRows)
+			}
+			rotate = rotate || next.raw > rawLimit || next.rows > rowLimit
 		}
 		if rotate {
 			if err := closeTable(); err != nil {
@@ -485,13 +513,16 @@ func writeCheckedGoldDiff(
 			if len(paths) >= maxTables {
 				return fmt.Errorf("%w: at most %d data tables", ErrStageTableLimit, maxTables)
 			}
+			var inventory uint64
 			if rows.budget != nil {
 				if rows.format != sstable.TableFormatPebblev3 {
 					return invalid("unsupported Contracts diff SST format")
 				}
-				if err := rows.budget.reserve("Contracts output path", uint64(len(rows.dir)+256)); err != nil {
+				inventory = uint64(len(rows.dir) + 256)
+				if err := rows.budget.reserve("Contracts output path", inventory); err != nil {
 					return err
 				}
+				defer func() { rows.budget.release(inventory) }()
 				if err := charge.reserve(charge.prospective(key, value)); err != nil {
 					return err
 				}
@@ -508,6 +539,8 @@ func writeCheckedGoldDiff(
 				rows.budget.writers++
 			}
 			paths = append(paths, path)
+			rows.outputBytes += inventory
+			inventory = 0
 			if rows.trackWidths {
 				outputPath = path
 				widths = sealedTableWidths{path: filepath.Base(path)}

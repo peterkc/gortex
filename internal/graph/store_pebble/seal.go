@@ -48,6 +48,13 @@ func (s *goldSeal) visit(r row) error {
 		if err != nil {
 			return err
 		}
+		if s.refs.budget != nil {
+			release, err := reserveSealScratch(s.refs.budget, "derived node identity keys", 4*sealSliceCapacity(sealKeySize(1, n.ID))+uint64(len(n.ID)))
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		owner, err := s.owner(n.ID)
 		if err != nil {
 			return err
@@ -56,11 +63,8 @@ func (s *goldSeal) visit(r row) error {
 			return invalid("node ID and owner projection do not match")
 		}
 		s.nodes++
-		for _, key := range nodeIndexKeys(n) {
-			if err := s.relation(key, []byte(n.ID), false); err != nil {
-				return err
-			}
-		}
+		value := []byte(n.ID)
+		return visitNodeIndexKeys(n, s.refs.budget, func(key []byte) error { return s.relation(key, value, false) })
 	case familyEdge:
 		if len(r.key) < 2 {
 			return invalid("missing edge index tag")
@@ -72,6 +76,13 @@ func (s *goldSeal) visit(r row) error {
 		if err != nil {
 			return err
 		}
+		if s.refs.budget != nil {
+			release, err := reserveSealScratch(s.refs.budget, "derived edge seal keys", sealEdgeScratch(e, ""))
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		id := edgeIdentity(e)
 		if e.From == "" || e.To == "" || e.Kind == "" || !bytes.Equal(r.key, outEdgeKey(e, id)) {
 			return invalid("outgoing edge identity mismatch")
@@ -80,6 +91,13 @@ func (s *goldSeal) visit(r row) error {
 		owner, err := s.edgeOwner(e)
 		if err != nil {
 			return err
+		}
+		if s.refs.budget != nil && owner.repo != "" {
+			release, err := reserveSealScratch(s.refs.budget, "derived edge seal owner key", 4*sealSliceCapacity(sealKeySize(0, owner.repo)))
+			if err != nil {
+				return err
+			}
+			defer release()
 		}
 		for _, pair := range edgeIndexRows(e, id, owner, r.key, r.value) {
 			if err := s.relation(pair.key, pair.value, false); err != nil {
