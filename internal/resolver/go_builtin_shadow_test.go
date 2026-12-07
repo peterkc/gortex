@@ -126,13 +126,7 @@ func TestGoLocalCallAliasStaysUnresolved(t *testing.T) {
 			check := func() {
 				t.Helper()
 				const stub = "unresolved::go-local::len"
-				var args []string
-				for _, e := range g.GetOutEdges("p2/flow.go::Run#param:xs") {
-					if e.Kind == graph.EdgeArgOf {
-						args = append(args, e.To)
-					}
-				}
-				require.Equal(t, []string{stub}, args, "arg_of")
+				require.Equal(t, []string{"p2/flow.go::Run#local:len@+1"}, goLocalCallArgTargets(g, "p2/flow.go::Run#param:xs"))
 				require.Equal(t, stub, goBuiltinShadowTestCall(t, g, "p2/flow.go::Run"))
 			}
 			New(g).ResolveAll()
@@ -141,6 +135,35 @@ func TestGoLocalCallAliasStaysUnresolved(t *testing.T) {
 			check()
 		})
 	}
+}
+
+func TestGoLocalCallArgOfBindsInScope(t *testing.T) {
+	g := buildMultiLangGraph(t, map[string]string{"p/use.go": `package p
+func Other(string) {}
+func Walk(fn func(string), s string) { fn(s) }
+func Alias(s string) { f := Other; f(s) }
+func Go(fn func(string), s string) { go fn(s) }`})
+	New(g).ResolveAll()
+	for _, tc := range []struct{ owner, binding string }{
+		{"Walk", "#param:fn"},
+		{"Alias", "#local:f@+1"},
+		{"Go", "#param:fn"},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			owner := "p/use.go::" + tc.owner
+			require.Equal(t, []string{owner + tc.binding}, goLocalCallArgTargets(g, owner+"#param:s"))
+		})
+	}
+}
+
+func goLocalCallArgTargets(g graph.Store, from string) []string {
+	var args []string
+	for _, e := range g.GetOutEdges(from) {
+		if e.Kind == graph.EdgeArgOf {
+			args = append(args, e.To)
+		}
+	}
+	return args
 }
 
 func TestGoParamCallDoesNotBindShadowedPackageFunc(t *testing.T) {

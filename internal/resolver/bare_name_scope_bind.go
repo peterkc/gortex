@@ -125,6 +125,11 @@ func (r *Resolver) tryBindBareName(e *graph.Edge, owned map[string][]scopeNode) 
 		return ""
 	}
 	name := graph.UnresolvedName(e.To)
+	// Whole-graph attribution can project edge identities without metadata.
+	// The Go extractor stamps the target itself on calls through local bindings.
+	if e.Kind == graph.EdgeArgOf {
+		name = strings.TrimPrefix(name, "go-local::")
+	}
 	if name == "" || strings.ContainsAny(name, ".*:#") {
 		// Not a bare identifier — leave to other passes (qualified
 		// names, *.method, etc.).

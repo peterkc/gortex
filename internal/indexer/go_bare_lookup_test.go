@@ -45,14 +45,19 @@ func TestGoBareLookupRestubAcrossRoutes(t *testing.T) {
 			require.NoError(t, err)
 			check := func(stage, want string, boundArg bool) {
 				t.Helper()
-				for _, tc := range []struct{ owner, target string }{{"Use", want}, {"Local", "unresolved::go-local::Hook"}, {"Alias", "unresolved::go-local::f"}} {
+				for _, tc := range []struct{ owner, call, arg string }{
+					{"Use", want, want},
+					{"Local", "unresolved::go-local::Hook", "use.go::Local#param:Hook"},
+					{"Alias", "unresolved::go-local::f", "use.go::Alias#local:f@+1"},
+				} {
 					for _, kind := range []graph.EdgeKind{graph.EdgeCalls, graph.EdgeArgOf} {
 						if tc.owner == "Use" && kind == graph.EdgeArgOf && !boundArg {
 							continue // Provider withdrawal drops bound arg_of until the caller is reparsed.
 						}
-						from := "use.go::" + tc.owner
+						from, target := "use.go::"+tc.owner, tc.call
 						if kind == graph.EdgeArgOf {
 							from += "#param:x"
+							target = tc.arg
 						}
 						var targets []string
 						for _, e := range g.GetOutEdges(from) {
@@ -63,7 +68,7 @@ func TestGoBareLookupRestubAcrossRoutes(t *testing.T) {
 								require.Equal(t, tc.owner != "Use", local, stage)
 							}
 						}
-						require.Equal(t, []string{tc.target}, targets, "%s: %s %s", stage, from, kind)
+						require.Equal(t, []string{target}, targets, "%s: %s %s", stage, from, kind)
 					}
 				}
 			}

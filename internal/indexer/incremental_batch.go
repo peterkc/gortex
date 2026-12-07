@@ -1041,7 +1041,7 @@ func applyResolvedOutEdgesFromView(
 		if edge == nil || !graph.IsUnresolvedTarget(edge.To) {
 			continue
 		}
-		name := reuseIdentifier(edge)
+		name := reuseIdentifier(graph.UnresolvedName(edge.To))
 		if name == "" {
 			continue
 		}

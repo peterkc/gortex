@@ -90,6 +90,6 @@ type goDeferredArg struct {
 
 func stampGoLocalCall(edge *graph.Edge) {
 	edge.Meta[graph.MetaGoLocalCallAlias] = true
-	// A qualified local stub cannot be rewritten by builtin or bare-name lookup.
+	// Only the owner-scoped lookup for argument edges uses the bare name.
 	edge.To = "unresolved::go-local::" + graph.UnresolvedName(edge.To)
 }
