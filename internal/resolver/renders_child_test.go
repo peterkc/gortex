@@ -257,6 +257,15 @@ func TestRendersChildLocalExportAlias(t *testing.T) {
 	assertRenderedTarget(t, g, "app.jsx::App", "real.jsx::Child", true)
 }
 
+func TestRendersChildExportNameBeatsLocalName(t *testing.T) {
+	g := buildGraphFromSources(t, map[string]string{
+		"app.jsx":  `import { Avatar as Ava } from './real.jsx'; export function App() { return <Ava/>; }`,
+		"real.jsx": `export function Avatar() {} function Ava() {}`,
+	})
+	New(g).ResolveAll()
+	assertRenderedTarget(t, g, "app.jsx::App", "real.jsx::Avatar", true)
+}
+
 func TestRendersChildNamedMissSameBasename(t *testing.T) {
 	g := buildGraphFromSources(t, map[string]string{
 		"app.jsx":   `import { Child } from './Child.jsx'; export function App() { return <Child/>; }`,
