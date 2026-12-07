@@ -999,7 +999,7 @@ func TestContractsSealDerivedKeysBeforeGrowth(t *testing.T) {
 
 func TestContractsSealDiffRotation(t *testing.T) {
 	for _, tc := range []struct {
-		name string
+		name      string
 		raw, rows uint64
 	}{
 		{"raw", 256, sealTableRows},
