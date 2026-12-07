@@ -59,6 +59,9 @@ type crossRepoRow struct {
 }
 
 func (s *Server) handleGetArchitecture(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		return s.handleRebuildArchitecture(ctx, req, read)
+	}
 	topCommunities := max(req.GetInt("top_communities", 5), 1)
 	topHotspots := max(req.GetInt("top_hotspots", 5), 1)
 	topProcesses := max(req.GetInt("top_processes", 5), 1)
@@ -96,6 +99,7 @@ func (s *Server) handleGetArchitecture(ctx context.Context, req mcp.CallToolRequ
 
 	// 1. Summary — language mix + node/edge counts.
 	summary := architectureSummary(scoped, inScope, totalNodesScoped, reader)
+	summary["total_edges"] = countEdgesWithin(reader, inScope)
 
 	// 2. Communities — same shape as the outline tool, capped here.
 	communitiesSection := architectureCommunities(s.getCommunities(), inScope, topCommunities)
@@ -144,32 +148,31 @@ func (s *Server) handleGetArchitecture(ctx context.Context, req mcp.CallToolRequ
 	// function-leaf nodes. Computed on demand from the base graph, so it is
 	// base-scoped for the same reason the cached sections are and rides on
 	// the same annotation.
-	if hierarchy, errMsg := architectureHierarchy(s.graph, s.getCommunities(), req.GetString("resolution", "")); errMsg != "" {
+	if level, errMsg := architectureResolution(req.GetString("resolution", "")); errMsg != "" {
 		return mcp.NewToolResultError(errMsg), nil
-	} else if hierarchy != nil {
-		out["hierarchy"] = hierarchy
+	} else if level != "" {
+		out["hierarchy"] = architectureHierarchy(s.graph, s.getCommunities(), level)
 	}
 
 	return s.respondJSONOrTOON(ctx, req, out)
 }
 
-// architectureHierarchy builds the optional multi-resolution rollup
-// block for get_architecture. An empty resolution argument means the
-// caller did not ask for a rollup — it returns (nil, ""). An
-// unrecognised tier returns ("", message) so the handler can surface a
-// clean error. Otherwise it rolls the base graph up to the requested
-// tier via analysis.BuildHierarchy and returns the wire shape.
-func architectureHierarchy(g graph.Store, cr *analysis.CommunityResult, resolution string) (map[string]any, string) {
+// architectureResolution validates the optional tier before the rollup.
+func architectureResolution(resolution string) (analysis.ResolutionLevel, string) {
 	resolution = strings.ToLower(strings.TrimSpace(resolution))
 	if resolution == "" {
-		return nil, ""
+		return "", ""
 	}
 	level := analysis.ResolutionLevel(resolution)
 	if !analysis.ValidResolutionLevel(level) {
-		return nil, "get_architecture: unknown resolution " + resolution +
+		return "", "get_architecture: unknown resolution " + resolution +
 			" (expected: symbol, file, package, service, system)"
 	}
 
+	return level, ""
+}
+
+func architectureHierarchy(g graph.Reader, cr *analysis.CommunityResult, level analysis.ResolutionLevel) map[string]any {
 	view := analysis.BuildHierarchy(g, level, cr)
 
 	nodes := make([]map[string]any, 0, len(view.Nodes))
@@ -196,15 +199,11 @@ func architectureHierarchy(g graph.Store, cr *analysis.CommunityResult, resoluti
 		"nodes":      nodes,
 		"edges":      edges,
 		"self_loops": view.SelfLoops,
-	}, ""
+	}
 }
 
-// architectureSummary builds the language mix + node/edge count
-// header. Edges are bounded to the scoped subgraph so multi-repo
-// callers don't see cross-workspace numbers. nil inScope is the
-// signal that every node is in scope — the helper short-circuits
-// the lang count through Stats() and the edge count through
-// EdgeCount() rather than materialising the whole graph over cgo.
+// architectureSummary builds the node-only header. A nil inScope lets an
+// unbound native caller use aggregate language counts without a node scan.
 func architectureSummary(allScoped []*graph.Node, inScope map[string]bool, totalNodes int, g graph.Reader) map[string]any {
 	langCounts := map[string]int{}
 	if inScope == nil {
@@ -236,10 +235,6 @@ func architectureSummary(allScoped []*graph.Node, inScope map[string]bool, total
 		return languages[i].Name < languages[j].Name
 	})
 
-	// Unbound sessions read the backend's EdgeCount(); a bound one reads
-	// only its own nodes' adjacency rather than every edge in the store.
-	totalEdges := countEdgesWithin(g, inScope)
-
 	primary := ""
 	if len(languages) > 0 {
 		primary = languages[0].Name
@@ -252,7 +247,6 @@ func architectureSummary(allScoped []*graph.Node, inScope map[string]bool, total
 	return map[string]any{
 		"total_nodes":          totalNodes,
 		"total_nodes_unscoped": unscopedCount,
-		"total_edges":          totalEdges,
 		"primary_language":     primary,
 		"languages":            languages,
 	}
