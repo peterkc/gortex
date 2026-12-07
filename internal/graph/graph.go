@@ -3257,6 +3257,32 @@ func (g *Graph) GetInEdgesByNodeIDs(ids []string) map[string][]*Edge {
 	return out
 }
 
+// GetInEdgesByNodeIDsWithMetaContext copies at most limit incoming edges
+// across the requested IDs. A further edge proves the read was truncated.
+func (g *Graph) GetInEdgesByNodeIDsWithMetaContext(ctx context.Context, ids []string, limit int) (map[string][]*Edge, bool, error) {
+	out := make(map[string][]*Edge)
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if _, seen := out[id]; seen || id == "" {
+			continue
+		}
+		s := g.shardFor(id)
+		s.mu.RLock()
+		incoming := s.inEdges[id]
+		more := len(incoming) > limit
+		batch := slices.Clone(incoming[:min(len(incoming), max(0, limit))])
+		s.mu.RUnlock()
+		out[id] = batch
+		if more {
+			return out, true, nil
+		}
+		limit -= len(batch)
+	}
+	return out, false, nil
+}
+
 // EvictFile removes all nodes and edges belonging to the given file
 // path. Nodes for one file can span many shards (different IDs hash
 // differently), so we lock all shards for this multi-shard operation.

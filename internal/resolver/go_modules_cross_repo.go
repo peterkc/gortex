@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"slices"
@@ -247,7 +248,7 @@ func (r *Resolver) ResolveGoModuleIncomingForFiles(files []string) []string {
 	cr := NewCrossRepo(r.graph)
 	cr.SetLogger(r.logger)
 	cr.SetGoModules(r.goModules)
-	edges, fact, err := cr.goModuleIncomingEdgesBounded(r.graph.GetFileNodesByPaths(goFiles), goFiles, &graph.IncomingSourceBudget{})
+	edges, fact, err := cr.goModuleIncomingEdgesForDefinitions(r.graph.GetFileNodesByPaths(goFiles), goFiles, nil, true)
 	logIncomingAdmissionRefusal(r.logger, "go_module_incoming", fact.Keys, fact, err)
 	if len(edges) == 0 {
 		return nil
@@ -306,6 +307,10 @@ func (cr *CrossRepoResolver) goModuleIncomingEdges(nodesByFile map[string][]*gra
 }
 
 func (cr *CrossRepoResolver) goModuleIncomingEdgesBounded(nodesByFile map[string][]*graph.Node, definitionFiles []string, budget *graph.IncomingSourceBudget) ([]*graph.Edge, graph.IncomingSourceAdmission, error) {
+	return cr.goModuleIncomingEdgesForDefinitions(nodesByFile, definitionFiles, budget, false)
+}
+
+func (cr *CrossRepoResolver) goModuleIncomingEdgesForDefinitions(nodesByFile map[string][]*graph.Node, definitionFiles []string, budget *graph.IncomingSourceBudget, saveProbe bool) ([]*graph.Edge, graph.IncomingSourceAdmission, error) {
 	if len(cr.goModules) == 0 {
 		return nil, graph.IncomingSourceAdmission{}, nil
 	}
@@ -341,7 +346,13 @@ func (cr *CrossRepoResolver) goModuleIncomingEdgesBounded(nodesByFile map[string
 	sources := make(map[string]*graph.Node)
 	var incomingByID map[string][]*graph.Edge
 	var fact graph.IncomingSourceAdmission
-	if budget == nil {
+	if saveProbe {
+		var err error
+		incomingByID, fact, err = cr.readGoModuleSaveIncomingRows(ids, keys)
+		if err != nil {
+			return nil, fact, err
+		}
+	} else if budget == nil {
 		incomingByID = cr.graph.GetInEdgesByNodeIDs(ids)
 	} else {
 		var err error
@@ -385,6 +396,46 @@ func (cr *CrossRepoResolver) goModuleIncomingEdgesBounded(nodesByFile map[string
 		}
 	}
 	return edges, fact, nil
+}
+
+// readGoModuleSaveIncomingRows needs a complete physical read before it can
+// select the exact member. The stored package endpoint is shared by all members.
+func (cr *CrossRepoResolver) readGoModuleSaveIncomingRows(ids []string, exactKeys map[string]struct{}) (map[string][]*graph.Edge, graph.IncomingSourceAdmission, error) {
+	const limit = graph.MaxIncomingSourceCandidateRows
+	fact := graph.IncomingSourceAdmission{Keys: len(ids), Limit: limit}
+	if len(ids) == 0 {
+		return nil, fact, nil
+	}
+	reader, ok := cr.graph.(interface {
+		GetInEdgesByNodeIDsWithMetaContext(context.Context, []string, int) (map[string][]*graph.Edge, bool, error)
+	})
+	if !ok {
+		return nil, fact, errors.New("graph does not support bounded incoming edges with metadata")
+	}
+	rows, more, err := reader.GetInEdgesByNodeIDsWithMetaContext(context.Background(), ids, limit)
+	if err != nil {
+		return nil, fact, err
+	}
+	for _, batch := range rows {
+		fact.Inspected += len(batch)
+	}
+	if more {
+		fact.Inspected++ // The reader also saw one proof row.
+		fact.Refused = true
+		fact.Dropped = fact.Inspected // Lower bound; we do not read the rest.
+		return nil, fact, &graph.BoundedLocalizationLimitError{Resource: "Go save incoming rows", Limit: limit}
+	}
+	for id, batch := range rows {
+		if strings.HasPrefix(id, externalCallPrefix) {
+			rows[id] = slices.DeleteFunc(batch, func(edge *graph.Edge) bool {
+				target, _ := edge.Meta["go_extern_target"].(string)
+				_, wanted := exactKeys[target]
+				return !wanted || !strings.HasPrefix(target, "dep::")
+			})
+		}
+	}
+	// The bounded read already proves that the subset fits the admission cap.
+	return rows, fact, nil
 }
 
 // applyGoModuleReindexes never publishes derived work for a dropped batch.
