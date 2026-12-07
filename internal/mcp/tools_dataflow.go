@@ -132,13 +132,9 @@ func (s *Server) handleTracePath(ctx context.Context, req mcp.CallToolRequest) (
 		if err := requireRebuildCountCoverage(ctx, read); err != nil {
 			return nil, err
 		}
-		resolved, refusal := s.resolveScope(ctx, req, IntentReach)
-		if refusal != nil {
-			return refusal, nil
-		}
+		// Request scope options are not part of the native trace_path schema.
 		session, bound := s.sessionScopeOptions(ctx)
-		if !rebuildFileScopeAllows(queryOptionsForResolvedScope(resolved), read.checkout) ||
-			(bound && !rebuildFileScopeAllows(session, read.checkout)) {
+		if bound && !rebuildFileScopeAllows(session, read.checkout) {
 			return symbolNotFoundGuidance(source), nil
 		}
 		reader = &baseGraphReader{base: read.snapshot, repoPrefix: read.checkout.RepoPrefix}
