@@ -1,0 +1,133 @@
+package mcp
+
+import (
+	"context"
+	"errors"
+
+	"github.com/zzet/gortex/internal/contracts"
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/query"
+)
+
+const rebuildCountCrossRepoCoverage = "cross-repository links not included (deferred to b4)"
+
+func rebuildAnalyzeCounts(kind string) bool {
+	switch kind {
+	case "connectivity_health", "wcc", "kcore":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) prepareRebuildCounts(ctx context.Context, read *rebuildRead, opts query.QueryOptions, kinds ...graph.NodeKind) error {
+	snap := read.snapshot
+	if err := snap.RequireStage(store_pebble.StageRelations); err != nil {
+		return err
+	}
+	if err := snap.RequireRelationCoverageContext(ctx, nil, nil); err != nil {
+		return err
+	}
+	if err := snap.RequireStage(store_pebble.StageContracts); err != nil {
+		return err
+	}
+	owner := read.checkout.RepoPrefix
+	if _, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{owner}}, true); err != nil {
+		return err
+	}
+	if err := snap.RequireNodeGroups(kinds...); err != nil {
+		return err
+	}
+
+	for repo := range s.multiIndexer.ReposInWorkspace(read.checkout.WorkspaceID) {
+		if repo != owner {
+			read.partial, read.coverage = true, rebuildCountCrossRepoCoverage
+			break
+		}
+	}
+	g := &rebuildCountGraph{Reader: snap, ctx: ctx, byID: make(map[string]*graph.Node)}
+	session, bound := s.sessionScopeOptions(ctx)
+	if rebuildFileScopeAllows(opts, read.checkout) && (!bound || rebuildFileScopeAllows(session, read.checkout)) {
+		for n := range snap.NodesLightInScopeSeq([]string{owner}, nil) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			g.nodes = append(g.nodes, n)
+			g.byID[n.ID] = n
+		}
+	}
+	read.counts = g
+	return errors.Join(ctx.Err(), snap.ReadError())
+}
+
+// rebuildCountGraph admits nodes and incident edges before the native count
+// and topology algorithms run. The embedded reader is the same pinned snapshot.
+type rebuildCountGraph struct {
+	graph.Reader
+	ctx   context.Context
+	nodes []*graph.Node
+	byID  map[string]*graph.Node
+}
+
+func (g *rebuildCountGraph) AllNodes() []*graph.Node { return g.nodes }
+
+func (g *rebuildCountGraph) GetNodesByIDs(ids []string) map[string]*graph.Node {
+	out := make(map[string]*graph.Node, len(ids))
+	for _, id := range ids {
+		if n := g.byID[id]; n != nil {
+			out[id] = n
+		}
+	}
+	return out
+}
+
+func (g *rebuildCountGraph) AllEdges() []*graph.Edge {
+	if len(g.nodes) == 0 {
+		return nil
+	}
+	return g.keepEdges(g.Reader.AllEdges())
+}
+
+func (g *rebuildCountGraph) GetInEdges(id string) []*graph.Edge {
+	return g.keepEdges(g.Reader.GetInEdges(id))
+}
+
+func (g *rebuildCountGraph) GetOutEdges(id string) []*graph.Edge {
+	return g.keepEdges(g.Reader.GetOutEdges(id))
+}
+
+func (g *rebuildCountGraph) keepEdges(edges []*graph.Edge) []*graph.Edge {
+	kept := edges[:0]
+	for _, e := range edges {
+		if g.ctx.Err() != nil {
+			return nil
+		}
+		if _, cross := graph.BaseKindForCrossRepo(e.Kind); cross || e.CrossRepo {
+			continue
+		}
+		from, to := g.byID[e.From] != nil, g.byID[e.To] != nil
+		// A checked node-free endpoint belongs to its incident leased node,
+		// but an existing foreign endpoint must never enter the count.
+		if (from && to) || (from && g.Reader.GetNode(e.To) == nil) || (to && g.Reader.GetNode(e.From) == nil) {
+			kept = append(kept, e)
+		}
+	}
+	return kept
+}
+
+func (g *rebuildCountGraph) Stats() graph.GraphStats {
+	stats := graph.GraphStats{
+		TotalNodes: len(g.nodes),
+		TotalEdges: len(g.AllEdges()),
+		ByKind:     make(map[string]int),
+		ByLanguage: make(map[string]int),
+	}
+	for _, n := range g.nodes {
+		stats.ByKind[string(n.Kind)]++
+		if n.Language != "" {
+			stats.ByLanguage[n.Language]++
+		}
+	}
+	return stats
+}

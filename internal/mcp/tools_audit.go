@@ -64,7 +64,16 @@ func (s *Server) handleAuditHealth(ctx context.Context, req mcp.CallToolRequest)
 		return errResult, nil
 	}
 	ctx = withRepoAllow(ctx, resolved.RepoAllow)
-	data, err := json.Marshal(ComputeAuditReport(g, s.scopedNodesByKinds(ctx, auditHealthKinds)))
+	var nodes []*graph.Node
+	if read := rebuildReadFromContext(ctx); read != nil {
+		if err := s.prepareRebuildCounts(ctx, read, queryOptionsForResolvedScope(resolved)); err != nil {
+			return nil, err
+		}
+		g, nodes = read.counts, read.counts.AllNodes()
+	} else {
+		nodes = s.scopedNodesByKinds(ctx, auditHealthKinds)
+	}
+	data, err := json.Marshal(ComputeAuditReport(g, nodes))
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}

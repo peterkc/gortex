@@ -1347,11 +1347,9 @@ func TestRebuildMCPReadNativeControls(t *testing.T) {
 	other := rebuildFixtureServer(t, f, func(context.Context) (*store_pebble.Snapshot, func(), error) {
 		panic("catalog-only operation must not open a snapshot")
 	})
-	for _, candidate := range []*Server{srv, other} {
-		res := rebuildWireText(t, callToolFrame(t, candidate, t.Context(), "graph_stats", nil), false)
-		require.NotContains(t, res, "index.profile")
-		require.Equal(t, 3, candidate.graph.Stats().TotalNodes)
-	}
+	res := rebuildWireText(t, callToolFrame(t, srv, t.Context(), "graph_stats", nil), false)
+	require.NotContains(t, res, "index.profile")
+	require.Equal(t, 3, srv.graph.Stats().TotalNodes)
 	sidecar, err := persistence.OpenSidecar(filepath.Join(t.TempDir(), "sidecar.sqlite"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sidecar.Close()) })

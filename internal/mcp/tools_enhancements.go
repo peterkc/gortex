@@ -736,6 +736,15 @@ func (s *Server) handleAnalyze(ctx context.Context, req mcp.CallToolRequest) (*m
 		return errResult, nil
 	}
 	ctx = withRepoAllow(ctx, resolved.RepoAllow)
+	if read := rebuildReadFromContext(ctx); read != nil && rebuildAnalyzeCounts(kind) {
+		var kinds []graph.NodeKind
+		if kind == "kcore" {
+			kinds = parseKindFilter(req.GetString("node_kinds", ""))
+		}
+		if err := s.prepareRebuildCounts(ctx, read, queryOptionsForResolvedScope(resolved), kinds...); err != nil {
+			return nil, err
+		}
+	}
 
 	// The dispatch switch is wrapped in a closure so every analyze
 	// response is uniformly decorated with scope_applied below. It stays

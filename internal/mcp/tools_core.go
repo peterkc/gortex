@@ -3848,6 +3848,16 @@ func (s *Server) handleGetCluster(ctx context.Context, req mcp.CallToolRequest) 
 }
 
 func (s *Server) handleGraphStats(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		if err := s.prepareRebuildCounts(ctx, read, query.QueryOptions{}); err != nil {
+			return nil, err
+		}
+		stats := read.counts.Stats()
+		if err := errors.Join(ctx.Err(), read.snapshot.ReadError()); err != nil {
+			return nil, err
+		}
+		return s.respondJSONOrTOON(ctx, req, s.buildGraphStatsPayloadFromStats(ctx, &stats))
+	}
 	payload, err := s.buildGraphStatsPayloadContext(ctx)
 	if err != nil {
 		return nil, err
@@ -3895,9 +3905,18 @@ func (s *Server) buildGraphStatsPayloadFromStats(ctx context.Context, stats *gra
 	// changed because its Origin was upgraded or reverted. Surfaced
 	// as the tamper-evidence signal — a non-zero value means edge
 	// provenance moved since the graph was built.
-	result["edge_identity_revisions"] = s.readerFor(ctx).EdgeIdentityRevisions()
-
-	if s.multiIndexer != nil && s.multiIndexer.IsMultiRepo() {
+	if read := rebuildReadFromContext(ctx); read != nil && read.counts != nil {
+		// The saved revision count describes the whole snapshot, not a subset.
+		if stats.TotalNodes == read.snapshot.NodeCount() && stats.TotalEdges == read.snapshot.EdgeCount() {
+			result["edge_identity_revisions"] = read.snapshot.EdgeIdentityRevisions()
+		}
+		if read.partial && read.checkout.RepoPrefix != "" && stats.TotalNodes > 0 {
+			result["per_repo"] = cappedRepoTotals(map[string]repoTotal{
+				read.checkout.RepoPrefix: {nodes: stats.TotalNodes, edges: stats.TotalEdges},
+			}, graphStatsPerRepoCap)
+		}
+	} else if s.multiIndexer != nil && s.multiIndexer.IsMultiRepo() {
+		result["edge_identity_revisions"] = s.readerFor(ctx).EdgeIdentityRevisions()
 		// The per-repo dump is bounded two ways. Each entry is only the
 		// node/edge totals — no per-repo histogram and no edge join — so it
 		// reads from the persisted counters instead of scanning the nodes
@@ -3919,6 +3938,8 @@ func (s *Server) buildGraphStatsPayloadFromStats(ctx context.Context, stats *gra
 				"counted_at": nil,
 			}
 		}
+	} else {
+		result["edge_identity_revisions"] = s.readerFor(ctx).EdgeIdentityRevisions()
 	}
 
 	result["token_savings"] = s.tokenStatsFor(ctx).snapshot()

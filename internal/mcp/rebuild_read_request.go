@@ -43,6 +43,7 @@ type rebuildRead struct {
 	manifestOnly bool
 
 	exploreRelationsRequired bool
+	counts                   *rebuildCountGraph
 
 	// partial and coverage describe a successful reply with withheld sections.
 	partial  bool

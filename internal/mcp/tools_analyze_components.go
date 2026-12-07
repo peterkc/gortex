@@ -81,7 +81,7 @@ func (s *Server) handleAnalyzeConnectedComponents(
 	// untouched. Filter before the limit cap and the per-component
 	// member-limit truncation so both land on the visible set. Strict
 	// no-op for an unbound session with no RepoAllow.
-	if s.scopeFiltersActive(ctx) {
+	if read := rebuildReadFromContext(ctx); (read == nil || read.counts == nil) && s.scopeFiltersActive(ctx) {
 		reader := s.readerFor(ctx)
 		kept := make([]analysis.ComponentResult, 0, len(results))
 		for _, r := range results {
@@ -135,6 +135,9 @@ func (s *Server) handleAnalyzeConnectedComponents(
 // store implements graph.ComponentFinder, otherwise falls back to
 // the in-process analysis.ComputeWCC / ComputeSCC.
 func (s *Server) runComponents(ctx context.Context, directed bool, opts analysis.ComponentOptions) []analysis.ComponentResult {
+	if read := rebuildReadFromContext(ctx); read != nil && read.counts != nil {
+		return analysis.ComputeWCC(read.counts, opts)
+	}
 	if store := s.backendStore(); store != nil {
 		if cf, ok := store.(graph.ComponentFinder); ok {
 			hits, err := callComponentFinder(cf, directed, graph.ComponentOpts{

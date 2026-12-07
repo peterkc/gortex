@@ -58,6 +58,10 @@ func (s *Server) handleAnalyzeKCore(ctx context.Context, req mcp.CallToolRequest
 		NodeKinds: parseKindFilter(stringArg(args, "node_kinds")),
 	})
 	reader := s.readerFor(ctx)
+	read := rebuildReadFromContext(ctx)
+	if read != nil && read.counts != nil {
+		reader = read.counts
+	}
 
 	// Filter by min_degree (drop trivial low-core nodes), then cap.
 	if minDegree > 0 {
@@ -76,7 +80,7 @@ func (s *Server) handleAnalyzeKCore(ctx context.Context, req mcp.CallToolRequest
 	// min_degree pass and before the limit cap so the cap lands on the
 	// visible set and count recomputes. Strict no-op for an unbound session
 	// with no RepoAllow.
-	if s.scopeFiltersActive(ctx) {
+	if (read == nil || read.counts == nil) && s.scopeFiltersActive(ctx) {
 		kept := hits[:0]
 		for _, h := range hits {
 			if s.analyzeNodeVisible(ctx, reader.GetNode(h.NodeID)) {
@@ -133,7 +137,12 @@ func (s *Server) handleAnalyzeKCore(ctx context.Context, req mcp.CallToolRequest
 // already sorted — normalise both here so the handler doesn't
 // have to re-sort).
 func (s *Server) runKCore(ctx context.Context, opts graph.KCoreOpts) []graph.KCoreHit {
-	if store := s.backendStore(); store != nil {
+	read := rebuildReadFromContext(ctx)
+	var store graph.Store
+	if read == nil || read.counts == nil {
+		store = s.backendStore()
+	}
+	if store != nil {
 		if kc, ok := store.(graph.KCorer); ok {
 			hits, err := kc.KCoreDecomposition(opts)
 			if err == nil {
@@ -148,7 +157,11 @@ func (s *Server) runKCore(ctx context.Context, opts graph.KCoreOpts) []graph.KCo
 			// Engine-native error falls through.
 		}
 	}
-	res := analysis.ComputeKCore(s.readerFor(ctx), analysis.KCoreOptions{
+	reader := s.readerFor(ctx)
+	if read != nil && read.counts != nil {
+		reader = read.counts
+	}
+	res := analysis.ComputeKCore(reader, analysis.KCoreOptions{
 		NodeKinds: opts.NodeKinds,
 		EdgeKinds: opts.EdgeKinds,
 	})

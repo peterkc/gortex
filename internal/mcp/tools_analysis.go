@@ -98,6 +98,13 @@ func (s *Server) handleGetCommunities(ctx context.Context, req mcp.CallToolReque
 	if errResult != nil {
 		return errResult, nil
 	}
+	if rebuildReadFromContext(ctx) != nil {
+		return NewStructuredErrorResult(StructuredError{
+			ErrorCode: "unsupported",
+			Message:   "community analysis is unavailable on pinned rebuild snapshots: unsupported operation",
+			Data:      map[string]any{"cause": "analysis_cache_deferred", "family": "analysis_cache"},
+		}), nil
+	}
 	if pending := s.ensureAnalysis(); !pending.Ready {
 		return s.respondScopedJSONOrTOON(ctx, req, analysisPendingPayload(pending, "communities"), resolved)
 	}
