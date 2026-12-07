@@ -97,6 +97,14 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			edge.To = answer.target
 			edge.Origin, edge.Confidence = graph.OriginASTResolved, 0.9
 			edge.Meta["resolution"] = "import_closure"
+		} else if answer.rootSelected && len(answer.held) == 0 && key.member != "" &&
+			(strings.HasPrefix(key.module, "./") || strings.HasPrefix(key.module, "../")) {
+			spec := key.module + "::" + key.member
+			if graph.UnresolvedName(edge.To) == "extern::"+spec {
+				// Keep the native terminal for a relative extern miss, without
+				// reconsidering unrelated same-name candidates after the closure.
+				edge.To = "dep::" + spec
+			}
 		}
 		return nil
 	}}, true, nil
