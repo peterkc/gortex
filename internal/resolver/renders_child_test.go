@@ -1,7 +1,10 @@
 package resolver
 
 import (
+	"slices"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/parser/languages"
@@ -144,6 +147,62 @@ func TestRendersChildWildcardBarrelImport(t *testing.T) {
 	})
 	New(g).ResolveAll()
 	assertRenderedTarget(t, g, "Page.tsx::Page", "components/Button.tsx::Button", false)
+}
+
+func TestRendersChildMissingNamedBarrelExport(t *testing.T) {
+	g := buildGraphFromSources(t, map[string]string{
+		"Page.tsx":            `import { Button } from './components/index.ts'; export function Page() { return <Button/>; }`,
+		"components/index.ts": `export { Other } from './x';`,
+		"components/x.ts":     `export const Other = 1;`,
+		"Button.tsx":          `export function Button() { return null; }`,
+	})
+	// Resolve the JSX edge before the unrelated named re-export settles.
+	edges := slices.Collect(g.EdgesByKind(graph.EdgeRendersChild))
+	require.Len(t, edges, 1)
+	New(g).resolveEdge(edges[0], &ResolveStats{})
+	require.Equal(t, "unresolved::Button", edges[0].To)
+}
+
+func TestRendersChildResolvedWildcardBarrelImport(t *testing.T) {
+	const barrel = "components/index.ts"
+	const target = "components/Button.tsx"
+	g := buildGraphFromSources(t, map[string]string{
+		"Page.tsx": `import { Button } from './components/index.ts'; export function Page() { return <Button/>; }`,
+		barrel:     `export {};`,
+		target:     `export function Button() { return null; }`,
+	})
+	// The wildcard re-export has already resolved to the file, not a symbol.
+	g.AddEdge(&graph.Edge{From: barrel, To: target, Kind: graph.EdgeReExports, FilePath: barrel, Line: 1})
+	New(g).ResolveAll()
+	assertRenderedTarget(t, g, "Page.tsx::Page", target+"::Button", false)
+}
+
+func TestRendersChildRetryAfterWildcardReExport(t *testing.T) {
+	const barrel = "components/index.ts"
+	g := buildGraphFromSources(t, map[string]string{
+		"Page.tsx":              `import { Button } from './components/index.ts'; export function Page() { return <Button/>; }`,
+		barrel:                  `export {};`,
+		"components/Button.tsx": `export function Button() { return null; }`,
+	})
+	rendered := func() *graph.Edge {
+		t.Helper()
+		edges := slices.Collect(g.EdgesByKind(graph.EdgeRendersChild))
+		require.Len(t, edges, 1)
+		return edges[0]
+	}
+	New(g).ResolveAll()
+	edge := rendered()
+	require.Equal(t, "unresolved::Button", edge.To)
+	require.Equal(t, "./components/index.ts::Button", edge.Meta[jsxRelativeImportMiss])
+
+	res, err := languages.NewTypeScriptExtractor().Extract(barrel, []byte(`export * from './Button';`))
+	require.NoError(t, err)
+	loadExtract(t, g, res)
+	New(g).ResolveAll()
+
+	edge = rendered()
+	require.Equal(t, "components/Button.tsx::Button", edge.To)
+	require.NotContains(t, edge.Meta, jsxRelativeImportMiss)
 }
 
 func TestRendersChildEmittedModuleExtension(t *testing.T) {
