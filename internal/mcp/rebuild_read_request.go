@@ -12,7 +12,6 @@ import (
 	wire "github.com/gortexhq/gcx-go"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graphview"
@@ -41,8 +40,6 @@ type rebuildRead struct {
 	checkout     RebuildSnapshotPin
 	nameOnly     bool
 	manifestOnly bool
-
-	exploreRelationsRequired bool
 
 	// partial and coverage describe a successful reply with withheld sections.
 	partial  bool
@@ -81,8 +78,7 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 			return finishRebuildRead(ctx, leaf, read, mcp.NewToolResultError(err.Error()), nil)
 		}
 		capabilities.required = append(capabilities.required, nested.required...)
-		capabilities.optional = append(capabilities.optional, nested.optional...)
-		capabilities.requireComplete = capabilities.requireComplete || nested.requireComplete
+		unsupported = unsupported || nested.requireComplete || len(nested.required) > 0 || len(nested.optional) > 0
 	}
 	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline" || leaf.Params.Name == "explore") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
 		if err := snap.RequireStage(store_pebble.StageContracts); err != nil {
@@ -97,11 +93,7 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		}
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned Explore ranked retrieval: %w", errors.ErrUnsupported))
 	}
-	read.exploreRelationsRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapIncomingEdges)
-	otherRequired := slices.ContainsFunc(capabilities.required, func(id graphview.CapabilityID) bool {
-		return !read.exploreRelationsRequired || id != graphview.CapIncomingEdges
-	})
-	if unsupported || capabilities.requireComplete || len(capabilities.optional) != 0 || otherRequired || OverlayViewFromContext(ctx) != nil {
+	if unsupported || OverlayViewFromContext(ctx) != nil {
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
 	}
 	overlay, err := s.snapshotOverlayRequestForCtx(ctx)
@@ -260,10 +252,6 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 			refusal.ErrorCode = "links_not_available"
 			refusal.Data = map[string]any{"languages": append([]string{}, links.Languages...)}
 			incomplete, coverage = true, links.Error()
-		case errors.Is(err, contracts.ErrContractCoverageIncomplete):
-			refusal.ErrorCode = "contract_coverage_incomplete"
-			refusal.Message = contracts.ErrContractCoverageIncomplete.Error()
-			incomplete, coverage = true, refusal.Message
 		case errors.Is(err, store_pebble.ErrGroupOff):
 			refusal.ErrorCode, profile = "group_off", true
 		case errors.Is(err, store_pebble.ErrNotPublished):
