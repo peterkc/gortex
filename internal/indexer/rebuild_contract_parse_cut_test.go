@@ -113,7 +113,7 @@ func TestRebuildEndpointConstantCandidateLimit(t *testing.T) {
 	store := rebuildParseStore{dir: t.TempDir(), limit: 1 << 20}
 	require.NoError(t, store.write(input.parseKey(idx.rebuildExtractorRecipe(job.recipes[input.Language], input)), wire))
 	census := rebuildExtractorCensus{admitted: 1, byPath: map[string]string{routeFile: "go"}, originByGraphPath: map[string]string{routeFile: routeFile}}
-	got, err := idx.readRebuildEarlyContractFacts(ctx, b.RebuildView(), job, store, &census, nil, nil)
+	got, err := idx.readRebuildEarlyContractFacts(ctx, b.RebuildView(), job, store, &census, nil, nil, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 	require.Nil(t, got)
 	require.ErrorIs(t, err, store_pebble.ErrRebuildView)
 	require.ErrorIs(t, err, graph.ErrContractProjectionLimit)

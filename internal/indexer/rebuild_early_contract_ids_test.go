@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -68,7 +69,7 @@ app.use("/api", router);
 	manifest := rebuildGoManifest{Path: "go.mod"}
 	require.NoError(t, manifest.captureContractDeps(gomod))
 	require.NoError(t, build.IsolateRebuildLinks(ctx))
-	f, err := idx.readRebuildEarlyContractFacts(ctx, build.RebuildView(), job, store, &census, manifest.DirectDeps, nil)
+	f, err := idx.readRebuildEarlyContractFacts(ctx, build.RebuildView(), job, store, &census, manifest.DirectDeps, nil, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 	require.NoError(t, err)
 	_, byLang := idx.buildPerFileContractExtractors()
 	native := contracts.NewRegistry()
@@ -162,32 +163,16 @@ app.use("/api", router);
 	require.Equal(t, "go", liveRoute.Language)
 	require.NoError(t, build.EndRebuildContractOverlay(ctx))
 
-	// Reload the checked receipts and the saved post-link DI edge. All four
-	// expected IDs must survive an exact charge; one byte less refuses the
-	// final allocation, even though the same source did real work.
-	for _, delta := range []uint64{0, 1} {
-		budget := &rebuildEarlyBudget{ctx: ctx, limit: f.budget.peak - delta}
-		candidate, err := idx.readRebuildEarlyContractFacts(ctx, build.RebuildView(), job, store, &census, manifest.DirectDeps, nil, budget)
-		require.NoError(t, err)
-		ids, err := candidate.finish(ctx, build.RebuildView(), "", "", "")
-		if delta == 0 {
-			require.NoError(t, err)
-			require.Equal(t, want, ids)
-			require.Equal(t, budget.limit, budget.peak)
-		} else {
-			require.ErrorIs(t, err, errRebuildContractIDs)
-			require.ErrorContains(t, err, "sorted ID vector")
-			require.Nil(t, ids)
-			require.Nil(t, candidate.ordered)
-		}
-	}
 }
 
 func TestRebuildEarlyContractIDsBuiltEmpty(t *testing.T) {
 	build, err := store_pebble.OpenBuild(t.TempDir(), store_pebble.FullProfile)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, build.Close()) })
-	f := rebuildEarlyContractFacts{registry: contracts.NewRegistry()}
+	f := rebuildEarlyContractFacts{
+		registry: contracts.NewRegistry(),
+		budget:   &rebuildEarlyBudget{ctx: t.Context(), limit: rebuildEarlyInventoryBytes},
+	}
 	ids, err := f.finish(t.Context(), build.RebuildView(), "", "", "")
 	require.NoError(t, err)
 	require.NotNil(t, ids)
@@ -299,7 +284,7 @@ export function register() {
 				require.Len(t, native.All(), 1, "the raw registry hides the mounted registration")
 				require.Equal(t, "first", native.All()[0].Meta["handler_ident"])
 			}
-			f, err := idx.readRebuildEarlyContractFacts(ctx, b.RebuildView(), job, store, &census, nil, nil)
+			f, err := idx.readRebuildEarlyContractFacts(ctx, b.RebuildView(), job, store, &census, nil, nil, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 			require.NoError(t, err)
 			idx.commitContracts(native)
 			want := rebuildEarlyContractIDs{raw: "routes.ts"}
@@ -364,4 +349,146 @@ export function register() {
 			require.NoError(t, b.EndRebuildContractOverlay(ctx))
 		})
 	}
+}
+
+func TestRebuildContractOverlayOrderedValidation(t *testing.T) {
+	ctx := t.Context()
+	b, err := store_pebble.OpenBuild(t.TempDir(), store_pebble.FullProfile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+	ids := map[string]string{"env::A": "a.go", "env::B": "b.go"}
+	for _, tt := range []struct {
+		name  string
+		order []string
+	}{
+		{"nil", nil},
+		{"short", []string{"env::A"}},
+		{"missing", []string{"env::A", "env::C"}},
+		{"duplicate", []string{"env::A", "env::A"}},
+		{"unsorted", []string{"env::B", "env::A"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorIs(t, b.BeginRebuildContractOverlayOrdered(ctx, ids, tt.order), store_pebble.ErrRebuildContractOverlay)
+			for _, id := range []string{"env::A", "env::B", "env::C"} {
+				node, err := b.RebuildView().Node(ctx, id)
+				require.NoError(t, err)
+				require.Nil(t, node)
+			}
+		})
+	}
+	require.NoError(t, b.BeginRebuildContractOverlayOrdered(ctx, ids, []string{"env::A", "env::B"}))
+	for id, path := range ids {
+		node, err := b.RebuildView().Node(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, node)
+		require.Equal(t, path, node.FilePath)
+	}
+	require.NoError(t, b.EndRebuildContractOverlay(ctx))
+}
+
+func TestRebuildEarlyInventoryChargeRows(t *testing.T) {
+	ctx := t.Context()
+	// PHASE-A prices each occupied slice slot, one table/group per small
+	// map, and each detached string. These constants are independent of the
+	// production estimator and the measured peak. All maps here fit one group.
+	const (
+		indexRow   = 5 * 8 * 152
+		metaMap    = 128 + 8*34 // string/any, including control allowance
+		stringMap  = 128 + 8*34
+		boolMap    = 128 + 8*26
+		path       = "a.go"
+		id         = "env::A"
+		symbol     = "symbol"
+		note       = "detached"
+		noteKey    = "note"
+		pathString = len(path) + 16
+		idString   = len(id) + 16
+		symString  = len(symbol) + 16
+	)
+	c := contracts.Contract{ID: id, SymbolID: symbol, FilePath: path, Role: contracts.RoleProvider,
+		Meta: map[string]any{noteKey: note}}
+	record := uint64(indexRow + idString + symString + pathString + len(c.Role) + 16 + metaMap + len(noteKey) + 16 + len(note) + 16 + 32)
+	const token = "A"
+	edge := &graph.Edge{Kind: graph.EdgeConsumes, From: symbol, FilePath: path,
+		Meta: map[string]any{"via": "@Inject", graph.MetaDIToken: token}}
+	const di = indexRow + 192 + len(token) + symString + pathString + metaMap
+	const mount, prefix = "r", "/api"
+	router := contracts.RouterFacts{MountPrefix: map[string]string{mount: prefix}}
+	const routerLive = pathString + stringMap + len(mount) + 16 + len(prefix) + 16
+	const routerScratch = 1024 + 64*len(path)
+	// Two stored rows share one representative key. The snapshot reserves
+	// space for both before dedup, but finish elects one ID and one path.
+	snapshot := uint64(2 * (152 + 19 + len(id) + len(path) + len(symbol) + len(c.Role)) + boolMap)
+	const survivor = stringMap + idString + pathString + 16
+
+	for _, tt := range []struct {
+		name, refusedAt string
+		setup           func(*rebuildEarlyContractFacts) error
+		run             func(*rebuildEarlyContractFacts) error
+		peak, live      uint64
+	}{
+		{"duplicate registry row", "registry indexes", func(f *rebuildEarlyContractFacts) error { return f.add(c) },
+			func(f *rebuildEarlyContractFacts) error { return f.add(c) }, 2 * record, 2 * record},
+		{"DI edge", "registry indexes", nil, func(f *rebuildEarlyContractFacts) error { return f.addDI(edge, "", "", "") }, di, di},
+		{"router facts", "router facts", nil, func(f *rebuildEarlyContractFacts) error { return f.addRouter(path, router) },
+			routerScratch + routerLive, routerLive},
+		{"finish snapshot and vector", "sorted ID vector", func(f *rebuildEarlyContractFacts) error {
+			if err := f.add(c); err != nil {
+				return err
+			}
+			return f.add(c)
+		}, func(f *rebuildEarlyContractFacts) error {
+			ids, err := f.finishIDs(ctx)
+			if err == nil {
+				require.Equal(t, rebuildEarlyContractIDs{id: path}, ids)
+				require.Equal(t, []string{id}, f.ordered)
+			}
+			return err
+		}, 2*record + snapshot + survivor, 2*record + survivor},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, short := range []uint64{0, 1} {
+				b := &rebuildEarlyBudget{ctx: ctx, limit: tt.peak - short}
+				f := &rebuildEarlyContractFacts{registry: contracts.NewRegistry(), routers: map[string]contracts.RouterFacts{}, budget: b}
+				if tt.setup != nil {
+					require.NoError(t, tt.setup(f))
+				}
+				err := tt.run(f)
+				if short == 1 {
+					require.ErrorIs(t, err, errRebuildContractIDs)
+					require.ErrorContains(t, err, tt.refusedAt)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, tt.peak, b.peak)
+					require.Equal(t, tt.live, b.used)
+				}
+			}
+		})
+	}
+}
+
+func TestRebuildEarlyInventoryReleasesSnapshots(t *testing.T) {
+	ctx := t.Context()
+	build, err := store_pebble.OpenBuild(t.TempDir(), store_pebble.FullProfile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, build.Close()) })
+	b := &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes}
+	f := &rebuildEarlyContractFacts{registry: contracts.NewRegistry(), budget: b}
+	// Same no-router scale family as the algebra in REPORT.md. The old
+	// ledger added each snapshot to the next and could exhaust the cap.
+	const count = 4000
+	for i := range count {
+		require.NoError(t, f.add(contracts.Contract{
+			ID: fmt.Sprintf("env::C%06d", i), SymbolID: fmt.Sprintf("sym::S%06d", i),
+			FilePath: fmt.Sprintf("f%06d.go", i/10), Type: contracts.ContractEnv, Role: contracts.RoleProvider,
+		}))
+	}
+	registry := b.used
+	ids, err := f.finish(ctx, build.RebuildView(), "", "", "")
+	require.NoError(t, err)
+	require.Len(t, ids, count)
+	require.Equal(t, "f000000.go", ids["env::C000000"])
+	require.Equal(t, "env::C003999", f.ordered[count-1])
+	require.Equal(t, registry+f.idBytes, b.used, "only registry and survivor remain at overlap")
+	require.Greater(t, b.peak, b.used, "record the temporary snapshot peak even after its release")
 }

@@ -152,7 +152,7 @@ func Read() { _ = os.Getenv("SHARED") }
 	// Even a missing held-out receipt cannot reach early/late link readers.
 	// A separate checked inventory must, however, refuse that same miss.
 	require.NoError(t, os.Remove(store.entry(heldKey)))
-	earlyFacts, err := idx.readRebuildEarlyContractFacts(ctx, view, job, store, census, nil, nil)
+	earlyFacts, err := idx.readRebuildEarlyContractFacts(ctx, view, job, store, census, nil, nil, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 	require.NoError(t, err)
 	early, err := earlyFacts.finish(ctx, view, "", "", "")
 	require.NoError(t, err)

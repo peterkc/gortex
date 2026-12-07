@@ -542,7 +542,7 @@ app.include_router(router, prefix="`
 			}))
 			_, err = joinRebuildRouterPrefixes(ctx, build.RebuildView(), replay, "", "", map[string]contracts.RouterFacts{
 				"users.py": *facts.Router,
-			})
+			}, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 			if tc.refuse {
 				require.ErrorIs(t, err, errRebuildRouterFactsMissing)
 				reply := buildRefusal(err)
@@ -626,7 +626,7 @@ func TestRebuildEarlyContractReceiptRefusals(t *testing.T) {
 			build, err := store_pebble.OpenBuild(t.TempDir(), store_pebble.FullProfile)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, build.Close()) })
-			got, err := idx.readRebuildEarlyContractFacts(ctx, build.RebuildView(), job, store, &census, nil, nil)
+			got, err := idx.readRebuildEarlyContractFacts(ctx, build.RebuildView(), job, store, &census, nil, nil, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 			require.Nil(t, got)
 			require.ErrorIs(t, err, errParseEntryCorrupt)
 			require.ErrorContains(t, err, path)
@@ -656,7 +656,7 @@ func TestRebuildEarlyRouterOwnFactsWireRefusal(t *testing.T) {
 		Line: 1, Meta: map[string]any{"framework": "fastapi/flask", "method": "GET", "path": "/items"}})
 	// The only census file has a checked-empty answer. Only the route's own
 	// source, selected outside that census by its record, is missing.
-	_, err = joinRebuildRouterPrefixes(ctx, build.RebuildView(), reg, "", "", map[string]contracts.RouterFacts{"entry.py": {}})
+	_, err = joinRebuildRouterPrefixes(ctx, build.RebuildView(), reg, "", "", map[string]contracts.RouterFacts{"entry.py": {}}, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 	require.ErrorIs(t, err, errRebuildRouterFactsMissing)
 	require.ErrorContains(t, err, `"routes.py"`)
 	require.Equal(t, id, reg.All()[0].ID)

@@ -51,7 +51,6 @@ func prepareRebuildContracts(ctx context.Context, b *store_pebble.BuildStore, di
 	return tables, nil
 }
 
-
 func rebuildOrderedIDStream(order []string) iter.Seq2[string, error] {
 	if order == nil {
 		return nil

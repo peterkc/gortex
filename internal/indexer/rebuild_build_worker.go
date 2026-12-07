@@ -286,7 +286,7 @@ func runRebuildBuildWorker(ctx context.Context, lease string, in *os.File, outpu
 			return context.Cause(ctx)
 		}
 	}
-	if err := buildRebuildStages(ctx, lease, logger, store_pebble.OpenWorkerBuild, link, send); err != nil {
+	if err := buildRebuildStages(ctx, rebuildEarlyInventoryBytes, lease, logger, store_pebble.OpenWorkerBuild, link, send); err != nil {
 		return errors.Join(err, writeRebuildBuildReply(output, buildRefusal(err)))
 	}
 	return nil
@@ -305,9 +305,9 @@ func (idx *Indexer) checkRebuildProvidersOff() error {
 }
 
 func buildRebuildStages(
-	ctx context.Context, lease string, logger *zap.Logger,
+	ctx context.Context, earlyBytes uint64, lease string, logger *zap.Logger,
 	openBuild func(string, store_pebble.Profile) (*store_pebble.BuildStore, error),
-	link store_pebble.RebuildLinkOptions, send func(store_pebble.StageTables) error, earlyBytes ...uint64,
+	link store_pebble.RebuildLinkOptions, send func(store_pebble.StageTables) error,
 ) (err error) {
 	req, inputs, err := readRebuildBuildRequest(ctx, lease)
 	if err != nil {
@@ -425,8 +425,9 @@ func buildRebuildStages(
 		}
 		earlyIDs, earlyOrder = nil, nil
 		earlyBudget.release(earlyBudget.used)
-		d160.sample(rebuildD160Part3Exit, nil)
 		if d160 != nil {
+			d160.part3Contracts = earlyBudget.contracts
+			d160.sample(rebuildD160Part3Exit, nil)
 			d160.part3 = nil
 		}
 		earlyBudget = nil
@@ -436,11 +437,7 @@ func buildRebuildStages(
 		var earlyFacts *rebuildEarlyContractFacts
 		var err error
 		if exactCheckout {
-			limit := uint64(rebuildEarlyInventoryBytes)
-			if len(earlyBytes) != 0 && earlyBytes[0] != 0 {
-				limit = earlyBytes[0]
-			}
-			earlyBudget = &rebuildEarlyBudget{ctx: ctx, limit: limit}
+			earlyBudget = &rebuildEarlyBudget{ctx: ctx, limit: min(earlyBytes, rebuildEarlyInventoryBytes)}
 			if d160 != nil {
 				d160.part3 = earlyBudget.snapshot
 			}

@@ -160,7 +160,7 @@ func TestRebuildBuildFrameworkOrder(t *testing.T) {
 				t.Cleanup(func() { require.NoError(t, head.Close()) })
 			}
 			var sent []store_pebble.Stage
-			err = buildRebuildStages(ctx, lease, logger, store_pebble.OpenBuild, rebuildTestLinkOptions(t),
+			err = buildRebuildStages(ctx, rebuildEarlyInventoryBytes, lease, logger, store_pebble.OpenBuild, rebuildTestLinkOptions(t),
 				func(tables store_pebble.StageTables) error {
 					sent = append(sent, tables.Witness.Stage)
 					if head != nil {
@@ -386,7 +386,7 @@ func TestRebuildBuildFrameworkCensusStaysFrozenAfterEvent(t *testing.T) {
 		return nil
 	}))
 	var sent []store_pebble.Stage
-	err = buildRebuildStages(ctx, lease, logger, openBuild, rebuildTestLinkOptions(t), func(tables store_pebble.StageTables) error {
+	err = buildRebuildStages(ctx, rebuildEarlyInventoryBytes, lease, logger, openBuild, rebuildTestLinkOptions(t), func(tables store_pebble.StageTables) error {
 		sent = append(sent, tables.Witness.Stage)
 		return nil
 	})

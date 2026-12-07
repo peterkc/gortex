@@ -16,6 +16,43 @@ func (charge RebuildCharge) reserve(what string, bytes uint64) error {
 	return charge(what, bytes)
 }
 
+// RebuildChargeScope holds successful debits for a temporary collection or
+// copy. Escaping backing is charged separately to its longer-lived owner.
+type RebuildChargeScope struct {
+	charge  RebuildCharge
+	release func(uint64)
+	held    uint64
+}
+
+func (charge RebuildCharge) Scope(release func(uint64)) RebuildChargeScope {
+	return RebuildChargeScope{charge: charge, release: release}
+}
+
+func (s *RebuildChargeScope) Reserve(what string, n uint64) error {
+	if s.charge == nil {
+		return nil
+	}
+	if err := s.charge(what, n); err != nil {
+		return err
+	}
+	s.held += n
+	return nil
+}
+
+func (s *RebuildChargeScope) Release(n uint64) {
+	if s.charge != nil {
+		if n > s.held {
+			panic("rebuild charge scope underflow")
+		}
+		s.held -= n
+		s.release(n)
+	}
+}
+
+func (s *RebuildChargeScope) Close() {
+	s.Release(s.held)
+}
+
 // RebuildSize and RebuildSum saturate so an overflow cannot pass admission.
 func RebuildSize(n, width uint64) uint64 {
 	if width != 0 && n > math.MaxUint64/width {
@@ -108,10 +145,10 @@ func (r *Registry) RebuildAll(charge RebuildCharge) ([]Contract, error) {
 			keys = RebuildSum(keys, 19, uint64(len(c.ID)), uint64(len(c.FilePath)), uint64(len(c.SymbolID)), uint64(len(c.Role)))
 		}
 	}
-	if err := charge("registry snapshot", RebuildSum(keys, RebuildAppendBytes[Contract](count), RebuildMapBytes[string, bool](count))); err != nil {
+	if err := charge("registry snapshot", RebuildSum(keys, RebuildSize(count, uint64(unsafe.Sizeof(Contract{}))), RebuildMapBytes[string, bool](count))); err != nil {
 		return nil, err
 	}
-	return r.allLocked(), nil
+	return r.allLocked(make([]Contract, 0, int(count))), nil
 }
 
 func (r *Registry) RebuildByID(charge RebuildCharge, id string) ([]Contract, error) {

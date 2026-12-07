@@ -45,11 +45,15 @@ func JoinRebuildRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts, u
 // JoinRebuildRouterPrefixFactsChecked shares the native rebuild join while
 // reserving its work before growth. The registry is private to the caller.
 func JoinRebuildRouterPrefixFactsChecked(reg *Registry, representatives []Contract, facts map[string]RouterFacts,
-	uncheckedCensus []string, charge, scratch RebuildCharge,
+	uncheckedCensus []string, charge RebuildCharge, release func(uint64),
 ) (overlapFiles []string, missing string, err error) {
+	work := charge.Scope(release)
+	defer work.Close()
+	uncheckedWork := charge.Scope(release)
+	defer uncheckedWork.Close()
 	if charge != nil {
 		n := RebuildSum(uint64(len(representatives)), uint64(len(uncheckedCensus)))
-		if err := charge("unchecked router facts", RebuildMapBytes[string, bool](n)); err != nil {
+		if err := uncheckedWork.Reserve("unchecked router facts", RebuildMapBytes[string, bool](n)); err != nil {
 			return nil, "", err
 		}
 	}
@@ -93,7 +97,8 @@ func JoinRebuildRouterPrefixFactsChecked(reg *Registry, representatives []Contra
 	}
 	// A representative may open a bucket without using any shared facts. Its
 	// eligible ByID siblings still get their own prefix lookups in that case.
-	rewrites, err := collectRouterRewrites(reg, representatives, facts, check, charge, scratch)
+	rewrites, err := collectRouterRewrites(reg, representatives, facts, check, charge, &work, release)
+	uncheckedWork.Close()
 	if err != nil {
 		return nil, "", err
 	}
@@ -106,14 +111,14 @@ func JoinRebuildRouterPrefixFactsChecked(reg *Registry, representatives []Contra
 	// Native ranges a map. Only rebuild chooses a fixed application order.
 	slices.SortFunc(rewrites, func(a, b routerRewrite) int { return cmp.Compare(a.oldID, b.oldID) })
 	if charge != nil {
-		if err := charge("router rewrite overlaps", rebuildOverlapBytes(rewrites, reg)); err != nil {
+		if err := work.Reserve("router rewrite overlaps", rebuildOverlapBytes(rewrites, reg)); err != nil {
 			return nil, "", err
 		}
 	}
 	if err := applyRouterRewrites(reg, rewrites, charge); err != nil {
 		return nil, "", err
 	}
-	files, err := routerRewriteOverlapFiles(reg, rewrites, charge)
+	files, err := routerRewriteOverlapFiles(reg, rewrites, charge, release)
 	return files, "", err
 }
 
@@ -121,7 +126,7 @@ func JoinRebuildRouterPrefixFactsChecked(reg *Registry, representatives []Contra
 // source's rewrite, depending on order. U5 must not count either bucket's
 // files as exact native parity. Two sources appending to an unopened bucket
 // can also change its row order; report all files in that final bucket.
-func routerRewriteOverlapFiles(reg *Registry, rewrites []routerRewrite, charge RebuildCharge) ([]string, error) {
+func routerRewriteOverlapFiles(reg *Registry, rewrites []routerRewrite, charge RebuildCharge, release func(uint64)) ([]string, error) {
 	bySource := make(map[string][]Contract, len(rewrites))
 	for _, rw := range rewrites {
 		bySource[rw.oldID] = rw.list
@@ -153,13 +158,32 @@ func routerRewriteOverlapFiles(reg *Registry, rewrites []routerRewrite, charge R
 		}
 	}
 	for id := range converged {
-		items, err := reg.RebuildByID(charge, id)
+		if charge == nil {
+			for _, c := range reg.ByID(id) {
+				files[c.FilePath] = struct{}{}
+			}
+			continue
+		}
+		bucket := charge.Scope(release)
+		items, err := reg.RebuildByID(bucket.Reserve, id)
 		if err != nil {
 			return nil, err
 		}
 		for _, c := range items {
 			files[c.FilePath] = struct{}{}
 		}
+		bucket.Close()
 	}
-	return slices.Sorted(maps.Keys(files)), nil
+	if charge == nil || len(files) == 0 {
+		return slices.Sorted(maps.Keys(files)), nil
+	}
+	if err := charge("router overlap paths", RebuildSize(uint64(len(files)), 16)); err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(files))
+	for file := range files {
+		paths = append(paths, file)
+	}
+	slices.Sort(paths)
+	return paths, nil
 }

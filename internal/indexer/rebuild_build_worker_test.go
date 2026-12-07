@@ -540,7 +540,7 @@ func TestRebuildBuildPrivateCloneTail(t *testing.T) {
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, head.Close()) })
 			}
-			err = buildRebuildStages(ctx, lease, zap.New(core), store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(tables store_pebble.StageTables) error {
+			err = buildRebuildStages(ctx, rebuildEarlyInventoryBytes, lease, zap.New(core), store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(tables store_pebble.StageTables) error {
 				sent = append(sent, tables.Witness.Stage)
 				if tables.Witness.Stage == store_pebble.StageContracts {
 					require.Equal(t, &store_pebble.ContractCoverage{}, tables.Witness.Contracts)
@@ -707,7 +707,7 @@ func (w *Widget) refresh() {
 			require.NoError(t, writeRebuildBuildRequest(ctx, lease, req, cfg, inputs))
 			core, logs := observer.New(zap.InfoLevel)
 			var sent []store_pebble.Stage
-			err = buildRebuildStages(ctx, lease, zap.New(core), store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(tables store_pebble.StageTables) error {
+			err = buildRebuildStages(ctx, rebuildEarlyInventoryBytes, lease, zap.New(core), store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(tables store_pebble.StageTables) error {
 				sent = append(sent, tables.Witness.Stage)
 				return nil
 			})
@@ -1998,7 +1998,7 @@ func rebuildRouterOverlapLog(t *testing.T, lang string, files []struct{ path, so
 	require.NoError(t, writeRebuildBuildRequest(ctx, lease, req, cfg, inputs))
 	core, logs := observer.New(zap.DebugLevel)
 	var sent []store_pebble.Stage
-	err = buildRebuildStages(ctx, lease, zap.New(core), store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(tables store_pebble.StageTables) error {
+	err = buildRebuildStages(ctx, rebuildEarlyInventoryBytes, lease, zap.New(core), store_pebble.OpenBuild, rebuildTestLinkOptions(t), func(tables store_pebble.StageTables) error {
 		sent = append(sent, tables.Witness.Stage)
 		if tables.Witness.Stage == store_pebble.StageRelations {
 			require.NotNil(t, tables.Witness.Relations)

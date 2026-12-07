@@ -131,7 +131,7 @@ func CallWithCompetitor() {}
 
 			view := b.RebuildView()
 			r := rebuildContractReceiptReader{idx: idx, job: job, store: store, census: census, linkView: view}
-			earlyFacts, err := idx.readRebuildEarlyContractFacts(ctx, view, job, store, census, nil, nil)
+			earlyFacts, err := idx.readRebuildEarlyContractFacts(ctx, view, job, store, census, nil, nil, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 			require.NoError(t, err)
 			early, err := earlyFacts.finish(ctx, view, "", "", "")
 			require.NoError(t, err)

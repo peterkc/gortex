@@ -1,10 +1,12 @@
 package contracts
 
 import (
-	"errors"
 	"cmp"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -67,7 +69,7 @@ def second():
 		if !ascending {
 			slices.Reverse(representatives)
 		}
-		rewrites, err := collectRouterRewrites(ordered, representatives, facts, nil, nil, nil)
+		rewrites, err := collectRouterRewrites(ordered, representatives, facts, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,8 +155,8 @@ func TestRebuildRouterRewriteRefusesBeforeApply(t *testing.T) {
 	const path, id = "route.ts", "http::GET::/items"
 	facts := map[string]RouterFacts{path: {
 		MountPrefix: map[string]string{"router": "/api/:name"},
-		LineCount: 1,
-		Lines: []RouterLineFacts{{Line: 1, Receivers: map[string]string{"express": "router"}}},
+		LineCount:   1,
+		Lines:       []RouterLineFacts{{Line: 1, Receivers: map[string]string{"express": "router"}}},
 	}}
 	for _, refuse := range []bool{false, true} {
 		reg := NewRegistry()
@@ -167,7 +169,7 @@ func TestRebuildRouterRewriteRefusesBeforeApply(t *testing.T) {
 			}
 			return nil
 		}
-		_, missing, err := JoinRebuildRouterPrefixFactsChecked(reg, reg.All(), facts, nil, charge, charge)
+		_, missing, err := JoinRebuildRouterPrefixFactsChecked(reg, reg.All(), facts, nil, charge, func(uint64) {})
 		if missing != "" {
 			t.Fatalf("complete router facts reported missing: %s", missing)
 		}
@@ -179,4 +181,47 @@ func TestRebuildRouterRewriteRefusesBeforeApply(t *testing.T) {
 			t.Fatalf("saved rewrite has wrong ID: %v, records: %v", err, reg.All())
 		}
 	}
+}
+
+func TestRebuildRouterMountScratchReleases(t *testing.T) {
+	const path = "route.ts"
+	const routes, depth = 8, 120
+	fact := RouterFacts{
+		LineCount: routes, Lines: make([]RouterLineFacts, routes),
+		MountParent: make(map[string]string), MountPrefix: make(map[string]string),
+	}
+	for i := range depth {
+		fact.MountParent[fmt.Sprint(i)] = fmt.Sprint(i + 1)
+		fact.MountPrefix[fmt.Sprint(i)] = "/x"
+	}
+	reg := NewRegistry()
+	for i := range routes {
+		fact.Lines[i] = RouterLineFacts{Line: i + 1, Receivers: map[string]string{"express": "0"}}
+		route := fmt.Sprintf("/r%d", i)
+		reg.Add(Contract{ID: "http::GET::" + route, Type: ContractHTTP, Role: RoleProvider, FilePath: path, Line: i + 1,
+			Meta: map[string]any{"framework": "express", "method": "GET", "path": route}})
+	}
+	var used, peak, permanent uint64
+	const limit = 8 << 20
+	charge := func(label string, n uint64) error {
+		if n > limit-used {
+			return fmt.Errorf("temporary %s exceeds remaining capacity", label)
+		}
+		used += n
+		peak = max(peak, used)
+		if label == "router rewrite" || label == "registry indexes" {
+			permanent += n
+		}
+		return nil
+	}
+	release := func(n uint64) { used -= n }
+	paths, missing, err := JoinRebuildRouterPrefixFactsChecked(reg, reg.All(), map[string]RouterFacts{path: fact}, nil, charge, release)
+	require.NoError(t, err)
+	require.Empty(t, missing)
+	require.Empty(t, paths)
+	require.Len(t, reg.All(), routes)
+	require.Len(t, reg.ByID("http::GET::"+strings.Repeat("/x", depth)+"/r0"), 1)
+	require.Positive(t, permanent)
+	require.Equal(t, permanent, used, "no bucket, map, frame or prefix scratch remains")
+	require.Greater(t, peak, used)
 }

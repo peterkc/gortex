@@ -212,7 +212,7 @@ def OnlyFunction(): pass
 			return err
 		},
 	}
-	f, err := idx.readRebuildEarlyContractFacts(ctx, view, job, store, census, nil, nil)
+	f, err := idx.readRebuildEarlyContractFacts(ctx, view, job, store, census, nil, nil, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 	require.NoError(t, err)
 	early, err := f.finish(ctx, view, "", "", "")
 	require.NoError(t, err)

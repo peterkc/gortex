@@ -13,9 +13,9 @@ import (
 const rebuildEarlyInventoryBytes = 128 << 20
 
 type rebuildEarlyBudget struct {
-	ctx              context.Context
+	ctx               context.Context
 	limit, used, peak uint64
-	scratch          uint64
+	contracts         uint64
 }
 
 func (b *rebuildEarlyBudget) reserve(what string, n uint64) error {
@@ -35,19 +35,6 @@ func (b *rebuildEarlyBudget) release(n uint64) {
 		panic("early contract inventory underflow")
 	}
 	b.used -= n
-}
-
-// Only one operation borrows this workspace at a time. Keep the largest
-// reservation through the registry-overlap sample, not a debit per borrower.
-func (b *rebuildEarlyBudget) reserveScratch(what string, n uint64) error {
-	if n <= b.scratch {
-		return b.ctx.Err()
-	}
-	if err := b.reserve(what, n-b.scratch); err != nil {
-		return err
-	}
-	b.scratch = n
-	return nil
 }
 
 func (b *rebuildEarlyBudget) snapshot() rebuildD160Charge {

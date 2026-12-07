@@ -127,7 +127,7 @@ func Register(m *http.ServeMux) {
 					return err
 				},
 			}
-			f, err := idx.readRebuildEarlyContractFacts(ctx, view, job, store, census, nil, r.markIsolationAffected)
+			f, err := idx.readRebuildEarlyContractFacts(ctx, view, job, store, census, nil, r.markIsolationAffected, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 			require.NoError(t, err)
 			early, err := f.finish(ctx, view, "", "", "")
 			require.NoError(t, err)

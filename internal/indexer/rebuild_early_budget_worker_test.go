@@ -75,7 +75,7 @@ func TestRebuildMemoryRefusalKeepsPriorHead(t *testing.T) {
 		store := rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit}
 		require.NoError(t, store.write(input.parseKey(idx.rebuildExtractorRecipe(req.Recipes["go"], input)), payload))
 		require.NoError(t, writeRebuildBuildRequest(ctx, lease, req, cfg, inputs))
-		return buildRebuildStages(ctx, lease, zap.NewNop(), store_pebble.OpenBuild, rebuildTestLinkOptions(t), send, earlyBytes)
+		return buildRebuildStages(ctx, earlyBytes, lease, zap.NewNop(), store_pebble.OpenBuild, rebuildTestLinkOptions(t), send)
 	}
 	open := func() *store_pebble.Head {
 		head, err := store_pebble.OpenHead(t.TempDir(), rebuildTestIncarnation, store_pebble.FullProfile)
@@ -105,7 +105,7 @@ func TestRebuildMemoryRefusalKeepsPriorHead(t *testing.T) {
 			return err
 		}
 	}
-	require.NoError(t, build(ctx, "env::PRIOR", 0, publish(prior)))
+	require.NoError(t, build(ctx, "env::PRIOR", rebuildEarlyInventoryBytes, publish(prior)))
 	want, wantLocal, err := prior.ReconcilePublication(nil)
 	require.NoError(t, err)
 	require.Equal(t, store_pebble.StageSearch, want.Stage)
@@ -117,11 +117,24 @@ func TestRebuildMemoryRefusalKeepsPriorHead(t *testing.T) {
 	observed = store_pebble.WithContractsSealObserver(observed, func(c store_pebble.ContractsSealCut) {
 		if c.Name == "exit" {
 			require.NotNil(t, emitter.part3)
-			require.Positive(t, emitter.part3().Used)
+			part3 := emitter.part3()
+			// A one-record survivor holds one map and vector, not the registry.
+			const idBytes = 128 + 8*34 + len("env::REPLACEMENT") + len(file) + 2*16 + 16
+			require.EqualValues(t, idBytes, part3.Used)
+			require.Less(t, part3.Used, part3.Peak)
 			sealBorrowed = true
 		}
 	})
-	require.NoError(t, build(observed, "env::REPLACEMENT", 0, publish(positive)))
+	var contractsOffered bool
+	require.NoError(t, build(observed, "env::REPLACEMENT", rebuildEarlyInventoryBytes, func(tables store_pebble.StageTables) error {
+		if tables.Witness.Stage == store_pebble.StageContracts {
+			require.Nil(t, emitter.part3, "release before offering Contracts")
+			assertEarlyBudgetExit(t, logs, true)
+			contractsOffered = true
+		}
+		return publish(positive)(tables)
+	}))
+	require.True(t, contractsOffered)
 	require.True(t, sealBorrowed)
 	require.NotEqual(t, priorBytes, save(positive, "env::REPLACEMENT"))
 	assertEarlyBudgetExit(t, logs, true)
@@ -151,7 +164,7 @@ func TestRebuildMemoryRefusalKeepsPriorHead(t *testing.T) {
 	defer cancel()
 	cancelCtx, cancelledEmitter, cancelledLogs := watchRebuildEarlyBudget(t, cancelCtx)
 	offered = nil
-	err = build(cancelCtx, "env::REPLACEMENT", 0, func(tables store_pebble.StageTables) error {
+	err = build(cancelCtx, "env::REPLACEMENT", rebuildEarlyInventoryBytes, func(tables store_pebble.StageTables) error {
 		offered = append(offered, tables.Witness.Stage)
 		if tables.Witness.Stage == store_pebble.StageRelations {
 			require.NotNil(t, cancelledEmitter.part3)
@@ -202,11 +215,16 @@ func assertEarlyBudgetExit(t *testing.T, logs *observer.ObservedLogs, reachedOve
 			require.Zero(t, part3.Used)
 		case rebuildD160Part3Overlap:
 			require.Positive(t, part3.Used)
-			require.Equal(t, part3.Used, part3.Peak)
+			require.GreaterOrEqual(t, part3.Peak, part3.Used)
 			peak = part3.Peak
 		case rebuildD160Part3Exit:
 			require.Zero(t, part3.Used)
 			require.Equal(t, peak, part3.Peak)
+			var count uint64
+			if reachedOverlap {
+				count = 1
+			}
+			require.Equal(t, count, fields["part3_contracts"])
 		}
 	}
 }

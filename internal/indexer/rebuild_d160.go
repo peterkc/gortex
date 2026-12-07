@@ -39,6 +39,7 @@ type rebuildD160Emitter struct {
 	input, recipe, profile string
 	pid                    int
 	seq                    uint64
+	part3Contracts         uint64
 }
 
 func withRebuildD160(ctx context.Context, witness store_pebble.Witness) context.Context {
@@ -83,6 +84,9 @@ func (e *rebuildD160Emitter) sample(cut string, contracts *store_pebble.Contract
 		zap.String("cut", cut), zap.Uint64("seq", e.seq), zap.Int("worker_pid", e.pid),
 		zap.String("witness_input", e.input), zap.String("witness_recipe", e.recipe), zap.String("profile", e.profile),
 		zap.Any("stages", charges),
+	}
+	if cut == rebuildD160Part3Exit && e.part3 != nil {
+		fields = append(fields, zap.Uint64("part3_contracts", e.part3Contracts))
 	}
 	if contracts != nil {
 		fields = append(fields, zap.Dict("sst_live", zap.Uint64("writers", contracts.Writers), zap.Uint64("iterators", contracts.Iterators)))

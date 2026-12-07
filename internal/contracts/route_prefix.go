@@ -404,7 +404,7 @@ func JoinRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts) {
 	if reg == nil {
 		return
 	}
-	rewrites, _ := collectRouterRewrites(reg, reg.All(), facts, nil, nil, nil)
+	rewrites, _ := collectRouterRewrites(reg, reg.All(), facts, nil, nil, nil, nil)
 	_ = applyRouterRewrites(reg, rewrites, nil)
 }
 
@@ -413,7 +413,11 @@ type routerRewrite struct {
 	list  []Contract
 }
 
-func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[string]RouterFacts, visitOpen func(Contract), charge, scratch RebuildCharge) ([]routerRewrite, error) {
+func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[string]RouterFacts, visitOpen func(Contract),
+	charge RebuildCharge, work *RebuildChargeScope, release func(uint64),
+) ([]routerRewrite, error) {
+	merged := charge.Scope(release)
+	defer merged.Close()
 	if charge != nil {
 		var self, mount, parent, modules, controllers uint64
 		for _, f := range facts {
@@ -423,13 +427,12 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 			modules = RebuildSum(modules, uint64(len(f.ModulePrefix)))
 			controllers = RebuildSum(controllers, uint64(len(f.ControllerModule)))
 		}
-		if err := charge("router merged facts", RebuildSum(
+		if err := merged.Reserve("router merged facts", RebuildSum(
 			RebuildSize(uint64(len(facts)), 16),
 			RebuildMapBytes[string, string](self), RebuildMapBytes[string, string](mount), RebuildMapBytes[string, string](parent),
 			RebuildMapBytes[string, bool](self), RebuildMapBytes[string, bool](mount),
 			RebuildMapBytes[string, string](modules), RebuildSize(2, RebuildMapBytes[string, string](controllers)),
 			RebuildMapBytes[string, bool](uint64(len(representatives))),
-			RebuildAppendBytes[routerRewrite](uint64(len(representatives))),
 		)); err != nil {
 			return nil, err
 		}
@@ -464,21 +467,39 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 
 	nestModulePrefix := joinNestModuleFacts(paths, facts)
 	var chargeErr error
+	prefixWork := charge.Scope(release)
+	defer prefixWork.Close()
+	var prefixBytes uint64
 	join := joinPaths
 	if charge != nil {
 		join = func(parts ...string) string {
-			if chargeErr == nil {
-				chargeErr = reserveRebuildPathJoin(charge, parts...)
-			}
 			if chargeErr != nil {
 				return ""
 			}
-			return joinPaths(parts...)
+			// The preceding fold result can overlap the new builder once.
+			n := RebuildSize(8, rebuildPathJoinBytes(parts...))
+			if chargeErr = prefixWork.Reserve("router prefix string", n); chargeErr != nil {
+				return ""
+			}
+			joined := joinPaths(parts...)
+			prefixWork.Release(prefixBytes)
+			prefixBytes = n
+			return joined
 		}
+	}
+	clearPrefix := func() {
+		prefixWork.Close()
+		prefixBytes = 0
 	}
 	chainPrefix := func(name string) string {
 		if chargeErr != nil {
 			return ""
+		}
+		mountWork := charge.Scope(release)
+		defer mountWork.Close()
+		var mountCharge RebuildCharge
+		if charge != nil {
+			mountCharge = mountWork.Reserve
 		}
 		prefix, err := routerMountChain(name, func(key string) string {
 			if mountConflict[key] {
@@ -493,7 +514,7 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 		}, func(key string) (string, bool) {
 			parent, ok := globalParent[key]
 			return parent, ok
-		}, nil, charge, join)
+		}, nil, mountCharge, join)
 		if err != nil {
 			chargeErr = err
 		}
@@ -523,17 +544,26 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 			continue
 		}
 
-		prefix := prefixForRoute(c, facts, globalSelf, selfConflict, chainPrefix, nestModulePrefix, join)
+		hasPrefix := prefixForRoute(c, facts, globalSelf, selfConflict, chainPrefix, nestModulePrefix, join) != ""
+		clearPrefix()
 		if chargeErr != nil {
 			return nil, chargeErr
 		}
-		if prefix == "" {
+		if !hasPrefix {
 			continue
 		}
 
 		// Rewrite every contract entry recorded for this ID (provider
 		// and any same-ID consumer) consistently.
-		items, err := reg.RebuildByID(charge, c.ID)
+		var bucketBytes uint64
+		var bucketCharge RebuildCharge
+		if charge != nil {
+			bucketCharge = func(what string, n uint64) error {
+				bucketBytes = n
+				return work.Reserve(what, n)
+			}
+		}
+		items, err := reg.RebuildByID(bucketCharge, c.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -557,19 +587,31 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 				return nil, chargeErr
 			}
 			if rp == "" {
+				clearPrefix()
 				continue
 			}
 			if charge != nil {
-				if err := reserveRebuildRouterRewrite(charge, scratch, items[i], rp); err != nil {
+				item, err := rewriteRouterContractChecked(charge, release, items[i], rp)
+				if err != nil {
 					return nil, err
 				}
+				items[i] = item
+			} else {
+				items[i] = RewriteRouterContract(items[i], rp)
 			}
-			items[i] = RewriteRouterContract(items[i], rp)
+			clearPrefix()
 			changed = true
 		}
 		if changed {
+			if charge != nil {
+				if err := work.Reserve("router rewrite list", RebuildAppendBytes[routerRewrite](1)); err != nil {
+					return nil, err
+				}
+			}
 			processed[c.ID] = true
 			rewrites = append(rewrites, routerRewrite{oldID: c.ID, list: items})
+		} else if charge != nil {
+			work.Release(bucketBytes)
 		}
 	}
 	return rewrites, nil

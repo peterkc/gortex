@@ -91,7 +91,7 @@ func TestRebuildGitPolicyMismatchRefusesBeforeBuild(t *testing.T) {
 			req.Witness.PlatformCatalogRevision = graph.PlatformCatalogRevision
 			req.Witness.Recipe = req.projectRecipe(cfg.Coverage.ClonesThreshold())
 			require.NoError(t, writeRebuildBuildRequest(ctx, lease, req, cfg, nil))
-			err = buildRebuildStages(ctx, lease, zap.NewNop(),
+			err = buildRebuildStages(ctx, rebuildEarlyInventoryBytes, lease, zap.NewNop(),
 				func(string, store_pebble.Profile) (*store_pebble.BuildStore, error) {
 					t.Fatal("mismatched Git proof reached private store")
 					return nil, nil

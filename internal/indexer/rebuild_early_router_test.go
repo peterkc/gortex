@@ -51,7 +51,7 @@ func TestRebuildEarlyRouterHiddenBucketSibling(t *testing.T) {
 			if tc.checkedMount {
 				facts[mount] = contracts.RouterFileFacts(mount, []byte("app.use('/api', router)"))
 			}
-			overlaps, err := joinRebuildRouterPrefixes(ctx, build.RebuildView(), reg, "", "", facts)
+			overlaps, err := joinRebuildRouterPrefixes(ctx, build.RebuildView(), reg, "", "", facts, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 			require.Empty(t, overlaps)
 			if tc.want == nil {
 				require.ErrorIs(t, err, errRebuildRouterFactsMissing)
@@ -157,7 +157,7 @@ func TestRebuildRouterHiddenOwnFile(t *testing.T) {
 					require.Empty(t, native.ByID("http::GET::/hidden/x"))
 				}
 			}
-			overlaps, err := joinRebuildRouterPrefixes(ctx, build.RebuildView(), reg, "", "", available)
+			overlaps, err := joinRebuildRouterPrefixes(ctx, build.RebuildView(), reg, "", "", available, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 			require.Empty(t, overlaps)
 			if tc.wantMissing != "" {
 				require.ErrorIs(t, err, errRebuildRouterFactsMissing)

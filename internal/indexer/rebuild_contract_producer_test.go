@@ -154,7 +154,7 @@ func PostPartial() {
 			_, err = head.PublishStage(ctx, files)
 			require.NoError(t, err)
 			r := rebuildContractReceiptReader{idx: idx, job: job, store: store, census: census, linkView: b.RebuildView()}
-			earlyFacts, err := idx.readRebuildEarlyContractFacts(ctx, b.RebuildView(), job, store, census, nil, nil)
+			earlyFacts, err := idx.readRebuildEarlyContractFacts(ctx, b.RebuildView(), job, store, census, nil, nil, &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes})
 			require.NoError(t, err)
 			idx.extractDIContracts(native)
 			idx.commitContracts(native)
