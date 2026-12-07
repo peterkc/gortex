@@ -5,21 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/query"
 	"github.com/zzet/gortex/internal/search/rerank"
 )
 
 const (
+	rebuildExploreRingInstruction = "These are provisional declaration matches with direct relationship evidence. No ranked result is claimed. Continue the task."
 	rebuildExploreHitInstruction  = "These are provisional source declaration matches. No ranked or relationship result is claimed. Continue the task."
 	rebuildExploreMissInstruction = "No matching source declarations in this scope. This is not a ranked or relationship result. Continue the task."
 )
 
 func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead, task string) (*mcp.CallToolResult, error) {
-	if err := read.snapshot.RequireStage(store_pebble.StageFileGraph); err != nil {
+	stage := store_pebble.StageFileGraph
+	if read.exploreRelationsRequired {
+		stage = store_pebble.StageRelations
+	}
+	if err := read.snapshot.RequireStage(stage); err != nil {
 		return nil, err
 	}
 	resolved, refusal := s.resolveScope(ctx, req, IntentLocate)
@@ -70,30 +79,48 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 			return nil, err
 		}
 	}
-	if len(nodes) > 0 && read.witness.Stage != store_pebble.StageFileGraph {
+	var targets []exploreTarget
+	if read.exploreRelationsRequired || (len(nodes) > 0 && read.witness.Stage != store_pebble.StageFileGraph) {
 		var missing *store_pebble.ErrLinksNotAvailable
-		if err := read.snapshot.RequireRelationCoverageContext(ctx, nil, nil); errors.As(err, &missing) {
+		err := read.snapshot.RequireRelationCoverageContext(ctx, nil, nil)
+		switch {
+		case errors.As(err, &missing) && !read.exploreRelationsRequired:
 			read.coverage = missing.Error()
-		} else if err != nil {
+		case err != nil:
 			return nil, err
+		default:
+			targets, err = read.exploreRings(ctx, opts, nodes)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := errors.Join(ctx.Err(), read.snapshot.ReadError()); err != nil {
 		return nil, err
 	}
-	instruction := rebuildExploreHitInstruction
+	instruction, heading := rebuildExploreHitInstruction, "DECLARATION-ONLY"
 	if len(nodes) == 0 {
 		instruction = rebuildExploreMissInstruction
+	} else if slices.ContainsFunc(targets, func(t exploreTarget) bool { return len(t.callers)+len(t.callees) != 0 }) {
+		instruction, heading = rebuildExploreRingInstruction, "DECLARATIONS AND DIRECT RELATIONS"
 	}
 	if !req.GetBool("localize", false) {
 		var body strings.Builder
-		fmt.Fprintf(&body, "EXPLORE — %s\n\nDECLARATION-ONLY\n%s", truncateOneLine(task, 200), instruction)
+		fmt.Fprintf(&body, "EXPLORE — %s\n\n%s\n%s", truncateOneLine(task, 200), heading, instruction)
 		for i, n := range nodes {
 			sep := "\n"
 			if i == 0 {
 				sep = "\n\n"
 			}
 			fmt.Fprintf(&body, "%s%d. %s  %s  ·  %s  ·  id: %s", sep, i+1, n.Name, n.Kind, nodeLoc(n), n.ID)
+			if len(targets) != 0 {
+				if callers := targets[i].callers; len(callers) != 0 {
+					fmt.Fprintf(&body, "\n   ^ callers: %s", joinNeighbors(callers))
+				}
+				if callees := targets[i].callees; len(callees) != 0 {
+					fmt.Fprintf(&body, "\n   v calls:   %s", joinNeighbors(callees))
+				}
+			}
 			if sig := compactLocalizationField(n.RetrievalMetadata().Signature, localizationMaxSignatureRunes); sig != "" {
 				fmt.Fprintf(&body, "\n```%s\n%s\n```", fenceLang(n.Language), sig)
 			}
@@ -114,12 +141,17 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 		path := nodeDisplayPath(n)
 		envelope.Files = append(envelope.Files, path)
 		envelope.Symbols = append(envelope.Symbols, n.ID)
-		envelope.Evidence = append(envelope.Evidence, localizationEvidence{
+		evidence := localizationEvidence{
 			Rank: i + 1, ID: n.ID, Name: compactLocalizationField(n.Name, localizationMaxNameRunes),
 			Kind: string(n.Kind), File: path, Line: n.StartLine, EndLine: n.EndLine,
 			QualName:  compactLocalizationField(meta.QualName, localizationMaxQualNameRunes),
 			Signature: compactLocalizationField(meta.Signature, localizationMaxSignatureRunes),
-		})
+		}
+		if len(targets) != 0 {
+			evidence.Callers = boundedLocalizationNeighborIDs(targets[i].callers, localizationMaxNeighborIDs)
+			evidence.Callees = boundedLocalizationNeighborIDs(targets[i].callees, localizationMaxNeighborIDs)
+		}
+		envelope.Evidence = append(envelope.Evidence, evidence)
 	}
 	body, err := json.Marshal(struct {
 		localizationExploreEnvelope
@@ -130,4 +162,81 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	}
 	s.localizationFor(ctx).keepOpenForTask(task)
 	return attachLocalizationHostEnvelope(mcp.NewToolResultText(string(body)), completion, nil), nil
+}
+
+// exploreRings adds only evidence from stages and coverage this request has checked.
+func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptions, nodes []*graph.Node) ([]exploreTarget, error) {
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	incoming := []graph.EdgeKind{graph.EdgeCalls, graph.EdgeReferences}
+	outgoing := []graph.EdgeKind{graph.EdgeCalls}
+	var pending *store_pebble.ErrStagePending
+	if err := read.snapshot.RequireStage(store_pebble.StageContracts); err == nil {
+		_, err := read.snapshot.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{read.checkout.RepoPrefix}}, true)
+		if err != nil {
+			return nil, err
+		}
+		incoming = append(incoming, graph.EdgeMatches)
+		outgoing = append(outgoing, graph.EdgeMatches)
+	} else if !errors.As(err, &pending) {
+		return nil, err
+	}
+	targets := make([]exploreTarget, len(nodes))
+	for i, n := range nodes {
+		callers, err := read.exploreRing(ctx, opts, n.ID, graph.DirectionBackward, incoming)
+		if err != nil {
+			return nil, err
+		}
+		callees, err := read.exploreRing(ctx, opts, n.ID, graph.DirectionForward, outgoing)
+		if err != nil {
+			return nil, err
+		}
+		targets[i] = exploreTarget{callers: callers, callees: callees}
+	}
+	return targets, nil
+}
+
+func (read *rebuildRead) exploreRing(ctx context.Context, opts query.QueryOptions, seed string, dir graph.Direction, kinds []graph.EdgeKind) ([]*graph.Node, error) {
+	// The native walk limit includes the seed. Keep only that bounded set of
+	// distinct neighbours in native edge-priority order, then project the ring.
+	const limit = exploreRingCap*3 - 1
+	best := make([]graph.FrontierHop, 0, limit+1)
+	before := func(a, b graph.FrontierHop) bool {
+		pair := []*graph.Edge{b.Edge, a.Edge}
+		query.SortEdgesForPage(pair)
+		return pair[0] == a.Edge
+	}
+	err := read.snapshot.VisitFrontier(ctx, seed, dir, kinds, func(h graph.FrontierHop) {
+		n := h.Neighbor
+		if n.ID == seed || graph.IsUnresolvedTarget(n.ID) || strings.HasPrefix(n.ID, "external::") ||
+			n.RepoPrefix != read.checkout.RepoPrefix || !opts.ScopeAllows(n) {
+			return
+		}
+		// Keep the first edge under the native comparator for a repeated endpoint.
+		if i := slices.IndexFunc(best, func(p graph.FrontierHop) bool { return p.Neighbor.ID == n.ID }); i >= 0 {
+			if !before(h, best[i]) {
+				return
+			}
+			best = slices.Delete(best, i, i+1)
+		}
+		i := sort.Search(len(best), func(i int) bool { return before(h, best[i]) })
+		if i < limit {
+			best = slices.Insert(best, i, h)
+			if len(best) > limit {
+				best[limit] = graph.FrontierHop{}
+				best = best[:limit]
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]*graph.Node, 0, len(best))
+	for _, h := range best {
+		if opts.SearchNodeFilter(h.Neighbor) {
+			nodes = append(nodes, h.Neighbor)
+		}
+	}
+	return ringNeighbors(nodes, seed, exploreRingCap), nil
 }

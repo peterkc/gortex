@@ -41,6 +41,8 @@ type rebuildRead struct {
 	nameOnly     bool
 	manifestOnly bool
 
+	exploreRelationsRequired bool
+
 	// partial and coverage describe a successful reply with withheld sections.
 	partial  bool
 	coverage string
@@ -78,7 +80,8 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 			return finishRebuildRead(ctx, leaf, read, mcp.NewToolResultError(err.Error()), nil)
 		}
 		capabilities.required = append(capabilities.required, nested.required...)
-		unsupported = unsupported || nested.requireComplete || len(nested.required) > 0 || len(nested.optional) > 0
+		capabilities.optional = append(capabilities.optional, nested.optional...)
+		capabilities.requireComplete = capabilities.requireComplete || nested.requireComplete
 	}
 	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline" || leaf.Params.Name == "explore") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
 		if err := snap.RequireStage(store_pebble.StageContracts); err != nil {
@@ -93,7 +96,11 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		}
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned Explore ranked retrieval: %w", errors.ErrUnsupported))
 	}
-	if unsupported || OverlayViewFromContext(ctx) != nil {
+	read.exploreRelationsRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapIncomingEdges)
+	otherRequired := slices.ContainsFunc(capabilities.required, func(id graphview.CapabilityID) bool {
+		return !read.exploreRelationsRequired || id != graphview.CapIncomingEdges
+	})
+	if unsupported || capabilities.requireComplete || len(capabilities.optional) != 0 || otherRequired || OverlayViewFromContext(ctx) != nil {
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
 	}
 	overlay, err := s.snapshotOverlayRequestForCtx(ctx)

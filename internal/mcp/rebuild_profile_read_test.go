@@ -85,6 +85,9 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		return &graph.Edge{From: from, To: to, Kind: kind, FilePath: file, Line: line, Origin: graph.OriginASTInferred}
 	}
 	f.edges = []*graph.Edge{edge(ids[0], "middle", graph.EdgeCalls, 2), edge("middle", ids[2], graph.EdgeCalls, 3), edge(ids[0], "middle", graph.EdgeContains, 8)}
+	if marker == 8 {
+		f.edges = append(f.edges, edge("tail", "seed", graph.EdgeReferences, 24))
+	}
 	// No incoming-kind ties in the walk parity fixture. D61 covers edge
 	// tie order separately from equal-score search ties.
 	incoming := []graph.EdgeKind{graph.EdgeReferences, graph.EdgeTests, graph.EdgeImports, graph.EdgeImplements}
@@ -111,7 +114,7 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		Nodes: f.nodes, Edges: append(append([]*graph.Edge(nil), f.edges...), raw),
 	}))
 	manifestFiles := []store_pebble.ManifestFile{{Path: file, Kind: 'f', Language: "go"}}
-	if marker == 3 {
+	if marker == 3 || marker == 8 {
 		const siblingFile = "sibling/src/b.go"
 		n := &graph.Node{ID: "sibling/src/b.go::Reachable", Name: "Reachable", FilePath: siblingFile, RepoPrefix: "sibling", Kind: graph.KindFunction, Language: "go", StartLine: 1}
 		require.NoError(t, worker.AddParsedFile("sibling", store_pebble.ParseFacts{
@@ -138,7 +141,7 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	base, err := worker.RetainFileGraph(ctx, fileGraph)
 	require.NoError(t, err)
 	f.publish(t, fileGraph)
-	if stop == store_pebble.StageFileGraph && marker != 5 {
+	if stop == store_pebble.StageFileGraph && marker != 5 && marker != 8 {
 		return f
 	}
 	var valid bool
@@ -153,6 +156,23 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	require.NoError(t, worker.CheckRebuildIsolationCoverage(deferred))
 	relations, err := worker.PrepareRelations(ctx, t.TempDir(), base, nil)
 	require.NoError(t, err)
+	if marker == 8 {
+		f.outlineRelations = relations
+		retained, err := worker.RetainRelations(ctx, base, relations)
+		require.NoError(t, err)
+		match := &graph.Edge{From: "seed", To: "tail", Kind: graph.EdgeMatches, FilePath: file, Line: 25,
+			Origin: graph.OriginASTResolved, Confidence: 1, ConfidenceLabel: "EXTRACTED"}
+		require.NoError(t, worker.WithRebuildContractRecords(ctx, func(records *store_pebble.RebuildContractRecords) error {
+			present, err := records.RememberMatchEndpoints(match, "repo")
+			require.NoError(t, err)
+			require.True(t, present)
+			f.outlineContracts, err = worker.PrepareContracts(ctx, t.TempDir(), retained, func(yield func(store_pebble.RebuildContractBatch, error) bool) {
+				yield(store_pebble.RebuildContractBatch{Edges: []*graph.Edge{match}}, nil)
+			}, store_pebble.ContractCoverage{})
+			return err
+		}))
+		return f
+	}
 	if marker == 5 {
 		f.outlineRelations = relations
 		if len(deferred) == 0 {
