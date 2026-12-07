@@ -210,8 +210,7 @@ func (read *rebuildRead) exploreRing(ctx context.Context, opts query.QueryOption
 	}
 	err := read.snapshot.VisitFrontier(ctx, seed, dir, kinds, func(h graph.FrontierHop) {
 		n := h.Neighbor
-		if n.ID == seed || graph.IsUnresolvedTarget(n.ID) || strings.HasPrefix(n.ID, "external::") ||
-			n.RepoPrefix != read.checkout.RepoPrefix || !opts.ScopeAllows(n) {
+		if n.ID == seed || graph.IsUnresolvedTarget(n.ID) || strings.HasPrefix(n.ID, "external::") {
 			return
 		}
 		// Keep the first edge under the native comparator for a repeated endpoint.
@@ -235,7 +234,7 @@ func (read *rebuildRead) exploreRing(ctx context.Context, opts query.QueryOption
 	}
 	nodes := make([]*graph.Node, 0, len(best))
 	for _, h := range best {
-		if opts.SearchNodeFilter(h.Neighbor) {
+		if h.Neighbor.RepoPrefix == read.checkout.RepoPrefix && opts.ScopeAllows(h.Neighbor) && opts.SearchNodeFilter(h.Neighbor) {
 			nodes = append(nodes, h.Neighbor)
 		}
 	}
