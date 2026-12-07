@@ -121,7 +121,7 @@ func sealDecodePrice(raw []byte) (ContractsSealDecode, error) {
 		}
 		d.strings(6)
 		_ = d.boolean()
-		if stamp := d.bytes(); len(stamp) != 0 {
+		if stamp := d.bytes(); len(stamp) != 0 && stamp[0] == 2 {
 			// time.UnmarshalBinary may allocate FixedZone("", offset).
 			// Go 1.27.3 time/zoneinfo.go:23–61,130–139: a 104 B
 			// Location, one 32 B zone and one 16 B transition.
