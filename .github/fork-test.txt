@@ -1,0 +1,7 @@
+# b3 stack head eb85273f (2D.3 fix2 + 2D.4 fix1) pre-handoff GREEN (impl selectors; both mcp -run lines joined into one); information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPExportCypherWire|TestRebuildMCPExportCypherProof|TestRebuildMCPExportCypherFacade|TestRebuildExportBuiltinBoundary|TestRebuildExportStoredEdgeScope|TestRebuildMCPEdgeAuditWire|TestRebuildMCPEdgeAuditProof|TestRebuildMCPEdgeAuditLease|TestRebuildMCPEdgeAuditIntegrityReadError)$
+pkg ./internal/graph/store_pebble ^(TestPebbleEdgeAuditGraphIntegrity|TestPebbleEdgeAuditIntegritySampleCap)$
