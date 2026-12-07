@@ -1,0 +1,10 @@
+# b2M WHOLE on a2ee9eb2: WHOLE-PACKAGE race: store_pebble whole + indexer in four name groups (lines as in b2m-info) (part4 decode folder seal e3d21cae; expectation decode/REPORT.md)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/graph/store_pebble .
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
