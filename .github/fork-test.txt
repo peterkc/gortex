@@ -1,0 +1,7 @@
+# b3 AC-78 native oracle round 1 (gortex-research) on 883a529d (test-only commit on native 511e5b3c)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^TestB3AC78Oracle$
+evidence internal/mcp/testdata/b3ac78/evidence.txt
