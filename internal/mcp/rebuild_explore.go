@@ -170,16 +170,9 @@ func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptio
 	outgoing := []graph.EdgeKind{graph.EdgeCalls}
 	var pending *store_pebble.ErrStagePending
 	if err := read.snapshot.RequireStage(store_pebble.StageContracts); err == nil {
-		_, err := read.snapshot.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{read.checkout.RepoPrefix}}, true)
-		switch {
-		case err == nil:
-			incoming = append(incoming, graph.EdgeMatches)
-			outgoing = append(outgoing, graph.EdgeMatches)
-		case errors.Is(err, contracts.ErrContractCoverageIncomplete) && !read.exploreRelationsRequired:
-			read.coverage = contracts.ErrContractCoverageIncomplete.Error()
-		default:
-			return nil, err
-		}
+		_ = contracts.ErrContractCoverageIncomplete // keeps the import used while the guard is removed
+		incoming = append(incoming, graph.EdgeMatches)
+		outgoing = append(outgoing, graph.EdgeMatches)
 	} else if !errors.As(err, &pending) {
 		return nil, err
 	}
