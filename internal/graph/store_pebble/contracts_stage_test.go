@@ -1149,3 +1149,35 @@ func TestContractsSealWideProducerRows(t *testing.T) {
 	}))
 	require.Equal(t, envCount, ids)
 }
+
+func TestContractsSealSeparatorReservation(t *testing.T) {
+	shared := strings.Repeat("x", 8192)
+	for _, tc := range []struct {
+		name, prev, next string
+	}{
+		{"long-shared-prefix", shared + "a-tail", shared + "b-tail"},
+		{"adjacent-last-byte", shared + "a", shared + "b"},
+		{"ff-suffix", "a\xff\xff", "b"},
+		{"ff-prefix", "\xff\xffa-tail", "\xff\xffb-tail"},
+		{"all-ff", "\xff\xff", "\xff\xff\xff"},
+		{"key-is-prefix", shared, shared + "suffix"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev, next := []byte(tc.prev), []byte(tc.next)
+			cmp := pebble.DefaultComparer
+			require.Negative(t, cmp.Compare(prev, next))
+			a := pebble.MakeInternalKey(prev, 0, pebble.InternalKeyKindSet)
+			b := pebble.MakeInternalKey(next, 0, pebble.InternalKeyKindSet)
+			sep := a.Separator(cmp.Compare, cmp.Separator, nil, b)
+			var charge sealWriterCharge
+			charge = charge.prospective(nil, prev, nil)
+			end := a.Successor(cmp.Compare, cmp.Successor, nil)
+			require.GreaterOrEqual(t, charge.lastSep, uint64(len(end.UserKey)), "single-row EOF separator")
+			charge = charge.prospective(prev, next, nil)
+			require.GreaterOrEqual(t, charge.sepBytes, uint64(len(sep.UserKey)), "lower index separator sum")
+			require.GreaterOrEqual(t, charge.maxSep, uint64(len(sep.UserKey)), "lower index separator maximum")
+			end = b.Successor(cmp.Compare, cmp.Successor, nil)
+			require.GreaterOrEqual(t, charge.lastSep, uint64(len(end.UserKey)), "final EOF separator")
+		})
+	}
+}
