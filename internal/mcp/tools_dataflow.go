@@ -126,11 +126,30 @@ func (s *Server) handleTracePath(ctx context.Context, req mcp.CallToolRequest) (
 		MinTier:           req.GetString("min_tier", ""),
 		IncludeReferences: req.GetBool("include_references", true),
 	}
-	// callpath.New builds its traversal state over a graph.Store, so this
-	// path is computed over the base corpus even when the request carries an
-	// overlay or a routed view, and says so on the response under one.
-	res := callpath.New(s.graph).ShortestPath(source, sink, opts)
-	annotateBaseScoped(ctx, graphview.CapSyntaxGraph, graphview.CapResolutionLocal)
+	var reader callpath.Reader = s.graph
+	if read := rebuildReadFromContext(ctx); read != nil {
+		// Calls and Matches need the same complete proof as the count readers.
+		if err := requireRebuildCountCoverage(ctx, read); err != nil {
+			return nil, err
+		}
+		resolved, refusal := s.resolveScope(ctx, req, IntentReach)
+		if refusal != nil {
+			return refusal, nil
+		}
+		session, bound := s.sessionScopeOptions(ctx)
+		if !rebuildFileScopeAllows(queryOptionsForResolvedScope(resolved), read.checkout) ||
+			(bound && !rebuildFileScopeAllows(session, read.checkout)) {
+			return symbolNotFoundGuidance(source), nil
+		}
+		reader = &baseGraphReader{base: read.snapshot, repoPrefix: read.checkout.RepoPrefix}
+		if s.rebuildWorkspaceHasOtherRepo(read.checkout) {
+			read.partial, read.coverage = true, rebuildCountCrossRepoCoverage
+		}
+	} else {
+		// Native paths deliberately stay base-scoped under an overlay or routed view.
+		annotateBaseScoped(ctx, graphview.CapSyntaxGraph, graphview.CapResolutionLocal)
+	}
+	res := callpath.New(reader).ShortestPath(source, sink, opts)
 
 	if s.isGCX(ctx, req) {
 		payload, encErr := encodeTracePath(res)
