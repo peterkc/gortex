@@ -16,6 +16,7 @@ import (
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/query"
 	"go.uber.org/zap"
 )
@@ -30,11 +31,27 @@ type ac78Request struct {
 }
 
 type ac78Reply struct {
-	Name    string                 `json:"name"`
-	Request json.RawMessage        `json:"request"`
-	Reply   *mcplib.CallToolResult `json:"reply"`
-	ETag    *string                `json:"etag"`
-	Panic   string                 `json:"panic,omitempty"`
+	Name             string                 `json:"name"`
+	Request          json.RawMessage        `json:"request"`
+	Reply            *mcplib.CallToolResult `json:"reply"`
+	ETag             *string                `json:"etag"`
+	Panic            string                 `json:"panic,omitempty"`
+	AnalysisSnapshot *ac78AnalysisSnapshot  `json:"analysis_snapshot,omitempty"`
+	TextIndex        string                 `json:"text_index,omitempty"`
+}
+
+type ac78AnalysisSnapshot struct {
+	State            string `json:"state"`
+	Epoch            uint64 `json:"epoch,omitempty"`
+	EdgeIdentity     int    `json:"edge_identity"`
+	Nodes            int    `json:"nodes"`
+	Edges            int    `json:"edges"`
+	AnalysisRevision uint64 `json:"analysis_revision"`
+}
+
+type ac78TextSource struct {
+	indexer *indexer.Indexer
+	name    string
 }
 
 var ac78MixedRequests = []ac78Request{
@@ -82,8 +99,10 @@ func ac78Replies(t *testing.T, full, selected ac78Capture, evidence map[string][
 		{name: "control", graph: "control-graph.ndjson"},
 	}
 	requests := append(slices.Clone(ac78MixedRequests), ac78ExtraRequests...)
+	requests = append(requests, ac78TopologyRequests("z.go::Read", `len("a")`, "z.go", false)...)
 	for _, c := range cases {
 		capture := c.capture
+		text := ac78TextSource{capture.idx, "native-" + c.name}
 		if c.graph != "" {
 			data, err := ac78Data.ReadFile(ac78DataDir + c.graph)
 			if c.name == "control" && errors.Is(err, fs.ErrNotExist) {
@@ -98,12 +117,13 @@ func ac78Replies(t *testing.T, full, selected ac78Capture, evidence map[string][
 				evidence["replies/control-status.json"] = append(status, '\n')
 			}
 			capture = ac78LoadGraph(t, data, full.idx.RootPath())
+			text = ac78TextSource{full.idx, "native-full"}
 		}
-		evidence["replies/"+c.name+"/replies.ndjson"] = ac78RunRequests(t, c.name, capture, requests, checks)
+		evidence["replies/"+c.name+"/replies.ndjson"] = ac78RunRequests(t, c.name, capture, requests, checks, text)
 	}
 }
 
-func ac78RunRequests(t *testing.T, arm string, capture ac78Capture, requests []ac78Request, checks *ac78Checks) []byte {
+func ac78RunRequests(t *testing.T, arm string, capture ac78Capture, requests []ac78Request, checks *ac78Checks, text ac78TextSource) []byte {
 	t.Helper()
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
@@ -122,19 +142,40 @@ func ac78RunRequests(t *testing.T, arm string, capture ac78Capture, requests []a
 		var req mcplib.CallToolRequest
 		args := make(map[string]any)
 		require.NoError(t, json.Unmarshal([]byte(probe.args), &args), probe.label)
-		args["format"] = "json"
+		if _, explicit := args["format"]; !explicit {
+			args["format"] = "json"
+		}
 		req.Params.Name = probe.tool
 		req.Params.Arguments = args
 		request, err := json.Marshal(req)
 		require.NoError(t, err, probe.label)
-		var panicCause string
+		row := ac78Reply{Name: probe.label, Request: request}
+		if probe.tool == "find_declaration" {
+			require.NotNil(t, text.indexer, "native fixture text index for %s", arm)
+			require.Equal(t, idx.RootPath(), text.indexer.RootPath(), "text root for %s", arm)
+			// Only this handler borrows the native file ledger. Its reader and
+			// engine still serve the exact replay graph for the declaration join.
+			srv.indexer = text.indexer
+			row.TextIndex = text.name
+		}
 		res, err := func() (res *mcplib.CallToolResult, err error) {
 			defer func() {
 				if r := recover(); r != nil {
-					panicCause = fmt.Sprint(r)
-					res, err = nil, fmt.Errorf("panic: %s", panicCause)
+					row.Panic = fmt.Sprint(r)
+					res, err = nil, fmt.Errorf("panic: %s", row.Panic)
 				}
 			}()
+			if probe.tool == "get_communities" {
+				// The loop creates a private server per request. Populate only this
+				// one, synchronously, so it cannot answer with a pending placeholder.
+				srv.populateAnalysisContext(t.Context(), true, false)
+				srv.analysisMu.RLock()
+				ready := srv.analysisSnapshotCurrentLocked()
+				srv.analysisMu.RUnlock()
+				if !ready {
+					return nil, errors.New("get_communities: no current analysis snapshot")
+				}
+			}
 			return probe.handle(srv, t.Context(), req)
 		}()
 		label := arm + "/" + probe.label
@@ -179,7 +220,34 @@ func ac78RunRequests(t *testing.T, arm string, capture ac78Capture, requests []a
 			}
 			checks.record(t, label+"/etag", "nonempty", tag, tag != "")
 		}
-		require.NoError(t, enc.Encode(ac78Reply{probe.label, request, res, etag, panicCause}))
+		switch probe.tool {
+		case "get_repo_outline", "get_architecture", "get_communities":
+			srv.analysisMu.RLock()
+			state := "cold"
+			token := srv.currentCommunityToken()
+			if srv.analysisSnapshotCurrentLocked() {
+				state = "populated"
+				token = srv.communitiesToken
+			}
+			row.AnalysisSnapshot = &ac78AnalysisSnapshot{
+				State: state, Epoch: srv.analysisEpoch, EdgeIdentity: token.edgeIdentity,
+				Nodes: token.nodeCount, Edges: token.edgeCount, AnalysisRevision: token.analysisRevision,
+			}
+			srv.analysisMu.RUnlock()
+			want := "cold"
+			if probe.tool == "get_communities" {
+				want = "populated"
+			}
+			checks.equal(t, label+"/snapshot-state", want, state)
+		case "find_declaration":
+			var found struct {
+				Scanned int `json:"use_sites_scanned"`
+			}
+			_ = json.Unmarshal([]byte(jsonText), &found)
+			checks.equal(t, label+"/use-sites-scanned", 1, found.Scanned)
+		}
+		row.Reply, row.ETag = res, etag
+		require.NoError(t, enc.Encode(row))
 	}
 	return out.Bytes()
 }

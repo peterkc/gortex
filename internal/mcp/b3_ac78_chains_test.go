@@ -45,7 +45,8 @@ func ac78ChainCases(t *testing.T, base string, roots map[string]string, evidence
 		replyPrefix := "replies/" + name + "/"
 		var c ac78ChainSpec
 		evidence[prefix+"case.json"] = ac78CaseInput(t, name+"/case.json", &c)
-		requests := c.requests(single)
+		requests := append(c.requests(single), ac78TopologyRequests(c.From, "start().open().push()", "src/f.ts", false)...)
+		text := ac78TextSource{capture.idx, "native-" + name}
 		type variant struct {
 			name  string
 			sites []int
@@ -55,7 +56,7 @@ func ac78ChainCases(t *testing.T, base string, roots map[string]string, evidence
 			variants[0].sites = []int{0, 1}
 			variants = append(variants, variant{"first", []int{0}}, variant{"second", []int{1}})
 		}
-		sourceReply := ac78RunRequests(t, name+"-source", capture, requests, checks)
+		sourceReply := ac78RunRequests(t, name+"-source", capture, requests, checks, text)
 		evidence[replyPrefix+"source.ndjson"] = sourceReply
 		rows, edits, exact := ac78CheckEdits(t, name, evidence[prefix+"graph.ndjson"], evidence, checks)
 		require.Len(t, edits, len(variants[0].sites))
@@ -79,7 +80,7 @@ func ac78ChainCases(t *testing.T, base string, roots map[string]string, evidence
 		} else {
 			selected = "constructed_graph_fallback"
 			graphCapture := ac78LoadGraph(t, fallbackData, capture.idx.RootPath())
-			baseline = ac78RunRequests(t, name+"-graph", graphCapture, requests, checks)
+			baseline = ac78RunRequests(t, name+"-graph", graphCapture, requests, checks, text)
 			evidence[replyPrefix+"graph.ndjson"] = baseline
 		}
 		ac78PutJSON(t, evidence, prefix+"status.json", map[string]any{"input": selected, "native_before": exact, "ordinary_lookup": ordinary})
@@ -101,7 +102,7 @@ func ac78ChainCases(t *testing.T, base string, roots map[string]string, evidence
 			}
 			control := ac78LoadGraph(t, ac78ApplyEdits(baseRows, selectedEdits), capture.idx.RootPath())
 			label := branch + "-" + v.name
-			reply := ac78RunRequests(t, name+"-"+label, control, requests, checks)
+			reply := ac78RunRequests(t, name+"-"+label, control, requests, checks, text)
 			evidence[replyPrefix+label+".ndjson"] = reply
 			ac78CheckChain(t, name+"/"+label, reply, c, single, v.name == "both", checks)
 			if single && v.name == "both" {
@@ -204,8 +205,14 @@ func ac78ChainReplies(stream []byte) map[string]ac78ChainReply {
 			} `json:"reply"`
 		}
 		var body ac78ChainReply
-		if json.Unmarshal(line, &row) == nil && json.Unmarshal(row.Reply.Structured, &body) == nil {
-			bodies[row.Name] = body
+		if json.Unmarshal(line, &row) != nil {
+			continue
+		}
+		switch row.Name {
+		case "trace", "sink_pack_on", "sink_pack_off", "middle_pack_on", "middle_pack_off":
+			if json.Unmarshal(row.Reply.Structured, &body) == nil {
+				bodies[row.Name] = body
+			}
 		}
 	}
 	return bodies

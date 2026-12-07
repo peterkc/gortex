@@ -138,7 +138,9 @@ func ac78SyntheticCases(t *testing.T, base string, roots map[string]string, evid
 	stream, err := ac78GraphNDJSON(nodes, edges)
 	require.NoError(t, err)
 	evidence["capture/bucket/padded-graph.ndjson"] = stream
-	nativeReply := ac78RunRequests(t, "bucket-native", native, ac78BucketRequests, checks)
+	requests := append(slices.Clone(ac78BucketRequests), ac78TopologyRequests("bucket.go::SentinelProbe", `len("a")`, "bucket.go", true)...)
+	text := ac78TextSource{native.idx, "native-bucket"}
+	nativeReply := ac78RunRequests(t, "bucket-native", native, requests, checks, text)
 	evidence["replies/bucket-native/replies.ndjson"] = nativeReply
 	nativePack := ac78BucketPack(t, "bucket-native", nativeReply, 4, checks)
 
@@ -154,7 +156,7 @@ func ac78SyntheticCases(t *testing.T, base string, roots map[string]string, evid
 	evidence["capture/bucket/control.ndjson"] = controlBytes
 	control := ac78LoadGraph(t, controlBytes, native.idx.RootPath())
 	require.Equal(t, nativeCount-1, control.store.NodeCount())
-	controlReply := ac78RunRequests(t, "bucket-control", control, ac78BucketRequests, checks)
+	controlReply := ac78RunRequests(t, "bucket-control", control, requests, checks, text)
 	evidence["replies/bucket-control/replies.ndjson"] = controlReply
 	controlPack := ac78BucketPack(t, "bucket-control", controlReply, 3, checks)
 	checks.record(t, "bucket/native-stale-tag", "same nonempty native etag in both full packs", []string{nativePack.ETag, controlPack.ETag}, nativePack.ETag != "" && nativePack.ETag == controlPack.ETag)
@@ -165,7 +167,7 @@ func ac78SyntheticCases(t *testing.T, base string, roots map[string]string, evid
 	conditional := ac78BucketRequests[0]
 	conditional.label = "native_tag_replay"
 	conditional.args = strings.TrimSuffix(conditional.args, "}") + `,"if_none_match":` + strconv.Quote(nativePack.ETag) + `}`
-	conditionalReply := ac78RunRequests(t, "bucket-conditional", control, []ac78Request{conditional}, checks)
+	conditionalReply := ac78RunRequests(t, "bucket-conditional", control, []ac78Request{conditional}, checks, ac78TextSource{})
 	evidence["replies/bucket-conditional/replies.ndjson"] = conditionalReply
 	conditionalPack := ac78BucketPack(t, "bucket-conditional", conditionalReply, 0, checks)
 	checks.equal(t, "bucket/native-stale-validator", true, conditionalPack.NotModified)
@@ -192,7 +194,9 @@ func ac78BucketPack(t *testing.T, name string, reply []byte, want int, checks *a
 		} `json:"reply"`
 	}
 	var body ac78ObservedPack
-	err := json.Unmarshal(reply, &envelope)
+	// The pack request leads the stream; topology probes follow it.
+	line, _, _ := bytes.Cut(reply, []byte{'\n'})
+	err := json.Unmarshal(line, &envelope)
 	if err == nil {
 		err = json.Unmarshal(envelope.Reply.Structured, &body)
 	}
