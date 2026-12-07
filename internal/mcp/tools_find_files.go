@@ -148,9 +148,6 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 	ownerAllowed := false
 	if read != nil {
 		ownerAllowed = rebuildFileScopeAllows(scopeOpts, read.checkout) && (!sessionBound || rebuildFileScopeAllows(sessionOpts, read.checkout))
-		if ownerAllowed && !read.manifestOnly {
-			files = read.snapshot.NodesByKind(graph.KindFile)
-		}
 	} else if projection, ok := reader.(graph.ScopedNodeProjectionSequencer); ok && len(resolved.RepoAllow) > 0 {
 		// ScopeAllows also admits unowned nodes. Keep one projection so its
 		// ID order matches the original kind traversal for equal-path ties.
@@ -225,7 +222,23 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 			depth:    strings.Count(rel, "/"),
 		})
 	}
-	if read != nil && read.manifestOnly && ownerAllowed {
+	visitFile := func(n *graph.Node) {
+		if debug {
+			visited++
+		}
+		if n == nil || (read != nil && n.RepoPrefix != read.checkout.RepoPrefix) {
+			return
+		}
+		if sessionBound && !sessionOpts.ScopeAllows(n) {
+			return
+		}
+		if !scopeOpts.ScopeAllows(n) {
+			return
+		}
+		match(repoRelativePath(n), n.RepoPrefix, n.Language, n.ID)
+	}
+	switch {
+	case read != nil && read.manifestOnly && ownerAllowed:
 		repo := read.checkout.RepoPrefix
 		err := read.snapshot.ManifestFiles(ctx, func(row store_pebble.ManifestFile) error {
 			if debug {
@@ -242,25 +255,13 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 		if err != nil {
 			return nil, err
 		}
-	}
-	if files != nil {
+	case read != nil && ownerAllowed:
+		if err := read.snapshot.VisitNodesByKind(ctx, graph.KindFile, visitFile); err != nil {
+			return nil, err
+		}
+	case files != nil:
 		for n := range files {
-			if debug {
-				visited++
-			}
-			if n == nil {
-				continue
-			}
-			if read != nil && n.RepoPrefix != read.checkout.RepoPrefix {
-				continue
-			}
-			if sessionBound && !sessionOpts.ScopeAllows(n) {
-				continue
-			}
-			if !scopeOpts.ScopeAllows(n) {
-				continue
-			}
-			match(repoRelativePath(n), n.RepoPrefix, n.Language, n.ID)
+			visitFile(n)
 		}
 	}
 	if debug {

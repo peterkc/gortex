@@ -24,7 +24,7 @@ func (s *Server) registerWalkGraphTool() {
 			mcp.WithString("id", mcp.Required(), mcp.Description("Start symbol node ID (e.g. pkg/server.go::HandleRequest).")),
 			mcp.WithString("edge_kinds", mcp.Description("Comma-separated edge kinds to follow (default: calls). Valid kinds: "+edgeKindList+".")),
 			mcp.WithString("direction", mcp.Description("Traversal direction: out (default — follow outgoing edges), in (incoming), or both (undirected).")),
-			mcp.WithString("community", mcp.Description("Constrain the walk to a single detected community. Accepts a community ID or label. Neighbours in a different community are dropped; structural nodes with no community membership still pass. No-op until community detection has run.")),
+			mcp.WithString("community", mcp.Description("Constrain the walk to a single detected community. Accepts a community ID or label. Neighbours in a different community are dropped; structural nodes with no community membership still pass. On native reads this is a no-op until community detection has run. Unavailable on pinned rebuild reads.")),
 			mcp.WithNumber("token_budget", mcp.Description("Approximate token ceiling for the encoded result (default 6000). The walk stops adding nodes once the estimate would exceed this.")),
 			mcp.WithNumber("max_depth", mcp.Description("Hard cap on BFS depth, applied even when the token budget would allow deeper expansion (default 8).")),
 			mcp.WithString("format", mcp.Description("Output format: json (default), gcx (GCX1 compact wire format), or toon.")),
@@ -102,7 +102,7 @@ func (s *Server) handleWalkGraph(ctx context.Context, req mcp.CallToolRequest) (
 		return symbolNotFoundGuidance(id), nil
 	}
 
-	// Optional community constraint: accept either a community ID or
+	// On native reads, accept either a community ID or
 	// label and resolve it to an ID, then hand the walk the node->comm
 	// map so it can drop cross-community neighbours. A nil community
 	// result (analysis not yet run) makes the filter a no-op.

@@ -239,6 +239,8 @@ func (s *Server) symbolPageIdentity(ctx context.Context, req mcplib.CallToolRequ
 	known := false
 	if read := rebuildReadFromContext(ctx); read != nil {
 		identity["publication"] = read.witness
+		identity["checkout_root"] = read.checkout.CheckoutRoot
+		identity["checkout_repo"] = read.checkout.RepoPrefix
 		known = true
 	} else if revision, ok := s.readerFor(ctx).(interface{ SearchMutationRevision() (uint64, bool) }); ok {
 		v, hasRevision := revision.SearchMutationRevision()
@@ -335,7 +337,8 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 	entry.owner.recordSearch(q)
 	ctx = context.WithValue(ctx, symbolPageOwnerKey{}, entry.owner)
 	ctx = context.WithValue(ctx, symbolPageCacheKey{}, s.symbolPages(ctx))
-	scope, refusal := s.resolveScope(ctx, requestWithInlineScopeClauses(req, parseFieldQuery(q)), IntentLocate)
+	fq := parseFieldQuery(q)
+	scope, refusal := s.resolveScope(ctx, requestWithInlineScopeClauses(req, fq), IntentLocate)
 	if refusal != nil {
 		return refusal, nil, true
 	}
@@ -346,7 +349,10 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 	if identity != entry.identity {
 		return symbolPageError("query, scope, or view changed"), nil, true
 	}
-	if rebuildReadFromContext(ctx) == nil && !symbolPageRevisionKnown(s.readerFor(ctx)) {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		// The sequence and this request have the same query and publication.
+		read.markDeclarationSearch(fq)
+	} else if !symbolPageRevisionKnown(s.readerFor(ctx)) {
 		return symbolPageError("view has no authoritative mutation revision"), nil, true
 	}
 	replay, ok, replayErr := entry.storage.replay(ctx, cursor.Page)

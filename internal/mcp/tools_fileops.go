@@ -616,6 +616,10 @@ func (s *Server) withAbsPath(ctx context.Context, n *graph.Node) *graph.Node {
 		return nil
 	}
 	cp := *n
+	if read := rebuildReadFromContext(ctx); read != nil {
+		cp.AbsoluteFilePath = read.absoluteFilePath(n)
+		return &cp
+	}
 	if abs, err := s.resolveNodePath(ctx, n); err == nil {
 		cp.AbsoluteFilePath = abs
 	}

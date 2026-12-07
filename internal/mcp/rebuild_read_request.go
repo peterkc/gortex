@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	wire "github.com/gortexhq/gcx-go"
@@ -23,6 +24,9 @@ type RebuildSnapshotPin struct {
 	RepoPrefix  string
 	WorkspaceID string
 	ProjectID   string
+
+	// CheckoutRoot is the absolute root of this lease, not the live indexer root.
+	CheckoutRoot string
 }
 
 type rebuildReadKey struct{}
@@ -43,43 +47,74 @@ func rebuildReadFromContext(ctx context.Context) *rebuildRead {
 
 // Only the handler worker owns the snapshot. The deadline firewall may
 // return to the client before this worker finishes reading it.
-func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, unsupported bool, h server.ToolHandlerFunc) (*mcp.CallToolResult, error) {
+func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error) {
 	if rebuildReadFromContext(ctx) != nil {
 		return s.invokeAcknowledgedLeaf(ctx, req, h)
 	}
+	leaf := s.contractConsumerRequest(req)
 	pin, err := s.pinRebuildSnapshot(ctx)
 	if err != nil {
-		return finishRebuildRead(ctx, req, nil, nil, err)
+		return finishRebuildRead(ctx, leaf, nil, nil, err)
 	}
 	snap := pin.Snapshot
 	defer pin.Release()
 	defer snap.Close()
 	witness, err := snap.Publication()
 	if err != nil {
-		return finishRebuildRead(ctx, req, nil, nil, err)
+		return finishRebuildRead(ctx, leaf, nil, nil, err)
 	}
 	read := &rebuildRead{snapshot: snap, witness: witness, checkout: pin}
+	// Outer request controls have already been parsed and removed. Read
+	// any remaining controls from the same lowered facade arguments as the leaf.
+	if leaf.Params.Name != req.Params.Name {
+		nested, err := takeCapabilityRequest(&leaf)
+		if err != nil {
+			return finishRebuildRead(ctx, leaf, read, mcp.NewToolResultError(err.Error()), nil)
+		}
+		capabilities.required = append(capabilities.required, nested.required...)
+		unsupported = unsupported || nested.requireComplete || len(nested.required) > 0 || len(nested.optional) > 0
+	}
+	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
+		if err := snap.RequireStage(store_pebble.StageContracts); err != nil {
+			return finishRebuildRead(ctx, leaf, read, nil, err)
+		}
+		// Contract reads are not part of this pinned reader slice.
+		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned contract reads: %w", errors.ErrUnsupported))
+	}
 	if unsupported || OverlayViewFromContext(ctx) != nil {
-		return finishRebuildRead(ctx, req, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
+		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
 	}
 	overlay, err := s.snapshotOverlayRequestForCtx(ctx)
 	if err != nil {
-		return finishRebuildRead(ctx, req, read, nil, err)
+		return finishRebuildRead(ctx, leaf, read, nil, err)
 	}
 	if overlay != nil && len(overlay.files) != 0 {
-		return finishRebuildRead(ctx, req, read, nil, fmt.Errorf("buffer overlay: %w", errors.ErrUnsupported))
+		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("buffer overlay: %w", errors.ErrUnsupported))
 	}
 	read.engine = s.engine.WithSnapshotSearch(ctx, snap)
 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
-	return finishRebuildRead(ctx, req, read, res, err)
+	return finishRebuildRead(ctx, leaf, read, res, err)
 }
 
-func (r *rebuildRead) checkSearch(ctx context.Context, req mcp.CallToolRequest, fq fieldQuery) error {
-	corpus, err := parseCorpus(req)
-	if err != nil {
-		return err
+func (r *rebuildRead) absoluteFilePath(n *graph.Node) string {
+	if !filepath.IsAbs(r.checkout.CheckoutRoot) || n.RepoPrefix != r.checkout.RepoPrefix || n.FilePath == "" {
+		return ""
 	}
+	rel := filepath.FromSlash(repoRelativePath(n))
+	if !filepath.IsLocal(rel) || filepath.Clean(rel) == "." {
+		return ""
+	}
+	return filepath.Join(r.checkout.CheckoutRoot, rel)
+}
+
+func (r *rebuildRead) markDeclarationSearch(fq fieldQuery) bool {
+	nameOnly := fq.Text == "" && fq.Name != ""
+	r.nameOnly = nameOnly && r.witness.Stage != store_pebble.StageSearch
+	return nameOnly
+}
+
+func (r *rebuildRead) checkSearch(ctx context.Context, req mcp.CallToolRequest, fq fieldQuery, corpus searchCorpus) error {
 	if corpus.includesContent() {
 		return fmt.Errorf("content search family is not built: %w", errors.ErrUnsupported)
 	}
@@ -93,8 +128,7 @@ func (r *rebuildRead) checkSearch(ctx context.Context, req mcp.CallToolRequest, 
 			return err
 		}
 	}
-	if fq.Text == "" && fq.Name != "" {
-		r.nameOnly = r.witness.Stage != store_pebble.StageSearch
+	if r.markDeclarationSearch(fq) {
 		return r.snapshot.RequireStage(store_pebble.StageFileGraph)
 	}
 	if err := r.snapshot.RequireStage(store_pebble.StageSearch); err != nil {

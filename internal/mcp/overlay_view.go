@@ -209,8 +209,8 @@ func (s *Server) requestBaseReader(ctx context.Context) graph.Reader {
 	return reader
 }
 
-// nodeGetterFor returns the request-scoped node lookup: the session
-// overlay view when one rides the context, the base graph otherwise.
+// nodeGetterFor returns the same reader used for the request's query:
+// the pinned snapshot, selected view, session overlay, or base graph.
 // Output classification (is_test labels, usage summary, flavor
 // resolution) must read the same view engineFor's query ran on, or an
 // overlay-only owner classifies differently in the filter and the rows.
@@ -219,7 +219,8 @@ func (s *Server) nodeGetterFor(ctx context.Context) graph.NodeGetter {
 }
 
 // engineFor returns the query engine scoped to the calling request's
-// graph reader. For non-overlay calls this is `s.engine` unchanged;
+// graph reader. Pinned rebuild calls use their snapshot engine and search
+// backend. Without a pin or selected view, base calls use s.engine;
 // for overlay-active calls the returned engine reads through the
 // overlay view, so engine-level walks (`FindUsages`, `GetCallers`,
 // `GetCallChain`, dependency / dependent walkers, hierarchy …) all

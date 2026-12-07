@@ -333,6 +333,17 @@ func (s *Snapshot) AllEdges() []*graph.Edge {
 	return listRows(s, []byte{familyEdge, edgeOut}, decodeEdge)
 }
 
+// VisitNodesByKind streams nodes of kind and reports cancellation or read errors.
+func (s *Snapshot) VisitNodesByKind(ctx context.Context, kind graph.NodeKind, visit func(*graph.Node)) error {
+	if err := s.requireNodeGroups(kind); err != nil {
+		return err
+	}
+	return s.scanIndexedNodes(ctx, keyStrings([]byte{familyNodeKind}, string(kind)), decodeNode, func(n *graph.Node) (bool, error) {
+		visit(n)
+		return true, nil
+	})
+}
+
 func (s *Snapshot) NodesByKind(kind graph.NodeKind) iter.Seq[*graph.Node] {
 	return func(yield func(*graph.Node) bool) {
 		if err := s.requireNodeGroups(kind); err != nil {

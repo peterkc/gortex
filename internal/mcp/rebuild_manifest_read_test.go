@@ -273,6 +273,22 @@ func TestRebuildMCPFindFilesScopeAndRefusal(t *testing.T) {
 	f.savedCounts(t, 3, 0)
 	require.EqualValues(t, 4, opens.Load())
 
+	t.Run("project", func(t *testing.T) {
+		srv := f.server(t, nil)
+		pin := srv.pinRebuildSnapshot
+		srv.pinRebuildSnapshot = func(ctx context.Context) (RebuildSnapshotPin, error) {
+			owner, err := pin(ctx)
+			owner.ProjectID = "project-a"
+			return owner, err
+		}
+		args := map[string]any{"query": "sample.go", "repo": rebuildFilesRepo, "workspace": rebuildFilesWorkspace, "project": "project-a"}
+		matching := rebuildWireJSON(t, srv, "find_files", args, false)
+		require.Equal(t, []string{"repo/testdata/sample.go"}, rebuildResultIDs(t, matching, "files"))
+		args["project"] = "project-b"
+		mismatch := rebuildWireJSON(t, srv, "find_files", args, false)
+		require.Empty(t, rebuildResultIDs(t, mismatch, "files"))
+	})
+
 	empty := &rebuildProfileFixture{path: filepath.Join(t.TempDir(), "empty"), profile: store_pebble.DefaultProfile}
 	empty.reopen(t)
 	res := rebuildWireJSON(t, (&rebuildFilesFixture{rebuildProfileFixture: empty}).server(t, nil), "find_files", map[string]any{"glob": "*.go"}, true)

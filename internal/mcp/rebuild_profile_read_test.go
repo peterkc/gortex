@@ -15,9 +15,11 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graphview"
+	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/query"
 	"github.com/zzet/gortex/internal/search"
@@ -60,6 +62,9 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	kinds := []graph.NodeKind{graph.KindFunction, graph.KindFunction, graph.KindFunction, graph.KindLocal, graph.KindParam, graph.KindGenericParam, graph.KindClosure}
 	for i, id := range ids {
 		n := &graph.Node{ID: id, Name: id, FilePath: file, RepoPrefix: "repo", Kind: kinds[i], Language: "go", StartLine: i + 1}
+		if marker == 4 && i == 1 {
+			n.Name = "seed" // A second declaration for cursor continuation.
+		}
 		f.nodes = append(f.nodes, n)
 		f.text[id] = "ctx path"
 		if i >= 3 {
@@ -102,6 +107,9 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	}, rebuildTestIncarnation)
 	require.NoError(t, err)
 	f.publish(t, manifest)
+	if stop == store_pebble.StageManifest {
+		return f
+	}
 	fileGraph, err := worker.PrepareFileGraph(ctx, t.TempDir(), manifest.Witness, manifest.Incarnation)
 	require.NoError(t, err)
 	base, err := worker.RetainFileGraph(ctx, fileGraph)
@@ -123,6 +131,9 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	relations, err := worker.PrepareRelations(ctx, t.TempDir(), base, nil)
 	require.NoError(t, err)
 	f.publish(t, relations)
+	if stop == store_pebble.StageRelations {
+		return f
+	}
 	derived, err := store_pebble.PrepareDeferredDerived(t.TempDir(), relations)
 	require.NoError(t, err)
 	f.publish(t, derived)
@@ -641,12 +652,263 @@ func TestRebuildMCPReadRefusals(t *testing.T) {
 			f.counts(t, 3, 3)
 		})
 	}
+	t.Run("manifest_declarations", func(t *testing.T) {
+		manifest := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageManifest, nil)
+		manifest.counts(t, 0, 0)
+		srv := rebuildFixtureServer(t, manifest, manifest.pin)
+		got := rebuildWireJSON(t, srv, "search_symbols", map[string]any{"query": "name:seed", "assist": "off"}, true)
+		require.Equal(t, "stage_pending", got["error_code"])
+		require.Equal(t, map[string]any{"need": "file_graph", "published": "manifest"}, got["data"])
+		require.Equal(t, false, got["freshness"].(map[string]any)["complete"])
+		require.NotContains(t, got, "results")
+		require.NotContains(t, got, "next_cursor")
+	})
+	t.Run("off_group_before_stage", func(t *testing.T) {
+		got := rebuildWireJSON(t, rebuildFixtureServer(t, pending, pending.pin), "walk_graph", map[string]any{"id": "seed", "edge_kinds": "defines"}, true)
+		require.Equal(t, "group_off", got["error_code"])
+		requireRebuildProfile(t, got, pending.profile)
+		require.NotContains(t, got, "nodes")
+	})
+	t.Run("community", func(t *testing.T) {
+		got := rebuildWireJSON(t, rebuildFixtureServer(t, f, f.pin), "walk_graph", map[string]any{"id": "seed", "community": "some-community"}, true)
+		require.Equal(t, "unsupported", got["error_code"])
+		require.Equal(t, "community filter: unsupported operation", got["message"])
+		require.NotContains(t, got, "nodes")
+	})
+	t.Run("unknown_corpus", func(t *testing.T) {
+		got := rebuildWireJSON(t, rebuildFixtureServer(t, f, f.pin), "search_symbols", map[string]any{"query": "ctx", "corpus": "docz"}, true)
+		require.Equal(t, string(ErrCodeInvalidArgument), got["error_code"])
+		require.Equal(t, `invalid corpus: "docz" (want code, docs, content, or all)`, got["message"])
+		require.NotContains(t, got, "results")
+	})
 	t.Run("search_read_failure", func(t *testing.T) {
 		rebuildCheckSearchReadFailure(t, f)
 	})
 	t.Run("cancel_pinned_worker", func(t *testing.T) {
 		rebuildCheckCanceledRead(t)
 	})
+}
+
+func TestRebuildMCPContractStage(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil)
+	f.counts(t, 3, 3)
+	srv := rebuildFixtureServer(t, f, f.pin)
+	const session = "rebuild-contracts"
+	srv.NoteSessionToolPolicy(session, FacadeSurfaceVersion, "hide")
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"search_kind", "search_symbols", map[string]any{"query": "name:seed kind:config_key"}},
+		{"walk_kind", "walk_graph", map[string]any{"id": "seed", "edge_kinds": "matches"}},
+		{"contract_id", "walk_graph", map[string]any{"id": "config::PORT"}},
+		{"required", "search_symbols", map[string]any{"query": "ctx", requiredCapabilitiesArgName: []any{"graph.contracts"}}},
+		{"facade", "trace", map[string]any{"operation": "walk", "target": map[string]any{"symbol": "seed"}, "options": map[string]any{"edge_kinds": "reads_config"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if tc.tool == "trace" {
+				ctx = WithSessionID(ctx, session)
+			}
+			got := rebuildWireJSONContext(t, ctx, srv, tc.tool, tc.args, true)
+			require.Equal(t, "stage_pending", got["error_code"])
+			require.Equal(t, "stage contracts is pending (published through search)", got["message"])
+			require.Equal(t, map[string]any{"need": "contracts", "published": "search"}, got["data"])
+			require.Equal(t, map[string]any{"stage": "search", "pending": []any{}, "complete": false}, got["freshness"])
+			require.NotContains(t, got, "results")
+			require.NotContains(t, got, "nodes")
+			require.NotContains(t, got, "next_cursor")
+		})
+	}
+	// A core walk on a real Relations head does not need Contracts.
+	relations := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageRelations, nil)
+	relations.counts(t, 3, 3)
+	core := rebuildWireJSON(t, rebuildFixtureServer(t, relations, relations.pin), "walk_graph", map[string]any{"id": "seed"}, false)
+	require.Equal(t, []string{"seed", "middle", "tail"}, rebuildResultIDs(t, core, "nodes"))
+}
+
+func TestRebuildMCPCheckoutPaths(t *testing.T) {
+	const rel = "src/a.go"
+	f := stageRebuildProfileAtPath(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil, rel)
+	f.counts(t, 3, 3)
+	main, linked := t.TempDir(), t.TempDir()
+	for _, dir := range []string{main, linked} {
+		path := filepath.Join(dir, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("package fixture\n"), 0o644))
+	}
+	srv := rebuildFixtureServer(t, f, f.pin)
+	srv.indexer = indexer.New(srv.graph, testRegistry(), config.IndexConfig{}, zap.NewNop())
+	srv.indexer.SetRootPath(main)
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		return RebuildSnapshotPin{Snapshot: f.head.OpenSnapshot(), Release: func() {}, RepoPrefix: "repo", CheckoutRoot: linked}, nil
+	}
+	for _, tc := range []struct {
+		tool string
+		rows string
+		args map[string]any
+	}{
+		{"search_symbols", "results", map[string]any{"query": "name:seed", "assist": "off", "format": "json"}},
+		{"walk_graph", "nodes", map[string]any{"id": "seed", "format": "json"}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			got := rebuildWireJSON(t, srv, tc.tool, tc.args, false)
+			rows := got[tc.rows].([]any)
+			require.NotEmpty(t, rows)
+			for _, value := range rows {
+				row := value.(map[string]any)
+				require.Equal(t, rel, row["file_path"])
+				require.Equal(t, filepath.Join(linked, rel), row["absolute_file_path"])
+			}
+		})
+	}
+	args := map[string]any{"query": "ctx", "limit": 1, "assist": "off", "format": "json"}
+	first := rebuildWireJSON(t, srv, "search_symbols", args, false)
+	cursor, ok := first["next_cursor"].(string)
+	require.True(t, ok, first)
+	require.NotEmpty(t, cursor)
+	linked = main // same saved publication, different selected checkout
+	args["cursor"] = cursor
+	got := rebuildWireJSON(t, srv, "search_symbols", args, true)
+	require.Contains(t, got["message"], "query, scope, or view changed")
+	require.NotContains(t, got, "results")
+}
+
+func TestRebuildMCPFacadeOptions(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil)
+	f.counts(t, 3, 3)
+	srv := rebuildFixtureServer(t, f, f.pin)
+	const session = "rebuild-facade-options"
+	srv.NoteSessionToolPolicy(session, FacadeSurfaceVersion, "hide")
+	ctx := WithSessionID(t.Context(), session)
+	for _, tc := range []struct {
+		name string
+		caps []any
+	}{
+		{"vector", []any{"search.vector"}},
+		{"hybrid", []any{"search.text", "search.vector"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, args := range []map[string]any{
+				{"operation": "symbols", "query": "ctx", requiredCapabilitiesArgName: tc.caps},
+				{"operation": "symbols", "query": "ctx", "options": map[string]any{requiredCapabilitiesArgName: tc.caps}},
+			} {
+				got := rebuildWireJSONContext(t, ctx, srv, "search", args, true)
+				require.Equal(t, "unsupported", got["error_code"])
+				require.NotContains(t, got, "results")
+				require.NotContains(t, got, "next_cursor")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		format  string
+		comment string
+		body    string
+	}{
+		{"mermaid", "%% ", "graph LR\n"},
+		{"dot", "// ", "digraph gortex {\n"},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			var texts []string
+			for _, output := range []map[string]any{{"format": tc.format}, {"output": map[string]any{"format": tc.format}}} {
+				output["operation"] = "walk"
+				output["target"] = map[string]any{"symbol": "seed"}
+				text := rebuildWireText(t, callToolFrame(t, srv, ctx, "trace", output), false)
+				require.True(t, strings.HasPrefix(text, tc.comment+"stage=search pending=[] index.profile=default\n"+tc.body), text)
+				texts = append(texts, text)
+			}
+			require.Equal(t, texts[0], texts[1])
+		})
+	}
+}
+
+func TestRebuildMCPDeclarationContinuation(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 4, store_pebble.StageFileGraph, nil)
+	f.counts(t, 3, 0)
+	srv := rebuildFixtureServer(t, f, f.pin)
+	args := map[string]any{"query": "name:seed", "limit": 1, "assist": "off", "format": "json"}
+	first := rebuildWireJSON(t, srv, "search_symbols", args, false)
+	require.Len(t, rebuildResultIDs(t, first, "results"), 1)
+	require.Equal(t, false, first["freshness"].(map[string]any)["complete"])
+	cursor, ok := first["next_cursor"].(string)
+	require.True(t, ok, first)
+	require.NotEmpty(t, cursor)
+	args["cursor"] = cursor
+	second := rebuildWireJSON(t, srv, "search_symbols", args, false)
+	require.ElementsMatch(t, []string{"seed", "middle"}, append(rebuildResultIDs(t, first, "results"), rebuildResultIDs(t, second, "results")...))
+	require.Equal(t, first["freshness"], second["freshness"])
+	require.Equal(t, "declarations", second["scope"])
+	require.Equal(t, "lexical_name", second["ranking"])
+	require.Equal(t, second, rebuildWireJSON(t, srv, "search_symbols", args, false))
+}
+
+func TestRebuildMCPRelationCoverage(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, []string{"python"})
+	f.counts(t, 3, 3)
+	srv := rebuildFixtureServer(t, f, f.pin)
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"search_symbols", map[string]any{"query": "ctx", "limit": 1, "assist": "off"}},
+		{"walk_graph", map[string]any{"id": "seed", "edge_kinds": "calls"}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			got := rebuildWireJSON(t, srv, tc.tool, tc.args, true)
+			require.Equal(t, "links_not_available", got["error_code"])
+			require.Equal(t, map[string]any{"languages": []any{"python"}}, got["data"])
+			require.Equal(t, map[string]any{"stage": "search", "pending": []any{}, "complete": false, "coverage": "links not available for python"}, got["freshness"])
+			require.NotContains(t, got, "results")
+			require.NotContains(t, got, "nodes")
+			require.NotContains(t, got, "next_cursor")
+		})
+	}
+}
+
+type rebuildFrontierProbe struct {
+	*store_pebble.Snapshot
+	before func(context.Context, string)
+}
+
+func (p *rebuildFrontierProbe) VisitFrontier(ctx context.Context, id string, dir graph.Direction, kinds []graph.EdgeKind, visit func(graph.FrontierHop)) error {
+	p.before(ctx, id)
+	return p.Snapshot.VisitFrontier(ctx, id, dir, kinds, visit)
+}
+
+func TestRebuildMCPWalkFrontierCancellation(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageRelations, nil)
+	f.counts(t, 3, 3)
+	srv := rebuildFixtureServer(t, f, nil)
+	snap := f.head.OpenSnapshot()
+	defer func() { require.NoError(t, snap.Close()) }()
+	witness, err := snap.Publication()
+	require.NoError(t, err)
+	type mark struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), mark{}, true))
+	defer cancel()
+	var ids []string
+	var received context.Context
+	var entryErr error
+	probe := &rebuildFrontierProbe{Snapshot: snap, before: func(frontierCtx context.Context, id string) {
+		ids = append(ids, id)
+		if len(ids) == 1 {
+			received, entryErr = frontierCtx, frontierCtx.Err()
+			cancel()
+		}
+	}}
+	read := &rebuildRead{snapshot: snap, witness: witness, engine: srv.engine.WithReader(probe)}
+	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
+	var req mcp.CallToolRequest
+	req.Params.Name = "walk_graph"
+	req.Params.Arguments = map[string]any{"id": "seed", "max_depth": 1}
+	result, err := srv.handleWalkGraph(ctx, req)
+	require.Equal(t, []string{"seed"}, ids)
+	require.NoError(t, entryErr)
+	require.Equal(t, true, received.Value(mark{}))
+	require.ErrorIs(t, received.Err(), context.Canceled)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, result)
 }
 
 type rebuildBrokenSearch struct {

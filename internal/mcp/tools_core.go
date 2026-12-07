@@ -1863,7 +1863,11 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// explicit kind / repo / project arguments.
 	fq := parseFieldQuery(q)
 	if read != nil {
-		if err := read.checkSearch(ctx, req, fq); err != nil {
+		corpus, err := parseCorpus(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if err := read.checkSearch(ctx, req, fq, corpus); err != nil {
 			return nil, err
 		}
 	}
