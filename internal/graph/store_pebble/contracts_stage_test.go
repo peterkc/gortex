@@ -2,6 +2,8 @@ package store_pebble
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"iter"
 	"os"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2/sstable"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
@@ -568,23 +571,229 @@ func TestContractsStageRejectsForgedPredecessorRows(t *testing.T) {
 			require.False(t, delta.Next())
 			require.NoError(t, delta.Error())
 			if tc.key == nil {
-				base.paths = nil // remove only the witnessed revision counter
+				base.paths, base.widths = nil, nil // remove only the witnessed revision counter
 			} else {
 				path := filepath.Join(t.TempDir(), "forged.sst")
 				w, err := newTable(path, b.options.MakeWriterOptions(goldLevel, b.db.FormatMajorVersion().MaxTableFormat()))
 				require.NoError(t, err)
 				require.NoError(t, w.Delete(tc.key))
 				require.NoError(t, w.Close())
+				info, err := os.Lstat(path)
+				require.NoError(t, err)
+				widths := sealedTableWidths{path: path, info: info, keyBytes: len(tc.key), rowBytes: len(tc.key)}
 				if bytes.Compare(tc.key, revision) < 0 {
 					base.paths = append([]string{path}, base.paths...)
+					base.widths = append([]sealedTableWidths{widths}, base.widths...)
 				} else {
 					base.paths = append(base.paths, path)
+					base.widths = append(base.widths, widths)
 				}
 			}
 			stage, err := b.PrepareContracts(ctx, t.TempDir(), base, contractBatches(), ContractCoverage{})
 			require.ErrorIs(t, err, ErrContractsSeal)
 			require.ErrorContains(t, err, tc.want)
 			require.Zero(t, stage)
+		})
+	}
+}
+
+func contractsSealFixture(t *testing.T) (*BuildStore, *Head, RelationsBase) {
+	t.Helper()
+	b, head, files, node, _, _, _ := relationsStageFixture(t, FullProfile)
+	changed := *node
+	changed.Name = "ChangedName" // Retained Relations deletes the old name index.
+	b.AddNode(&changed)
+	stage, err := b.PrepareRelations(t.Context(), t.TempDir(), files, nil)
+	require.NoError(t, err)
+	base, err := b.RetainRelations(t.Context(), files, stage)
+	require.NoError(t, err)
+	_, err = head.PublishStage(t.Context(), stage)
+	require.NoError(t, err)
+	return b, head, base
+}
+
+func TestContractsSealRetainedPredecessorWidths(t *testing.T) {
+	b, _, base := contractsSealFixture(t)
+	var rows, deletes int
+	for _, retained := range [][]sealedTableWidths{base.files.widths, base.widths} {
+		require.NotEmpty(t, retained)
+		for _, file := range retained {
+			table, err := openGoldTable(t.Context(), file.path, b.options)
+			require.NoError(t, err)
+			props, err := table.ReadPropertiesBlock(t.Context(), nil)
+			require.NoError(t, err)
+			i, err := table.NewIter(sstable.NoTransforms, nil, nil, sstable.TableBlobContext{})
+			require.NoError(t, err)
+			var keyBytes, rowBytes, count int
+			for kv := i.First(); kv != nil; kv = i.Next() {
+				value, _, err := kv.Value(nil)
+				require.NoError(t, err)
+				keyBytes = max(keyBytes, len(kv.K.UserKey))
+				rowBytes = max(rowBytes, len(kv.K.UserKey)+len(value))
+				count++
+				if kv.K.Kind() == sstable.InternalKeyKindDelete {
+					deletes++
+				}
+			}
+			require.NoError(t, i.Close())
+			require.NoError(t, table.Close())
+			require.Greater(t, uint64(count), props.NumDataBlocks, "fixture needs a multi-row block")
+			require.Equal(t, keyBytes, file.keyBytes)
+			require.Equal(t, rowBytes, file.rowBytes)
+			rows += count
+		}
+	}
+	require.Positive(t, rows)
+	require.Positive(t, deletes)
+}
+
+func TestContractsSealRetainedPredecessorBudget(t *testing.T) {
+	b, _, base := contractsSealFixture(t)
+	ctx := t.Context()
+	measure := contractsSealBudget{limit: contractsSealWorkspaceBytes}
+	required, err := base.reserveSealReaders(ctx, &measure)
+	require.NoError(t, err)
+	require.Positive(t, required)
+	fit := contractsSealBudget{limit: required}
+	_, err = base.reserveSealReaders(ctx, &fit)
+	require.NoError(t, err)
+	require.Equal(t, required, fit.used)
+
+	b.contractsSeal.workspaceBytes = required - 1
+	// A seek of the first Relations file must not be attempted on overage.
+	// The observer also fires if the preflight call is bypassed entirely.
+	seeks := 0
+	b.contractsSeal.observe = func(cut string, _, _ uint64) {
+		if cut == "predecessor-seek" {
+			seeks++
+		}
+	}
+	stage, err := b.PrepareContracts(ctx, t.TempDir(), base, contractBatches(), ContractCoverage{})
+	require.Zero(t, seeks)
+	require.ErrorIs(t, err, ErrContractsSeal)
+	require.ErrorContains(t, err, "retained predecessor readers")
+	require.Zero(t, stage)
+	require.ErrorContains(t, b.first, "retained predecessor readers")
+
+	wrong := base
+	wrong.widths = nil
+	_, err = wrong.reserveSealReaders(ctx, &measure)
+	require.ErrorContains(t, err, "predecessor width provenance")
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = base.reserveSealReaders(canceled, &measure)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestContractsSealOversizeSingleton(t *testing.T) {
+	budget := contractsSealBudget{rowLimit: 64, limit: contractsSealWorkspaceBytes}
+	makeRuns := func() sortedRuns {
+		return sortedRuns{dir: t.TempDir(), name: "checked", options: headOptions(), format: sstable.TableFormatPebblev3, limit: 1, budget: &budget}
+	}
+	s := makeRuns()
+	require.ErrorContains(t, s.addCopy([]byte("a"), make([]byte, 16)), "singleton")
+	require.Empty(t, s.rows)
+	require.Empty(t, s.paths)
+	require.NoError(t, s.addCopy([]byte("a"), make([]byte, 15)))
+	var saved int
+	require.NoError(t, s.merge(t.Context(), func(r row) error {
+		saved++
+		require.Equal(t, "a", string(r.key))
+		require.Len(t, r.value, 15)
+		return nil
+	}))
+	require.Equal(t, 1, saved)
+
+	seal := goldSeal{refs: makeRuns()}
+	key := bytes.Repeat([]byte{0}, 7) // Escaping + terminator + actual flag = 17 B.
+	require.ErrorContains(t, seal.relation(key, nil, false), "singleton")
+	require.Empty(t, seal.refs.rows)
+	require.Empty(t, seal.refs.paths)
+}
+
+func TestContractsSealMemoryBudget(t *testing.T) {
+	run := func(t *testing.T, spill int) ([]row, Witness, int) {
+		t.Helper()
+		b, head, base := contractsSealFixture(t)
+		counts := make(map[string]int)
+		b.contractsSeal.spillBytes = spill
+		b.contractsSeal.observe = func(cut string, used, peak uint64) {
+			counts[cut]++
+			require.LessOrEqual(t, used, peak)
+			require.LessOrEqual(t, peak, uint64(contractsSealWorkspaceBytes))
+		}
+		stage, err := b.PrepareContracts(t.Context(), t.TempDir(), base, contractBatches(RebuildContractBatch{Nodes: []*graph.Node{testContractRow()}}), ContractCoverage{})
+		require.NoError(t, err)
+		_, err = head.PublishStage(t.Context(), stage)
+		require.NoError(t, err)
+		saved := relationsSavedRows(t, stageRead(t, head))
+		require.NotEmpty(t, saved)
+		var ids []string
+		require.NoError(t, b.VisitPreparedContractIDs(t.Context(), stage, func(id string) error {
+			ids = append(ids, id)
+			return nil
+		}))
+		require.Equal(t, []string{testContractRow().ID}, ids)
+		return saved, stage.Witness, counts["threshold-spill"]
+	}
+	want, wantWitness, unforced := run(t, goldBufferBytes)
+	got, gotWitness, forced := run(t, 1)
+	require.Zero(t, unforced)
+	require.Greater(t, forced, 1)
+	require.Equal(t, want, got)
+	require.Equal(t, wantWitness, gotWitness)
+
+	t.Run("writer-close", func(t *testing.T) {
+		budget := contractsSealBudget{rowLimit: contractsSealRowBytes, limit: contractsSealWorkspaceBytes}
+		s := sortedRuns{dir: t.TempDir(), name: "contracts-refs", options: headOptions(), format: sstable.TableFormatPebblev3, limit: goldBufferBytes, budget: &budget}
+		value := make([]byte, sealBlockBytes)
+		charge := sealWriterCharge{budget: &budget}
+		for n := range 2048 {
+			key := []byte(fmt.Sprintf("same-prefix-long-enough-%06d", n))
+			require.NoError(t, s.addCopy(key, value))
+			charge = charge.prospective(key, value)
+		}
+		// A live diff reservation cannot also pay for the scratch writer.
+		diff := sealWriterCharge{budget: &budget, compressed: true}
+		require.NoError(t, diff.reserve(diff.prospective([]byte("old"), nil)))
+		defer diff.release()
+		path := filepath.Join(s.dir, "refs.sst")
+		budget.limit = budget.used + charge.workspace() - 1
+		require.ErrorContains(t, s.writeRun(path), "fresh writer and close")
+		_, err := os.Stat(path)
+		require.ErrorIs(t, err, os.ErrNotExist)
+		budget.limit++
+		require.NoError(t, s.writeRun(path))
+		require.Equal(t, budget.limit, budget.peak)
+		table, err := openGoldTable(t.Context(), path, s.options)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, table.Close()) }()
+		props, err := table.ReadPropertiesBlock(t.Context(), nil)
+		require.NoError(t, err)
+		require.Equal(t, uint64(2048), props.NumEntries)
+		require.Greater(t, props.IndexPartitions, uint64(1), "fixture needs a real lower partition rollover")
+	})
+
+	for _, name := range []string{"contracts", "contracts-refs"} {
+		t.Run(name, func(t *testing.T) {
+			budget := contractsSealBudget{rowLimit: goldBufferBytes, limit: contractsSealWorkspaceBytes}
+			s := sortedRuns{dir: t.TempDir(), name: name, options: headOptions(), format: sstable.TableFormatPebblev3, limit: 1, budget: &budget}
+			for _, key := range []string{"a", "b"} {
+				require.NoError(t, s.addCopy([]byte(key), []byte("value")))
+			}
+			require.Len(t, s.paths, 1) // A real threshold flush, not only the final drain.
+			require.NoError(t, s.flush())
+			require.Len(t, s.paths, 2)
+			required, err := s.sealReaderCharge(t.Context())
+			require.NoError(t, err)
+			budget.limit = budget.used + required - 1
+			visited := 0
+			visit := func(row) error { visited++; return nil }
+			require.ErrorContains(t, s.merge(t.Context(), visit), "run readers")
+			require.Zero(t, visited)
+			budget.limit++
+			require.NoError(t, s.merge(t.Context(), visit))
+			require.Equal(t, 2, visited)
 		})
 	}
 }

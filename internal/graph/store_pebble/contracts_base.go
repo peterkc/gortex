@@ -16,6 +16,7 @@ import (
 type RelationsBase struct {
 	files   FileGraphBase
 	paths   []string
+	widths  []sealedTableWidths
 	witness Witness
 	digest  HeadDigest
 }
@@ -74,7 +75,8 @@ func (b *BuildStore) RetainRelations(ctx context.Context, base FileGraphBase, re
 	if w.Relations != nil {
 		w.Relations = cloneRelationCoverage(w.Relations)
 	}
-	return RelationsBase{files: base, paths: paths, witness: w, digest: blake3.Sum256(raw)}, nil
+	return RelationsBase{files: base, paths: paths, widths: retainedSealWidths(relations.sealWidths, relations.Files, paths),
+		witness: w, digest: blake3.Sum256(raw)}, nil
 }
 
 // relationBaseCursor joins two sorted, non-overlapping-in-layer SST streams.
@@ -165,12 +167,53 @@ func (c *relationBaseCursor) Error() error {
 }
 func (c *relationBaseCursor) Close() error { return errors.Join(c.base.Close(), c.delta.Close()) }
 
+// Reserve for two ordered predecessor streams before the first endpoint seek.
+// Only one table per stream is open. One cursor moves at a time.
+func (b RelationsBase) reserveSealReaders(ctx context.Context, budget *contractsSealBudget) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	var total, transition uint64
+	for _, group := range []struct {
+		paths  []string
+		widths []sealedTableWidths
+	}{
+		{b.files.paths, b.files.widths}, {b.paths, b.widths},
+	} {
+		if len(group.paths) != len(group.widths) {
+			return 0, invalid("predecessor width provenance")
+		}
+		var peak, carry uint64
+		for i, path := range group.paths {
+			width := group.widths[i]
+			if width.info == nil {
+				return 0, invalid("predecessor width provenance")
+			}
+			live, moving, err := sealReaderBytes(ctx, path, width, b.files.build.options, budget)
+			if err != nil {
+				return 0, err
+			}
+			peak = max(peak, live)
+			transition = max(transition, moving)
+			carry = max(carry, sealSliceCapacity(uint64(width.keyBytes)))
+			total += uint64(len(path)) + 64 // retained path and sidecar slot
+		}
+		total += peak + 2*carry // old and new last key during cursor growth
+	}
+	total += transition
+	if err := budget.reserve("retained predecessor readers", total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 // Carry the Relations-only endpoint counters. Contracts adds no node-free
 // endpoints, so those two exact counts are unchanged. The full diff still
 // verifies the relation stream against its witness.
 func (b RelationsBase) addEndpointCounts(ctx context.Context, gold *sortedRuns) error {
 	keys := [][]byte{countKey("external import endpoints"), countKey("go dataflow source endpoints")}
 	for _, path := range b.paths {
+		gold.budget.sample("predecessor-seek")
 		if err := addContractPredecessorCounts(ctx, path, keys, gold); err != nil {
 			return err
 		}
@@ -209,5 +252,5 @@ func copyContractPredecessorCount(table *sstable.Reader, key []byte, gold *sorte
 	if err != nil {
 		return err
 	}
-	return gold.add(key, bytes.Clone(value))
+	return gold.addCopy(key, value)
 }

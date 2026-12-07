@@ -80,6 +80,8 @@ type StageTables struct {
 	Incarnation string
 	Base        HeadDigest
 	Witness     Witness
+
+	sealWidths []sealedTableWidths
 }
 
 func (h *Head) PublishStage(ctx context.Context, tables StageTables) (HeadDigest, error) {

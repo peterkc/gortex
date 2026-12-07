@@ -23,6 +23,7 @@ import (
 type FileGraphBase struct {
 	build       *BuildStore
 	paths       []string
+	widths      []sealedTableWidths
 	witness     Witness
 	digest      HeadDigest
 	incarnation string
@@ -55,7 +56,8 @@ func (b *BuildStore) RetainFileGraph(ctx context.Context, stage StageTables) (ba
 	if err != nil {
 		return FileGraphBase{}, err
 	}
-	return FileGraphBase{build: b, paths: paths, witness: w, digest: blake3.Sum256(raw), incarnation: stage.Incarnation}, nil
+	return FileGraphBase{build: b, paths: paths, widths: retainedSealWidths(stage.sealWidths, stage.Files, paths),
+		witness: w, digest: blake3.Sum256(raw), incarnation: stage.Incarnation}, nil
 }
 
 func (b *BuildStore) retainStageFiles(ctx context.Context, stage StageTables, label string) (_ []string, err error) {
@@ -135,7 +137,7 @@ func (b *BuildStore) PrepareRelations(ctx context.Context, dir string, base File
 		return StageTables{}, err
 	}
 	format := b.db.FormatMajorVersion().MaxTableFormat()
-	gold := sortedRuns{dir: dir, name: "relations", options: b.options, format: format, limit: goldBufferBytes}
+	gold := sortedRuns{dir: dir, name: "relations", options: b.options, format: format, limit: goldBufferBytes, trackWidths: true}
 	refs := sortedRuns{dir: dir, name: "relations-refs", options: b.options, format: format, limit: goldBufferBytes}
 	seal := &goldSeal{refs: refs, owner: b.keptOwner, edgeOwner: b.rebuildEdgeSourceOwner}
 	if err := b.writeRows(ctx, &gold, StageRelations); err != nil {
@@ -184,7 +186,7 @@ func (b *BuildStore) PrepareRelations(ctx context.Context, dir string, base File
 	for i, path := range paths {
 		paths[i] = filepath.Base(path)
 	}
-	return StageTables{Dir: dir, Files: paths, Incarnation: base.incarnation, Base: base.digest, Witness: w}, nil
+	return StageTables{Dir: dir, Files: paths, Incarnation: base.incarnation, Base: base.digest, Witness: w, sealWidths: gold.outputWidths}, nil
 }
 
 const rebuildExternalImportPrefix = "external::"

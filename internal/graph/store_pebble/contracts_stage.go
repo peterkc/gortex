@@ -234,15 +234,33 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 	if err := b.checkContractEndpoints(ctx, base.witness.PlatformCatalogRevision); err != nil {
 		return StageTables{}, err
 	}
+	limits := b.contractsSeal
+	if limits.workspaceBytes == 0 {
+		limits.workspaceBytes = contractsSealWorkspaceBytes
+	}
+	if limits.rowBytes == 0 {
+		limits.rowBytes = contractsSealRowBytes
+	}
+	if limits.spillBytes == 0 {
+		limits.spillBytes = goldBufferBytes
+	}
+	budget := &contractsSealBudget{limit: limits.workspaceBytes, rowLimit: limits.rowBytes, observe: limits.observe}
+	budget.sample("entry")
+	defer budget.sample("exit")
+	baseBytes, err := base.reserveSealReaders(ctx, budget)
+	if err != nil {
+		return StageTables{}, err
+	}
+	defer budget.release(baseBytes)
 	format := b.db.FormatMajorVersion().MaxTableFormat()
-	gold := sortedRuns{dir: dir, name: "contracts", options: b.options, format: format, limit: goldBufferBytes}
-	refs := sortedRuns{dir: dir, name: "contracts-refs", options: b.options, format: format, limit: goldBufferBytes}
+	gold := sortedRuns{dir: dir, name: "contracts", options: b.options, format: format, limit: limits.spillBytes, budget: budget}
+	refs := sortedRuns{dir: dir, name: "contracts-refs", options: b.options, format: format, limit: limits.spillBytes, budget: budget}
 	seal := &goldSeal{refs: refs, owner: b.keptOwner, edgeOwner: b.rebuildEdgeSourceOwner}
 	if err := b.writeRows(ctx, &gold, StageContracts); err != nil {
 		return StageTables{}, err
 	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyOmission}, func(r row) error {
-		return gold.add(bytes.Clone(r.key), bytes.Clone(r.value))
+		return gold.addCopy(r.key, r.value)
 	}); err != nil {
 		return StageTables{}, err
 	}
@@ -552,7 +570,7 @@ func (b *BuildStore) writeContractShapes(ctx context.Context, gold *sortedRuns) 
 		if n == nil || n.ID != id || (n.Kind != graph.KindType && n.Kind != graph.KindInterface) || graph.IsProxyNode(n) {
 			return invalid("contract shape needs its declared type")
 		}
-		if err := gold.add(bytes.Clone(r.key), bytes.Clone(r.value)); err != nil {
+		if err := gold.addCopy(r.key, r.value); err != nil {
 			return err
 		}
 		return addPendingCount(b.pending, countKey("repo node bytes", n.RepoPrefix), len(r.value))

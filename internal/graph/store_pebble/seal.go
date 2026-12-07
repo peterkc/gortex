@@ -20,6 +20,20 @@ type goldSeal struct {
 func (s *goldSeal) relation(key, value []byte, actual bool) error {
 	// Key types include their complete secondary key; the final byte sorts
 	// expected immediately before actual. Equal-count mismatches still fail.
+	if s.refs.budget != nil {
+		keyBytes := len(key) + bytes.Count(key, []byte{0}) + 3
+		return s.refs.addSized(keyBytes, len(value), func(r row) {
+			encoded := r.key[:0]
+			for _, b := range key {
+				encoded = append(encoded, b)
+				if b == 0 {
+					encoded = append(encoded, 0xff)
+				}
+			}
+			appendBool(append(encoded, 0, 0), actual)
+			copy(r.value, value)
+		})
+	}
 	ref := appendKeyString(nil, string(key))
 	return s.refs.add(appendBool(ref, actual), bytes.Clone(value))
 }
@@ -107,7 +121,20 @@ func (s *goldSeal) finish(ctx context.Context) error {
 	}
 	var expected []byte
 	var value []byte
+	var carry uint64
+	if s.refs.budget != nil {
+		defer func() { s.refs.budget.release(carry) }()
+	}
 	if err := s.refs.merge(ctx, func(r row) error {
+		if s.refs.budget != nil {
+			next := 4 * sealSliceCapacity(uint64(len(r.key)+len(r.value)))
+			if next > carry {
+				if err := s.refs.budget.reserve("refs expected key and value", next-carry); err != nil {
+					return err
+				}
+				carry = next
+			}
+		}
 		key, tail, err := readKeyString(r.key)
 		if err != nil || len(tail) != 1 {
 			return invalid("malformed seal relationship")

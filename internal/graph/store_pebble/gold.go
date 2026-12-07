@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -56,16 +57,75 @@ type sortedRuns struct {
 	rows      []row
 	bytes     int
 	paths     []string
+
+	budget       *contractsSealBudget
+	payloadBytes uint64
+	widths       []sealedTableWidths
+	trackWidths  bool
+	outputWidths []sealedTableWidths
 }
 
 func (s *sortedRuns) add(key, value []byte) error {
-	size := len(key) + len(value) + 48
+	if s.budget != nil {
+		return s.addChecked(key, value)
+	}
+	size := len(key) + len(value) + sealRowSlotBytes
 	if len(s.rows) != 0 && s.bytes+size > s.limit {
 		if err := s.flush(); err != nil {
 			return err
 		}
 	}
 	s.rows = append(s.rows, row{key, value})
+	s.bytes += size
+	return nil
+}
+
+func (s *sortedRuns) addCopy(key, value []byte) error {
+	if s.budget != nil {
+		return s.addChecked(key, value)
+	}
+	return s.add(bytes.Clone(key), bytes.Clone(value))
+}
+
+// Check before either allocating a detached row or flushing an existing run.
+// make/copy gives exact logical payload capacity regardless of the input cap.
+func (s *sortedRuns) addChecked(key, value []byte) error {
+	return s.addSized(len(key), len(value), func(r row) {
+		copy(r.key, key)
+		copy(r.value, value)
+	})
+}
+
+func (s *sortedRuns) addSized(keyBytes, valueBytes int, fill func(row)) error {
+	if err := s.budget.checkRow(keyBytes, valueBytes); err != nil {
+		return err
+	}
+	size := keyBytes + valueBytes + sealRowSlotBytes
+	if len(s.rows) != 0 && (size > s.limit-s.bytes || size > goldBufferBytes-s.bytes || len(s.rows) == sealTableRows) {
+		if err := s.flush(); err != nil {
+			return err
+		}
+		s.budget.sample("threshold-spill")
+	}
+	payload := uint64(keyBytes + valueBytes)
+	if err := s.budget.reserve("sort row payload", payload); err != nil {
+		return err
+	}
+	if len(s.rows) == cap(s.rows) {
+		next := min(sealTableRows, max(8, 2*cap(s.rows)))
+		if err := s.budget.reserve("sort row slots", uint64(next*sealRowSlotBytes)); err != nil {
+			s.budget.release(payload)
+			return err
+		}
+		rows := make([]row, len(s.rows), next)
+		copy(rows, s.rows)
+		s.budget.release(uint64(cap(s.rows) * sealRowSlotBytes))
+		s.rows = rows
+	}
+	r := row{key: make([]byte, keyBytes), value: make([]byte, valueBytes)}
+	fill(r)
+	s.rows = append(s.rows, r)
+	s.payloadBytes += payload
 	s.bytes += size
 	return nil
 }
@@ -83,6 +143,12 @@ func (s *sortedRuns) flush() error {
 	if len(s.paths) >= goldFileCap {
 		return &sortedRunLimitError{name: s.name}
 	}
+	if s.budget != nil {
+		// Covers the path, both slots, and transient old/new slice capacity.
+		if err := s.budget.reserve("sort run inventory", uint64(len(s.dir)+len(s.name)+256)); err != nil {
+			return err
+		}
+	}
 	path := filepath.Join(s.dir, fmt.Sprintf("%s-%04d.sst", s.name, len(s.paths)))
 	if err := s.writeRun(path); err != nil {
 		return err
@@ -95,11 +161,39 @@ func (s *sortedRuns) flush() error {
 // reconstructs the name when runs already have disjoint ordered ranges.
 func (s *sortedRuns) writeRun(path string) (err error) {
 	slices.SortFunc(s.rows, func(a, b row) int { return bytes.Compare(a.key, b.key) })
-	w, err := newTable(path, s.options.MakeWriterOptions(goldLevel, s.format))
+	opts := s.options.MakeWriterOptions(goldLevel, s.format)
+	var widths sealedTableWidths
+	if s.budget != nil {
+		if s.format != sstable.TableFormatPebblev3 {
+			return invalid("unsupported Contracts scratch SST format")
+		}
+		opts.Compression = sstable.NoCompression
+		opts.DisableValueBlocks = true
+		charge := sealWriterCharge{budget: s.budget}
+		next := charge
+		widths.path = path
+		for _, r := range s.rows {
+			next = next.prospective(r.key, r.value)
+			widths.add(r.key, r.value)
+		}
+		if err := charge.reserve(next); err != nil {
+			return err
+		}
+		defer charge.release()
+	}
+	w, err := newTable(path, opts)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, w.Close()) }()
+	defer func() {
+		s.budget.sample(s.name + "-run-close")
+		err = errors.Join(err, w.Close())
+		if err == nil && s.budget != nil {
+			s.widths = append(s.widths, widths)
+			s.budget.release(s.payloadBytes)
+			s.payloadBytes = 0
+		}
+	}()
 	var last []byte
 	for _, row := range s.rows {
 		if bytes.Equal(last, row.key) {
@@ -135,9 +229,41 @@ func (q *runQueue) Pop() any {
 	return v
 }
 
+func (s *sortedRuns) sealReaderCharge(ctx context.Context) (uint64, error) {
+	if len(s.paths) != len(s.widths) {
+		return 0, invalid("Contracts run widths do not match paths")
+	}
+	var readers, transition, keyCopy uint64
+	for i, path := range s.paths {
+		width := s.widths[i]
+		live, moving, err := sealReaderBytes(ctx, path, width, s.options, s.budget)
+		if err != nil {
+			return 0, err
+		}
+		readers += live
+		transition = max(transition, moving)
+		keyCopy = max(keyCopy, 2*sealSliceCapacity(uint64(width.keyBytes)))
+	}
+	return readers + transition + keyCopy + 2*sealSliceCapacity(uint64(len(s.paths)*8)), nil
+}
+
 func (s *sortedRuns) merge(ctx context.Context, visit func(row) error) (err error) {
+	if s.budget != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err := s.flush(); err != nil {
 		return err
+	}
+	if s.budget != nil {
+		required, err := s.sealReaderCharge(ctx)
+		if err != nil {
+			return err
+		}
+		if err := s.budget.reserve("run readers", required); err != nil {
+			return err
+		}
+		defer s.budget.release(required)
+		s.budget.sample(s.name + "-merge")
 	}
 	var q runQueue
 	for _, path := range s.paths {
@@ -164,6 +290,7 @@ func (s *sortedRuns) merge(ctx context.Context, visit func(row) error) (err erro
 			return err
 		}
 	}
+	s.budget.sample(s.name + "-readers-live")
 	var last []byte
 	for q.Len() > 0 {
 		if err := ctx.Err(); err != nil {
@@ -246,13 +373,25 @@ func writeCheckedGoldDiff(
 	visit func(row) error, finish func(context.Context) error, change func(row) error,
 ) (paths []string, err error) {
 	var w *sstable.Writer
+	var widths sealedTableWidths
+	var outputPath string
+	charge := sealWriterCharge{budget: rows.budget, compressed: true}
 	closeTable := func() error {
 		if w == nil {
 			return nil
 		}
 		old := w
 		w = nil
-		return old.Close()
+		rows.budget.sample("contracts-diff-close")
+		err := old.Close()
+		if rows.budget != nil {
+			charge.release()
+		}
+		if rows.trackWidths && err == nil {
+			widths.info, _ = os.Lstat(outputPath) // Missing provenance refuses only in Contracts.
+			rows.outputWidths = append(rows.outputWidths, widths)
+		}
+		return err
 	}
 	defer func() { err = errors.Join(err, closeTable()) }()
 	live := false
@@ -289,19 +428,52 @@ func writeCheckedGoldDiff(
 				return err
 			}
 		}
-		if w == nil || w.Raw().EstimatedSize() >= goldBufferBytes {
+		if remove {
+			value = nil // DELETE has no value in the output table.
+		}
+		rotate := w == nil || w.Raw().EstimatedSize() >= goldBufferBytes
+		if rows.budget != nil {
+			next := charge.prospective(key, value)
+			rotate = rotate || next.raw > goldBufferBytes || next.rows > sealTableRows
+		}
+		if rotate {
 			if err := closeTable(); err != nil {
 				return err
 			}
 			if len(paths) >= maxTables {
 				return fmt.Errorf("%w: at most %d data tables", ErrStageTableLimit, maxTables)
 			}
+			if rows.budget != nil {
+				if rows.format != sstable.TableFormatPebblev3 {
+					return invalid("unsupported Contracts diff SST format")
+				}
+				if err := rows.budget.reserve("Contracts output path", uint64(len(rows.dir)+256)); err != nil {
+					return err
+				}
+				if err := charge.reserve(charge.prospective(key, value)); err != nil {
+					return err
+				}
+			}
 			path := filepath.Join(rows.dir, fmt.Sprintf("gold-%04d.sst", len(paths)))
 			w, err = newTable(path, rows.options.MakeWriterOptions(goldLevel, rows.format))
 			if err != nil {
+				if rows.budget != nil {
+					charge.release()
+				}
 				return err
 			}
 			paths = append(paths, path)
+			if rows.trackWidths {
+				outputPath = path
+				widths = sealedTableWidths{path: filepath.Base(path)}
+			}
+		} else if rows.budget != nil {
+			if err := charge.reserve(charge.prospective(key, value)); err != nil {
+				return err
+			}
+		}
+		if rows.trackWidths {
+			widths.add(key, value)
 		}
 		if remove {
 			return w.Delete(key)

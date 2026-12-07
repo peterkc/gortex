@@ -33,6 +33,7 @@ type BuildStore struct {
 	contractOverlay  bool   // protected by mu; never present at a stage offer
 	contractsStarted bool
 	contractsSealed  HeadDigest
+	contractsSeal    contractsSealLimits
 
 	rebuildLinksIsolated     bool              // protected by mu
 	rebuildIsolationCoverage *RelationCoverage // checked census; protected by mu
@@ -179,7 +180,7 @@ func (b *BuildStore) Publish(ctx context.Context) (err error) {
 		return err
 	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyFileMeta, shingleRows}, func(r row) error {
-		return gold.add(bytes.Clone(r.key), bytes.Clone(r.value))
+		return gold.addCopy(r.key, r.value)
 	}); err != nil {
 		return err
 	}
@@ -283,7 +284,7 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		if !b.profile.keepsNode(n.Kind) {
 			return nil
 		}
-		if err := gold.add(bytes.Clone(r.key), bytes.Clone(r.value)); err != nil {
+		if err := gold.addCopy(r.key, r.value); err != nil {
 			return err
 		}
 		for _, key := range nodeIndexKeys(n) {
@@ -307,7 +308,7 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 	}
 	if stage == StageFileGraph {
 		return pendingVisit(ctx, b.pending, prefix, func(r row) error {
-			return gold.add(bytes.Clone(r.key), bytes.Clone(r.value))
+			return gold.addCopy(r.key, r.value)
 		})
 	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyEdge, edgeOut}, func(r row) error {
@@ -341,11 +342,11 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 			repo = "" // Keep existing accounting for valid node-free sources.
 		}
 		id := edgeIdentity(e)
-		key, value := outEdgeKey(e, id), bytes.Clone(r.value)
-		if err := gold.add(key, value); err != nil {
+		key := outEdgeKey(e, id)
+		if err := gold.addCopy(key, r.value); err != nil {
 			return err
 		}
-		for _, pair := range edgeIndexRows(e, id, owner, key, value) {
+		for _, pair := range edgeIndexRows(e, id, owner, key, r.value) {
 			if err := gold.add(pair.key, pair.value); err != nil {
 				return err
 			}
@@ -359,7 +360,7 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 	}
 	if stage == StageRelations || stage == StageContracts {
 		if err := pendingVisit(ctx, b.pending, []byte{familyIsolation}, func(r row) error {
-			return gold.add(bytes.Clone(r.key), bytes.Clone(r.value))
+			return gold.addCopy(r.key, r.value)
 		}); err != nil {
 			return err
 		}
@@ -377,6 +378,6 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		return err
 	}
 	return pendingVisit(ctx, b.pending, prefix, func(r row) error {
-		return gold.add(bytes.Clone(r.key), bytes.Clone(r.value))
+		return gold.addCopy(r.key, r.value)
 	})
 }

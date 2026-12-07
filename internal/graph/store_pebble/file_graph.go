@@ -219,7 +219,7 @@ func (b *BuildStore) PrepareFileGraph(ctx context.Context, dir string, manifest 
 		return StageTables{}, err
 	}
 	format := b.db.FormatMajorVersion().MaxTableFormat()
-	gold := sortedRuns{dir: dir, name: "file-graph", options: b.options, format: format, limit: goldBufferBytes}
+	gold := sortedRuns{dir: dir, name: "file-graph", options: b.options, format: format, limit: goldBufferBytes, trackWidths: true}
 	refs := sortedRuns{dir: dir, name: "file-refs", options: b.options, format: format, limit: goldBufferBytes}
 	seal := &goldSeal{refs: refs, owner: b.keptOwner, edgeOwner: b.rebuildEdgeSourceOwner}
 	if err := b.writeRows(ctx, &gold, StageFileGraph); err != nil {
@@ -268,7 +268,7 @@ func (b *BuildStore) PrepareFileGraph(ctx context.Context, dir string, manifest 
 	for i, path := range paths {
 		paths[i] = filepath.Base(path)
 	}
-	return StageTables{Dir: dir, Files: paths, Incarnation: incarnation, Base: blake3.Sum256(raw), Witness: w}, nil
+	return StageTables{Dir: dir, Files: paths, Incarnation: incarnation, Base: blake3.Sum256(raw), Witness: w, sealWidths: gold.outputWidths}, nil
 }
 
 // FileMetadata reads the exact source receipt once declarations are ready.
