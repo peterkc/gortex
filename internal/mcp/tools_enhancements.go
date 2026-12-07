@@ -731,12 +731,23 @@ func (s *Server) handleAnalyze(ctx context.Context, req mcp.CallToolRequest) (*m
 	case "images":
 		resolveReq = requestWithoutArgs(req, "ref")
 	}
+	read := rebuildReadFromContext(ctx)
+	if read != nil && kind == "edge_audit" {
+		// A scoped audit still needs complete links for the whole checkout.
+		if err := requireRebuildCountCoverage(ctx, read); err != nil {
+			return nil, err
+		}
+	}
 	resolved, errResult := s.resolveScope(ctx, resolveReq, IntentAnalyze)
 	if errResult != nil {
 		return errResult, nil
 	}
 	ctx = withRepoAllow(ctx, resolved.RepoAllow)
-	if read := rebuildReadFromContext(ctx); read != nil && rebuildAnalyzeCounts(kind) {
+	if read != nil && kind == "edge_audit" {
+		if err := s.loadRebuildCountGraph(ctx, read, queryOptionsForResolvedScope(resolved)); err != nil {
+			return nil, err
+		}
+	} else if read != nil && rebuildAnalyzeCounts(kind) {
 		var kinds []graph.NodeKind
 		if kind == "kcore" {
 			kinds = parseKindFilter(req.GetString("node_kinds", ""))
