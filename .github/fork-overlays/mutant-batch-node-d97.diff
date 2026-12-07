@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/contracts_stage.go b/internal/graph/store_pebble/contracts_stage.go
+--- a/internal/graph/store_pebble/contracts_stage.go
++++ b/internal/graph/store_pebble/contracts_stage.go
+@@ -572,7 +572,7 @@
+ }
+ 
+ func (b *BuildStore) writeContractNode(budget *contractsSealBudget, n *graph.Node) error {
+-	prev, releaseDecode, err := pendingSealValue(b.pending, budget, "batch-node", pendingNodeKey(n.ID), decodeNode)
++	prev, releaseDecode, err := pendingSealValue(b.pending, nil, "batch-node", pendingNodeKey(n.ID), decodeNode)
+ 	if err != nil {
+ 		return err
+ 	}

@@ -1,0 +1,14 @@
+diff --git a/internal/graph/store_pebble/contracts_seal_decode.go b/internal/graph/store_pebble/contracts_seal_decode.go
+--- a/internal/graph/store_pebble/contracts_seal_decode.go
++++ b/internal/graph/store_pebble/contracts_seal_decode.go
+@@ -96,10 +96,6 @@
+ 		value, release, err = borrowSealValue(budget, path, row{key, raw}, decode)
+ 		return value, err
+ 	})
+-	if err != nil && release != nil {
+-		release()
+-		release = nil
+-	}
+ 	if release == nil {
+ 		release = func() {}
+ 	}

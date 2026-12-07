@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/contracts_stage.go b/internal/graph/store_pebble/contracts_stage.go
+--- a/internal/graph/store_pebble/contracts_stage.go
++++ b/internal/graph/store_pebble/contracts_stage.go
+@@ -595,7 +595,7 @@
+ func (b *BuildStore) checkContractEndpoints(ctx context.Context, budget *contractsSealBudget, revision uint32) error {
+ 	prefix := contractBatchKey('e', nil)
+ 	return pendingVisit(ctx, b.pending, prefix, func(r row) error {
+-		e, releaseDecode, err := pendingSealValue(b.pending, budget, "endpoint-edge", r.key[len(prefix):], decodeEdge)
++		e, releaseDecode, err := pendingSealValue(b.pending, nil, "endpoint-edge", r.key[len(prefix):], decodeEdge)
+ 		if err != nil {
+ 			return err
+ 		}

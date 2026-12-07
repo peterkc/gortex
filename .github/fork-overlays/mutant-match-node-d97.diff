@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/rebuild_contract_match_proof.go b/internal/graph/store_pebble/rebuild_contract_match_proof.go
+--- a/internal/graph/store_pebble/rebuild_contract_match_proof.go
++++ b/internal/graph/store_pebble/rebuild_contract_match_proof.go
+@@ -73,7 +73,7 @@
+ 	}
+ 	present := true
+ 	for _, id := range []string{e.From, e.To} {
+-		n, releaseDecode, err := pendingSealValue(b.pending, budget, "match-node", pendingNodeKey(id), decodeNode)
++		n, releaseDecode, err := pendingSealValue(b.pending, nil, "match-node", pendingNodeKey(id), decodeNode)
+ 		if err != nil {
+ 			return HeadDigest{}, false, err
+ 		}
