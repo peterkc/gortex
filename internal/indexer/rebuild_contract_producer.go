@@ -32,7 +32,7 @@ func (r rebuildContractReceiptReader) withRebuildContractSources(ctx context.Con
 // failed capture or seal invalidates the private build; no offer is made here.
 // Preflight replays detached frozen batches only before the seal begins.
 func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Context, b *store_pebble.BuildStore,
-	source func(func(contracts.Contract) error) error, early rebuildEarlyContractIDs,
+	source func(func(contracts.Contract) error) error, early iter.Seq2[string, error],
 	use func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error,
 ) error {
 	if source == nil || early == nil || use == nil {
@@ -75,7 +75,7 @@ func (r rebuildContractReceiptReader) withRebuildContractProducer(ctx context.Co
 				if err := s.FreezeCompleteIDs(); err != nil {
 					return err
 				}
-				if err := compareRebuildContractIDs(ctx, orderedEarlyContractIDs(early), s.CompleteIDs()); err != nil {
+				if err := compareRebuildContractIDs(ctx, early, s.CompleteIDs()); err != nil {
 					return fmt.Errorf("compare complete private contract IDs: %w", err)
 				}
 				if err := r.selectRebuildShapeRefs(ctx, view, records, s, add); err != nil {

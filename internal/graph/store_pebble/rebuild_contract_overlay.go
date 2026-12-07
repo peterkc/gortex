@@ -24,6 +24,23 @@ var (
 // private framework readers. It journals the exact displaced node/index
 // bytes in scratch. No contract ownership or shape rows are written.
 func (b *BuildStore) BeginRebuildContractOverlay(ctx context.Context, ids map[string]string) error {
+	return b.beginRebuildContractOverlay(ctx, ids, nil)
+}
+
+// BeginRebuildContractOverlayOrdered borrows the worker's checked sorted view.
+func (b *BuildStore) BeginRebuildContractOverlayOrdered(ctx context.Context, ids map[string]string, order []string) error {
+	if order == nil || len(order) != len(ids) || !slices.IsSorted(order) {
+		return ErrRebuildContractOverlay
+	}
+	for i, id := range order {
+		if _, ok := ids[id]; !ok || i > 0 && id == order[i-1] {
+			return ErrRebuildContractOverlay
+		}
+	}
+	return b.beginRebuildContractOverlay(ctx, ids, order)
+}
+
+func (b *BuildStore) beginRebuildContractOverlay(ctx context.Context, ids map[string]string, order []string) error {
 	return b.withWrites(func() error {
 		if ids == nil || b.contractOverlay || b.contractsStarted {
 			return fmt.Errorf("%w: missing ids, active overlay, or started contracts stage", ErrRebuildContractOverlay)
@@ -36,7 +53,10 @@ func (b *BuildStore) BeginRebuildContractOverlay(ctx context.Context, ids map[st
 			return fmt.Errorf("%w: undo range occupied", ErrRebuildContractOverlay)
 		}
 		b.contractOverlay = true
-		for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if order == nil {
+			order = slices.Sorted(maps.Keys(ids))
+		}
+		for _, id := range order {
 			if err := ctx.Err(); err != nil {
 				return err
 			}

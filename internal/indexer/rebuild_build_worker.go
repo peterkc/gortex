@@ -307,7 +307,7 @@ func (idx *Indexer) checkRebuildProvidersOff() error {
 func buildRebuildStages(
 	ctx context.Context, lease string, logger *zap.Logger,
 	openBuild func(string, store_pebble.Profile) (*store_pebble.BuildStore, error),
-	link store_pebble.RebuildLinkOptions, send func(store_pebble.StageTables) error,
+	link store_pebble.RebuildLinkOptions, send func(store_pebble.StageTables) error, earlyBytes ...uint64,
 ) (err error) {
 	req, inputs, err := readRebuildBuildRequest(ctx, lease)
 	if err != nil {
@@ -416,11 +416,36 @@ func buildRebuildStages(
 		return private.MarkRebuildContractIsolationAffected(ctx, idx.repoPrefix, file, kind, language)
 	}
 	var earlyIDs rebuildEarlyContractIDs
+	var earlyOrder []string
+	var earlyBudget *rebuildEarlyBudget
+	d160 := rebuildD160FromContext(ctx)
+	releaseEarly := func() {
+		if earlyBudget == nil {
+			return
+		}
+		earlyIDs, earlyOrder = nil, nil
+		earlyBudget.release(earlyBudget.used)
+		d160.sample(rebuildD160Part3Exit, nil)
+		if d160 != nil {
+			d160.part3 = nil
+		}
+		earlyBudget = nil
+	}
+	defer releaseEarly()
 	runMain := func() error {
 		var earlyFacts *rebuildEarlyContractFacts
 		var err error
 		if exactCheckout {
-			earlyFacts, err = idx.readRebuildEarlyContractFacts(ctx, private.RebuildView(), job, store, counts.census, rootFact.DirectDeps, markIsolationAffected)
+			limit := uint64(rebuildEarlyInventoryBytes)
+			if len(earlyBytes) != 0 && earlyBytes[0] != 0 {
+				limit = earlyBytes[0]
+			}
+			earlyBudget = &rebuildEarlyBudget{ctx: ctx, limit: limit}
+			if d160 != nil {
+				d160.part3 = earlyBudget.snapshot
+			}
+			d160.sample(rebuildD160Part3Entry, nil)
+			earlyFacts, err = idx.readRebuildEarlyContractFacts(ctx, private.RebuildView(), job, store, counts.census, rootFact.DirectDeps, markIsolationAffected, earlyBudget)
 			if err != nil {
 				return err
 			}
@@ -462,20 +487,23 @@ func buildRebuildStages(
 			if err != nil {
 				return err
 			}
-			earlyIDs = ids
+			earlyIDs, earlyOrder = ids, earlyFacts.ordered
+			d160.sample(rebuildD160Part3Overlap, nil)
 			if paths := earlyFacts.routerOverlapFiles; len(paths) != 0 {
 				logger.Info("rebuild router native map-order differences", zap.Int("files", len(paths)))
 				for _, path := range paths {
 					logger.Debug("rebuild router native map-order difference", zap.String("path", path))
 				}
 			}
+			other := earlyBudget.used - earlyFacts.idBytes
 			earlyFacts = nil
+			earlyBudget.release(other)
 		}
 		return nil
 	}
 	runTail := func() error {
 		if exactCheckout {
-			if err := private.BeginRebuildContractOverlay(ctx, earlyIDs); err != nil {
+			if err := private.BeginRebuildContractOverlayOrdered(ctx, earlyIDs, earlyOrder); err != nil {
 				return err
 			}
 		}
@@ -516,7 +544,7 @@ func buildRebuildStages(
 		if err := runMain(); err != nil {
 			return err
 		}
-		return reader.withRebuildContractProducer(ctx, private, read, earlyIDs, func(_ iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
+		return reader.withRebuildContractProducer(ctx, private, read, rebuildOrderedIDStream(earlyOrder), func(_ iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 			if err := runTail(); err != nil {
 				return err
 			}
@@ -552,6 +580,7 @@ func buildRebuildStages(
 			return err
 		})
 	})
+	releaseEarly()
 	if err != nil {
 		return err
 	}

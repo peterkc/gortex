@@ -133,7 +133,7 @@ func Register(m *http.ServeMux) {
 			require.NoError(t, err)
 			var tables store_pebble.StageTables
 			_, err = r.withRebuildContractSources(ctx, b, t.TempDir(), rebuildGoManifest{Path: "go.mod"}, 1, func(read func(func(contracts.Contract) error) error) error {
-				return r.withRebuildContractProducer(ctx, b, read, early, func(_ iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
+				return r.withRebuildContractProducer(ctx, b, read, orderedEarlyContractIDs(early), func(_ iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 					require.NoError(t, b.RestoreRebuildDeclarations(ctx))
 					relations, err := b.PrepareRelations(ctx, t.TempDir(), fileBase, r.extractorOf)
 					require.NoError(t, err)

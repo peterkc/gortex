@@ -193,7 +193,7 @@ func PostPartial() {
 					return err
 				}
 				require.Equal(t, wantIDs, early)
-				return r.withRebuildContractProducer(ctx, b, read, early, func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
+				return r.withRebuildContractProducer(ctx, b, read, orderedEarlyContractIDs(early), func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 					for range 2 {
 						var nodes, edges, shapes int
 						for batch, err := range preflight {
@@ -292,10 +292,10 @@ func TestRebuildContractProducerRefusesUnbuiltAndUnsealed(t *testing.T) {
 		return nil
 	}
 	require.ErrorIs(t, r.withRebuildContractProducer(ctx, b, source, nil, unexpected), errRebuildContractIDs)
-	require.ErrorIs(t, r.withRebuildContractProducer(ctx, b, source, rebuildEarlyContractIDs{"env::MISSING": "a.go"}, unexpected), errRebuildContractIDs)
+	require.ErrorIs(t, r.withRebuildContractProducer(ctx, b, source, orderedEarlyContractIDs(rebuildEarlyContractIDs{"env::MISSING": "a.go"}), unexpected), errRebuildContractIDs)
 	var escaped func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)
 	var escapedPreflight iter.Seq2[store_pebble.RebuildContractBatch, error]
-	err = r.withRebuildContractProducer(ctx, b, source, make(rebuildEarlyContractIDs), func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
+	err = r.withRebuildContractProducer(ctx, b, source, orderedEarlyContractIDs(make(rebuildEarlyContractIDs)), func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 		escaped = seal
 		escapedPreflight = preflight
 		for _, err := range preflight {

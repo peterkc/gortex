@@ -60,7 +60,7 @@ func TestRebuildContractProducerRefusesDeferredLanguageMismatch(t *testing.T) {
 	r := rebuildContractReceiptReader{idx: idx, census: &rebuildExtractorCensus{
 		byPath: map[string]string{}, originByGraphPath: map[string]string{},
 	}}
-	err = r.withRebuildContractProducer(ctx, b, func(func(contracts.Contract) error) error { return nil }, make(rebuildEarlyContractIDs),
+	err = r.withRebuildContractProducer(ctx, b, func(func(contracts.Contract) error) error { return nil }, orderedEarlyContractIDs(make(rebuildEarlyContractIDs)),
 		func(_ iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 			stage, err := seal(t.TempDir(), store_pebble.RelationsBase{})
 			require.Zero(t, stage)

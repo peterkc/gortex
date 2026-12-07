@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"maps"
-	"slices"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -17,11 +15,11 @@ import (
 // logical emission, selected comes from the independent D83 election, and
 // batches carries the final unique rows produced by that election.
 func prepareRebuildContracts(ctx context.Context, b *store_pebble.BuildStore, dir string, base store_pebble.RelationsBase,
-	early rebuildEarlyContractIDs, complete, selected iter.Seq2[string, error],
+	early, complete, selected iter.Seq2[string, error],
 	batches iter.Seq2[store_pebble.RebuildContractBatch, error], coverage store_pebble.ContractCoverage,
 	extractorOf func(string) string, checkedSizeSkip func(repo, file string) bool,
 ) (store_pebble.StageTables, error) {
-	if err := compareRebuildContractIDs(ctx, orderedEarlyContractIDs(early), complete); err != nil {
+	if err := compareRebuildContractIDs(ctx, early, complete); err != nil {
 		return store_pebble.StageTables{}, fmt.Errorf("compare complete private contract IDs: %w", err)
 	}
 	if selected == nil || batches == nil {
@@ -53,12 +51,13 @@ func prepareRebuildContracts(ctx context.Context, b *store_pebble.BuildStore, di
 	return tables, nil
 }
 
-func orderedEarlyContractIDs(ids rebuildEarlyContractIDs) iter.Seq2[string, error] {
-	if ids == nil {
+
+func rebuildOrderedIDStream(order []string) iter.Seq2[string, error] {
+	if order == nil {
 		return nil
 	}
 	return func(yield func(string, error) bool) {
-		for _, id := range slices.Sorted(maps.Keys(ids)) {
+		for _, id := range order {
 			if !yield(id, nil) {
 				return
 			}

@@ -193,19 +193,23 @@ func enclosingClassID(n *graph.Node) string {
 // these same edge kinds, so we must not treat every Provides edge as
 // a DI record).
 func diContractFromEdge(e *graph.Edge) (contracts.Contract, bool) {
+	c, ok, _ := diContractFromEdgeChecked(e, nil)
+	return c, ok
+}
+
+func diContractFromEdgeChecked(e *graph.Edge, reserve func(token, binding, target string) error) (contracts.Contract, bool, error) {
 	var zero contracts.Contract
 	if e == nil || e.Meta == nil {
-		return zero, false
+		return zero, false, nil
 	}
-	var token string
+	var token, binding, target string
 	var role contracts.Role
-	var meta map[string]any
 
 	switch e.Kind {
 	case graph.EdgeProvides:
 		// useClass and Spring's bean both name their abstract via
 		// provides_for; the token forms use the token name itself.
-		binding, _ := e.Meta[graph.MetaDIBinding].(string)
+		binding, _ = e.Meta[graph.MetaDIBinding].(string)
 		switch binding {
 		case graph.DIBindingUseClass, graph.DIBindingBean:
 			if s, _ := e.Meta[graph.MetaDIProvidesFor].(string); s != "" {
@@ -216,33 +220,39 @@ func diContractFromEdge(e *graph.Edge) (contracts.Contract, bool) {
 				token = s
 			}
 		default:
-			return zero, false
+			return zero, false, nil
 		}
 		role = contracts.RoleProvider
-		meta = map[string]any{graph.MetaDIBinding: binding}
-		if target := e.To; target != "" {
-			// For useClass / bean, record the concrete target so the
-			// orphan list in the contracts tool links straight to
-			// either the concrete class (useClass) or the factory
-			// method (bean). Token-form providers point at the token
-			// directly, no extra info needed.
-			if binding == graph.DIBindingUseClass || binding == graph.DIBindingBean {
-				meta[binding] = target
-			}
+		if binding == graph.DIBindingUseClass || binding == graph.DIBindingBean {
+			target = e.To
 		}
 	case graph.EdgeConsumes:
 		if v, _ := e.Meta["via"].(string); v != "@Inject" {
-			return zero, false
+			return zero, false, nil
 		}
 		token, _ = e.Meta[graph.MetaDIToken].(string)
 		role = contracts.RoleConsumer
-		meta = map[string]any{"via": "@Inject"}
 	default:
-		return zero, false
+		return zero, false, nil
 	}
 
 	if token == "" {
-		return zero, false
+		return zero, false, nil
+	}
+	if reserve != nil {
+		if err := reserve(token, binding, target); err != nil {
+			return zero, false, err
+		}
+	}
+	var meta map[string]any
+	if role == contracts.RoleConsumer {
+		meta = map[string]any{"via": "@Inject"}
+	} else {
+		meta = map[string]any{graph.MetaDIBinding: binding}
+		if target != "" {
+			// Providers link directly to the concrete target or factory.
+			meta[binding] = target
+		}
 	}
 	return contracts.Contract{
 		ID:       "di::" + token,
@@ -258,5 +268,5 @@ func diContractFromEdge(e *graph.Edge) (contracts.Contract, bool) {
 		// inferred DI (e.g. if we ever infer bindings from tsconfig
 		// paths).
 		Confidence: 0.9,
-	}, true
+	}, true, nil
 }

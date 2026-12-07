@@ -87,7 +87,7 @@ func TestPrepareRebuildContractsChecksActualSeal(t *testing.T) {
 			if mode == "missing selection" {
 				selection = nil
 			}
-			tables, err := prepareRebuildContracts(ctx, b, t.TempDir(), retained, early, orderedEarlyContractIDs(complete),
+			tables, err := prepareRebuildContracts(ctx, b, t.TempDir(), retained, orderedEarlyContractIDs(early), orderedEarlyContractIDs(complete),
 				selection, batches, store_pebble.ContractCoverage{OmittedRecords: 1}, func(string) string { return "go" }, nil)
 			switch mode {
 			case "equal":

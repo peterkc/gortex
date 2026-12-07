@@ -136,6 +136,7 @@ app.use("/api", router);
 	got, err := f.finish(ctx, build.RebuildView(), "", "", "")
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+	require.Equal(t, []string{"dep::example.com/lib", "di::Token", "http::GET::/api/users", "http::GET::/items"}, f.ordered)
 	p := rebuildClonePredecessors{contracts: got}
 	for id := range want {
 		require.True(t, p.mayReplaceWithContract(id), id)
@@ -145,7 +146,7 @@ app.use("/api", router);
 	require.NoError(t, err)
 	require.Nil(t, row)
 
-	require.NoError(t, build.BeginRebuildContractOverlay(ctx, got))
+	require.NoError(t, build.BeginRebuildContractOverlayOrdered(ctx, got, f.ordered))
 	for id := range want {
 		row, err := build.RebuildView().Node(ctx, id)
 		require.NoError(t, err)
@@ -160,6 +161,26 @@ app.use("/api", router);
 	require.NotNil(t, liveRoute)
 	require.Equal(t, "go", liveRoute.Language)
 	require.NoError(t, build.EndRebuildContractOverlay(ctx))
+
+	// Reload the checked receipts and the saved post-link DI edge. All four
+	// expected IDs must survive an exact charge; one byte less refuses the
+	// final allocation, even though the same source did real work.
+	for _, delta := range []uint64{0, 1} {
+		budget := &rebuildEarlyBudget{ctx: ctx, limit: f.budget.peak - delta}
+		candidate, err := idx.readRebuildEarlyContractFacts(ctx, build.RebuildView(), job, store, &census, manifest.DirectDeps, nil, budget)
+		require.NoError(t, err)
+		ids, err := candidate.finish(ctx, build.RebuildView(), "", "", "")
+		if delta == 0 {
+			require.NoError(t, err)
+			require.Equal(t, want, ids)
+			require.Equal(t, budget.limit, budget.peak)
+		} else {
+			require.ErrorIs(t, err, errRebuildContractIDs)
+			require.ErrorContains(t, err, "sorted ID vector")
+			require.Nil(t, ids)
+			require.Nil(t, candidate.ordered)
+		}
+	}
 }
 
 func TestRebuildEarlyContractIDsBuiltEmpty(t *testing.T) {

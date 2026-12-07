@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"errors"
 	"cmp"
 	"maps"
 	"slices"
@@ -66,7 +67,13 @@ def second():
 		if !ascending {
 			slices.Reverse(representatives)
 		}
-		applyRouterRewrites(ordered, collectRouterRewrites(ordered, representatives, facts, nil))
+		rewrites, err := collectRouterRewrites(ordered, representatives, facts, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applyRouterRewrites(ordered, rewrites, nil); err != nil {
+			t.Fatal(err)
+		}
 		if ascending {
 			require.Equal(t, want, liveIDs(ordered))
 		} else {
@@ -140,4 +147,36 @@ func TestRouterPrefixFactUse(t *testing.T) {
 	local, cross := RouterPrefixFactUse(Contract{Type: ContractHTTP, Meta: map[string]any{"framework": "unsupported"}}, nil)
 	require.False(t, local)
 	require.False(t, cross)
+}
+
+func TestRebuildRouterRewriteRefusesBeforeApply(t *testing.T) {
+	const path, id = "route.ts", "http::GET::/items"
+	facts := map[string]RouterFacts{path: {
+		MountPrefix: map[string]string{"router": "/api/:name"},
+		LineCount: 1,
+		Lines: []RouterLineFacts{{Line: 1, Receivers: map[string]string{"express": "router"}}},
+	}}
+	for _, refuse := range []bool{false, true} {
+		reg := NewRegistry()
+		reg.Add(Contract{ID: id, Type: ContractHTTP, Role: RoleProvider, FilePath: path, Line: 1,
+			Meta: map[string]any{"framework": "express", "method": "GET", "path": "/items"}})
+		stop := errors.New("rewrite bytes refused")
+		charge := func(what string, spent uint64) error {
+			if what == "router rewrite" && refuse && spent != 0 {
+				return stop
+			}
+			return nil
+		}
+		_, missing, err := JoinRebuildRouterPrefixFactsChecked(reg, reg.All(), facts, nil, charge, charge)
+		if missing != "" {
+			t.Fatalf("complete router facts reported missing: %s", missing)
+		}
+		if refuse {
+			if !errors.Is(err, stop) || len(reg.ByID(id)) != 1 {
+				t.Fatalf("rewrite was not refused before apply: %v, old bucket: %v", err, reg.ByID(id))
+			}
+		} else if err != nil || len(reg.ByID("http::GET::/api/{p1}/items")) != 1 || len(reg.ByID(id)) != 0 {
+			t.Fatalf("saved rewrite has wrong ID: %v, records: %v", err, reg.All())
+		}
+	}
 }

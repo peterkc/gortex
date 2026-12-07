@@ -3,7 +3,9 @@ package indexer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
@@ -25,6 +27,20 @@ type rebuildEarlyContractFacts struct {
 	receipts           rebuildContractReceiptReader
 	routers            map[string]contracts.RouterFacts
 	routerOverlapFiles []string
+	ordered            []string
+	budget             *rebuildEarlyBudget
+	idBytes            uint64
+}
+
+func (f *rebuildEarlyContractFacts) add(c contracts.Contract) error {
+	if err := f.budget.reserve("registry record", rebuildEarlyRecordBytes(c)); err != nil {
+		return err
+	}
+	if err := f.registry.ReserveRebuildInsert(f.budget.reserve, c); err != nil {
+		return err
+	}
+	f.registry.Add(rebuildEarlyDetach(c))
+	return nil
 }
 
 // readRebuildEarlyContractFacts runs at the post-parse, pre-main cut. It
@@ -32,14 +48,47 @@ type rebuildEarlyContractFacts struct {
 // sidecar, not from a graph that main has changed.
 func (idx *Indexer) readRebuildEarlyContractFacts(ctx context.Context, view store_pebble.RebuildView,
 	job rebuildFileStages, store rebuildParseStore, census *rebuildExtractorCensus,
-	rootDeps []string, markIsolationAffected func(string, contracts.ContractType, string) error,
+	rootDeps []string, markIsolationAffected func(string, contracts.ContractType, string) error, limits ...*rebuildEarlyBudget,
 ) (*rebuildEarlyContractFacts, error) {
 	reader := rebuildContractReceiptReader{idx: idx, job: job, store: store, census: census, linkView: view, markIsolationAffected: markIsolationAffected}
-	out := &rebuildEarlyContractFacts{registry: contracts.NewRegistry(), receipts: reader, routers: make(map[string]contracts.RouterFacts)}
+	budget := &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes}
+	if len(limits) != 0 {
+		budget = limits[0]
+	}
+	if err := budget.reserve("inventory owner", contracts.RebuildSum(
+		uint64(unsafe.Sizeof(rebuildEarlyContractFacts{}))+uint64(unsafe.Sizeof(contracts.Registry{})),
+		5*contracts.RebuildMapBytes[string, []contracts.Contract](0), contracts.RebuildMapBytes[string, contracts.RouterFacts](0),
+	)); err != nil {
+		return nil, err
+	}
+	out := &rebuildEarlyContractFacts{registry: contracts.NewRegistry(), receipts: reader, routers: make(map[string]contracts.RouterFacts), budget: budget}
 	if err := reader.visitFilesAtParseCut(ctx, view, func(path string, records []contracts.Contract, facts *contracts.FileFacts) error {
-		out.registry.AddAllScoped(records, idx.repoPrefix, idx.workspaceID, idx.projectID)
+		for _, c := range records {
+			c.RepoPrefix = idx.repoPrefix
+			if c.WorkspaceID == "" {
+				c.WorkspaceID = idx.workspaceID
+			}
+			if c.ProjectID == "" {
+				c.ProjectID = idx.projectID
+			}
+			if err := out.add(c); err != nil {
+				return err
+			}
+		}
 		if facts.Router != nil {
-			out.routers[pathkey.Normalize(path)] = *facts.Router
+			if err := budget.reserveScratch("router path normalization", contracts.RebuildSum(1024, contracts.RebuildSize(64, uint64(len(path))))); err != nil {
+				return err
+			}
+			key := pathkey.Normalize(path)
+			n := uint64(len(out.routers))
+			var indexBytes uint64
+			if _, ok := out.routers[key]; !ok {
+				indexBytes = contracts.RebuildMapBytes[string, contracts.RouterFacts](n+1) - contracts.RebuildMapBytes[string, contracts.RouterFacts](n)
+			}
+			if err := budget.reserve("router facts", contracts.RebuildSum(indexBytes, rebuildEarlyStringBytes(key), rebuildEarlyRouterBytes(*facts.Router))); err != nil {
+				return err
+			}
+			out.routers[strings.Clone(key)] = *facts.Router
 		}
 		return nil
 	}); err != nil {
@@ -48,9 +97,14 @@ func (idx *Indexer) readRebuildEarlyContractFacts(ctx context.Context, view stor
 	// The checked root fact contains precisely GoModExtractor's IDs for the
 	// admitted empty tracked-repo set, regardless of which IDs seed a row.
 	for _, module := range rootDeps {
-		out.registry.Add(contracts.Contract{
-			ID: "dep::" + module, Type: contracts.ContractDependency, Role: contracts.RoleConsumer, FilePath: "go.mod",
-		})
+		if err := budget.reserve("root dependency identity", contracts.RebuildSum(21, uint64(len(module)))); err != nil {
+			return nil, err
+		}
+		c := contracts.Contract{ID: "dep::" + module, Type: contracts.ContractDependency, Role: contracts.RoleConsumer, FilePath: "go.mod"}
+		if err := out.registry.ReserveRebuildInsert(budget.reserve, c); err != nil {
+			return nil, err
+		}
+		out.registry.Add(c)
 	}
 	return out, ctx.Err()
 }
@@ -103,11 +157,23 @@ func (s *rebuildEndpointConstants) lookup(name, file, repo string) string {
 // finish runs after main. Collect only native DI records, without running
 // the Spring linkage writer, and let the native join rewrite route IDs.
 func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebble.RebuildView, repo, workspace, project string) (rebuildEarlyContractIDs, error) {
+	if f.budget == nil {
+		f.budget = &rebuildEarlyBudget{ctx: ctx, limit: rebuildEarlyInventoryBytes}
+	}
+	b := f.budget
 	if err := view.VisitDIContractEdges(ctx, repo, func(e *graph.Edge) error {
-		if c, ok := diContractFromEdge(e); ok {
-			c.RepoPrefix, c.WorkspaceID, c.ProjectID = repo, workspace, project
-			f.registry.Add(c)
+		c, ok, err := diContractFromEdgeChecked(e, func(token, binding, target string) error {
+			return b.reserve("DI record", contracts.RebuildSum(192, uint64(len(token)),
+				rebuildEarlyStringBytes(e.From, e.FilePath, binding, target, repo, workspace, project), contracts.RebuildMapBytes[string, any](2)))
+		})
+		if err != nil || !ok {
+			return err
 		}
+		c.RepoPrefix, c.WorkspaceID, c.ProjectID = repo, workspace, project
+		if err := f.registry.ReserveRebuildInsert(b.reserve, c); err != nil {
+			return err
+		}
+		f.registry.Add(c)
 		return nil
 	}); err != nil {
 		return nil, err
@@ -115,18 +181,44 @@ func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebbl
 	if err := f.bindRouterHandlerIDs(ctx, view); err != nil {
 		return nil, err
 	}
-	overlapFiles, err := joinRebuildRouterPrefixes(ctx, view, f.registry, repo, workspace, f.routers)
+	overlapFiles, err := joinRebuildRouterPrefixes(ctx, view, f.registry, repo, workspace, f.routers, b)
 	if err != nil {
 		return nil, err
 	}
 	f.routerOverlapFiles = overlapFiles
+	all, err := f.registry.RebuildAll(b.reserve)
+	if err != nil {
+		return nil, err
+	}
+	start := b.used
+	if err := b.reserve("ID map", contracts.RebuildMapBytes[string, string](0)); err != nil {
+		return nil, err
+	}
 	ids := make(rebuildEarlyContractIDs)
-	for _, c := range f.registry.All() {
+	for _, c := range all {
 		// contractGraphRows sorts by file path first within each ID.
 		if prior, ok := ids[c.ID]; !ok || c.FilePath < prior {
-			ids[c.ID] = c.FilePath
+			n := uint64(len(ids))
+			var slots uint64
+			if !ok {
+				slots = contracts.RebuildMapBytes[string, string](n+1) - contracts.RebuildMapBytes[string, string](n)
+			}
+			// Go may replace the key header even for an existing key.
+			if err := b.reserve("ID election", contracts.RebuildSum(slots, rebuildEarlyStringBytes(c.ID, c.FilePath))); err != nil {
+				return nil, err
+			}
+			ids[strings.Clone(c.ID)] = strings.Clone(c.FilePath)
 		}
 	}
+	if err := b.reserve("sorted ID vector", contracts.RebuildSize(uint64(len(ids)), 16)); err != nil {
+		return nil, err
+	}
+	f.ordered = make([]string, 0, len(ids))
+	for id := range ids {
+		f.ordered = append(f.ordered, id)
+	}
+	slices.Sort(f.ordered)
+	f.idBytes = b.used - start
 	return ids, ctx.Err()
 }
 
@@ -136,12 +228,19 @@ func (f *rebuildEarlyContractFacts) finish(ctx context.Context, view store_pebbl
 func (f *rebuildEarlyContractFacts) bindRouterHandlerIDs(ctx context.Context, view store_pebble.RebuildView) error {
 	// Freeze the representative tasks before changing any live bucket.
 	pass := f.receipts.handlerPass()
-	for _, task := range f.registry.All() {
+	all, err := f.registry.RebuildAll(f.budget.reserve)
+	if err != nil {
+		return err
+	}
+	for _, task := range all {
 		trail, fallback, _ := contracts.ProviderHandlerHints(task)
 		if trail == "" && fallback == "" {
 			continue
 		}
-		items := f.registry.ByID(task.ID)
+		items, err := f.registry.RebuildByID(f.budget.reserve, task.ID)
+		if err != nil {
+			return err
+		}
 		var routerBucket bool
 		for _, c := range items {
 			if contracts.RouterContractSource(c) {
@@ -166,10 +265,17 @@ func (f *rebuildEarlyContractFacts) bindRouterHandlerIDs(ctx context.Context, vi
 		if f.receipts.census.byPath[origin] == "" && !f.receipts.sizeSkippedContractSource(winner.FilePath) {
 			return fmt.Errorf("%w: no admitted router handler source for %q", graph.ErrContractProjectionStale, winner.ID)
 		}
+		if err := f.budget.reserve("handler symbol", rebuildEarlyStringBytes(winner.ID)); err != nil {
+			return err
+		}
+		if err := f.registry.ReserveRebuildReplace(f.budget.reserve, items); err != nil {
+			return err
+		}
+		symbol := strings.Clone(winner.ID)
 		for i, c := range items {
 			if c.Role == contracts.RoleProvider && c.RepoPrefix == task.RepoPrefix && c.FilePath == task.FilePath &&
 				c.SymbolID == task.SymbolID && c.Line == task.Line {
-				items[i].SymbolID = winner.ID
+				items[i].SymbolID = symbol
 			}
 		}
 		f.registry.ReplaceByID(task.ID, items)

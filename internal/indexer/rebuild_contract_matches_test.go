@@ -148,7 +148,7 @@ func CallWithCompetitor() {}
 			var selected []*graph.Edge
 			stats, err := r.withRebuildContractSources(ctx, b, t.TempDir(), rebuildGoManifest{Path: "go.mod"}, tc.spill,
 				func(read func(func(contracts.Contract) error) error) error {
-					return r.withRebuildContractProducer(ctx, b, read, early,
+					return r.withRebuildContractProducer(ctx, b, read, orderedEarlyContractIDs(early),
 						func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 							owners := make(map[[3]string]bool)
 							for batch, err := range preflight {

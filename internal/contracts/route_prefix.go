@@ -404,7 +404,8 @@ func JoinRouterPrefixFacts(reg *Registry, facts map[string]RouterFacts) {
 	if reg == nil {
 		return
 	}
-	applyRouterRewrites(reg, collectRouterRewrites(reg, reg.All(), facts, nil))
+	rewrites, _ := collectRouterRewrites(reg, reg.All(), facts, nil, nil, nil)
+	_ = applyRouterRewrites(reg, rewrites, nil)
 }
 
 type routerRewrite struct {
@@ -412,7 +413,27 @@ type routerRewrite struct {
 	list  []Contract
 }
 
-func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[string]RouterFacts, visitOpen func(Contract)) []routerRewrite {
+func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[string]RouterFacts, visitOpen func(Contract), charge, scratch RebuildCharge) ([]routerRewrite, error) {
+	if charge != nil {
+		var self, mount, parent, modules, controllers uint64
+		for _, f := range facts {
+			self = RebuildSum(self, uint64(len(f.SelfPrefix)))
+			mount = RebuildSum(mount, uint64(len(f.MountPrefix)))
+			parent = RebuildSum(parent, uint64(len(f.MountParent)))
+			modules = RebuildSum(modules, uint64(len(f.ModulePrefix)))
+			controllers = RebuildSum(controllers, uint64(len(f.ControllerModule)))
+		}
+		if err := charge("router merged facts", RebuildSum(
+			RebuildSize(uint64(len(facts)), 16),
+			RebuildMapBytes[string, string](self), RebuildMapBytes[string, string](mount), RebuildMapBytes[string, string](parent),
+			RebuildMapBytes[string, bool](self), RebuildMapBytes[string, bool](mount),
+			RebuildMapBytes[string, string](modules), RebuildSize(2, RebuildMapBytes[string, string](controllers)),
+			RebuildMapBytes[string, bool](uint64(len(representatives))),
+			RebuildAppendBytes[routerRewrite](uint64(len(representatives))),
+		)); err != nil {
+			return nil, err
+		}
+	}
 	// Global maps merged across every contract file. Router var names
 	// commonly collide ("router"), so cross-file resolution is
 	// best-effort within a workspace: when exactly one file declares a
@@ -442,8 +463,24 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 	}
 
 	nestModulePrefix := joinNestModuleFacts(paths, facts)
+	var chargeErr error
+	join := joinPaths
+	if charge != nil {
+		join = func(parts ...string) string {
+			if chargeErr == nil {
+				chargeErr = reserveRebuildPathJoin(charge, parts...)
+			}
+			if chargeErr != nil {
+				return ""
+			}
+			return joinPaths(parts...)
+		}
+	}
 	chainPrefix := func(name string) string {
-		prefix, _ := RouterMountChain(name, func(key string) string {
+		if chargeErr != nil {
+			return ""
+		}
+		prefix, err := routerMountChain(name, func(key string) string {
 			if mountConflict[key] {
 				return ""
 			}
@@ -456,7 +493,10 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 		}, func(key string) (string, bool) {
 			parent, ok := globalParent[key]
 			return parent, ok
-		}, nil) // Native map lookups do not need a chain bound or cancellation check.
+		}, nil, charge, join)
+		if err != nil {
+			chargeErr = err
+		}
 		return prefix
 	}
 
@@ -465,6 +505,9 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 	processed := map[string]bool{} // contract ID -> already collected
 
 	for _, c := range representatives {
+		if err := charge.reserve("router representative", 0); err != nil {
+			return nil, err
+		}
 		if c.Type != ContractHTTP || c.Meta == nil {
 			continue
 		}
@@ -480,14 +523,20 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 			continue
 		}
 
-		prefix := prefixForRoute(c, facts, globalSelf, selfConflict, chainPrefix, nestModulePrefix)
+		prefix := prefixForRoute(c, facts, globalSelf, selfConflict, chainPrefix, nestModulePrefix, join)
+		if chargeErr != nil {
+			return nil, chargeErr
+		}
 		if prefix == "" {
 			continue
 		}
 
 		// Rewrite every contract entry recorded for this ID (provider
 		// and any same-ID consumer) consistently.
-		items := reg.ByID(c.ID)
+		items, err := reg.RebuildByID(charge, c.ID)
+		if err != nil {
+			return nil, err
+		}
 		changed := false
 		for i := range items {
 			if items[i].Type != ContractHTTP || items[i].Meta == nil {
@@ -503,9 +552,17 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 			if visitOpen != nil {
 				visitOpen(items[i])
 			}
-			rp := prefixForRoute(items[i], facts, globalSelf, selfConflict, chainPrefix, nestModulePrefix)
+			rp := prefixForRoute(items[i], facts, globalSelf, selfConflict, chainPrefix, nestModulePrefix, join)
+			if chargeErr != nil {
+				return nil, chargeErr
+			}
 			if rp == "" {
 				continue
+			}
+			if charge != nil {
+				if err := reserveRebuildRouterRewrite(charge, scratch, items[i], rp); err != nil {
+					return nil, err
+				}
 			}
 			items[i] = RewriteRouterContract(items[i], rp)
 			changed = true
@@ -515,7 +572,7 @@ func collectRouterRewrites(reg *Registry, representatives []Contract, facts map[
 			rewrites = append(rewrites, routerRewrite{oldID: c.ID, list: items})
 		}
 	}
-	return rewrites
+	return rewrites, nil
 }
 
 // RewriteRouterContract applies a nonempty elected router prefix to a route.
@@ -557,7 +614,7 @@ func RewriteRouterContract(c Contract, prefix string) Contract {
 	return c
 }
 
-func applyRouterRewrites(reg *Registry, rewrites []routerRewrite) {
+func applyRouterRewrites(reg *Registry, rewrites []routerRewrite, charge RebuildCharge) error {
 	// Apply rewrites. ReplaceByID keys the byID bucket on the OLD id,
 	// so it can't be used directly when the rewrite *changes* the ID
 	// (it would file the new contract under the stale key and the
@@ -567,9 +624,15 @@ func applyRouterRewrites(reg *Registry, rewrites []routerRewrite) {
 	for _, rw := range rewrites {
 		reg.ReplaceByID(rw.oldID, nil)
 		for _, c := range rw.list {
+			if charge != nil {
+				if err := reg.ReserveRebuildInsert(charge, c); err != nil {
+					return err
+				}
+			}
 			reg.Add(c)
 		}
 	}
+	return nil
 }
 
 // routerSharedKey selects the key that can read project-wide router facts.
@@ -590,19 +653,23 @@ func routerSharedKey(framework string, f RouterFacts, line RouterLineFacts) (key
 // prepend to a single route contract's declared path. Returns "" when
 // no prefix applies (plain join no-op).
 func prefixForRoute(c Contract, facts map[string]RouterFacts, globalSelf map[string]string, selfConflict map[string]bool,
-	chainPrefix func(string) string, nestModulePrefix map[string]string,
+	chainPrefix func(string) string, nestModulePrefix map[string]string, join func(...string) string,
 ) string {
-	return RouterPrefixForRoute(c, facts[c.FilePath], func(key string) string {
+	return routerPrefixForRoute(c, facts[c.FilePath], func(key string) string {
 		if selfConflict[key] {
 			return ""
 		}
 		return globalSelf[key]
-	}, chainPrefix, func(key string) string { return nestModulePrefix[key] })
+	}, chainPrefix, func(key string) string { return nestModulePrefix[key] }, join)
 }
 
 // RouterPrefixForRoute combines the route's local facts with the elected
 // shared self, mount-chain and Nest module prefixes.
 func RouterPrefixForRoute(c Contract, f RouterFacts, selfPrefix, chainPrefix, modulePrefix func(string) string) string {
+	return routerPrefixForRoute(c, f, selfPrefix, chainPrefix, modulePrefix, joinPaths)
+}
+
+func routerPrefixForRoute(c Contract, f RouterFacts, selfPrefix, chainPrefix, modulePrefix func(string) string, join func(...string) string) string {
 	framework, _ := c.Meta["framework"].(string)
 	line := f.lineFacts(c.Line)
 	sharedKey, _ := routerSharedKey(framework, f, line)
@@ -617,7 +684,7 @@ func RouterPrefixForRoute(c Contract, f RouterFacts, selfPrefix, chainPrefix, mo
 		if framework == "fastapi/flask" || framework == "flask" {
 			self = selfPrefix(varName)
 		}
-		return joinPaths(mount, self)
+		return join(mount, self)
 	case "gin/echo/chi", "fiber", "vapor":
 		// gin RouterGroup / Vapor route-group chain: the route's group var
 		// carries its own .Group / .grouped prefix, parents contribute theirs
@@ -633,7 +700,7 @@ func RouterPrefixForRoute(c Contract, f RouterFacts, selfPrefix, chainPrefix, mo
 			// binds no group var, so its prefix is recovered by balancing
 			// braces upward from the route line over the enclosing blocks.
 			closure := line.VaporPrefix
-			joined := joinPaths(closure, mount, self)
+			joined := join(closure, mount, self)
 			if joined != "" {
 				return joined
 			}
@@ -641,7 +708,7 @@ func RouterPrefixForRoute(c Contract, f RouterFacts, selfPrefix, chainPrefix, mo
 				return ""
 			}
 		}
-		return joinPaths(mount, self)
+		return join(mount, self)
 	case "axum":
 		// axum: the route's router var is mounted under a .nest prefix.
 		varName := sharedKey
@@ -666,7 +733,7 @@ func RouterPrefixForRoute(c Contract, f RouterFacts, selfPrefix, chainPrefix, mo
 		// RouterModule mount path of the controller's module (if any).
 		ctrlPrefix := line.NestPrefix
 		if mp := modulePrefix(sharedKey); mp != "" {
-			return joinPaths(mp, ctrlPrefix)
+			return join(mp, ctrlPrefix)
 		}
 		return ctrlPrefix
 	case "spring":
@@ -834,7 +901,16 @@ func mergeRouterFactMap(kind RouterFactKind, dst map[string]string, conflicts ma
 // belongs to the frame that encountered it. check, when set, checks each
 // step for a read error, cancellation or an oversized prefix.
 func RouterMountChain(name string, mount, self func(string) string, parent func(string) (string, bool), check func(string) error) (string, error) {
+	return routerMountChain(name, mount, self, parent, check, nil, joinPaths)
+}
+
+func routerMountChain(name string, mount, self func(string) string, parent func(string) (string, bool), check func(string) error,
+	charge RebuildCharge, join func(...string) string,
+) (string, error) {
 	type frame struct{ parent, mount string }
+	if err := charge.reserve("router mount chain", RebuildMapBytes[string, bool](0)); err != nil {
+		return "", err
+	}
 	seen := make(map[string]bool)
 	var frames []frame
 	var prefix string
@@ -844,12 +920,21 @@ func RouterMountChain(name string, mount, self func(string) string, parent func(
 				return "", err
 			}
 		}
+		if charge != nil {
+			n := uint64(len(seen))
+			if err := charge("router mount chain", RebuildMapBytes[string, bool](n+1)-RebuildMapBytes[string, bool](n)); err != nil {
+				return "", err
+			}
+		}
 		seen[name] = true
 		direct := mount(name)
 		next, ok := parent(name)
 		if !ok {
 			prefix = direct
 			break
+		}
+		if err := charge.reserve("router mount frame", RebuildAppendBytes[frame](1)); err != nil {
+			return "", err
 		}
 		frames = append(frames, frame{parent: next, mount: direct})
 		name = next
@@ -861,7 +946,7 @@ func RouterMountChain(name string, mount, self func(string) string, parent func(
 	}
 	for i := len(frames) - 1; i >= 0; i-- {
 		step := frames[i]
-		prefix = joinPaths(prefix, self(step.parent), step.mount)
+		prefix = join(prefix, self(step.parent), step.mount)
 		if check != nil {
 			if err := check(prefix); err != nil {
 				return "", err

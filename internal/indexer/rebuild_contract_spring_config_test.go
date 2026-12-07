@@ -164,7 +164,7 @@ func TestRebuildSpringConfigCheckedSkipSeals(t *testing.T) {
 			want := store_pebble.RebuildSpringConfigUnknownOmission("", config)
 			forged := mode == "forged-path" || mode == "forged-digest" || mode == "forged-repo"
 			var tables store_pebble.StageTables
-			err = r.withRebuildContractProducer(ctx, b, func(func(contracts.Contract) error) error { return nil }, make(rebuildEarlyContractIDs),
+			err = r.withRebuildContractProducer(ctx, b, func(func(contracts.Contract) error) error { return nil }, orderedEarlyContractIDs(make(rebuildEarlyContractIDs)),
 				func(preflight iter.Seq2[store_pebble.RebuildContractBatch, error], seal func(string, store_pebble.RelationsBase) (store_pebble.StageTables, error)) error {
 					var omitted []store_pebble.RebuildContractOmission
 					for batch, err := range preflight {

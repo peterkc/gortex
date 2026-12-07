@@ -8246,7 +8246,11 @@ func (idx *Indexer) routerPrefixScanFiles(reg *contracts.Registry) []string {
 }
 
 func routerPrefixScanEnabled(reg *contracts.Registry) bool {
-	for _, c := range reg.All() {
+	return routerPrefixScanEnabledFor(reg.All())
+}
+
+func routerPrefixScanEnabledFor(records []contracts.Contract) bool {
+	for _, c := range records {
 		if c.Type != contracts.ContractHTTP || c.Meta == nil {
 			continue
 		}

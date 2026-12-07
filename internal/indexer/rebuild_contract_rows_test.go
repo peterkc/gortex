@@ -111,7 +111,7 @@ func TestRebuildContractGraphRowsNativeOwners(t *testing.T) {
 		}))
 	require.Equal(t, wantNodes, seenNodes)
 	require.Equal(t, wantEdges, seenEdges)
-	tables, err := prepareRebuildContracts(ctx, b, t.TempDir(), retained, rebuildEarlyContractIDs{envID: a, routeID: z},
+	tables, err := prepareRebuildContracts(ctx, b, t.TempDir(), retained, orderedEarlyContractIDs(rebuildEarlyContractIDs{envID: a, routeID: z}),
 		orderedEarlyContractIDs(observed), orderedEarlyContractIDs(rebuildEarlyContractIDs{envID: a, routeID: z}),
 		func(yield func(store_pebble.RebuildContractBatch, error) bool) {
 			for _, batch := range batches {

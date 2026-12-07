@@ -284,6 +284,10 @@ func (r *Registry) AllIDs() []string {
 func (r *Registry) All() []Contract {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.allLocked()
+}
+
+func (r *Registry) allLocked() []Contract {
 	var out []Contract
 	seen := make(map[string]bool)
 	for _, contracts := range r.byID {
