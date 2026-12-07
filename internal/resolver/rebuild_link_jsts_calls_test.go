@@ -13,6 +13,7 @@ import (
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
+	"github.com/zzet/gortex/internal/parser/tsalias"
 )
 
 func TestRebuildJSTSBindings(t *testing.T) {
@@ -65,10 +66,19 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"bareExportedNamespace", "app/use.ts", "import { ns } from '../lib/index';\nns();", "unresolved::ns", map[string]string{"lib/index.ts": "export * as ns from './f';", "lib/f.ts": "export function ns() {}"}},
 		{"workspace", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "packages/pkg/src/index.ts::F", map[string]string{"packages/pkg/src/index.ts": "export function F() {}"}},
 		{"localAlias", "app/use.ts", "import { F } from '@lib/f';\nF();", "lib/f.ts::F", map[string]string{"lib/f.ts": "export function F() {}"}},
+		{"exactTsxAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
+		{"exactTsxAliasUnique", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "lib/f.tsx::F", map[string]string{"lib/f.tsx": "export function F() { return 'right'; }\n"}},
+		{"extensionlessAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sources := maps.Clone(tt.files)
 			sources[tt.caller] = tt.source
+			aliasTarget := "./lib/f.tsx"
+			if tt.name == "extensionlessAliasAmbiguous" {
+				aliasTarget = "./lib/f"
+			}
+			aliasConfig, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"module":"Node16","moduleResolution":"Node16","jsx":"preserve","noEmit":true,"types":[],"paths":{"@lib/exact":["` + aliasTarget + `"]}},"files":["app/use.ts"]}`))
+			require.NoError(t, err)
 			var want []*graph.Edge
 			for _, mode := range []string{"batch/raw", "scalar/raw", "batch/settled", "scalar/settled"} {
 				t.Run(mode, func(t *testing.T) {
@@ -92,7 +102,19 @@ func TestRebuildJSTSBindings(t *testing.T) {
 					}
 					build.AddBatch(nodes, rows)
 					inputs := rebuildMainImportInputs{jsts: rebuildJSTSImportInputs{
-						pathAlias: func(_ string, spec string) (string, string, error) {
+						pathAlias: func(caller, spec string) (string, string, error) {
+							if spec == "@lib/exact" {
+								stem, err := tsalias.ResolveFrozenAlias(caller, spec, func(file string) (*tsalias.FrozenAliasConfig, error) {
+									if file == "tsconfig.json" {
+										return aliasConfig, nil
+									}
+									return nil, nil
+								}, func(file string) (bool, error) {
+									_, exists := sources[file]
+									return exists, nil
+								})
+								return string(stem), "", err
+							}
 							if spec == "@lib/f" {
 								return "lib/f", "", nil
 							}

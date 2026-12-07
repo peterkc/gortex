@@ -133,7 +133,7 @@ func (f *rebuildLinkFrontier) rebuildJSTSCallAnswer(ctx context.Context, edge *g
 	if err != nil {
 		return rebuildJSTSCallAnswer{}, err
 	}
-	closure.answer.rootSelected = file != ""
+	closure.answer.rootSelected = file != "" || closure.incomplete
 	name, member := key.name, key.member
 	if name == "*" {
 		name, member = member, ""
@@ -224,6 +224,14 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	}
 	in := c.frontier.imports.jsts
 	in.observe = c.observe
+	var aliasModule, aliasStem string
+	if resolve := in.pathAlias; resolve != nil {
+		in.pathAlias = func(caller, module string) (string, string, error) {
+			stem, held, err := resolve(caller, module)
+			aliasModule, aliasStem = module, stem
+			return stem, held, err
+		}
+	}
 	imp := graph.Edge{From: file, FilePath: file, Kind: graph.EdgeImports, To: "unresolved::import::" + spec}
 	target, effective, err := resolveRebuildJSTSImport(&imp, source, spec, func(id string) (*graph.Node, error) {
 		return c.node(ctx, id)
@@ -243,6 +251,26 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 		return "", nil
 	}
 	spelling, _ := splitImportSpecSymbol(effective)
+	if aliasStem != "" && aliasModule == spelling {
+		// The alias result loses its configured extension. Native import
+		// order can pick a file, but the call needs a unique point.
+		var probeErr error
+		alternate := probeJSTSFile(func(id string) *graph.Node {
+			if id == path || probeErr != nil {
+				return nil
+			}
+			var n *graph.Node
+			n, probeErr = c.node(ctx, id)
+			return n
+		}, aliasStem)
+		if probeErr != nil {
+			return "", probeErr
+		}
+		if alternate != "" {
+			c.incomplete = true
+			return "", nil
+		}
+	}
 	ext := jsTSExt(spelling)
 	if !c.checkingCompetitors && ext != "" && jsTSExt(path) == ext {
 		stem := strings.TrimSuffix(path, ext)
