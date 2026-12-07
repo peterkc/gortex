@@ -136,7 +136,7 @@ func (s *Server) handleRebuildSymbol(ctx context.Context, req mcp.CallToolReques
 		if err != nil {
 			return nil, err
 		}
-		if node == nil || (node.RepoPrefix != "" && node.RepoPrefix != read.checkout.RepoPrefix) ||
+		if node == nil ||
 			!resolvedScopeAllowsNode(resolved, node) || !s.nodeInSessionScope(ctx, node) {
 			continue
 		}
