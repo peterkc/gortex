@@ -14,6 +14,7 @@ type ContractsSealCut struct {
 	UsedBytes, PeakBytes, CapBytes uint64
 	Writers, Iterators             uint64
 	Receipt                        *ContractsSealReceipt
+	Decode                         *ContractsSealDecode
 }
 
 type contractsSealObserverKey struct{}

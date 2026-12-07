@@ -35,6 +35,7 @@ type contractsSealBudget struct {
 	report                func(ContractsSealCut)
 	receipt               *ContractsSealReceipt
 	writers, iters        uint64
+	decode                ContractsSealDecode
 	tableBytes, tableRows uint64 // Tighter diff limits for focused tests only.
 }
 

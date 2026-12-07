@@ -79,11 +79,33 @@ func TestContractsStagePublishesExactDiff(t *testing.T) {
 			route := &graph.Edge{From: owner.ID, To: contract.ID, Kind: graph.EdgeHandlesRoute, FilePath: owner.FilePath, Line: 3}
 			omitted := &graph.Edge{From: local.ID, To: contract.ID, Kind: graph.EdgeConsumes, FilePath: owner.FilePath, Line: 4}
 			omission := testContractOmission()
+			decodeCuts := make(map[string]ContractsSealCut)
+			ctx = WithContractsSealObserver(ctx, func(c ContractsSealCut) {
+				if c.Decode != nil {
+					decodeCuts[c.Name] = c
+				}
+			})
 			tables, err := worker.PrepareContracts(ctx, t.TempDir(), base, contractBatches(
 				RebuildContractBatch{Edges: []*graph.Edge{provided, route, omitted}, Omitted: []RebuildContractOmission{omission}},
 				RebuildContractBatch{Nodes: []*graph.Node{contract, &completedSeed}, Shapes: map[string]*contracts.Shape{shapeNode.ID: shape}},
 			), ContractCoverage{OmittedRecords: 1})
 			require.NoError(t, err)
+			require.Contains(t, decodeCuts, "decode-overlap-batch-node")
+			require.Contains(t, decodeCuts, "decode-overlap-endpoint-edge")
+			require.Contains(t, decodeCuts, "decode-overlap-endpoint-node")
+			require.Contains(t, decodeCuts, "decode-overlap-collect-node")
+			require.Contains(t, decodeCuts, "decode-overlap-collect-edge")
+			require.Contains(t, decodeCuts, "decode-overlap-shape-owner")
+			require.Contains(t, decodeCuts, "decode-overlap-gold-node")
+			require.Contains(t, decodeCuts, "decode-overlap-gold-edge")
+			require.Contains(t, decodeCuts, "decode-overlap-gold-shape")
+			require.Contains(t, decodeCuts, "decode-overlap-diff-edge")
+			for _, name := range []string{"decode-overlap-endpoint-node", "decode-overlap-gold-node"} {
+				cut := decodeCuts[name]
+				require.Positive(t, cut.Decode.ChargedBytes)
+				require.GreaterOrEqual(t, cut.UsedBytes, cut.Decode.ChargedBytes)
+			}
+			require.NotContains(t, decodeCuts, "exit", "no decoded scopes remain on exit")
 			require.Equal(t, relationDigest, tables.Base)
 			require.Equal(t, StageContracts, tables.Witness.Stage)
 			var ids []string
