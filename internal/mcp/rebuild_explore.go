@@ -167,7 +167,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 // exploreRings adds only evidence from stages and coverage this request has checked.
 func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptions, nodes []*graph.Node) ([]exploreTarget, error) {
 	incoming := []graph.EdgeKind{graph.EdgeCalls, graph.EdgeReferences}
-	outgoing := []graph.EdgeKind{graph.EdgeCalls}
+	outgoing := []graph.EdgeKind{graph.EdgeCalls, graph.EdgeReferences}
 	var pending *store_pebble.ErrStagePending
 	if err := read.snapshot.RequireStage(store_pebble.StageContracts); err == nil {
 		_, err := read.snapshot.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{read.checkout.RepoPrefix}}, true)
