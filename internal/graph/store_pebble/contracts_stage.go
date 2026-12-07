@@ -572,7 +572,7 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, budget *contractsSe
 }
 
 func (b *BuildStore) writeContractNode(budget *contractsSealBudget, n *graph.Node) error {
-	prev, releaseDecode, err := pendingSealValue(b.pending, budget, "batch-node", pendingNodeKey(n.ID), decodeNode)
+	prev, releaseDecode, err := pendingSealValue(b.pending, nil, "batch-node", pendingNodeKey(n.ID), decodeNode)
 	if err != nil {
 		return err
 	}
