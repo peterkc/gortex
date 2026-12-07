@@ -167,20 +167,29 @@ func TestContractsDecodeTimestampCharge(t *testing.T) {
 	without, err := sealDecodePrice(raw)
 	require.NoError(t, err)
 
-	const offset = 28*60 + 17
-	n.FetchedAt = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.FixedZone("test", offset))
-	raw, err = encodeNode(n)
-	require.NoError(t, err)
-	budget := &contractsSealBudget{limit: contractsSealWorkspaceBytes, rowLimit: contractsSealRowBytes}
-	got, release, err := borrowSealValue(budget, "collect-node", row{pendingNodeKey(n.ID), raw}, func(raw []byte) (*graph.Node, error) {
-		// 112 B Location, 32 B zone and 16 B transition, after rounding.
-		require.Equal(t, without.ChargedBytes+160, budget.used, "charge the decoded location before UnmarshalBinary")
-		return decodeNode(raw)
-	})
-	require.NoError(t, err)
-	defer release()
-	_, zoneOffset := got.FetchedAt.Zone()
-	require.Equal(t, offset, zoneOffset)
+	for _, tc := range []struct {
+		name   string
+		offset int
+	}{
+		{name: "whole-minute", offset: 5*3600 + 30*60},
+		{name: "sub-minute", offset: 28*60 + 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n.FetchedAt = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.FixedZone("test", tc.offset))
+			raw, err := encodeNode(n)
+			require.NoError(t, err)
+			budget := &contractsSealBudget{limit: contractsSealWorkspaceBytes, rowLimit: contractsSealRowBytes}
+			got, release, err := borrowSealValue(budget, "collect-node", row{pendingNodeKey(n.ID), raw}, func(raw []byte) (*graph.Node, error) {
+				// 112 B Location, 32 B zone and 16 B transition, after rounding.
+				require.Equal(t, without.ChargedBytes+160, budget.used, "charge the decoded location before UnmarshalBinary")
+				return decodeNode(raw)
+			})
+			require.NoError(t, err)
+			defer release()
+			_, zoneOffset := got.FetchedAt.Zone()
+			require.Equal(t, tc.offset, zoneOffset)
+		})
+	}
 }
 
 type sealDecodeTestReader struct {
