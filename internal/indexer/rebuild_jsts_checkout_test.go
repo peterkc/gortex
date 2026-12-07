@@ -1,0 +1,80 @@
+package indexer
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser"
+	"github.com/zzet/gortex/internal/parser/languages"
+	"go.uber.org/zap"
+)
+
+func TestRebuildJSTSCheckoutCoScope(t *testing.T) {
+	snapshot := rebuildJSTSCheckoutSnapshot(t, false, map[string]string{
+		"app/use.ts":    "import { F } from '@lib/exact';\nexport function Caller(): number { return F(); }\n",
+		"lib/real.ts":   "export function F() { return 123; }",
+		"lib/decoy.ts":  "export function F() { return 'wrong'; }",
+		"other.js":      "export {};",
+		"tsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@lib/exact":["./lib/real.ts"]}},"files":["app/use.ts"]}`,
+		"jsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@lib/exact":["./lib/decoy.ts"]}},"files":["other.js"]}`,
+	})
+	require.Contains(t, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports), "lib/decoy.ts::F")
+	require.Equal(t, []string{"unresolved::F"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+}
+
+func rebuildJSTSCheckoutTargets(edges []*graph.Edge, kind graph.EdgeKind) []string {
+	var targets []string
+	for _, edge := range edges {
+		if edge.Kind == kind {
+			targets = append(targets, edge.To)
+		}
+	}
+	return targets
+}
+
+func rebuildJSTSCheckoutSnapshot(t *testing.T, externalCalls bool, files map[string]string) *store_pebble.Snapshot {
+	t.Helper()
+	root, src := rebuildInputFixture(t)
+	for file, data := range files {
+		writeRebuildTSAliasFixtureFile(t, root, file, data)
+	}
+	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cfg := config.Default().Index
+	reg := parser.NewRegistry()
+	languages.RegisterAll(reg)
+	idx := New(graph.New(), reg, cfg, zap.NewNop())
+	t.Cleanup(idx.Close)
+	req := rebuildBuildRequest{
+		Root: root, ParseDir: t.TempDir(), ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
+		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"typescript": {1}, "javascript": {2}, "json": {3}},
+		Bounds: rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10}, ExternalCallsEnabled: externalCalls,
+		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
+	}
+	headDir := filepath.Join(t.TempDir(), "head")
+	head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, head.Close()) })
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	var stages []store_pebble.Stage
+	require.NoError(t, idx.runRebuildCheckout(ctx, src, req, nil, false, exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, t.TempDir(), headDir,
+		func(ctx context.Context, offer store_pebble.StageTables) error {
+			stages = append(stages, offer.Witness.Stage)
+			_, err := head.PublishStage(ctx, offer)
+			return err
+		}))
+	require.Equal(t, []store_pebble.Stage{store_pebble.StageManifest, store_pebble.StageFileGraph, store_pebble.StageRelations, store_pebble.StageContracts, store_pebble.StageDerived, store_pebble.StageSearch}, stages)
+	snapshot := head.OpenSnapshot()
+	t.Cleanup(func() { require.NoError(t, snapshot.Close()) })
+	require.NoError(t, snapshot.RequireStage(store_pebble.StageSearch))
+	return snapshot
+}

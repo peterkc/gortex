@@ -9,7 +9,6 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/parser/tsalias"
-	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/resolver"
 )
 
@@ -178,22 +177,6 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 				stem, err := aliases.resolve(probe, caller, spec)
 				return string(stem), err
 			})
-		},
-		PathAliasCallTarget: func(file, spec string) (string, error) {
-			// The native alias callback has already loaded the frozen configs.
-			caller, err := rawPath(file)
-			if err != nil {
-				return "", err
-			}
-			candidate, err := tsalias.FrozenAliasCallCandidate(caller, spec, aliases.config)
-			if err != nil || candidate == "" {
-				return "", err
-			}
-			key := pathkey.Normalize(candidate)
-			if census.originByGraphPath[key] != candidate {
-				return "", nil
-			}
-			return key, nil
 		},
 		RewriteNpm: func(file, spec string) (string, string, error) {
 			caller, err := rawPath(file)

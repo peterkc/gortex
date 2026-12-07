@@ -232,26 +232,25 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	}
 	in := c.frontier.imports.jsts
 	in.observe = c.observe
-	var aliasModule, aliasStem string
+	aliased := false
 	if resolve := in.pathAlias; resolve != nil {
 		in.pathAlias = func(caller, module string) (string, string, error) {
 			stem, held, err := resolve(caller, module)
-			if stem != "" && aliasStem == "" {
-				aliasModule, aliasStem = module, stem
-			}
+			aliased = aliased || stem != ""
 			return stem, held, err
 		}
 	}
 	imp := graph.Edge{From: file, FilePath: file, Kind: graph.EdgeImports, To: "unresolved::import::" + spec}
-	target, effective, err := resolveRebuildJSTSImport(&imp, source, spec, func(id string) (*graph.Node, error) {
+	target, _, err := resolveRebuildJSTSImport(&imp, source, spec, func(id string) (*graph.Node, error) {
 		return c.node(ctx, id)
 	}, in)
 	if err != nil {
 		return "", err
 	}
-	spelling, _ := splitImportSpecSymbol(effective)
-	if aliasStem != "" && (target == nil || aliasModule != spelling) {
-		c.incomplete = true // a native miss or npm rewrite does not disprove the alias
+	// Only a relative import can prove a call binding. An alias hit also
+	// owns a receiver miss: do not fall back to builtin/external lookup.
+	if aliased || target != nil && !strings.HasPrefix(module, "./") && !strings.HasPrefix(module, "../") {
+		c.incomplete = true
 		return "", nil
 	}
 	if target == nil {
@@ -268,40 +267,7 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	if n.Kind != graph.KindFile || n.ID != path || n.FilePath != path || !isJSTSPath(path) || n.RepoPrefix != source.RepoPrefix {
 		return "", nil
 	}
-	if aliasStem != "" {
-		// A unique native stem cannot prove which configured substitution
-		// TypeScript selects. Require a concrete candidate before binding.
-		prove := c.frontier.imports.pathAliasCallTarget
-		if prove == nil {
-			c.incomplete = true
-			return "", nil
-		}
-		candidate, err := prove(file, aliasModule)
-		if err != nil {
-			return "", err
-		}
-		if candidate != path {
-			c.incomplete = true
-			return "", nil
-		}
-		var probeErr error
-		alternate := probeJSTSFile(func(id string) *graph.Node {
-			if id == path || probeErr != nil {
-				return nil
-			}
-			var n *graph.Node
-			n, probeErr = c.node(ctx, id)
-			return n
-		}, aliasStem)
-		if probeErr != nil {
-			return "", probeErr
-		}
-		if alternate != "" {
-			c.incomplete = true
-			return "", nil
-		}
-	}
-	ext := jsTSExt(spelling)
+	ext := jsTSExt(module)
 	if !c.checkingCompetitors && ext != "" && jsTSExt(path) == ext {
 		stem := strings.TrimSuffix(path, ext)
 		for _, counterpart := range jsTSEmittedSourceExts[ext] {

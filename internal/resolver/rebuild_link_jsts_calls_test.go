@@ -65,10 +65,15 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"valueAmbigViaJsSibling", "app/use.ts", "import { x } from '../lib/a'; import { other } from '../lib/c.js';\nx();", "lib/a.ts::x", map[string]string{"lib/a.ts": "const impl = () => 1; export const x = impl as () => number;", "lib/c.ts": "export const other = 1; export const x = 2;", "lib/c.js": "export const other = 1;"}},
 		{"ordinaryObjectMember", "app/use.ts", "import { api } from '../lib/f';\napi.F();", "unresolved::*.F", map[string]string{"lib/f.ts": "export const api = { F() {} }; export function F() {}"}},
 		{"bareExportedNamespace", "app/use.ts", "import { ns } from '../lib/index';\nns();", "unresolved::ns", map[string]string{"lib/index.ts": "export * as ns from './f';", "lib/f.ts": "export function ns() {}"}},
-		{"workspace", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "packages/pkg/src/index.ts::F", map[string]string{"packages/pkg/src/index.ts": "export function F() {}"}},
-		{"localAlias", "app/use.ts", "import { F } from '@lib/f';\nF();", "lib/f.ts::F", map[string]string{"lib/f.ts": "export function F() {}"}},
+		{"workspace", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "unresolved::F", map[string]string{"packages/pkg/src/index.ts": "export function F() {}"}},
+		{"localAlias", "app/use.ts", "import { F } from '@lib/f';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() {}"}},
+		{"exactTsAlias", "app/use.ts", "import { F } from '@lib/exact';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() {}"}},
+		{"extensionlessAlias", "app/use.ts", "import { F } from '@lib/exact';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() {}"}},
+		{"fallbackAlias", "app/use.ts", "import { F } from '@lib/exact';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() {}"}},
+		{"adversarialCoScope", "app/use.ts", "import { F } from '@lib/exact';\nF();", "unresolved::F", map[string]string{"lib/real.ts": "export function F() { return 123; }", "lib/decoy.ts": "export function F() { return 'wrong'; }", "other.js": "export {};"}},
+		{"baseURLOnly", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "unresolved::F", map[string]string{"lib/local/@scope/pkg.ts": "export function F() {}", "packages/pkg/src/index.ts": "export function F() { return 2; }"}},
 		{"exactTsxAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
-		{"exactTsxAliasUnique", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "lib/f.tsx::F", map[string]string{"lib/f.tsx": "export function F() { return 'right'; }\n"}},
+		{"exactTsxAliasUnique", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"extensionlessAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"reviewAliasReexport", "app/use.ts", "import { F } from '../lib/barrel';\nF();\n", "unresolved::F", map[string]string{"lib/barrel.ts": "export { F } from '@lib/exact';\n", "lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"reviewAliasDirectory", "app/use.ts", "import * as fs from 'fs';\nfs.readFile();\n", "unresolved::extern::fs::readFile", map[string]string{"lib/dir.ts": "export function readFile() { return 'right'; }\n", "lib/dir/index.ts": "export function readFile() { return 'wrong'; }\n"}},
@@ -80,10 +85,24 @@ func TestRebuildJSTSBindings(t *testing.T) {
 			sources[tt.caller] = tt.source
 			aliasName, aliasTargets := "@lib/exact", `["./lib/f.tsx"]`
 			moduleMode, resolution := "Node16", "Node16"
+			var baseURL string
 			switch tt.name {
 			case "localAlias":
 				aliasName, aliasTargets = "@lib/*", `["./lib/*"]`
 				moduleMode, resolution = "ESNext", "Bundler"
+			case "exactTsAlias":
+				aliasTargets = `["./lib/f.ts"]`
+			case "extensionlessAlias":
+				aliasTargets = `["./lib/f"]`
+				moduleMode, resolution = "ESNext", "Bundler"
+			case "fallbackAlias":
+				aliasTargets = `["./lib/missing.ts", "./lib/f.ts"]`
+			case "adversarialCoScope":
+				aliasTargets = `["./lib/real.ts"]`
+				moduleMode, resolution = "ESNext", "Bundler"
+			case "baseURLOnly":
+				aliasName, aliasTargets = "", ""
+				baseURL = `,"baseUrl":"./lib/local"`
 			case "extensionlessAliasAmbiguous":
 				aliasTargets = `["./lib/f"]`
 			case "reviewAliasDirectory":
@@ -93,9 +112,21 @@ func TestRebuildJSTSBindings(t *testing.T) {
 			case "reviewAliasCjsDeclaration":
 				aliasTargets = `["./lib/f.cjs"]`
 			}
-			aliasConfig, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"module":"` + moduleMode + `","moduleResolution":"` + resolution + `","jsx":"preserve","noEmit":true,"types":[],"paths":{"` + aliasName + `":` + aliasTargets + `}},"files":["app/use.ts"]}`))
+			var paths string
+			if aliasName != "" {
+				paths = `,"paths":{"` + aliasName + `":` + aliasTargets + `}`
+			}
+			aliasConfig, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"module":"` + moduleMode + `","moduleResolution":"` + resolution + `","jsx":"preserve","noEmit":true,"types":[]` + paths + baseURL + `},"files":["app/use.ts"]}`))
 			require.NoError(t, err)
+			var jsConfig *tsalias.FrozenAliasConfig
+			if tt.name == "adversarialCoScope" {
+				jsConfig, err = tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@lib/exact":["./lib/decoy.ts"]}},"files":["other.js"]}`))
+				require.NoError(t, err)
+			}
 			config := func(file string) (*tsalias.FrozenAliasConfig, error) {
+				if file == "jsconfig.json" {
+					return jsConfig, nil
+				}
 				if file == "tsconfig.json" {
 					return aliasConfig, nil
 				}
@@ -123,9 +154,7 @@ func TestRebuildJSTSBindings(t *testing.T) {
 						nodes = append(nodes, &graph.Node{ID: "app/Comp.vue", FilePath: "app/Comp.vue", Language: "vue", Kind: graph.KindFile})
 					}
 					build.AddBatch(nodes, rows)
-					inputs := rebuildMainImportInputs{pathAliasCallTarget: func(caller, spec string) (string, error) {
-						return tsalias.FrozenAliasCallCandidate(caller, spec, config)
-					}, jsts: rebuildJSTSImportInputs{
+					inputs := rebuildMainImportInputs{jsts: rebuildJSTSImportInputs{
 						pathAlias: func(caller, spec string) (string, string, error) {
 							stem, err := tsalias.ResolveFrozenAlias(caller, spec, config, func(file string) (bool, error) {
 								_, exists := sources[file]
