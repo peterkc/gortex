@@ -1,0 +1,6 @@
+# b3 patch 2B outline-owner MUTANT on 7c024158 (= 743e2a51 + impl's patch2B/mutant-outline-owner.diff, folder 771edecc); expected only /outline FAIL at :477, /symbol PASS (REPORT.md:31)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^TestRebuildMCPLeaseExcludesSibling$
