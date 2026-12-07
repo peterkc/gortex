@@ -1,0 +1,7 @@
+# b3 patch 2A RED on aca19299 (= 977d58f1 + impl's patch2/red.diff, folder 96c7209a); expectation per impl agentmsg_44983fe3 / patch2 REPORT.md 'Run set on 7c7be8d4' (977d58f1 changes only a test outside these selectors)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPFindFilesManifest|TestRebuildMCPFindFilesStageAndPin|TestRebuildMCPFindFilesScopeAndRefusal|TestFindFiles_ByName|TestFindFiles_Glob|TestFindFiles_Fuzzy|TestFindFiles_PathScoping|TestFindFiles_RequiresArg|TestFindFiles_GlobOversizedIsRejectedBeforeScanning|TestFindFilesScopedNeverScansAndRowsStayFlat|TestFindFilesScopedProjectionPreservesScopeAndOverlay|TestReadFilePhysicalEvidenceETagIgnoresObservationTime|TestRebuildMCPReadNativeControls|TestRebuildMCPReadPinAcrossPublish|TestRebuildMCPReadRefusals|TestRebuildMCPProfileSearch|TestRebuildMCPProfileWalk|TestFacadeToolHonoursTheUndeclaredFreshnessKnobs)$
+pkg ./internal/graph/store_pebble ^(TestManifestFrozenInputWitness|TestManifestGitPolicyWitness|TestParsedFileGraphPublishesDeclarationsWithoutRelations|TestContractsStagePublishesExactDiff|TestContractsStageRefusals)$
