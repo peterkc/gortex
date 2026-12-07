@@ -173,8 +173,6 @@ func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptio
 		_, err := read.snapshot.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{read.checkout.RepoPrefix}}, true)
 		switch {
 		case err == nil:
-			incoming = append(incoming, graph.EdgeMatches)
-			outgoing = append(outgoing, graph.EdgeMatches)
 		case errors.Is(err, contracts.ErrContractCoverageIncomplete) && !read.exploreRelationsRequired:
 			read.coverage = contracts.ErrContractCoverageIncomplete.Error()
 		default:
