@@ -82,6 +82,7 @@ func (g *rebuildCountGraph) GetNodesByIDs(ids []string) map[string]*graph.Node {
 	return out
 }
 
+// AllEdges keeps only the pinned reader edges admitted by this scope.
 func (g *rebuildCountGraph) AllEdges() []*graph.Edge {
 	if len(g.nodes) == 0 {
 		return nil
@@ -109,7 +110,7 @@ func (g *rebuildCountGraph) keepEdges(edges []*graph.Edge) []*graph.Edge {
 		from, to := g.byID[e.From] != nil, g.byID[e.To] != nil
 		// A checked node-free endpoint belongs to its incident leased node,
 		// but an existing foreign endpoint must never enter the count.
-		if (from && to) || (from && g.Reader.GetNode(e.To) == nil) || (to && g.Reader.GetNode(e.From) == nil) {
+		if (from && to) || (from && g.GetNode(e.To) == nil) || (to && g.GetNode(e.From) == nil) {
 			kept = append(kept, e)
 		}
 	}
@@ -117,6 +118,9 @@ func (g *rebuildCountGraph) keepEdges(edges []*graph.Edge) []*graph.Edge {
 }
 
 func (g *rebuildCountGraph) Stats() graph.GraphStats {
+	// Count all admitted incident edges, including node-free sources a walk
+	// from the admitted nodes would miss. The wrapper scans only this
+	// checkout's pinned head, not other workspace heads.
 	stats := graph.GraphStats{
 		TotalNodes: len(g.nodes),
 		TotalEdges: len(g.AllEdges()),

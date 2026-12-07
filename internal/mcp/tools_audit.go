@@ -49,11 +49,8 @@ func (s *Server) registerAuditTool() {
 }
 
 // handleAuditHealth grades the callable symbols the caller can actually
-// see. It resolves the uniform repo/project/workspace/scope narrowing
-// exactly like the analyze dispatcher does, then sources its symbols
-// through the scoped-node accessor so a workspace-bound session can
-// never be graded against another workspace's symbols — and so an
-// explicit repo selector narrows instead of being silently dropped.
+// see. It resolves scope like the analyze dispatcher, then reads the
+// leased graph on a pin or the native scoped nodes without a pin.
 func (s *Server) handleAuditHealth(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	g := s.readerFor(ctx)
 	if g == nil {

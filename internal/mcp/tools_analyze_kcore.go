@@ -130,12 +130,9 @@ func (s *Server) handleAnalyzeKCore(ctx context.Context, req mcp.CallToolRequest
 	return s.respondJSONOrTOON(ctx, req, map[string]any{"kcore": rows, "count": len(rows)})
 }
 
-// runKCore picks the engine-native KCorer when available,
-// otherwise falls back to the in-process implementation. Returns
-// hits sorted by k-degree descending (the engine-native CALL
-// returns them unordered; the in-process ComputeKCore returns
-// already sorted — normalise both here so the handler doesn't
-// have to re-sort).
+// runKCore computes over the leased reader on a pin. Without a pin,
+// it prefers the native KCorer, then the in-process algorithm. Hits
+// are sorted by descending k-degree.
 func (s *Server) runKCore(ctx context.Context, opts graph.KCoreOpts) []graph.KCoreHit {
 	read := rebuildReadFromContext(ctx)
 	var store graph.Store

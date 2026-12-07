@@ -16,6 +16,7 @@ import (
 // each runs only when one of the sites below asks for every edge.
 var allEdgesWrappers = map[string]int{
 	"contract_core_composition.go|(*contractCoreEdges).AllEdges": 1,
+	"rebuild_count_read.go|(*rebuildCountGraph).AllEdges":        1,
 	"view_request.go|(*baseGraphReader).AllEdges":                1,
 }
 
@@ -25,6 +26,7 @@ var allEdgesWrappers = map[string]int{
 // and says so in a comment directly above the statement that scans.
 var allEdgesDocumentedSites = map[string]int{
 	"contract_core_composition.go|(*contractAnalysisContext).composedReader": 1,
+	"rebuild_count_read.go|(*rebuildCountGraph).Stats":                       1,
 	"tools_analyze_edge_audit.go|(*Server).handleAnalyzeEdgeAudit":           1,
 	"tools_architecture.go|architectureCrossRepo":                            1,
 	"tools_outline.go|(*Server).buildRepoOutline":                            1,
