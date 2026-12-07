@@ -192,9 +192,19 @@ func rebuildFixtureServer(t *testing.T, f *rebuildProfileFixture, pin func(conte
 	eng := query.NewEngine(g)
 	eng.SetSearch(search.NewSymbolSearcherBackend(g.(graph.SymbolSearchReader)))
 	eng.SetRerank(nil)
-	srv := NewServer(eng, g, nil, nil, zap.NewNop(), nil, MultiRepoOptions{PinRebuildSnapshot: pin})
+	srv := NewServer(eng, g, nil, nil, zap.NewNop(), nil, MultiRepoOptions{PinRebuildSnapshot: rebuildFixturePin(pin)})
 	t.Cleanup(srv.retireSymbolPages)
 	return srv
+}
+
+func rebuildFixturePin(pin func(context.Context) (*store_pebble.Snapshot, func(), error)) func(context.Context) (RebuildSnapshotPin, error) {
+	if pin == nil {
+		return nil
+	}
+	return func(ctx context.Context) (RebuildSnapshotPin, error) {
+		snap, release, err := pin(ctx)
+		return RebuildSnapshotPin{Snapshot: snap, Release: release}, err
+	}
 }
 
 func (f *rebuildProfileFixture) pin(context.Context) (*store_pebble.Snapshot, func(), error) {
@@ -410,7 +420,7 @@ func TestRebuildMCPReadPinAcrossPublish(t *testing.T) {
 	requireRebuildProfile(t, second, stage.profile)
 	require.NotEqual(t, rebuildResultIDs(t, first, "results"), rebuildResultIDs(t, second, "results"))
 	stage.counts(t, 3, 3)
-	stagedServer.pinRebuildSnapshot = next.pin
+	stagedServer.pinRebuildSnapshot = rebuildFixturePin(next.pin)
 	frame := callToolFrame(t, stagedServer, t.Context(), "search_symbols", searchArgs)
 	refusal := rebuildWireText(t, frame, true)
 	require.Contains(t, refusal, "query, scope, or view changed")

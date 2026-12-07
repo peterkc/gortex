@@ -13,6 +13,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/pathkey"
 	querypkg "github.com/zzet/gortex/internal/query"
 )
 
@@ -131,8 +133,25 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 	if debug {
 		phase = time.Now()
 	}
+	read := rebuildReadFromContext(ctx)
+	if read != nil {
+		need := store_pebble.StageFileGraph
+		if read.witness.Stage == store_pebble.StageManifest {
+			need = store_pebble.StageManifest
+			read.manifestOnly = true
+		}
+		if err := read.snapshot.RequireStage(need); err != nil {
+			return nil, err
+		}
+	}
 	var files iter.Seq[*graph.Node]
-	if projection, ok := reader.(graph.ScopedNodeProjectionSequencer); ok && len(resolved.RepoAllow) > 0 {
+	ownerAllowed := false
+	if read != nil {
+		ownerAllowed = rebuildFileScopeAllows(scopeOpts, read.checkout) && (!sessionBound || rebuildFileScopeAllows(sessionOpts, read.checkout))
+		if ownerAllowed && !read.manifestOnly {
+			files = read.snapshot.NodesByKind(graph.KindFile)
+		}
+	} else if projection, ok := reader.(graph.ScopedNodeProjectionSequencer); ok && len(resolved.RepoAllow) > 0 {
 		// ScopeAllows also admits unowned nodes. Keep one projection so its
 		// ID order matches the original kind traversal for equal-path ties.
 		if debug {
@@ -169,59 +188,81 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 		phase = time.Now()
 	}
 	hits := make([]fileHit, 0, 64)
-	for n := range files {
-		if debug {
-			visited++
-		}
-		if n == nil {
-			continue
-		}
-		if sessionBound && !sessionOpts.ScopeAllows(n) {
-			continue
-		}
-		if !scopeOpts.ScopeAllows(n) {
-			continue
-		}
+	match := func(rel, repo, lang, id string) {
 		if debug {
 			scoped++
 		}
-		rel := repoRelativePath(n)
 		if len(pathFilter) > 0 && !pathMatchesAnyPrefix(rel, pathFilter) {
-			continue
+			return
 		}
 		if debug {
 			pathAccepted++
 		}
 		base := path.Base(rel)
-
 		score := 0
 		if glob != "" {
 			if !compiledGlob.match(rel) {
-				continue
+				return
 			}
 			score += 5
 		}
 		if query != "" {
 			sc, ok := scoreFilenameMatch(query, base, rel, fuzzy)
 			if !ok {
-				continue
+				return
 			}
 			score += sc
 		}
-
 		if debug {
 			matched++
 		}
 		hits = append(hits, fileHit{
 			Path:     rel,
-			Repo:     n.RepoPrefix,
-			Language: n.Language,
-			ID:       n.ID,
+			Repo:     repo,
+			Language: lang,
+			ID:       id,
 			score:    score,
 			depth:    strings.Count(rel, "/"),
 		})
 	}
-
+	if read != nil && read.manifestOnly && ownerAllowed {
+		repo := read.checkout.RepoPrefix
+		err := read.snapshot.ManifestFiles(ctx, func(row store_pebble.ManifestFile) error {
+			if debug {
+				visited++
+			}
+			rel := pathkey.Normalize(row.Path)
+			id := rel
+			if repo != "" {
+				id = repo + "/" + rel
+			}
+			match(strings.ReplaceAll(rel, "\\", "/"), repo, row.Language, id)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if files != nil {
+		for n := range files {
+			if debug {
+				visited++
+			}
+			if n == nil {
+				continue
+			}
+			if read != nil && n.RepoPrefix != read.checkout.RepoPrefix {
+				continue
+			}
+			if sessionBound && !sessionOpts.ScopeAllows(n) {
+				continue
+			}
+			if !scopeOpts.ScopeAllows(n) {
+				continue
+			}
+			match(repoRelativePath(n), n.RepoPrefix, n.Language, n.ID)
+		}
+	}
 	if debug {
 		streamMS = float64(time.Since(phase)) / float64(time.Millisecond)
 		phase = time.Now()
@@ -260,6 +301,13 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 		responseMS = float64(time.Since(phase)) / float64(time.Millisecond)
 	}
 	return result, err
+}
+
+// Check checkout identity without the legacy unowned-node exceptions.
+func rebuildFileScopeAllows(opts querypkg.QueryOptions, owner RebuildSnapshotPin) bool {
+	return (opts.RepoAllow == nil || opts.RepoAllow[owner.RepoPrefix]) &&
+		(opts.WorkspaceID == "" || opts.WorkspaceID == owner.WorkspaceID) &&
+		(opts.ProjectID == "" || opts.ProjectID == owner.ProjectID)
 }
 
 // scoreFilenameMatch ranks how well query matches a file's basename or

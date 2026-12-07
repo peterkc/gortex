@@ -25,7 +25,6 @@ import (
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/daemon"
 	"github.com/zzet/gortex/internal/graph"
-	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graphview"
 	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/llm"
@@ -143,7 +142,7 @@ type Server struct {
 	mcpServer      *server.MCPServer
 	// pinRebuildSnapshot leases the selected serving checkout for pinned
 	// rebuild reads; nil keeps the native read path.
-	pinRebuildSnapshot func(context.Context) (*store_pebble.Snapshot, func(), error)
+	pinRebuildSnapshot func(context.Context) (RebuildSnapshotPin, error)
 	// connSessions tracks daemon-socket connections registered as live
 	// mcp-go client sessions so server-initiated notifications reach
 	// them (ConnectSession / DisconnectSession / WithClientSession in
@@ -1495,9 +1494,9 @@ func prependUnique(slice []string, item string, maxLen int) []string {
 // MultiRepoOptions holds optional multi-repo components for the Server.
 // When nil or zero-valued, the server operates in single-repo mode.
 type MultiRepoOptions struct {
-	// PinRebuildSnapshot leases the already-selected serving checkout and opens
-	// its snapshot. The caller closes the snapshot before releasing the lease.
-	PinRebuildSnapshot func(context.Context) (*store_pebble.Snapshot, func(), error)
+	// PinRebuildSnapshot leases the already-selected checkout and returns its
+	// snapshot and scope. The caller closes the snapshot before releasing the lease.
+	PinRebuildSnapshot func(context.Context) (RebuildSnapshotPin, error)
 	// Catalog pairs with g when this server builds its checkout lifecycle.
 	Catalog indexer.CheckoutCatalog
 	// EditAckMode is startup policy; empty inherits global config, then full.

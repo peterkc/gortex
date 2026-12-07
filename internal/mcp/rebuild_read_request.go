@@ -15,13 +15,25 @@ import (
 	"github.com/zzet/gortex/internal/query"
 )
 
+// RebuildSnapshotPin binds a snapshot and its namespace to the same checkout lease.
+// Empty RepoPrefix denotes the unprefixed native file namespace.
+type RebuildSnapshotPin struct {
+	Snapshot    *store_pebble.Snapshot
+	Release     func()
+	RepoPrefix  string
+	WorkspaceID string
+	ProjectID   string
+}
+
 type rebuildReadKey struct{}
 
 type rebuildRead struct {
-	snapshot *store_pebble.Snapshot
-	engine   *query.Engine
-	witness  store_pebble.Witness
-	nameOnly bool
+	snapshot     *store_pebble.Snapshot
+	engine       *query.Engine
+	witness      store_pebble.Witness
+	checkout     RebuildSnapshotPin
+	nameOnly     bool
+	manifestOnly bool
 }
 
 func rebuildReadFromContext(ctx context.Context) *rebuildRead {
@@ -35,17 +47,18 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 	if rebuildReadFromContext(ctx) != nil {
 		return s.invokeAcknowledgedLeaf(ctx, req, h)
 	}
-	snap, release, err := s.pinRebuildSnapshot(ctx)
+	pin, err := s.pinRebuildSnapshot(ctx)
 	if err != nil {
 		return finishRebuildRead(ctx, req, nil, nil, err)
 	}
-	defer release()
+	snap := pin.Snapshot
+	defer pin.Release()
 	defer snap.Close()
 	witness, err := snap.Publication()
 	if err != nil {
 		return finishRebuildRead(ctx, req, nil, nil, err)
 	}
-	read := &rebuildRead{snapshot: snap, witness: witness}
+	read := &rebuildRead{snapshot: snap, witness: witness, checkout: pin}
 	if unsupported || OverlayViewFromContext(ctx) != nil {
 		return finishRebuildRead(ctx, req, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
 	}
@@ -129,7 +142,7 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 	if read == nil || res == nil {
 		return res, nil
 	}
-	return read.decorate(req, res, profile, incomplete || read.nameOnly, coverage), nil
+	return read.decorate(req, res, profile, incomplete || read.nameOnly || read.manifestOnly, coverage), nil
 }
 
 func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult, profile, incomplete bool, coverage string) *mcp.CallToolResult {
@@ -143,6 +156,7 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 		later = later || next == r.witness.Stage
 	}
 	fields := map[string]any{"stage": stage, "pending": pending}
+	// TODO(b2M build_failed): render the failure marker from this same checkout lease.
 	if incomplete {
 		fields["complete"] = false
 	}
