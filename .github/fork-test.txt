@@ -1,0 +1,6 @@
+# b3 stack head abecb840 (all-edges guard fixes folded into 2D.1 fix and 2D.3) pre-handoff GREEN (impl selectors); information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestNonTestAllEdgesCallsAreDocumented|TestRebuildCountGraphSkipsNodeFreeCrossRepoEdges|TestRebuildExportBuiltinBoundary|TestRebuildExportStoredEdgeScope|TestRebuildMCPCountComponentsKeepsDirection|TestRebuildMCPCountToolsLease|TestRebuildMCPCountToolsRefuseDeferredLinks|TestRebuildMCPCountToolsStageAndContracts|TestRebuildMCPExportCypherFacade|TestRebuildMCPExportCypherProof|TestRebuildMCPExportCypherWire)$
