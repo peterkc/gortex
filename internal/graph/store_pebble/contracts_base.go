@@ -174,11 +174,16 @@ func (b RelationsBase) reserveSealReaders(ctx context.Context, budget *contracts
 		return 0, err
 	}
 	var total, transition uint64
+	var fileGraph, relations *ContractsSealSSTStats
+	if s := budget.receipt; s != nil {
+		fileGraph, relations = &s.FileGraph, &s.Relations
+	}
 	for _, group := range []struct {
 		paths  []string
 		widths []sealedTableWidths
+		stats  *ContractsSealSSTStats
 	}{
-		{b.files.paths, b.files.widths}, {b.paths, b.widths},
+		{b.files.paths, b.files.widths, fileGraph}, {b.paths, b.widths, relations},
 	} {
 		if len(group.paths) != len(group.widths) {
 			return 0, invalid("predecessor width provenance")
@@ -189,7 +194,7 @@ func (b RelationsBase) reserveSealReaders(ctx context.Context, budget *contracts
 			if width.info == nil {
 				return 0, invalid("predecessor width provenance")
 			}
-			live, moving, err := sealReaderBytes(ctx, path, width, b.files.build.options, budget)
+			live, moving, err := sealReaderBytes(ctx, path, width, b.files.build.options, budget, group.stats)
 			if err != nil {
 				return 0, err
 			}
@@ -213,7 +218,6 @@ func (b RelationsBase) reserveSealReaders(ctx context.Context, budget *contracts
 func (b RelationsBase) addEndpointCounts(ctx context.Context, gold *sortedRuns) error {
 	keys := [][]byte{countKey("external import endpoints"), countKey("go dataflow source endpoints")}
 	for _, path := range b.paths {
-		gold.budget.sample("predecessor-seek")
 		if err := addContractPredecessorCounts(ctx, path, keys, gold); err != nil {
 			return err
 		}
@@ -240,8 +244,12 @@ func copyContractPredecessorCount(table *sstable.Reader, key []byte, gold *sorte
 	if err != nil {
 		return err
 	}
+	if stop := gold.budget.trackIterator(); stop != nil {
+		defer stop()
+	}
 	defer func() { err = errors.Join(err, it.Close()) }()
 	kv := it.SeekGE(key, 0)
+	gold.budget.sample("predecessor-seek")
 	if kv == nil || !bytes.Equal(kv.K.UserKey, key) {
 		return it.Error()
 	}

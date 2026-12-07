@@ -32,12 +32,33 @@ type contractsSealBudget struct {
 	limit, used, peak uint64
 	rowLimit          int
 	observe           func(cut string, used, peak uint64)
+	report            func(ContractsSealCut)
+	receipt           *ContractsSealReceipt
+	writers, iters    uint64
 }
 
 func (b *contractsSealBudget) sample(cut string) {
-	if b != nil && b.observe != nil {
+	if b == nil {
+		return
+	}
+	if b.observe != nil {
 		b.observe(cut, b.used, b.peak)
 	}
+	if b.report != nil {
+		sample := ContractsSealCut{Name: cut, UsedBytes: b.used, PeakBytes: b.peak, CapBytes: b.limit, Writers: b.writers, Iterators: b.iters}
+		if cut == "exit" {
+			sample.Receipt = b.receipt
+		}
+		b.report(sample)
+	}
+}
+
+func (b *contractsSealBudget) trackIterator() func() {
+	if b == nil || b.report == nil {
+		return nil
+	}
+	b.iters++
+	return func() { b.iters-- }
 }
 
 func (b *contractsSealBudget) reserve(what string, n uint64) error {
@@ -93,7 +114,7 @@ func retainedSealWidths(widths []sealedTableWidths, original []string, retained 
 // Reserve both compressed input and decoded output (plus the still-live block
 // on a move). Borrowed capacity from the Pebble iterator pool is not charged;
 // any fresh key reconstruction is charged from the width evidence.
-func sealReaderBytes(ctx context.Context, path string, widths sealedTableWidths, opts *pebble.Options, budget *contractsSealBudget) (live, moving uint64, err error) {
+func sealReaderBytes(ctx context.Context, path string, widths sealedTableWidths, opts *pebble.Options, budget *contractsSealBudget, stats *ContractsSealSSTStats) (live, moving uint64, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -132,6 +153,7 @@ func sealReaderBytes(ctx context.Context, path string, widths sealedTableWidths,
 		p.NumMergeOperands != 0 || p.FilterSize != 0 || p.IndexSize > budget.limit || p.IndexPartitions > budget.limit {
 		return 0, 0, invalid("unsupported Contracts seal SST properties")
 	}
+	stats.addProperties(&p, uint64(widths.keyBytes), uint64(widths.rowBytes))
 	const trailerBytes = 5
 	const blockFixed = sealBlockMetadataBytes + trailerBytes + 32
 	data := uint64(sealBlockBytes + widths.rowBytes + 32)

@@ -245,6 +245,10 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 		limits.spillBytes = goldBufferBytes
 	}
 	budget := &contractsSealBudget{limit: limits.workspaceBytes, rowLimit: limits.rowBytes, observe: limits.observe}
+	budget.report, _ = ctx.Value(contractsSealObserverKey{}).(func(ContractsSealCut))
+	if budget.report != nil {
+		budget.receipt = &ContractsSealReceipt{}
+	}
 	budget.sample("entry")
 	defer budget.sample("exit")
 	baseBytes, err := base.reserveSealReaders(ctx, budget)
@@ -255,6 +259,9 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 	format := b.db.FormatMajorVersion().MaxTableFormat()
 	gold := sortedRuns{dir: dir, name: "contracts", options: b.options, format: format, limit: limits.spillBytes, budget: budget}
 	refs := sortedRuns{dir: dir, name: "contracts-refs", options: b.options, format: format, limit: limits.spillBytes, budget: budget}
+	if stats := budget.receipt; stats != nil {
+		gold.sstStats, refs.sstStats = &stats.Gold, &stats.Refs
+	}
 	seal := &goldSeal{refs: refs, owner: b.keptOwner, edgeOwner: b.rebuildEdgeSourceOwner}
 	if err := b.writeRows(ctx, &gold, StageContracts); err != nil {
 		return StageTables{}, err
@@ -268,7 +275,11 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 		return StageTables{}, err
 	}
 	stream := goldWitness{digest: blake3.New()}
-	paths, err := writeCheckedGoldDiff(ctx, base.cursor(ctx), &gold, goldFileCap-1, func(r row) error {
+	old := base.cursor(ctx)
+	if budget.report != nil {
+		old.base.sealBudget, old.delta.sealBudget = budget, budget
+	}
+	paths, err := writeCheckedGoldDiff(ctx, old, &gold, goldFileCap-1, func(r row) error {
 		switch r.key[0] {
 		case familyShape:
 			if _, err := decodeContractShape(r.value); err != nil {

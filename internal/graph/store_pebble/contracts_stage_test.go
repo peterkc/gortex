@@ -797,3 +797,107 @@ func TestContractsSealMemoryBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestContractsSealReceipt(t *testing.T) {
+	b, _, base := contractsSealFixture(t)
+	b.contractsSeal.spillBytes = 1
+	var cuts []ContractsSealCut
+	var receipt ContractsSealReceipt
+	ctx := WithContractsSealObserver(t.Context(), func(cut ContractsSealCut) {
+		cuts = append(cuts, cut)
+		if cut.Receipt != nil {
+			receipt = *cut.Receipt
+		}
+	})
+	dir := t.TempDir()
+	stage, err := b.PrepareContracts(ctx, dir, base, contractBatches(RebuildContractBatch{Nodes: []*graph.Node{testContractRow()}}), ContractCoverage{})
+	require.NoError(t, err)
+	require.NotEmpty(t, stage.Files)
+	off, _, offBase := contractsSealFixture(t)
+	off.contractsSeal.spillBytes = 1
+	unobserved, err := off.PrepareContracts(t.Context(), t.TempDir(), offBase, contractBatches(RebuildContractBatch{Nodes: []*graph.Node{testContractRow()}}), ContractCoverage{})
+	require.NoError(t, err)
+	require.Equal(t, unobserved.Witness, stage.Witness)
+	require.Equal(t, unobserved.Files, stage.Files)
+
+	// Measure the saved properties from the actual fixtures, independent of the
+	// telemetry hooks. Scratch and output are different files in the same dir.
+	read := func(paths []string) (rows, deletes, indexBytes, largestIndex uint64) {
+		t.Helper()
+		for _, path := range paths {
+			table, err := openGoldTable(ctx, path, b.options)
+			require.NoError(t, err)
+			p, err := table.ReadPropertiesBlock(ctx, nil)
+			require.NoError(t, err)
+			require.NoError(t, table.Close())
+			rows += p.NumEntries
+			deletes += p.NumDeletions
+			indexBytes += p.IndexSize
+			largestIndex = max(largestIndex, p.IndexSize)
+		}
+		return rows, deletes, indexBytes, largestIndex
+	}
+	check := func(saved ContractsSealSSTStats, paths []string) {
+		t.Helper()
+		require.NotEmpty(t, paths)
+		rows, deletes, indexBytes, largestIndex := read(paths)
+		require.Positive(t, rows)
+		require.Positive(t, indexBytes)
+		require.Equal(t, uint64(len(paths)), saved.Tables)
+		require.Equal(t, rows, saved.Rows)
+		require.Equal(t, deletes, saved.Deletes)
+		require.Equal(t, indexBytes, saved.IndexBytes)
+		require.Equal(t, largestIndex, saved.MaxIndexBytes)
+		require.Positive(t, saved.MaxKeyBytes)
+		require.GreaterOrEqual(t, saved.MaxRowBytes, saved.MaxKeyBytes)
+	}
+	check(receipt.FileGraph, base.files.paths)
+	check(receipt.Relations, base.paths)
+	require.Positive(t, receipt.Relations.Deletes)
+	for _, name := range []string{"contracts", "contracts-refs", "gold"} {
+		paths, err := filepath.Glob(filepath.Join(dir, name+"-[0-9]*.sst"))
+		require.NoError(t, err)
+		stats := receipt.Diff
+		if name == "contracts" {
+			stats = receipt.Gold
+		} else if name == "contracts-refs" {
+			stats = receipt.Refs
+		}
+		check(stats, paths)
+		require.Positive(t, stats.MaxRawBytes)
+		require.GreaterOrEqual(t, stats.MaxTableKeyBytes, stats.MaxKeyBytes)
+		if name != "gold" {
+			require.Positive(t, stats.ThresholdRuns)
+			require.Equal(t, stats.Tables-1, stats.ThresholdRuns, "exclude the final drain")
+		}
+	}
+
+	require.NotEmpty(t, cuts)
+	require.Equal(t, "entry", cuts[0].Name)
+	require.Equal(t, "exit", cuts[len(cuts)-1].Name)
+	seen := make(map[string]bool)
+	var peak uint64
+	for _, cut := range cuts {
+		seen[cut.Name] = true
+		require.Equal(t, uint64(contractsSealWorkspaceBytes), cut.CapBytes)
+		require.LessOrEqual(t, cut.UsedBytes, cut.PeakBytes)
+		require.LessOrEqual(t, cut.PeakBytes, cut.CapBytes)
+		require.GreaterOrEqual(t, cut.PeakBytes, peak)
+		peak = cut.PeakBytes
+		switch cut.Name {
+		case "predecessor-seek":
+			require.Equal(t, uint64(1), cut.Iterators)
+		case "contracts-readers-live", "contracts-refs-readers-live", "contracts-transition", "contracts-refs-transition":
+			require.Positive(t, cut.Iterators)
+		case "contracts-run-close", "contracts-refs-run-close", "contracts-diff-close":
+			require.Positive(t, cut.Writers)
+		case "exit":
+			require.Zero(t, cut.Writers)
+			require.Zero(t, cut.Iterators)
+		}
+	}
+	for _, cut := range []string{"predecessor-seek", "contracts-readers-live", "contracts-refs-readers-live", "contracts-transition", "contracts-refs-transition", "contracts-run-close", "contracts-refs-run-close", "contracts-diff-close"} {
+		require.True(t, seen[cut], cut)
+	}
+	require.Positive(t, peak)
+}

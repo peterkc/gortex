@@ -313,6 +313,7 @@ func buildRebuildStages(
 	if err != nil {
 		return err
 	}
+	ctx = withRebuildD160(ctx, req.Witness)
 	var classifications map[string]rebuildClassificationFact
 	var gitPolicy rebuildGitPolicyProof
 	var exactCheckout, rootDepFact bool

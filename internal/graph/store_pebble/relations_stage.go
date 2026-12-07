@@ -420,6 +420,9 @@ type fileGraphCursor struct {
 	delta    bool
 	deleted  bool
 	err      error
+
+	sealBudget *contractsSealBudget
+	stopIter   func()
 }
 
 func (c *fileGraphCursor) First() bool                  { return c.Next() }
@@ -435,6 +438,10 @@ func (c *fileGraphCursor) Close() error {
 	if c.iter != nil {
 		err = c.iter.Close()
 		c.iter = nil
+		if c.stopIter != nil {
+			c.stopIter()
+			c.stopIter = nil
+		}
 	}
 	err = errors.Join(err, c.table.Close())
 	c.table = nil
@@ -466,6 +473,7 @@ func (c *fileGraphCursor) Next() bool {
 			if c.err != nil {
 				return false
 			}
+			c.stopIter = c.sealBudget.trackIterator()
 		}
 		if c.readRow(first) {
 			if c.row.key[0] != familyFileMeta {

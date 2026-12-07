@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -63,6 +64,7 @@ type sortedRuns struct {
 	widths       []sealedTableWidths
 	trackWidths  bool
 	outputWidths []sealedTableWidths
+	sstStats     *ContractsSealSSTStats
 }
 
 func (s *sortedRuns) add(key, value []byte) error {
@@ -104,6 +106,9 @@ func (s *sortedRuns) addSized(keyBytes, valueBytes int, fill func(row)) error {
 	if len(s.rows) != 0 && (size > s.limit-s.bytes || size > goldBufferBytes-s.bytes || len(s.rows) == sealTableRows) {
 		if err := s.flush(); err != nil {
 			return err
+		}
+		if s.sstStats != nil {
+			s.sstStats.ThresholdRuns++
 		}
 		s.budget.sample("threshold-spill")
 	}
@@ -163,13 +168,14 @@ func (s *sortedRuns) writeRun(path string) (err error) {
 	slices.SortFunc(s.rows, func(a, b row) int { return bytes.Compare(a.key, b.key) })
 	opts := s.options.MakeWriterOptions(goldLevel, s.format)
 	var widths sealedTableWidths
+	var charge sealWriterCharge
 	if s.budget != nil {
 		if s.format != sstable.TableFormatPebblev3 {
 			return invalid("unsupported Contracts scratch SST format")
 		}
 		opts.Compression = sstable.NoCompression
 		opts.DisableValueBlocks = true
-		charge := sealWriterCharge{budget: s.budget}
+		charge = sealWriterCharge{budget: s.budget}
 		next := charge
 		widths.path = path
 		for _, r := range s.rows {
@@ -185,9 +191,20 @@ func (s *sortedRuns) writeRun(path string) (err error) {
 	if err != nil {
 		return err
 	}
+	if s.sstStats != nil {
+		s.budget.writers++
+	}
 	defer func() {
+		closeErr := w.Close()
 		s.budget.sample(s.name + "-run-close")
-		err = errors.Join(err, w.Close())
+		if s.sstStats != nil {
+			s.budget.writers--
+			if closeErr == nil {
+				s.sstStats.addWriter(w, charge)
+			}
+		}
+		runtime.KeepAlive(w)
+		err = errors.Join(err, closeErr)
 		if err == nil && s.budget != nil {
 			s.widths = append(s.widths, widths)
 			s.budget.release(s.payloadBytes)
@@ -236,7 +253,7 @@ func (s *sortedRuns) sealReaderCharge(ctx context.Context) (uint64, error) {
 	var readers, transition, keyCopy uint64
 	for i, path := range s.paths {
 		width := s.widths[i]
-		live, moving, err := sealReaderBytes(ctx, path, width, s.options, s.budget)
+		live, moving, err := sealReaderBytes(ctx, path, width, s.options, s.budget, nil)
 		if err != nil {
 			return 0, err
 		}
@@ -279,6 +296,9 @@ func (s *sortedRuns) merge(ctx context.Context, visit func(row) error) (err erro
 		if iterErr != nil {
 			return iterErr
 		}
+		if stop := s.budget.trackIterator(); stop != nil {
+			defer stop()
+		}
 		defer func() { err = errors.Join(err, i.Close()) }()
 		if kv := i.First(); kv != nil {
 			value, _, err := kv.Value(nil)
@@ -291,6 +311,9 @@ func (s *sortedRuns) merge(ctx context.Context, visit func(row) error) (err erro
 		}
 	}
 	s.budget.sample(s.name + "-readers-live")
+	// All run iterators remain open. Sample one move per live base-reader
+	// and diff-writer multiplicity, not every row in a large merge.
+	var transition [3][2]bool
 	var last []byte
 	for q.Len() > 0 {
 		if err := ctx.Err(); err != nil {
@@ -304,7 +327,15 @@ func (s *sortedRuns) merge(ctx context.Context, visit func(row) error) (err erro
 			return err
 		}
 		last = append(last[:0], c.row.key...)
-		if kv := c.iter.Next(); kv != nil {
+		kv := c.iter.Next()
+		if s.sstStats != nil {
+			i, w := s.budget.iters-uint64(len(s.paths)), s.budget.writers
+			if i < uint64(len(transition)) && w < uint64(len(transition[0])) && !transition[i][w] {
+				transition[i][w] = true
+				s.budget.sample(s.name + "-transition")
+			}
+		}
+		if kv != nil {
 			value, _, err := kv.Value(nil)
 			if err != nil {
 				return err
@@ -375,15 +406,26 @@ func writeCheckedGoldDiff(
 	var w *sstable.Writer
 	var widths sealedTableWidths
 	var outputPath string
+	var diffStats *ContractsSealSSTStats
+	if rows.sstStats != nil {
+		diffStats = &rows.budget.receipt.Diff
+	}
 	charge := sealWriterCharge{budget: rows.budget, compressed: true}
 	closeTable := func() error {
 		if w == nil {
 			return nil
 		}
 		old := w
-		w = nil
-		rows.budget.sample("contracts-diff-close")
 		err := old.Close()
+		rows.budget.sample("contracts-diff-close")
+		if diffStats != nil {
+			rows.budget.writers--
+			if err == nil {
+				diffStats.addWriter(old, charge)
+			}
+		}
+		runtime.KeepAlive(old)
+		w = nil
 		if rows.budget != nil {
 			charge.release()
 		}
@@ -461,6 +503,9 @@ func writeCheckedGoldDiff(
 					charge.release()
 				}
 				return err
+			}
+			if diffStats != nil {
+				rows.budget.writers++
 			}
 			paths = append(paths, path)
 			if rows.trackWidths {
