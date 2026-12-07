@@ -1,0 +1,13 @@
+diff --git a/internal/graph/store_pebble/contracts_seal_decode.go b/internal/graph/store_pebble/contracts_seal_decode.go
+--- a/internal/graph/store_pebble/contracts_seal_decode.go
++++ b/internal/graph/store_pebble/contracts_seal_decode.go
+@@ -228,9 +228,6 @@
+ 	}
+ 	d.shape.Arrays++
+ 	d.add(int64(n) * elem)
+-	if growing {
+-		d.add(2 * int64(n) * elem)
+-	}
+ }
+ 
+ // No decoded map deletes entries. At each Swiss table depth at most n/896

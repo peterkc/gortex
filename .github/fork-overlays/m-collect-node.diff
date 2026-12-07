@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/build.go b/internal/graph/store_pebble/build.go
+--- a/internal/graph/store_pebble/build.go
++++ b/internal/graph/store_pebble/build.go
+@@ -293,7 +293,7 @@
+ 		return nil
+ 	}
+ 	if err := pendingVisit(ctx, b.pending, []byte{familyNode}, func(r row) error {
+-		n, releaseDecode, err := borrowSealValue(gold.budget, "collect-node", r, decodeNode)
++		n, releaseDecode, err := borrowSealValue(nil, "collect-node", r, decodeNode)
+ 		if err != nil {
+ 			return err
+ 		}

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/contracts_stage.go b/internal/graph/store_pebble/contracts_stage.go
+--- a/internal/graph/store_pebble/contracts_stage.go
++++ b/internal/graph/store_pebble/contracts_stage.go
+@@ -632,7 +632,7 @@
+ 		if err != nil || id == "" || len(rest) != 0 {
+ 			return invalid("contract shape key")
+ 		}
+-		n, releaseDecode, err := pendingSealValue(b.pending, gold.budget, "shape-owner", pendingNodeKey(id), decodeNode)
++		n, releaseDecode, err := pendingSealValue(b.pending, nil, "shape-owner", pendingNodeKey(id), decodeNode)
+ 		if err != nil {
+ 			return err
+ 		}
