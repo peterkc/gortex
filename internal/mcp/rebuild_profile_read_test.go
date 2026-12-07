@@ -42,13 +42,17 @@ type rebuildProfileFixture struct {
 
 func stageRebuildProfile(t *testing.T, profile store_pebble.Profile, marker byte, stop store_pebble.Stage, deferred []string) *rebuildProfileFixture {
 	t.Helper()
+	return stageRebuildProfileAtPath(t, profile, marker, stop, deferred, "repo/src/a.go")
+}
+
+func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marker byte, stop store_pebble.Stage, deferred []string, file string) *rebuildProfileFixture {
+	t.Helper()
 	ctx := t.Context()
 	f := &rebuildProfileFixture{path: filepath.Join(t.TempDir(), "head"), profile: profile, text: make(map[string]string)}
 	worker, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "build"), profile)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 	f.reopen(t)
-	const file = "repo/src/a.go"
 	ids := []string{"seed", "middle", "tail", "local", "param", "generic", "closure"}
 	if marker == 2 {
 		ids[2] = "replacement"
@@ -213,7 +217,7 @@ func (f *rebuildProfileFixture) pin(context.Context) (*store_pebble.Snapshot, fu
 	return f.head.OpenSnapshot(), func() {}, nil
 }
 
-func rebuildWireText(t *testing.T, frame string, isError bool) string {
+func rebuildWireText(t *testing.T, frame string, isError bool, wantNote ...bool) string {
 	t.Helper()
 	var envelope struct {
 		Result *struct {
@@ -228,17 +232,21 @@ func rebuildWireText(t *testing.T, frame string, isError bool) string {
 	require.NotNil(t, envelope.Result, frame)
 	require.Equal(t, isError, envelope.Result.IsError, frame)
 	content := envelope.Result.Content
-	// Allow only the known one-shot session note, separate from the tool payload.
-	if !isError && len(content) == 2 && content[1].Type == "text" && content[1].Text == momentumNote(momentumReadThreshold) {
-		content = content[:1]
+	if len(wantNote) > 0 && wantNote[0] {
+		require.False(t, isError, frame)
+		require.Len(t, content, 2, frame)
+		require.Equal(t, "text", content[1].Type, frame)
+		require.Equal(t, momentumNote(momentumReadThreshold), content[1].Text, frame)
+	} else {
+		require.Len(t, content, 1, frame)
 	}
-	require.Len(t, content, 1, frame)
+	require.Equal(t, "text", content[0].Type, frame)
 	return content[0].Text
 }
 
-func rebuildWireJSON(t *testing.T, srv *Server, name string, args map[string]any, isError bool) map[string]any {
+func rebuildWireJSON(t *testing.T, srv *Server, name string, args map[string]any, isError bool, wantNote ...bool) map[string]any {
 	t.Helper()
-	text := rebuildWireText(t, callToolFrame(t, srv, t.Context(), name, args), isError)
+	text := rebuildWireText(t, callToolFrame(t, srv, t.Context(), name, args), isError, wantNote...)
 	var obj map[string]any
 	require.NoError(t, json.Unmarshal([]byte(text), &obj), text)
 	return obj
@@ -284,7 +292,7 @@ func TestRebuildMCPProfileSearch(t *testing.T) {
 				SearchSymbolsRepoScopedContext(context.Context, string, []string, int) ([]graph.SymbolHit, error)
 			})
 			require.True(t, ok, "native JSON omits scores; read them from its ranked store")
-			for _, text := range []string{"ctx", "path", "ctx ctx", "seed"} {
+			for i, text := range []string{"ctx", "path", "ctx ctx", "seed"} {
 				args := map[string]any{"query": text, "assist": "off", "limit": 1, "repo": "repo"}
 				got := rebuildWireJSON(t, srv, "search_symbols", args, false)
 				want := rebuildWireJSON(t, native, "search_symbols", args, false)
@@ -294,7 +302,8 @@ func TestRebuildMCPProfileSearch(t *testing.T) {
 				require.Equal(t, want["total"], got["total"], text)
 
 				args["limit"] = docs + 1
-				nativeAll := rebuildWireJSON(t, native, "search_symbols", args, false)
+				wantNote := 2*(i+1) == momentumReadThreshold // two MCP calls per query on each server
+				nativeAll := rebuildWireJSON(t, native, "search_symbols", args, false, wantNote)
 				nativeIDs := rebuildResultIDs(t, nativeAll, "results")
 				require.Equal(t, float64(len(nativeIDs)), nativeAll["total"], text)
 
@@ -336,7 +345,7 @@ func TestRebuildMCPProfileSearch(t *testing.T) {
 				for i, hit := range ordered {
 					expected[i] = hit.NodeID
 				}
-				pinnedAll := rebuildWireJSON(t, srv, "search_symbols", args, false)
+				pinnedAll := rebuildWireJSON(t, srv, "search_symbols", args, false, wantNote)
 				require.Equal(t, expected, rebuildResultIDs(t, pinnedAll, "results"), text)
 				require.Equal(t, nativeAll["total"], pinnedAll["total"], text)
 			}
@@ -347,6 +356,92 @@ func TestRebuildMCPProfileSearch(t *testing.T) {
 			require.True(t, strings.HasPrefix(got, "stage=search pending=[] index.profile="+string(profile)+"\n"), got)
 		})
 	}
+}
+
+func TestRebuildMCPSessionMomentum(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil)
+	f.counts(t, 3, 3)
+	args := map[string]any{"query": "seed", "assist": "off", "format": "json"}
+	for _, name := range []string{"native", "pinned"} {
+		t.Run(name, func(t *testing.T) {
+			var pin func(context.Context) (*store_pebble.Snapshot, func(), error)
+			if name == "pinned" {
+				pin = f.pin
+			}
+			srv := rebuildFixtureServer(t, f, pin)
+			check := func(ctx context.Context, wantNote bool) {
+				t.Helper()
+				frame := callToolFrame(t, srv, ctx, "search_symbols", args)
+				var body map[string]any
+				require.NoError(t, json.Unmarshal([]byte(rebuildWireText(t, frame, false, wantNote)), &body))
+				require.Equal(t, []string{"seed"}, rebuildResultIDs(t, body, "results"))
+				if pin != nil {
+					requireRebuildProfile(t, body, f.profile)
+				} else {
+					require.NotContains(t, body, "index")
+				}
+			}
+			ctx := WithSessionID(t.Context(), "rebuild-momentum-"+name)
+			for read := 1; read <= momentumReadThreshold+1; read++ {
+				check(ctx, read == momentumReadThreshold)
+			}
+			check(WithSessionID(t.Context(), "rebuild-momentum-fresh"), false)
+		})
+	}
+}
+
+func TestRebuildMCPPinnedResponseRecut(t *testing.T) {
+	// Seven hits with a realistic long repo-relative path cross the capture floor.
+	file := "repo/src/" + strings.Repeat("capture", 16) + ".go"
+	f := stageRebuildProfileAtPath(t, store_pebble.FullProfile, 1, store_pebble.StageSearch, nil, file)
+	f.counts(t, 7, 12)
+	var opens atomic.Int32
+	srv := rebuildFixtureServer(t, f, func(ctx context.Context) (*store_pebble.Snapshot, func(), error) {
+		opens.Add(1)
+		return f.pin(ctx)
+	})
+	ctx := WithSessionID(t.Context(), "rebuild-recut")
+	args := map[string]any{"query": "ctx", "assist": "off", "format": "json", "max_bytes": 0}
+	text := rebuildWireText(t, callToolFrame(t, srv, ctx, "search_symbols", args), false)
+	require.Greater(t, len(text), minCapturedResponseBytes)
+	var searchReply map[string]any
+	require.NoError(t, json.Unmarshal([]byte(text), &searchReply))
+	require.ElementsMatch(t, []string{"seed", "middle", "tail", "local", "param", "generic", "closure"}, rebuildResultIDs(t, searchReply, "results"))
+	requireRebuildProfile(t, searchReply, f.profile)
+	readJSON := func(tool string, args map[string]any) map[string]any {
+		t.Helper()
+		var body map[string]any
+		wire := rebuildWireText(t, callToolFrame(t, srv, ctx, tool, args), false)
+		require.NoError(t, json.Unmarshal([]byte(wire), &body))
+		return body
+	}
+	stats := readJSON("ctx_stats", nil)
+	require.Equal(t, float64(1), stats["count"])
+	entries, ok := stats["buffered"].([]any)
+	require.True(t, ok)
+	require.Len(t, entries, 1)
+	entry, ok := entries[0].(map[string]any)
+	require.True(t, ok)
+	id, ok := entry["response_id"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, id)
+	require.Equal(t, "search_symbols", entry["tool"])
+
+	selector := map[string]any{"response_id": id}
+	recut := readJSON("ctx_slice", selector)
+	require.Equal(t, id, recut["response_id"])
+	content, ok := recut["content"].(string)
+	require.True(t, ok)
+	require.JSONEq(t, text, content)
+	other := WithSessionID(t.Context(), "rebuild-recut-other")
+	refusal := callToolFrame(t, srv, other, "ctx_slice", selector)
+	require.Contains(t, rebuildWireText(t, refusal, true), "no buffered response with id "+id)
+	require.EqualValues(t, 1, opens.Load(), "re-cutting does not pin the graph again")
+
+	refusal = callToolFrame(t, srv, ctx, "search_symbols", map[string]any{"query": "ctx", "corpus": "content"})
+	require.Contains(t, rebuildWireText(t, refusal, true), `"error_code":"unsupported"`)
+	require.Equal(t, recut, readJSON("ctx_slice", nil), "a refusal must not replace the latest capture")
+	require.EqualValues(t, 2, opens.Load(), "only the two original graph reads acquire a pin")
 }
 
 func TestRebuildMCPProfileWalk(t *testing.T) {

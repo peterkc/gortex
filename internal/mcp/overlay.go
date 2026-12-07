@@ -238,7 +238,12 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		if s.pinRebuildSnapshot != nil && (legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files") {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact ||
 				capabilities.requireComplete || len(capabilities.required) > 0 || len(capabilities.optional) > 0
-			return s.serveRebuildRead(ctx, req, unsupported, h)
+			res, hErr := s.serveRebuildRead(ctx, req, unsupported, h)
+			// TODO(b3, TAIL.md step 2): fit pinned replies with the native budget policy.
+			if hErr == nil {
+				res = s.finishSessionResponse(ctx, req.Params.Name, res)
+			}
+			return res, hErr
 		}
 		ctx = withPendingSymbolCapture(ctx, legacyName)
 		auditedProjectionRead := auditedProjectionReadRetry(legacyName, req)

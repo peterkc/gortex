@@ -179,7 +179,8 @@ func TestRebuildMCPFindFilesManifest(t *testing.T) {
 	})
 	pin := srv.pinRebuildSnapshot
 	srv.pinRebuildSnapshot = nil
-	native := rebuildWireJSON(t, srv, "find_files", args, false)
+	// This native control is the same session's sixth graph read.
+	native := rebuildWireJSON(t, srv, "find_files", args, false, true)
 	delete(reply, "freshness")
 	delete(reply, "index")
 	require.Equal(t, native, reply, "completed file membership and rows must match native")
