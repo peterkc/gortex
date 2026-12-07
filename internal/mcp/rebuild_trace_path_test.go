@@ -40,7 +40,8 @@ func TestRebuildMCPTracePathStagesAndLease(t *testing.T) {
 
 	const same = `{"found":true,"freshness":{"pending":["derived","search"],"stage":"contracts"},"index":{"profile":"default"},"paths":[{"confidence":1,"length":0,"nodes":["seed"]}],"sink_id":"seed","source_id":"seed"}`
 	alias := map[string]any{"operation": "path", "target": map[string]any{"symbol": "seed"}, "to": map[string]any{"symbol": "seed"}, "format": "json"}
-	require.Equal(t, same, rebuildWireText(t, callToolFrame(t, srv, t.Context(), "trace", alias), false))
+	srv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+	require.Equal(t, same, rebuildWireText(t, callToolFrame(t, srv, WithSessionID(t.Context(), t.Name()), "trace", alias), false))
 
 	foreign := "sibling/src/b.go::Reachable"
 	snap := f.head.OpenSnapshot()
@@ -51,9 +52,37 @@ func TestRebuildMCPTracePathStagesAndLease(t *testing.T) {
 	require.NoError(t, snap.Close())
 	args["sink_id"] = foreign
 	outside := rebuildWireJSON(t, srv, "trace_path", args, false)
-	require.Equal(t, "sink_not_found", outside["gap"].(map[string]any)["reason"]) // mutant: no scope filter
+	require.Equal(t, false, outside["found"]) // mutant: no scope filter
+	require.IsType(t, map[string]any{}, outside["gap"])
+	require.Equal(t, "sink_not_found", outside["gap"].(map[string]any)["reason"])
 	require.Equal(t, 5, pins)
 	require.Equal(t, pins, releases)
+
+	shared := newSharedWorkspaceServer(t, true)
+	srv.multiIndexer = shared.srv.multiIndexer
+	ws := srv.multiIndexer.ReposInWorkspace("shared-ws")
+	require.Greater(t, len(ws), 1)
+	require.True(t, ws["repo-b"])
+
+	t.Run("multi_repo", func(t *testing.T) {
+		bindRebuildCountFixture(srv, f, "shared-ws")
+		args := map[string]any{"source_id": "seed", "sink_id": "seed", "format": "json"}
+		const want = `{"found":true,"freshness":{"complete":false,"coverage":"cross-repository links not included (deferred to b4)","pending":["derived","search"],"stage":"contracts"},"index":{"profile":"default"},"paths":[{"confidence":1,"length":0,"nodes":["seed"]}],"sink_id":"seed","source_id":"seed"}`
+		require.Equal(t, want, rebuildWireText(t, callToolFrame(t, srv, t.Context(), "trace_path", args), false)) // mutant: no multi-repo rider
+	})
+
+	const denied = `{"condition":"symbol_not_found","data":{"id":"seed"},"freshness":{"pending":["derived","search"],"stage":"contracts"},"index":{"profile":"default"},"message":"no symbol with id \"seed\" is in the index — it may be spelled differently, live in an unindexed file, or be a local. Search for it rather than reading by id.","recoverable":true,"suggested_tools":["search_symbols","find_usages","search_text"]}`
+	t.Run("request_repo", func(t *testing.T) {
+		bindRebuildCountFixture(srv, f, "shared-ws")
+		args := map[string]any{"source_id": "seed", "sink_id": "tail", "format": "json", "repo": "repo-b"}
+		require.Equal(t, denied, rebuildWireText(t, callToolFrame(t, srv, WithSessionID(t.Context(), t.Name()), "trace_path", args), false)) // mutant: no scope guard
+	})
+	t.Run("session_ceiling", func(t *testing.T) {
+		bindRebuildCountFixture(srv, f, "")
+		ctx := outlineBoundContext(srv, t.Name(), "", map[string]bool{"repo-b": true})
+		args := map[string]any{"source_id": "seed", "sink_id": "tail", "format": "json"}
+		require.Equal(t, denied, rebuildWireText(t, callToolFrame(t, srv, ctx, "trace_path", args), false)) // mutant: no scope guard
+	})
 }
 
 func TestRebuildMCPTracePathMixedAndCapabilities(t *testing.T) {
@@ -68,7 +97,8 @@ func TestRebuildMCPTracePathMixedAndCapabilities(t *testing.T) {
 	got := rebuildWireJSON(t, srv, "trace_path", args, true)
 	require.Equal(t, "unsupported", got["error_code"])
 	alias := map[string]any{"operation": "path", "target": map[string]any{"symbol": "seed"}, "to": map[string]any{"symbol": "tail"}, "options": map[string]any{"required_capabilities": []string{"graph.incoming_edges"}}}
-	got = rebuildWireJSON(t, srv, "trace", alias, true)
+	srv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+	got = rebuildWireJSONContext(t, WithSessionID(t.Context(), t.Name()), srv, "trace", alias, true)
 	require.Equal(t, "unsupported", got["error_code"])
 
 	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
