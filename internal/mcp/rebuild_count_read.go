@@ -14,14 +14,14 @@ const rebuildCountCrossRepoCoverage = "cross-repository links not included (defe
 
 func rebuildAnalyzeCounts(kind string) bool {
 	switch kind {
-	case "connectivity_health", "wcc", "kcore":
+	case "connectivity_health", "wcc", "kcore", "edge_audit":
 		return true
 	default:
 		return false
 	}
 }
 
-func (s *Server) prepareRebuildCounts(ctx context.Context, read *rebuildRead, opts query.QueryOptions, kinds ...graph.NodeKind) error {
+func requireRebuildCountCoverage(ctx context.Context, read *rebuildRead) error {
 	snap := read.snapshot
 	if err := snap.RequireStage(store_pebble.StageRelations); err != nil {
 		return err
@@ -33,13 +33,22 @@ func (s *Server) prepareRebuildCounts(ctx context.Context, read *rebuildRead, op
 		return err
 	}
 	owner := read.checkout.RepoPrefix
-	if _, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{owner}}, true); err != nil {
-		return err
-	}
-	if err := snap.RequireNodeGroups(kinds...); err != nil {
-		return err
-	}
+	_, err := snap.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{owner}}, true)
+	return err
+}
 
+func (s *Server) prepareRebuildCounts(ctx context.Context, read *rebuildRead, opts query.QueryOptions, kinds ...graph.NodeKind) error {
+	if err := requireRebuildCountCoverage(ctx, read); err != nil {
+		return err
+	}
+	if err := read.snapshot.RequireNodeGroups(kinds...); err != nil {
+		return err
+	}
+	return s.loadRebuildCountGraph(ctx, read, opts)
+}
+
+func (s *Server) loadRebuildCountGraph(ctx context.Context, read *rebuildRead, opts query.QueryOptions) error {
+	snap, owner := read.snapshot, read.checkout.RepoPrefix
 	if s.rebuildWorkspaceHasOtherRepo(read.checkout) {
 		read.partial, read.coverage = true, rebuildCountCrossRepoCoverage
 	}
