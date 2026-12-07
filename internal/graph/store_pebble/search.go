@@ -87,6 +87,7 @@ func searchBetter(a, b searchScored) bool {
 	if a.Score != b.Score {
 		return a.Score > b.Score
 	}
+	// AC-70: equal scores use canonical node ID order, which writeSymbols assigns to rowids.
 	return a.Rowid < b.Rowid
 }
 func (h searchTop) Less(i, j int) bool { return searchBetter(h[j], h[i]) }

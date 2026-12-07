@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -64,8 +65,8 @@ func stageRebuildProfile(t *testing.T, profile store_pebble.Profile, marker byte
 		return &graph.Edge{From: from, To: to, Kind: kind, FilePath: file, Line: line, Origin: graph.OriginASTInferred}
 	}
 	f.edges = []*graph.Edge{edge("seed", "middle", graph.EdgeCalls, 2), edge("middle", ids[2], graph.EdgeCalls, 3), edge("seed", "middle", graph.EdgeContains, 8)}
-	// No incoming-kind ties in this parity fixture. D61 covers the separate
-	// rowid vs identity tie-order difference, including cap membership.
+	// No incoming-kind ties in the walk parity fixture. D61 covers edge
+	// tie order separately from equal-score search ties.
 	incoming := []graph.EdgeKind{graph.EdgeReferences, graph.EdgeTests, graph.EdgeImports, graph.EdgeImplements}
 	for i, id := range ids[3:] {
 		f.edges = append(f.edges, edge("seed", id, graph.EdgeCalls, 10+i), edge(id, ids[2], incoming[i], 20+i))
@@ -272,18 +273,50 @@ func TestRebuildMCPProfileSearch(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, snap.NodeCount(), docs, "saved FTS documents must admit ranked search")
 			srv, native := rebuildFixtureServer(t, f, f.pin), rebuildFixtureServer(t, f, nil)
-			for _, text := range []string{"ctx", "path", "ctx ctx"} {
+			nativeRank, ok := native.graph.(interface {
+				SearchSymbolsRepoScopedContext(context.Context, string, []string, int) ([]graph.SymbolHit, error)
+			})
+			require.True(t, ok, "native JSON omits scores; read them from its ranked store")
+			for _, text := range []string{"ctx", "path", "ctx ctx", "seed"} {
 				args := map[string]any{"query": text, "assist": "off", "limit": 1, "repo": "repo"}
 				got := rebuildWireJSON(t, srv, "search_symbols", args, false)
 				want := rebuildWireJSON(t, native, "search_symbols", args, false)
 				requireRebuildProfile(t, got, profile)
 				ids := rebuildResultIDs(t, got, "results")
 				require.Len(t, ids, 1, text)
-				require.Equal(t, rebuildResultIDs(t, want, "results"), ids, text)
+				require.Equal(t, want["total"], got["total"], text)
+
+				args["limit"] = docs + 1
+				nativeAll := rebuildWireJSON(t, native, "search_symbols", args, false)
+				nativeIDs := rebuildResultIDs(t, nativeAll, "results")
+				require.Equal(t, float64(len(nativeIDs)), nativeAll["total"], text)
+
+				hits, err := nativeRank.SearchSymbolsRepoScopedContext(t.Context(), text, []string{"repo"}, docs+1)
+				require.NoError(t, err, text)
+				require.NotEmpty(t, hits, text)
+				require.Len(t, hits, len(nativeIDs), text)
+				var top []string
+				for i, hit := range hits {
+					require.Equal(t, nativeIDs[i], hit.NodeID, text)
+					if hit.Score == hits[0].Score {
+						top = append(top, hit.NodeID)
+					}
+				}
+				if text == "seed" {
+					require.Equal(t, []string{"seed"}, top, "unique exact-name result in both profiles")
+				}
+				if text == "path" || text == "ctx" && profile == store_pebble.DefaultProfile {
+					require.ElementsMatch(t, []string{"seed", "middle", "tail"}, top, text)
+				}
+				if len(top) == 1 {
+					require.Equal(t, rebuildResultIDs(t, want, "results"), ids, text)
+				} else {
+					require.Contains(t, top, ids[0], text)
+					require.Equal(t, slices.Min(top), ids[0], text)
+				}
 				if text == "ctx ctx" && profile == store_pebble.FullProfile {
 					require.Contains(t, []string{"local", "param", "generic", "closure"}, ids[0])
 				}
-				require.Equal(t, want["total"], got["total"], text)
 			}
 			alias := rebuildWireJSON(t, srv, "search", map[string]any{"operation": "symbols", "query": "path", "options": map[string]any{"limit": 1, "assist": "off"}}, false)
 			requireRebuildProfile(t, alias, profile)
