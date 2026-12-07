@@ -404,7 +404,12 @@ func validRebuildSidecarAlias(cfg *tsalias.FrozenAliasConfig) bool {
 		return false
 	}
 	if len(cfg.Entries) == 0 {
-		return cfg.BaseURL == "" && cfg.Entries == nil // selected empty scope, not no-scope
+		return cfg.BaseURL == "" && cfg.Entries == nil && cfg.CallPaths == "" // selected empty scope, not no-scope
+	}
+	switch cfg.CallPaths {
+	case "", "explicit", "bundler":
+	default:
+		return false
 	}
 	if cfg.BaseURL != "" && (!validRebuildAliasFragment(cfg.BaseURL) || path.Clean(cfg.BaseURL) != cfg.BaseURL) {
 		return false

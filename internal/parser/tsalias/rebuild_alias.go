@@ -2,6 +2,7 @@ package tsalias
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -25,6 +26,8 @@ var (
 type FrozenAliasConfig struct {
 	BaseURL string
 	Entries []Alias
+	// Empty means there is no authority for the call-closure subset.
+	CallPaths string `json:",omitempty"`
 }
 
 // ParseFrozenAliasConfig reduces verified bytes to one ordered config payload.
@@ -66,7 +69,26 @@ func ParseFrozenAliasConfig(data []byte) (*FrozenAliasConfig, error) {
 		}
 		return strings.Compare(frozenAliasPattern(a), frozenAliasPattern(b))
 	})
-	return &FrozenAliasConfig{BaseURL: m.BaseURL, Entries: m.Entries}, nil
+	return &FrozenAliasConfig{BaseURL: m.BaseURL, Entries: m.Entries, CallPaths: frozenAliasCallPaths(data)}, nil
+}
+
+// Keep the native parsed aliases unchanged. The call proof cannot infer
+// inherited options or predict a file selected by moduleSuffixes.
+func frozenAliasCallPaths(data []byte) string {
+	var raw struct {
+		Extends         json.RawMessage `json:"extends"`
+		CompilerOptions struct {
+			ModuleResolution string          `json:"moduleResolution"`
+			ModuleSuffixes   json.RawMessage `json:"moduleSuffixes"`
+		} `json:"compilerOptions"`
+	}
+	if json.Unmarshal(stripJSONC(data), &raw) != nil || raw.Extends != nil || raw.CompilerOptions.ModuleSuffixes != nil {
+		return ""
+	}
+	if strings.EqualFold(raw.CompilerOptions.ModuleResolution, "bundler") {
+		return "bundler"
+	}
+	return "explicit"
 }
 
 func frozenAliasPattern(a Alias) string {
@@ -91,13 +113,64 @@ func ResolveFrozenAlias(callerRel, specifier string, config func(rel string) (*F
 	if specifier == "" {
 		return "", nil
 	}
-	if callerRel == "." || !frozenAliasPath(callerRel) {
-		return "", fmt.Errorf("%w: caller", ErrFrozenAliasPath)
+	dir, cfg, err := frozenAliasScope(callerRel, config)
+	if err != nil || cfg == nil {
+		return "", err
+	}
+	return resolveFrozenAliasInScope(dir, cfg, specifier, probe)
+}
+
+// FrozenAliasCallCandidate returns a single concrete source path that the
+// call closure can compare with its native winner. Empty means unproved.
+// It does not resolve fallback arrays, emitted extensions or package entry
+// points. Only Bundler mode is admitted for extensionless substitutions.
+func FrozenAliasCallCandidate(caller, specifier string, config func(string) (*FrozenAliasConfig, error)) (string, error) {
+	dir, cfg, err := frozenAliasScope(caller, config)
+	if err != nil || cfg == nil || cfg.CallPaths != "explicit" && cfg.CallPaths != "bundler" {
+		return "", err
+	}
+	m := Map{DirPrefix: dir, BaseURL: cfg.BaseURL}
+	var candidate string
+	for i := range cfg.Entries {
+		a := &cfg.Entries[i]
+		star, ok := matchAlias(a, specifier)
+		if !ok {
+			continue
+		}
+		if candidate != "" || len(a.Targets) != 1 || strings.Contains(a.AliasSuffix, "*") {
+			return "", nil
+		}
+		t := a.Targets[0]
+		sub := t.Prefix + star + t.Suffix
+		if !frozenAliasRelativeFragment(sub) || strings.Contains(sub, "*") || strings.HasSuffix(sub, "/") || cfg.BaseURL == "" && !strings.HasPrefix(sub, "./") && !strings.HasPrefix(sub, "../") {
+			return "", nil
+		}
+		candidate = m.joinTarget(sub)
+		switch path.Ext(candidate) {
+		case ".ts", ".tsx", ".mts", ".cts":
+		case "":
+			if cfg.CallPaths != "bundler" {
+				return "", nil
+			}
+			candidate += ".ts" // first TypeScript file probe in Bundler mode
+		default:
+			return "", nil
+		}
+		if !frozenAliasPath(candidate) {
+			return "", nil
+		}
+	}
+	return candidate, nil
+}
+
+func frozenAliasScope(caller string, config func(string) (*FrozenAliasConfig, error)) (string, *FrozenAliasConfig, error) {
+	if caller == "." || !frozenAliasPath(caller) {
+		return "", nil, fmt.Errorf("%w: caller", ErrFrozenAliasPath)
 	}
 	if config == nil {
-		return "", fmt.Errorf("%w: config lookup not supplied", ErrFrozenAliasUnproved)
+		return "", nil, fmt.Errorf("%w: config lookup not supplied", ErrFrozenAliasUnproved)
 	}
-	for dir := path.Dir(callerRel); ; dir = path.Dir(dir) {
+	for dir := path.Dir(caller); ; dir = path.Dir(dir) {
 		if !underSkippedDir(path.Join(dir, "jsconfig.json")) {
 			// Load's WalkDir is lexical. NewCollection keeps the arrival
 			// order for scopes at the same depth in the same directory.
@@ -106,15 +179,15 @@ func ResolveFrozenAlias(callerRel, specifier string, config func(rel string) (*F
 				rel := path.Join(dir, name)
 				cfg, err := config(rel)
 				if err != nil {
-					return "", fmt.Errorf("frozen TS alias config %q: %w", rel, err)
+					return "", nil, fmt.Errorf("frozen TS alias config %q: %w", rel, err)
 				}
 				if cfg != nil {
-					return resolveFrozenAliasInScope(dir, cfg, specifier, probe)
+					return dir, cfg, nil
 				}
 			}
 		}
 		if dir == "." {
-			return "", nil
+			return "", nil, nil
 		}
 	}
 }

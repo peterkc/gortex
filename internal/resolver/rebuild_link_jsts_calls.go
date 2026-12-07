@@ -236,7 +236,9 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	if resolve := in.pathAlias; resolve != nil {
 		in.pathAlias = func(caller, module string) (string, string, error) {
 			stem, held, err := resolve(caller, module)
-			aliasModule, aliasStem = module, stem
+			if stem != "" && aliasStem == "" {
+				aliasModule, aliasStem = module, stem
+			}
 			return stem, held, err
 		}
 	}
@@ -244,8 +246,16 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	target, effective, err := resolveRebuildJSTSImport(&imp, source, spec, func(id string) (*graph.Node, error) {
 		return c.node(ctx, id)
 	}, in)
-	if err != nil || target == nil {
+	if err != nil {
 		return "", err
+	}
+	spelling, _ := splitImportSpecSymbol(effective)
+	if aliasStem != "" && (target == nil || aliasModule != spelling) {
+		c.incomplete = true // a native miss or npm rewrite does not disprove the alias
+		return "", nil
+	}
+	if target == nil {
+		return "", nil
 	}
 	path := target.FilePath
 	if target.Kind == graph.KindFile && path == "" {
@@ -258,10 +268,22 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	if n.Kind != graph.KindFile || n.ID != path || n.FilePath != path || !isJSTSPath(path) || n.RepoPrefix != source.RepoPrefix {
 		return "", nil
 	}
-	spelling, _ := splitImportSpecSymbol(effective)
-	if aliasStem != "" && aliasModule == spelling {
-		// The alias result loses its configured extension. Native import
-		// order can pick a file, but the call needs a unique point.
+	if aliasStem != "" {
+		// A unique native stem cannot prove which configured substitution
+		// TypeScript selects. Require a concrete candidate before binding.
+		prove := c.frontier.imports.pathAliasCallTarget
+		if prove == nil {
+			c.incomplete = true
+			return "", nil
+		}
+		candidate, err := prove(file, aliasModule)
+		if err != nil {
+			return "", err
+		}
+		if candidate != path {
+			c.incomplete = true
+			return "", nil
+		}
 		var probeErr error
 		alternate := probeJSTSFile(func(id string) *graph.Node {
 			if id == path || probeErr != nil {

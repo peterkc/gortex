@@ -245,3 +245,34 @@ func TestFrozenAliasConfigCap(t *testing.T) {
 		t.Fatalf("config over cap = %+v, %v; want limit refusal", cfg, err)
 	}
 }
+
+func TestFrozenAliasCallCandidate(t *testing.T) {
+	for _, tt := range []struct {
+		name, config, want string
+	}{
+		{"explicit source", `{"compilerOptions":{"paths":{"@x":["./src/x.tsx"]}}}`, "pkg/src/x.tsx"},
+		{"first Bundler file", `{"compilerOptions":{"moduleResolution":"Bundler","paths":{"@*":["./src/*"]}}}`, "pkg/src/x.ts"},
+		{"implicit extension in Node16", `{"compilerOptions":{"moduleResolution":"Node16","paths":{"@x":["./src/x"]}}}`, ""},
+		{"fallback", `{"compilerOptions":{"paths":{"@x":["./src/x.js","./src/x.ts"]}}}`, ""},
+		{"emitted CJS", `{"compilerOptions":{"paths":{"@x":["./src/x.cjs"]}}}`, ""},
+		{"competing pattern", `{"compilerOptions":{"paths":{"@x":["./src/x.ts"],"@*":["./other/*.ts"]}}}`, ""},
+		{"inherited options", `{"extends":"./base.json","compilerOptions":{"paths":{"@x":["./src/x.ts"]}}}`, ""},
+		{"module suffixes", `{"compilerOptions":{"moduleSuffixes":[".native",""],"paths":{"@x":["./src/x.ts"]}}}`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseFrozenAliasConfig([]byte(tt.config))
+			if err != nil || cfg == nil {
+				t.Fatalf("parse config: %v, %v", cfg, err)
+			}
+			got, err := FrozenAliasCallCandidate("pkg/main.ts", "@x", func(file string) (*FrozenAliasConfig, error) {
+				if file == "pkg/tsconfig.json" {
+					return cfg, nil
+				}
+				return nil, nil
+			})
+			if err != nil || got != tt.want {
+				t.Fatalf("call candidate = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}

@@ -70,16 +70,37 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"exactTsxAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"exactTsxAliasUnique", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "lib/f.tsx::F", map[string]string{"lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"extensionlessAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
+		{"reviewAliasReexport", "app/use.ts", "import { F } from '../lib/barrel';\nF();\n", "unresolved::F", map[string]string{"lib/barrel.ts": "export { F } from '@lib/exact';\n", "lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
+		{"reviewAliasDirectory", "app/use.ts", "import * as fs from 'fs';\nfs.readFile();\n", "unresolved::extern::fs::readFile", map[string]string{"lib/dir.ts": "export function readFile() { return 'right'; }\n", "lib/dir/index.ts": "export function readFile() { return 'wrong'; }\n"}},
+		{"reviewAliasEmittedFallback", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/real.ts": "export function F() { return 'right'; }\n", "lib/fallback.ts": "export function F() { return 'wrong'; }\n"}},
+		{"reviewAliasCjsDeclaration", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.d.cts": "export { F } from './real.cjs';\n", "lib/real.cts": "export function F() { return 'right'; }\n"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sources := maps.Clone(tt.files)
 			sources[tt.caller] = tt.source
-			aliasTarget := "./lib/f.tsx"
-			if tt.name == "extensionlessAliasAmbiguous" {
-				aliasTarget = "./lib/f"
+			aliasName, aliasTargets := "@lib/exact", `["./lib/f.tsx"]`
+			moduleMode, resolution := "Node16", "Node16"
+			switch tt.name {
+			case "localAlias":
+				aliasName, aliasTargets = "@lib/*", `["./lib/*"]`
+				moduleMode, resolution = "ESNext", "Bundler"
+			case "extensionlessAliasAmbiguous":
+				aliasTargets = `["./lib/f"]`
+			case "reviewAliasDirectory":
+				aliasName, aliasTargets = "fs", `["./lib/dir"]`
+			case "reviewAliasEmittedFallback":
+				aliasTargets = `["./lib/real.js", "./lib/fallback.ts"]`
+			case "reviewAliasCjsDeclaration":
+				aliasTargets = `["./lib/f.cjs"]`
 			}
-			aliasConfig, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"module":"Node16","moduleResolution":"Node16","jsx":"preserve","noEmit":true,"types":[],"paths":{"@lib/exact":["` + aliasTarget + `"]}},"files":["app/use.ts"]}`))
+			aliasConfig, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"module":"` + moduleMode + `","moduleResolution":"` + resolution + `","jsx":"preserve","noEmit":true,"types":[],"paths":{"` + aliasName + `":` + aliasTargets + `}},"files":["app/use.ts"]}`))
 			require.NoError(t, err)
+			config := func(file string) (*tsalias.FrozenAliasConfig, error) {
+				if file == "tsconfig.json" {
+					return aliasConfig, nil
+				}
+				return nil, nil
+			}
 			var want []*graph.Edge
 			for _, mode := range []string{"batch/raw", "scalar/raw", "batch/settled", "scalar/settled"} {
 				t.Run(mode, func(t *testing.T) {
@@ -102,24 +123,15 @@ func TestRebuildJSTSBindings(t *testing.T) {
 						nodes = append(nodes, &graph.Node{ID: "app/Comp.vue", FilePath: "app/Comp.vue", Language: "vue", Kind: graph.KindFile})
 					}
 					build.AddBatch(nodes, rows)
-					inputs := rebuildMainImportInputs{jsts: rebuildJSTSImportInputs{
+					inputs := rebuildMainImportInputs{pathAliasCallTarget: func(caller, spec string) (string, error) {
+						return tsalias.FrozenAliasCallCandidate(caller, spec, config)
+					}, jsts: rebuildJSTSImportInputs{
 						pathAlias: func(caller, spec string) (string, string, error) {
-							if spec == "@lib/exact" {
-								stem, err := tsalias.ResolveFrozenAlias(caller, spec, func(file string) (*tsalias.FrozenAliasConfig, error) {
-									if file == "tsconfig.json" {
-										return aliasConfig, nil
-									}
-									return nil, nil
-								}, func(file string) (bool, error) {
-									_, exists := sources[file]
-									return exists, nil
-								})
-								return string(stem), "", err
-							}
-							if spec == "@lib/f" {
-								return "lib/f", "", nil
-							}
-							return "", "", nil
+							stem, err := tsalias.ResolveFrozenAlias(caller, spec, config, func(file string) (bool, error) {
+								_, exists := sources[file]
+								return exists, nil
+							})
+							return string(stem), "", err
 						},
 						rewriteNpm: func(_ string, spec string) (string, string, error) {
 							return strings.ReplaceAll(spec, "@scope/pkg", "../packages/pkg/src/index"), "", nil

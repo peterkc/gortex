@@ -13,6 +13,7 @@ import (
 
 type rebuildMainImportInputs struct {
 	jsts                     rebuildJSTSImportInputs
+	pathAliasCallTarget      func(caller, module string) (string, error)
 	markImportIsolation      func(caller, event, targetFile, deferred, cause string) error
 	goOwnership              func(GoImportCandidate) (GoPackageOwnershipResult, error)
 	checkGoExtern            func(string) error
