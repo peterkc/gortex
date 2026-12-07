@@ -26,9 +26,17 @@ const (
 // optional second file distinguishes package/system weights and path scope.
 func stageRebuildArchitecture(t *testing.T, mixed, extra bool, omittedRepo string) *rebuildProfileFixture {
 	t.Helper()
+	return stageRebuildArchitectureWithSource(t, mixed, extra, omittedRepo, "")
+}
+
+func stageRebuildArchitectureWithSource(t *testing.T, mixed, extra bool, omittedRepo, nodeFreeSource string) *rebuildProfileFixture {
+	t.Helper()
 	ctx := t.Context()
 	const file = "repo/main.go"
-	const profile = store_pebble.DefaultProfile
+	profile := store_pebble.DefaultProfile
+	if nodeFreeSource != "" {
+		profile = store_pebble.FullProfile // ArgOf is deferred in the default profile.
+	}
 	f := &rebuildProfileFixture{path: filepath.Join(t.TempDir(), "head"), profile: profile}
 	f.reopen(t)
 	worker, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "build"), profile)
@@ -53,7 +61,11 @@ func stageRebuildArchitecture(t *testing.T, mixed, extra bool, omittedRepo strin
 		{ID: file, Name: "main.go", Kind: graph.KindFile},
 		{ID: main, Name: "main", Kind: graph.KindFunction, StartLine: 1},
 		{ID: helper, Name: "helper", Kind: graph.KindFunction, StartLine: 3},
-	}, []*graph.Edge{{From: main, To: helper, Kind: graph.EdgeCalls, FilePath: file, Line: 2, Origin: graph.OriginASTInferred}})
+	}, []*graph.Edge{
+		{From: main, To: helper, Kind: graph.EdgeCalls, FilePath: file, Line: 2, Origin: graph.OriginASTInferred},
+		{From: file, To: main, Kind: graph.EdgeDefines, FilePath: file, Line: 1},
+		{From: file, To: helper, Kind: graph.EdgeDefines, FilePath: file, Line: 3},
+	})
 	var deferred []string
 	if mixed {
 		const py = "repo/raw.py"
@@ -93,7 +105,18 @@ func stageRebuildArchitecture(t *testing.T, mixed, extra bool, omittedRepo strin
 	require.NoError(t, err)
 	f.publish(t, files)
 	require.NoError(t, worker.CheckRebuildIsolationCoverage(deferred))
-	f.outlineRelations, err = worker.PrepareRelations(ctx, t.TempDir(), base, nil)
+	var extractorOf func(string) string
+	if nodeFreeSource != "" {
+		worker.AddEdge(&graph.Edge{From: nodeFreeSource, To: main, Kind: graph.EdgeArgOf,
+			FilePath: file, Line: 2, Origin: graph.OriginASTInferred, Meta: map[string]any{"arg_position": int64(0)}})
+		extractorOf = func(path string) string {
+			if path == file {
+				return "go"
+			}
+			return ""
+		}
+	}
+	f.outlineRelations, err = worker.PrepareRelations(ctx, t.TempDir(), base, extractorOf)
 	require.NoError(t, err)
 	relations, err := worker.RetainRelations(ctx, base, f.outlineRelations)
 	require.NoError(t, err)
@@ -269,11 +292,54 @@ func TestRebuildMCPArchitecturePathAndOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, wantRegistry, string(registry))
 
-	ctx := outlineBoundContext(srv, "architecture-disjoint", "", map[string]bool{"sibling": true})
-	obj = rebuildWireJSONContext(t, ctx, srv, "get_architecture", map[string]any{"resolution": "symbol"}, false)
-	require.Equal(t, float64(0), obj["summary"].(map[string]any)["total_nodes_unscoped"])
+	t.Setenv(toolArgGuardEnv, "warn")
+	admits := outlineBoundContext(srv, "architecture-owner", "", map[string]bool{"repo": true})
+	args := map[string]any{"resolution": "symbol", "format": "json"}
+	admitted := rebuildWireText(t, callToolFrame(t, srv, admits, "get_architecture", args), false)
+	var selected map[string]any
+	require.NoError(t, json.Unmarshal([]byte(admitted), &selected))
+	require.Equal(t, float64(5), selected["summary"].(map[string]any)["total_nodes_unscoped"])
+	require.Equal(t, float64(1), selected["contracts"].(map[string]any)["total"])
+
+	args["repo"], args["project"], args["workspace"] = "sibling", "elsewhere", "elsewhere"
+	frame := callToolFrame(t, srv, admits, "get_architecture", args)
+	var narrowed struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(frame), &narrowed))
+	require.Len(t, narrowed.Result.Content, 2, frame) // RED and restore-request-narrowing mutant
+	require.False(t, narrowed.Result.IsError, frame)
+	require.Equal(t, admitted, narrowed.Result.Content[0].Text)
+	require.Contains(t, narrowed.Result.Content[1].Text, "_ignored_options: project, repo, workspace — not options of get_architecture")
+
+	disjoint := outlineBoundContext(srv, "architecture-disjoint", "", map[string]bool{"sibling": true})
+	obj = rebuildWireJSONContext(t, disjoint, srv, "get_architecture", map[string]any{"resolution": "symbol"}, false)
+	require.Equal(t, float64(0), obj["summary"].(map[string]any)["total_nodes_unscoped"]) // mutant: no session admission
 	require.Equal(t, float64(0), obj["hierarchy"].(map[string]any)["leaf_count"])
 	require.Equal(t, float64(0), obj["contracts"].(map[string]any)["total"])
+}
+
+func TestRebuildMCPArchitectureNodeFreeSource(t *testing.T) {
+	source := graph.UnresolvedNameCandidateIDsForName("Field", "")[0]
+	f := stageRebuildArchitectureWithSource(t, false, false, "", source)
+	f.publish(t, f.outlineRelations)
+	f.publish(t, f.outlineContracts)
+	f.counts(t, 3, 4) // Calls, two retained Defines, and the node-free ArgOf.
+	srv := rebuildFixtureServer(t, f, nil)
+	bindRebuildCountFixture(srv, f, "")
+
+	obj := rebuildWireJSON(t, srv, "get_architecture", nil, false)
+	require.Equal(t, float64(4), obj["summary"].(map[string]any)["total_edges"]) // mutant: drop node-free in-edges
+	ctx := outlineBoundContext(srv, "architecture-node-free-bound", "", map[string]bool{"repo": true})
+	obj = rebuildWireJSONContext(t, ctx, srv, "get_architecture", nil, false)
+	summary := obj["summary"].(map[string]any)
+	require.Equal(t, float64(3), summary["total_nodes_unscoped"])
+	require.Equal(t, float64(3), summary["total_edges"]) // mutant: bound whole lease
 }
 
 func TestRebuildMCPArchitectureMatches(t *testing.T) {
