@@ -17,9 +17,10 @@ import (
 )
 
 func TestRendersChildRelativeImportMissAcrossRoutes(t *testing.T) {
-	const app = `import { Child, ChildProvider } from './real.jsx';
+	const app = `import { Child, AbsentChild, ChildProvider } from './real.jsx';
 import { MissingProvider } from './missing.jsx';
 export function App() { return <Child/>; }
+export function AbsentApp() { return <AbsentChild/>; }
 export function ProviderApp() { return <ChildProvider/>; }
 export function MissingApp() { return <MissingProvider/>; }
 export function ConventionApp() { return <FreeProvider/>; }
@@ -29,9 +30,12 @@ export function ConventionApp() { return <FreeProvider/>; }
 			dir := t.TempDir()
 			appPath := filepath.Join(dir, "app.jsx")
 			writeFile(t, appPath, app)
-			writeFile(t, filepath.Join(dir, "real.jsx"), `export function Other() { return <span/>; }`)
+			const real = `export function Child() { return <span/>; }`
+			realPath := filepath.Join(dir, "real.jsx")
+			writeFile(t, realPath, real)
 			require.NoError(t, os.MkdirAll(filepath.Join(dir, "providers"), 0o755))
 			writeFile(t, filepath.Join(dir, "providers", "decoy.jsx"), `export function Child() { return <span/>; }
+export function AbsentChild() { return <span/>; }
 export function ChildProvider() { return <span/>; }
 export function MissingProvider() { return <span/>; }
 export function Free() { return <span/>; }`)
@@ -56,8 +60,11 @@ export function Free() { return <span/>; }`)
 			check := func(stage string) {
 				t.Helper()
 				for from, want := range map[string]string{
-					"App": "unresolved::Child", "ProviderApp": "unresolved::ChildProvider",
-					"MissingApp": "unresolved::MissingProvider", "ConventionApp": "providers/decoy.jsx::Free",
+					"App":           "real.jsx::Child",
+					"AbsentApp":     "unresolved::AbsentChild",
+					"ProviderApp":   "unresolved::ChildProvider",
+					"MissingApp":    "unresolved::MissingProvider",
+					"ConventionApp": "providers/decoy.jsx::Free",
 				} {
 					// The incremental path does not run React convention synthesis.
 					if stage != "cold" && from == "ConventionApp" {
@@ -79,6 +86,11 @@ export function Free() { return <span/>; }`)
 			// Retry the re-extracted edges once the caller's imports have settled.
 			idx.resolver.ResolveFilesAndIncoming([]string{"app.jsx"})
 			check("retry")
+
+			writeFile(t, realPath, "// change\n"+real)
+			require.NoError(t, idx.IndexFile(realPath))
+			idx.resolver.ResolveFilesAndIncoming([]string{"real.jsx"})
+			check("callee edit")
 		})
 	}
 }
