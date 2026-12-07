@@ -97,9 +97,6 @@ func (s *Server) handleRebuildRepoOutline(ctx context.Context, req mcp.CallToolR
 	var counts store_pebble.StagedOutline
 	if rebuildFileScopeAllows(opts, read.checkout) {
 		scope := graph.NodeScope{WorkspaceID: opts.WorkspaceID, ProjectID: opts.ProjectID, RepoAllow: opts.RepoAllow}
-		if read.checkout.RepoPrefix != "" {
-			scope.RepoAllow = map[string]bool{read.checkout.RepoPrefix: true}
-		}
 		counts, err = read.snapshot.StagedOutlineCounts(ctx, scope, withRelations, withRelations)
 		if err != nil {
 			return nil, err
