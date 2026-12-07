@@ -12,6 +12,7 @@ import (
 	wire "github.com/gortexhq/gcx-go"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graphview"
@@ -259,6 +260,10 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 			refusal.ErrorCode = "links_not_available"
 			refusal.Data = map[string]any{"languages": append([]string{}, links.Languages...)}
 			incomplete, coverage = true, links.Error()
+		case errors.Is(err, contracts.ErrContractCoverageIncomplete):
+			refusal.ErrorCode = "contract_coverage_incomplete"
+			refusal.Message = contracts.ErrContractCoverageIncomplete.Error()
+			incomplete, coverage = true, refusal.Message
 		case errors.Is(err, store_pebble.ErrGroupOff):
 			refusal.ErrorCode, profile = "group_off", true
 		case errors.Is(err, store_pebble.ErrNotPublished):

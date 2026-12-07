@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graphview"
@@ -85,8 +87,26 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		return &graph.Edge{From: from, To: to, Kind: kind, FilePath: file, Line: line, Origin: graph.OriginASTInferred}
 	}
 	f.edges = []*graph.Edge{edge(ids[0], "middle", graph.EdgeCalls, 2), edge("middle", ids[2], graph.EdgeCalls, 3), edge(ids[0], "middle", graph.EdgeContains, 8)}
-	if marker == 8 {
+	if marker == 8 || marker == 10 {
 		f.edges = append(f.edges, edge("tail", "seed", graph.EdgeReferences, 24))
+	}
+	if marker == 9 {
+		for i := 1; i <= 15; i++ {
+			id := fmt.Sprintf("Ring%02d", i)
+			switch i {
+			case 14:
+				id = "Aardvark"
+			case 15:
+				id = "AaaAfter"
+			}
+			line := 30 + i
+			f.nodes = append(f.nodes, &graph.Node{ID: id, Name: id, Kind: graph.KindFunction, FilePath: file, RepoPrefix: "repo", Language: "go", StartLine: line})
+			f.edges = append(f.edges, edge(id, "seed", graph.EdgeCalls, line))
+		}
+		duplicate := edge("Ring01", "seed", graph.EdgeReferences, 60)
+		duplicate.Origin = graph.OriginASTResolved
+		f.edges = append(f.edges, duplicate)
+		f.nodes = append(f.nodes, &graph.Node{ID: "LoneDecl", Name: "LoneDecl", Kind: graph.KindFunction, FilePath: file, RepoPrefix: "repo", Language: "go", StartLine: 70})
 	}
 	// No incoming-kind ties in the walk parity fixture. D61 covers edge
 	// tie order separately from equal-score search ties.
@@ -114,7 +134,7 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		Nodes: f.nodes, Edges: append(append([]*graph.Edge(nil), f.edges...), raw),
 	}))
 	manifestFiles := []store_pebble.ManifestFile{{Path: file, Kind: 'f', Language: "go"}}
-	if marker == 3 || marker == 8 {
+	if marker == 3 || marker == 8 || marker == 9 || marker == 10 {
 		const siblingFile = "sibling/src/b.go"
 		n := &graph.Node{ID: "sibling/src/b.go::Reachable", Name: "Reachable", FilePath: siblingFile, RepoPrefix: "sibling", Kind: graph.KindFunction, Language: "go", StartLine: 1}
 		require.NoError(t, worker.AddParsedFile("sibling", store_pebble.ParseFacts{
@@ -124,6 +144,11 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		f.text[n.ID] = "ctx path"
 		cross := edge("seed", n.ID, graph.EdgeCalls, 30)
 		cross.CrossRepo = true
+		if marker == 9 {
+			cross.From, cross.To = n.ID, "seed"
+			cross.FilePath = siblingFile
+			cross.Origin = graph.OriginLSPResolved
+		}
 		worker.AddEdge(cross)
 		f.edges = append(f.edges, cross)
 		manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: siblingFile, Kind: 'f', Language: "go"})
@@ -141,7 +166,7 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	base, err := worker.RetainFileGraph(ctx, fileGraph)
 	require.NoError(t, err)
 	f.publish(t, fileGraph)
-	if stop == store_pebble.StageFileGraph && marker != 5 && marker != 8 {
+	if stop == store_pebble.StageFileGraph && marker != 5 && marker != 8 && marker != 10 {
 		return f
 	}
 	var valid bool
@@ -156,7 +181,7 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	require.NoError(t, worker.CheckRebuildIsolationCoverage(deferred))
 	relations, err := worker.PrepareRelations(ctx, t.TempDir(), base, nil)
 	require.NoError(t, err)
-	if marker == 8 {
+	if marker == 8 || marker == 10 {
 		f.outlineRelations = relations
 		retained, err := worker.RetainRelations(ctx, base, relations)
 		require.NoError(t, err)
@@ -166,9 +191,16 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 			present, err := records.RememberMatchEndpoints(match, "repo")
 			require.NoError(t, err)
 			require.True(t, present)
+			batch := store_pebble.RebuildContractBatch{Edges: []*graph.Edge{match}}
+			if marker == 10 {
+				batch.Omitted = []store_pebble.RebuildContractOmission{{
+					RepoPrefix: "repo", FilePath: file, Type: contracts.ContractHTTP,
+					ID: "http::GET::/omitted", RecordKey: store_pebble.HeadDigest{1},
+				}}
+			}
 			f.outlineContracts, err = worker.PrepareContracts(ctx, t.TempDir(), retained, func(yield func(store_pebble.RebuildContractBatch, error) bool) {
-				yield(store_pebble.RebuildContractBatch{Edges: []*graph.Edge{match}}, nil)
-			}, store_pebble.ContractCoverage{})
+				yield(batch, nil)
+			}, store_pebble.ContractCoverage{OmittedRecords: uint64(len(batch.Omitted))})
 			return err
 		}))
 		return f
