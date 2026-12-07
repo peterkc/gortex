@@ -53,7 +53,8 @@ import (
 // two or more same-named fields stays unresolved. For a Go caller, a field with
 // no language counts among them.
 // Ambiguous Go interface calls no longer bind to a guessed implementation.
-const ResolutionSemanticsVersion = 14
+// JSX renders_child binds the exact relative import and withholds a missed binding.
+const ResolutionSemanticsVersion = 15
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
