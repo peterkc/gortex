@@ -56,3 +56,58 @@ func TestGoExternPrefersEligibleLocalPackageBeforeForeignDuplicate(t *testing.T)
 		})
 	}
 }
+
+func TestGoExternPackageOpenRejectsDriverMethod(t *testing.T) {
+	const pkg = "example.test/app/graph/store_sqlite"
+	const public = "repo/graph/store_sqlite/store.go::Open"
+	const terminal = "dep::" + pkg + "::Open"
+	for _, tc := range []struct {
+		name, file, decl string
+		kind             graph.NodeKind
+		meta             map[string]any
+		withPublic       bool
+		want             string
+	}{
+		{"driver_first", "graph/store_sqlite/driver.go", "driver.Open", graph.KindMethod, nil, true, public},
+		{"method_only", "graph/store_sqlite/driver.go", "driver.Open", graph.KindMethod, nil, false, terminal},
+		{"receiver_metadata", "graph/store_sqlite/driver.go", "driver.Open", graph.KindFunction, map[string]any{"receiver": "driver"}, false, terminal},
+		{"external_test_package", "graph/store_sqlite/driver_test.go", "Open", graph.KindFunction, nil, false, terminal},
+		{"certified_directory", "third_party/db/store.go", "Open", graph.KindFunction, nil, false, "repo/third_party/db/store.go::Open"},
+		{"basename_only", "misc/store_sqlite/store.go", "Open", graph.KindFunction, nil, false, terminal},
+	} {
+		for _, rank := range []string{"directory", "module"} {
+			t.Run(tc.name+"/"+rank, func(t *testing.T) {
+				g := graph.New()
+				caller := &graph.Node{ID: "repo/use.go::Use", Language: "go", FilePath: "repo/use.go", RepoPrefix: "repo", Kind: graph.KindFunction}
+				g.AddNode(caller)
+				r := New(g)
+				if rank == "module" {
+					r.SetGoModules(map[string]string{"repo": "example.test/app"})
+				}
+				if tc.name == "certified_directory" {
+					r.SetGoPackageOwnership(func(GoImportCandidate) GoPackageOwnershipResult { return GoPackageOwnershipExact })
+				}
+				file := "repo/" + tc.file
+				candidates := []*graph.Node{{ID: file + "::" + tc.decl, Name: "Open", FilePath: file, RepoPrefix: "repo", Language: "go", Kind: tc.kind, Meta: tc.meta}}
+				if tc.withPublic {
+					candidates = append(candidates, &graph.Node{ID: public, Name: "Open", FilePath: "repo/graph/store_sqlite/store.go", RepoPrefix: "repo", Language: "go", Kind: graph.KindFunction})
+				}
+				// Pin the driver's position instead of depending on store iteration order.
+				e := &graph.Edge{From: caller.ID, FilePath: caller.FilePath, Kind: graph.EdgeCalls, To: "unresolved::extern::" + pkg + "::Open"}
+				if tc.name == "method_only" {
+					e.Kind = graph.EdgeArgOf
+				}
+				scope, _ := r.resolverNameScopeForEdge(e, "")
+				r.nodesByExternLanguageName = map[string]map[string][]*graph.Node{scope.languageKey: {"Open": candidates}}
+				var stats ResolveStats
+				r.resolveExtern(e, pkg+"::Open", &stats)
+				if e.To != tc.want {
+					t.Fatalf("Open target = %s, want %s", e.To, tc.want)
+				}
+				if tc.withPublic && e.Meta["go_extern_target"] != "unresolved::extern::"+pkg+"::Open" {
+					t.Fatalf("lost qualified restub target: %+v", e.Meta)
+				}
+			})
+		}
+	}
+}

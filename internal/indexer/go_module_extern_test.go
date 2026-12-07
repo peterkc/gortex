@@ -835,3 +835,97 @@ func TestMultiIndexer_GoModuleNonModulePublishRetries(t *testing.T) {
 	require.Len(t, calls, 1)
 	assert.Equal(t, "b/lib.go::Fn", calls[0].To)
 }
+
+func TestGoExternKeepsImportedPackageConstructor(t *testing.T) {
+	root := t.TempDir()
+	builderWriteTree(t, root, map[string]string{
+		"indexer/source/tree.go": "package source\nfunc NewGitTreeSource(n int) {}\n",
+		"use.go":                 "package app\nimport s \"example.test/internal/indexer/source\"\nfunc Use(n int) { s.NewGitTreeSource(n) }\n",
+	})
+	g := graph.New()
+	cm := newTestConfigManager(t)
+	cm.Global().Repos = []config.RepoEntry{{Name: "repo", Path: root}}
+	mi := NewMultiIndexer(g, newTestRegistry(), search.NewNull(), cm, zap.NewNop())
+	defer mi.Close(t.Context())
+	_, err := mi.IndexAll()
+	require.NoError(t, err)
+	for _, row := range []struct {
+		from string
+		kind graph.EdgeKind
+	}{
+		{"repo/use.go::Use", graph.EdgeCalls}, {"repo/use.go::Use#param:n", graph.EdgeArgOf},
+	} {
+		var targets []string
+		for _, edge := range g.GetOutEdges(row.from) {
+			if edge.Kind == row.kind {
+				targets = append(targets, edge.To)
+			}
+		}
+		want := "repo/indexer/source/tree.go::NewGitTreeSource"
+		if row.kind == graph.EdgeArgOf {
+			want += "#param:n"
+		}
+		require.Equal(t, []string{want}, targets, "%s", row.kind)
+	}
+}
+
+// Withdraw and restore the package function without editing the caller.
+func TestGoExternPackageOpenAfterProviderEdit(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite-reopen"} {
+		t.Run(backend, func(t *testing.T) {
+			t.Setenv("GORTEX_MERKLE", "0")
+			root := t.TempDir()
+			const provider = "package store\ntype driver struct{}\nfunc (driver) Open() {}\n"
+			const complete = provider + "func Open() {}\n"
+			builderWriteTree(t, root, map[string]string{
+				"go.mod":          "module example.test/app\n",
+				"store/driver.go": complete,
+				"use.go":          "package app\nimport db \"example.test/app/store\"\nfunc Use() { db.Open() }\n",
+				"other.go":        "package app\n",
+			})
+			entry := config.RepoEntry{Name: "repo", Path: root}
+			cm := newTestConfigManager(t)
+			cm.Global().Repos = []config.RepoEntry{entry}
+			db := filepath.Join(t.TempDir(), "graph.sqlite")
+			open := func() *store_sqlite.Store {
+				s, err := store_sqlite.Open(db)
+				require.NoError(t, err)
+				return s
+			}
+			const caller = "repo/use.go::Use"
+			const target = "repo/store/driver.go::Open"
+			var g graph.Store = graph.New()
+			if backend == "sqlite-reopen" {
+				g = open()
+			}
+			indexer := func() *MultiIndexer { return NewMultiIndexer(g, newTestRegistry(), search.NewNull(), cm, zap.NewNop()) }
+			mi := indexer()
+			_, err := mi.IndexAll()
+			require.NoError(t, err)
+			require.Equal(t, target, callEdgeFrom(t, g, caller).To)
+			builderWriteFile(t, root, "use.go", "package app\nimport db \"example.test/app/store\"\nfunc Use() { db.Open() }\nfunc Extra(){}\n")
+			require.NoError(t, mi.GetIndexer("repo").IndexFile(filepath.Join(root, "use.go")))
+			require.Equal(t, "unresolved::extern::example.test/app/store::Open", callEdgeFrom(t, g, caller).Meta["go_extern_target"])
+			builderWriteFile(t, root, "store/driver.go", provider)
+			file := filepath.Join(root, "store/driver.go")
+			if s, ok := g.(*store_sqlite.Store); ok {
+				require.NoError(t, mi.Close(t.Context()))
+				require.NoError(t, s.Close())
+				s = open()
+				defer s.Close()
+				g = s
+				mi = indexer()
+				result, err := mi.ReconcileRepoCtx(t.Context(), entry, s.LoadFileMtimes("repo"))
+				require.NoError(t, err)
+				require.Positive(t, result.StaleFileCount)
+			} else {
+				require.NoError(t, mi.GetIndexer("repo").IndexFile(file))
+			}
+			defer mi.Close(t.Context())
+			require.Equal(t, "external-call::dep::example.test/app/store", callEdgeFrom(t, g, caller).To)
+			builderWriteFile(t, root, "store/driver.go", complete)
+			require.NoError(t, mi.GetIndexer("repo").IndexFile(file))
+			require.Equal(t, target, callEdgeFrom(t, g, caller).To)
+		})
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -4193,11 +4194,12 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 		stats.Unresolved++
 		return
 	}
+	goExtern := strings.HasSuffix(e.FilePath, ".go")
 	var modules map[string]string
-	if strings.HasSuffix(e.FilePath, ".go") {
+	if goExtern {
 		modules = r.goModules
 	}
-	trackedImport := strings.HasSuffix(e.FilePath, ".go") && trackedGoImport(r.goModulePaths, importPath)
+	trackedImport := goExtern && trackedGoImport(r.goModulePaths, importPath)
 	// A Go selector into a caller-local package must agree with resolveImport,
 	// which prefers the caller's own instance of a duplicated module. Keep the
 	// first eligible foreign candidate as a fallback instead of letting global
@@ -4210,10 +4212,15 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 		if crossRepo && (modules[c.RepoPrefix] != "" || trackedImport) {
 			continue // a cross-repo module identity cannot fall back to a directory guess
 		}
-		if c.Kind != graph.KindFunction && c.Kind != graph.KindMethod && c.Kind != graph.KindType && c.Kind != graph.KindInterface {
+		if goExtern {
+			if !goExternPackageMember(c) {
+				continue
+			}
+		} else if c.Kind != graph.KindFunction && c.Kind != graph.KindMethod && c.Kind != graph.KindType && c.Kind != graph.KindInterface {
 			continue
 		}
-		if !goOwnership.retainNode(c) {
+		ownership := goOwnership.ownership(c.ID, c.RepoPrefix, c.FilePath, c)
+		if ownership == GoPackageOwnershipDifferent {
 			continue
 		}
 		dir := r.dirFor(c.FilePath)
@@ -4227,6 +4234,11 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 			// (`*/go`) resolved every tree-sitter binding's
 			// `Language` to whichever repo sorted first.
 			matches = dirMatchesImport(dir, importPath)
+		} else if goExtern {
+			// A partial checkout may omit go.mod. Match its entire package
+			// directory to the import, not just a shared basename.
+			rel := strings.TrimPrefix(dir, c.RepoPrefix+"/")
+			matches = ownership == GoPackageOwnershipExact || dirMatchesImport(rel, importPath)
 		} else {
 			matches = strings.HasSuffix(dir, "/"+lastPathComponent(importPath)) || dir == importPath || strings.HasSuffix(dir, importPath)
 		}
@@ -4236,6 +4248,13 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 					foreignFallback = c
 				}
 				continue
+			}
+			if goExtern && !crossRepo {
+				e.Meta = maps.Clone(e.Meta)
+				if e.Meta == nil {
+					e.Meta = make(map[string]any)
+				}
+				e.Meta["go_extern_target"] = graph.UnresolvedMarker + "extern::" + spec
 			}
 			e.To = c.ID
 			if crossRepo {

@@ -200,7 +200,6 @@ func (cr *CrossRepoResolver) retryGoModuleDeps(ctx context.Context, stats *Cross
 			oldTo := e.To
 			bindGoModuleEdge(e, match, caller, cr.goModules[caller], cr.goModuleReplacements)
 			delete(e.Meta, "external_call")
-			delete(e.Meta, "go_extern_target")
 			batch = append(batch, graph.EdgeReindex{Edge: e, OldTo: oldTo})
 			stats.Resolved++
 			if e.CrossRepo {
@@ -456,6 +455,7 @@ func (cr *CrossRepoResolver) resolveGoModuleEdgesLocked(edges []*graph.Edge, sta
 			}
 			graph.RestoreRestubProvenance(&copy)
 			delete(copy.Meta, "go_import")
+			delete(copy.Meta, "go_extern_target")
 			delete(copy.Meta, "npm_import")
 		}
 		if copy.To == e.To {
@@ -465,7 +465,6 @@ func (cr *CrossRepoResolver) resolveGoModuleEdgesLocked(edges []*graph.Edge, sta
 		original.Meta = maps.Clone(e.Meta)
 		originals[graph.EdgeIdentityFor(e)] = &original
 		delete(copy.Meta, "external_call")
-		delete(copy.Meta, "go_extern_target")
 		batch = append(batch, graph.EdgeReindex{Edge: &copy, OldTo: e.To, RefreshIdentity: true, OldFilePath: e.FilePath, OldLine: e.Line})
 	}
 	batch = cr.filterLiveReindex(batch)

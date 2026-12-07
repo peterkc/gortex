@@ -57,7 +57,9 @@ import (
 // Bare Go names no longer bind methods or cross-directory functions.
 // Calls through Go parameters and locals keep go-local stubs instead of binding package functions.
 // JS/TS member calls no longer bind free functions by name alone.
-const ResolutionSemanticsVersion = 18
+// Go package selectors exclude receiver members and test declarations, and
+// no longer bind solely on a shared directory basename.
+const ResolutionSemanticsVersion = 19
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

@@ -101,6 +101,7 @@ func TestGoModuleExternBindingBoundaries(t *testing.T) {
 			kind    graph.NodeKind
 			want    string
 		}{
+			{"test_only", map[string]string{"b": "example.org/library"}, []string{"b/lib_test.go::Hello"}, graph.KindFunction, "dep::example.org/library::Hello"},
 			{"missing", map[string]string{"b": "example.org/library"}, nil, graph.KindFunction, "dep::example.org/library::Hello"},
 			{"denied_workspace", map[string]string{"b": "example.org/library"}, []string{"b/lib.go::Hello"}, graph.KindFunction, "dep::example.org/library::Hello"},
 			{"variable", map[string]string{"b": "example.org/library"}, []string{"b/lib.go::Hello"}, graph.KindVariable, "dep::example.org/library::Hello"},
@@ -243,8 +244,8 @@ func TestGoModuleSameRepoFallback(t *testing.T) {
 					cr.SetGoModules(modules)
 					cr.ResolveAll()
 				}
-				if route == "cross_repo" && tc.name == "replace" {
-					// Loose directory guesses belong to the ownership-filtered master pass.
+				if tc.name == "replace" {
+					// No replacement mapping proves this third_party directory owns the import.
 					assert.Equal(t, "dep::"+tc.importPath+"::Serve", e.To)
 				} else {
 					assert.Equal(t, tc.target, e.To)

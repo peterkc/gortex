@@ -187,7 +187,7 @@ func TestResolveExtern_PythonStepSkipsOtherLanguages(t *testing.T) {
 	g := graph.New()
 	g.AddNode(&graph.Node{ID: "cmd/main.go::main", Kind: graph.KindFunction, Name: "main", FilePath: "cmd/main.go", Language: "go"})
 	g.AddNode(&graph.Node{ID: "internal/shop/pricing.go::ApplyDiscount", Kind: graph.KindFunction, Name: "ApplyDiscount", FilePath: "internal/shop/pricing.go", Language: "go"})
-	e := &graph.Edge{From: "cmd/main.go::main", To: "unresolved::extern::example.com/app/shop::ApplyDiscount",
+	e := &graph.Edge{From: "cmd/main.go::main", To: "unresolved::extern::example.com/app/internal/shop::ApplyDiscount",
 		Kind: graph.EdgeCalls, FilePath: "cmd/main.go", Line: 3}
 	r := New(g)
 	require.NoError(t, r.warmLookupCache([]*graph.Edge{e}))
