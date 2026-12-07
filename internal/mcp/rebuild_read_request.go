@@ -70,9 +70,9 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		return finishRebuildRead(ctx, leaf, nil, nil, err)
 	}
 	read := &rebuildRead{snapshot: snap, witness: witness, checkout: pin}
-	// Outer request controls have already been parsed and removed. Read
-	// any remaining controls from the same lowered facade arguments as the leaf.
-	if leaf.Params.Name != req.Params.Name {
+	// Outer controls were removed. Read controls lowered from a facade
+	// envelope even if the facade and leaf share a name, as Explore does.
+	if leaf.Params.Name != req.Params.Name || isFacadeToolName(req.Params.Name) && usesFacadeVocabulary(req.GetArguments()) {
 		nested, err := takeCapabilityRequest(&leaf)
 		if err != nil {
 			return finishRebuildRead(ctx, leaf, read, mcp.NewToolResultError(err.Error()), nil)

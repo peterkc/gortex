@@ -96,6 +96,14 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		f.nodes = append(f.nodes, &graph.Node{ID: file, Name: "a.go", FilePath: file, RepoPrefix: "repo", Kind: graph.KindFile, Language: "go"})
 		f.edges = append(f.edges, edge("seed", file, graph.EdgeImports, 31))
 	}
+	if marker == 7 {
+		// Contract and config facts can be saved without being source declarations.
+		f.nodes = append(f.nodes,
+			&graph.Node{ID: "env::HiddenEvidence", Name: "HiddenEvidence", FilePath: file, RepoPrefix: "repo", Kind: graph.KindContract, Language: "contract", StartLine: 8},
+			&graph.Node{ID: "bridge::HiddenEvidence", Name: "HiddenEvidence", FilePath: file, RepoPrefix: "repo", Kind: graph.KindContractBridge, Language: "go", StartLine: 9},
+			&graph.Node{ID: "cfg::HiddenEvidence", Name: "HiddenEvidence", FilePath: file, RepoPrefix: "repo", Kind: graph.KindConfigKey, Language: "go", StartLine: 10},
+		)
+	}
 	const specifier = "example.org/outside::Export"
 	raw := edge(ids[0], "unresolved::import::example.org/outside::Export", graph.EdgeImports, 4)
 	require.NoError(t, worker.AddParsedFile("repo", store_pebble.ParseFacts{

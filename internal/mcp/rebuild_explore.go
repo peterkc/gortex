@@ -38,9 +38,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 			return nil, fmt.Errorf("pinned Explore declaration query shape: %w", errors.ErrUnsupported)
 		}
 	case rerank.QueryClassConcept:
-		if read.witness.Stage == store_pebble.StageSearch {
-			return nil, fmt.Errorf("pinned Explore ranked retrieval: %w", errors.ErrUnsupported)
-		}
+		// Ordinary prose stays declaration-only. Only an explicit capability needs rank.
 	default:
 		return nil, fmt.Errorf("pinned Explore declaration query shape: %w", errors.ErrUnsupported)
 	}
@@ -119,7 +117,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 		envelope.Evidence = append(envelope.Evidence, localizationEvidence{
 			Rank: i + 1, ID: n.ID, Name: compactLocalizationField(n.Name, localizationMaxNameRunes),
 			Kind: string(n.Kind), File: path, Line: n.StartLine, EndLine: n.EndLine,
-			QualName:   compactLocalizationField(meta.QualName, localizationMaxQualNameRunes),
+			QualName:  compactLocalizationField(meta.QualName, localizationMaxQualNameRunes),
 			Signature: compactLocalizationField(meta.Signature, localizationMaxSignatureRunes),
 		})
 	}

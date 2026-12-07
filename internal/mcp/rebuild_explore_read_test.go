@@ -150,6 +150,20 @@ func TestRebuildMCPExploreStageRequirements(t *testing.T) {
 	}, true)
 	require.Equal(t, "stage_pending", got["error_code"])
 	require.Equal(t, "contracts", got["data"].(map[string]any)["need"])
+
+	srv.pinRebuildSnapshot = rebuildFixturePin(mixed.pin)
+	for _, args := range []map[string]any{
+		{"operation": "task", "task": "Middle", "options": map[string]any{requiredCapabilitiesArgName: []string{"search.symbols"}}},
+		{"task": "Middle", requiredCapabilitiesArgName: []string{"search.symbols"}},
+	} {
+		// An explicit operation uses the facade. Bare task args use the raw leaf.
+		body := rebuildWireJSON(t, srv, "explore", args, true)
+		require.Equal(t, "stage_pending", body["error_code"])
+		require.Equal(t, "search", body["data"].(map[string]any)["need"])
+	}
+	miss := rebuildWireJSONContext(t, ctx, srv, "explore", map[string]any{"operation": "localize", "task": "MissingDecl"}, false)
+	require.Empty(t, miss["evidence"])
+	require.Equal(t, map[string]any{"stage": "relations", "pending": []any{"contracts", "derived", "search"}, "complete": false}, miss["freshness"])
 }
 
 func TestRebuildMCPExploreSavedSignature(t *testing.T) {
@@ -171,4 +185,35 @@ These are provisional source declaration matches. No ranked or relationship resu
 	const localizeHit = `{"completion":{"allowed_tool_calls":0,"contract_version":2,"enforceable":false,"instruction":"These are provisional source declaration matches. No ranked or relationship result is claimed. Continue the task.","required_action":"continue_task","scope":"localization","state":"localized"},"evidence":[{"file":"z.go","id":"z.go::Read","kind":"function","line":1,"name":"Read","rank":1,"signature":"func Read()"}],"files":["z.go"],"freshness":{"complete":false,"coverage":"links not available for python","pending":[],"stage":"search"},"index":{"profile":"default"},"scope":"declarations","symbols":["z.go::Read"],"terminal":false}`
 	require.Equal(t, taskHit, rebuildExploreText(t, srv, ctx, "task", "Read", false))
 	require.Equal(t, localizeHit, rebuildExploreText(t, srv, ctx, "localize", "Read", false))
+
+	const prose = "how Read parses the token"
+	miss := strings.Replace(rebuildExploreMiss, `"pending":["relations","contracts","derived","search"],"stage":"file_graph"`, `"pending":[],"stage":"search"`, 1)
+	require.Equal(t, miss, rebuildExploreText(t, srv, ctx, "localize", prose, false))
+	require.Equal(t, "stage=search pending=[] complete=false index.profile=default\nEXPLORE — "+prose+"\n\nDECLARATION-ONLY\nNo matching source declarations in this scope. This is not a ranked or relationship result. Continue the task.",
+		rebuildExploreText(t, srv, ctx, "task", prose, false))
+}
+
+func TestRebuildMCPExploreDeclarationExclusions(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 7, store_pebble.StageFileGraph, nil)
+	f.counts(t, 6, 0)
+	snap := f.head.OpenSnapshot()
+	defer func() { require.NoError(t, snap.Close()) }()
+	matches, _, err := snap.FindFoldedNameCandidatesContext(t.Context(), "HiddenEvidence", 10, graph.NameSearchFilter{})
+	require.NoError(t, err)
+	var kinds []graph.NodeKind
+	for _, match := range matches {
+		kinds = append(kinds, match.Kind)
+	}
+	require.ElementsMatch(t, []graph.NodeKind{graph.KindContract, graph.KindContractBridge, graph.KindConfigKey}, kinds)
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		return RebuildSnapshotPin{Snapshot: f.head.OpenSnapshot(), Release: func() {}, RepoPrefix: "repo"}, nil
+	}
+	require.Equal(t, rebuildExploreMiss, rebuildExploreText(t, srv, t.Context(), "localize", "HiddenEvidence", false))
+	// The indexed bare name is present, but qualified names are not an admitted shape.
+	require.Equal(t, rebuildExploreHit, rebuildExploreText(t, srv, t.Context(), "localize", "Middle", false))
+	for _, task := range []string{"pkg.Middle", "pkg::Middle"} {
+		got := rebuildWireJSON(t, srv, "explore", map[string]any{"operation": "localize", "task": task}, true)
+		require.Equal(t, "unsupported", got["error_code"])
+	}
 }
