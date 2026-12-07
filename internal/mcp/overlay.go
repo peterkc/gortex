@@ -532,30 +532,23 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 				res, hErr = s.commitFreshSymbolPage(ctx, res, req.Params.Name, view)
 			}
 		}
-		// The arg guard's warn rider lands here — after the warming and
-		// freshness decorators, both of which rebuild the text result from
-		// Content[0] and would drop a rider block attached any earlier. This
-		// is what keeps the unknown-option signal alive on the case it
-		// exists for: a drifted file mid-edit carrying both riders.
 		if hErr == nil {
-			res = s.attachPendingArgGuardRider(ctx, res)
-		}
-		// Capture large successful responses into the session ring so
-		// the post-filter tools can re-cut them without re-querying.
-		if hErr == nil {
-			s.captureResponse(ctx, req.Params.Name, res)
-		}
-		// One-shot momentum note: after many read calls in one session,
-		// remind the agent that what it already holds is citeable
-		// (momentum.go). No-op for non-read tools and error results.
-		if hErr == nil {
-			res = s.maybeAttachMomentumNote(ctx, req.Params.Name, res)
+			res = s.finishSessionResponse(ctx, req.Params.Name, res)
 			if _, reserved := ctx.Value(toolFreshnessBudgetKey{}).(int); reserved {
 				res = fitToolFreshnessBudget(ctx, req, res)
 			}
 		}
 		return res, hErr
 	})))
+}
+
+// finishSessionResponse runs after primary-result decoration so the
+// argument warning survives. Capture precedes the momentum note so a
+// session can re-cut its answer without the note.
+func (s *Server) finishSessionResponse(ctx context.Context, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
+	res = s.attachPendingArgGuardRider(ctx, res)
+	s.captureResponse(ctx, tool, res)
+	return s.maybeAttachMomentumNote(ctx, tool, res)
 }
 
 // refuseWithdrawnExactness is require_exact's post-handler half: it refuses an
