@@ -44,7 +44,7 @@ func (s *goldSeal) visit(r row) error {
 	}
 	switch r.key[0] {
 	case familyNode:
-		n, releaseDecode, err := borrowSealValue(s.refs.budget, "gold-node", r, decodeNode)
+		n, releaseDecode, err := borrowSealValue(nil, "gold-node", r, decodeNode)
 		if err != nil {
 			return err
 		}
