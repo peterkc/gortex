@@ -214,13 +214,6 @@ func (read *rebuildRead) exploreRing(ctx context.Context, opts query.QueryOption
 			n.RepoPrefix != read.checkout.RepoPrefix || !opts.ScopeAllows(n) {
 			return
 		}
-		// Keep the first edge under the native comparator for a repeated endpoint.
-		if i := slices.IndexFunc(best, func(p graph.FrontierHop) bool { return p.Neighbor.ID == n.ID }); i >= 0 {
-			if !before(h, best[i]) {
-				return
-			}
-			best = slices.Delete(best, i, i+1)
-		}
 		i := sort.Search(len(best), func(i int) bool { return before(h, best[i]) })
 		if i < limit {
 			best = slices.Insert(best, i, h)
