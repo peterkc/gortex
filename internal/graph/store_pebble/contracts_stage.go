@@ -632,7 +632,7 @@ func (b *BuildStore) writeContractShapes(ctx context.Context, gold *sortedRuns) 
 		if err != nil || id == "" || len(rest) != 0 {
 			return invalid("contract shape key")
 		}
-		n, releaseDecode, err := pendingSealValue(b.pending, gold.budget, "shape-owner", pendingNodeKey(id), decodeNode)
+		n, releaseDecode, err := pendingSealValue(b.pending, nil, "shape-owner", pendingNodeKey(id), decodeNode)
 		if err != nil {
 			return err
 		}
