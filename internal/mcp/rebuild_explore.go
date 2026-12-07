@@ -201,7 +201,7 @@ func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptio
 func (read *rebuildRead) exploreRing(ctx context.Context, opts query.QueryOptions, seed string, dir graph.Direction, kinds []graph.EdgeKind) ([]*graph.Node, error) {
 	// The native walk limit includes the seed. Keep only that bounded set of
 	// distinct neighbours in native edge-priority order, then project the ring.
-	const limit = exploreRingCap*3 - 1
+	const limit = exploreRingCap * 3
 	best := make([]graph.FrontierHop, 0, limit+1)
 	before := func(a, b graph.FrontierHop) bool {
 		pair := []*graph.Edge{b.Edge, a.Edge}
