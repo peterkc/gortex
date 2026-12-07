@@ -37,6 +37,16 @@ func (s *Server) edgeAuditGraphIntegrity(ctx context.Context, sampleLimit int, s
 	if sampleLimit > 100 {
 		sampleLimit = 100
 	}
+	if read := rebuildReadFromContext(ctx); read != nil {
+		// The snapshot does not expose live since-open counters.
+		out.Persisted.Status = graph.StructuralAuditSupported
+		if len(read.counts.nodes) == 0 {
+			return out, nil // No source rows are admitted by this scope.
+		}
+		audit, err := read.snapshot.AuditRebuildStructuralIntegrity(ctx, read.checkout.RepoPrefix, sampleLimit)
+		out.Persisted = audit
+		return out, err
+	}
 	if snapshotter, ok := s.graph.(graph.StructuralIntegritySnapshotter); ok {
 		snapshot := snapshotter.StructuralIntegritySnapshot(graph.StructuralIntegritySnapshotOptions{
 			RepoPrefixes:       repoPrefixes,
