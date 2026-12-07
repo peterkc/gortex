@@ -1,0 +1,10 @@
+# b3 patch 1 WHOLE-PACKAGE race set on 9ae99eab (review fixes FIX-6 + N1-N4) (review's push-APPROVE rule): mcp in the full set's two name groups; store_pebble, query and search whole, each in its own job (lines as in ops/b2final-full)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/graph/store_pebble .
+pkg ./internal/query [A-Za-z]
+pkg ./internal/search ^[A-Z]
