@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,6 +107,13 @@ func TestRebuildMCPExportCypherWire(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(fileBody), "native-only")
 	require.NotContains(t, string(fileBody), "// freshness:")
+	// output_dir alone is a native Cypher request, even though only Mermaid writes there.
+	outDir := filepath.Join(t.TempDir(), "cypher")
+	dirBody := rebuildWireText(t, callToolFrame(t, srv, t.Context(), "export_graph", map[string]any{"output_dir": outDir}), false)
+	require.Contains(t, dirBody, "native-only")
+	require.NotContains(t, dirBody, "// freshness:")
+	_, err = os.Stat(outDir)
+	require.True(t, os.IsNotExist(err))
 	srv.pinRebuildSnapshot = nil
 	native := rebuildWireText(t, callToolFrame(t, srv, t.Context(), "export_graph", nil), false)
 	require.True(t, strings.HasPrefix(native, "CREATE "))
@@ -160,17 +166,9 @@ func TestRebuildMCPExportCypherFacade(t *testing.T) {
 	res, err := srv.handleSetPlanningMode(ctx, makeReq("set_planning_mode", map[string]any{"mode": "planning"}))
 	require.NoError(t, err)
 	require.False(t, res.IsError)
-	// Planning hides the edit facade before MCP dispatch. Use the registered
-	// handler to test that the hard gate still refuses a direct call.
-	editTool := srv.MCPServer().GetTool("edit")
-	require.NotNil(t, editTool)
-	blocked, err := editTool.Handler(ctx, makeReq("edit", args))
-	require.NoError(t, err)
-	require.True(t, blocked.IsError)
-	var body map[string]any
-	require.NoError(t, json.Unmarshal([]byte(toolResultText(blocked)), &body))
-	require.Equal(t, string(ErrCodeToolBlockedByMode), body["error_code"])
-	require.NotContains(t, body, "freshness")
+	blocked := rebuildWireJSONContext(t, WithAuthorizedToolCall(ctx, "edit"), srv, "edit", args, true)
+	require.Equal(t, string(ErrCodeToolBlockedByMode), blocked["error_code"])
+	require.NotContains(t, blocked, "freshness")
 }
 
 func TestRebuildExportBuiltinBoundary(t *testing.T) {
@@ -183,6 +181,10 @@ func TestRebuildExportBuiltinBoundary(t *testing.T) {
 	edge := func(from, file string, kind graph.EdgeKind) *graph.Edge {
 		return &graph.Edge{From: from, To: exportBuiltinID, FilePath: file, Kind: kind}
 	}
+	exact := *caller
+	exact.ID += "#exact"
+	exact.WorkspaceID, exact.ProjectID = "exact-ws", "exact-project"
+	wantExact := strings.ReplaceAll(strings.ReplaceAll(exportBuiltinFilled, "shared-ws", "exact-ws"), "backend", "exact-project")
 	without := edge(detached, "repo/absent.go", graph.EdgeCalls)
 	with := edge(caller.ID, path, graph.EdgeCalls)
 	for _, tc := range []struct {
@@ -194,12 +196,13 @@ func TestRebuildExportBuiltinBoundary(t *testing.T) {
 		{"boundary_last", []*graph.Edge{without, with}, exportBuiltinFilled},
 		{"without_boundary", []*graph.Edge{without}, exportBuiltinEmpty},
 		{"enclosing", []*graph.Edge{edge(caller.ID+"#binding", path, graph.EdgeCalls)}, exportBuiltinFilled},
+		{"exact_over_enclosing", []*graph.Edge{edge(exact.ID, path, graph.EdgeCalls)}, wantExact},
 		{"recording_file", []*graph.Edge{edge(detached, path, graph.EdgeCalls)}, exportBuiltinFilled},
 		{"spelled_repo_conflict", []*graph.Edge{edge("other/unresolved::site", path, graph.EdgeCalls), without}, exportBuiltinEmpty},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			g := rebuildExportGraph("repo", []*graph.Node{caller, file}, tc.edges)
+			g := rebuildExportGraph("repo", []*graph.Node{caller, file, &exact}, tc.edges)
 			_, err := exporter.WriteCypher(&out, g, exporter.Options{})
 			require.NoError(t, err)
 			lines := strings.Split(out.String(), "\n")
