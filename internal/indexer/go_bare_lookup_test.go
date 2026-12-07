@@ -1,6 +1,8 @@
 package indexer
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -183,4 +185,61 @@ func TestGoBareLookupSingleFileReuse(t *testing.T) {
 			}
 		})
 	}
+}
+
+type failingKindProjection struct {
+	graph.Store
+	projected []string
+}
+
+func (s *failingKindProjection) GetNodeKindsByIDsContext(_ context.Context, ids []string) (map[string]graph.NodeKindRow, error) {
+	s.projected = append(s.projected, ids...)
+	return nil, errors.New("kind projection failed")
+}
+
+func TestGoBareLookupMixedProjectionFailure(t *testing.T) {
+	const from, shared, plain, fresh = "use.go::Use", "lib.go::Shared", "lib.go::Plain", "use.go::Fresh"
+	g := &failingKindProjection{Store: graph.New()}
+	g.AddNode(&graph.Node{ID: shared, Kind: graph.KindFunction, FilePath: "lib.go"})
+	g.AddNode(&graph.Node{ID: plain, Kind: graph.KindFunction, FilePath: "lib.go"})
+	newNodes := map[string]*graph.Node{fresh: {ID: fresh, Kind: graph.KindFunction, FilePath: "use.go"}}
+	bare := map[string]any{graph.MetaGoBareLookup: true}
+	edges := []*graph.Edge{
+		{From: from, To: "unresolved::Shared", Kind: graph.EdgeCalls, FilePath: "use.go", Meta: bare},
+		{From: from, To: "unresolved::Shared", Kind: graph.EdgeCalls, FilePath: "use.go"},
+		{From: from, To: "unresolved::Plain", Kind: graph.EdgeCalls, FilePath: "use.go"},
+		{From: from, To: "unresolved::Fresh", Kind: graph.EdgeCalls, FilePath: "use.go", Meta: bare},
+	}
+	reuse := map[reuseKey]*reuseVal{
+		{from: from, kind: graph.EdgeCalls, name: "Shared"}: {to: shared},
+		{from: from, kind: graph.EdgeCalls, name: "Plain"}:  {to: plain},
+		{from: from, kind: graph.EdgeCalls, name: "Fresh"}:  {to: fresh},
+	}
+	applyResolvedOutEdges(g, edges, reuse, newNodes)
+	require.Equal(t, "unresolved::Shared", edges[0].To, "a stamped store-only bind needs target details")
+	require.Equal(t, fresh, edges[3].To, "fresh target details do not depend on the store")
+	require.Equal(t, shared, edges[1].To, "an unstamped bind to the same target needs only presence")
+	require.Equal(t, plain, edges[2].To)
+	require.Equal(t, []string{shared}, g.projected)
+}
+
+func TestGoBareLookupBatchFreshKindWins(t *testing.T) {
+	const file, from, target, stub = "use.go", "use.go::Use", "use.go::Hook", "unresolved::Hook"
+	caller := &graph.Node{ID: from, Name: "Use", Kind: graph.KindFunction, FilePath: file}
+	old := &graph.Node{ID: target, Name: "Hook", Kind: graph.KindFunction, FilePath: file}
+	g := graph.New()
+	g.AddBatch([]*graph.Node{caller, old}, []*graph.Edge{
+		{From: from, To: target, Kind: graph.EdgeCalls, FilePath: file, Origin: graph.OriginLSPResolved},
+	})
+	idx := newTestIndexer(g)
+	t.Cleanup(idx.Close)
+	fresh := &graph.Node{ID: target, Name: "Hook", Kind: graph.KindVariable, FilePath: file}
+	edge := &graph.Edge{From: from, To: stub, Kind: graph.EdgeCalls, FilePath: file, Meta: map[string]any{graph.MetaGoBareLookup: true}}
+	stage := &incrementalBatchStage{
+		relPath: file, graphPath: file, priorNodes: g.GetFileNodes(file),
+		result: &parser.ExtractionResult{Nodes: []*graph.Node{caller, fresh}, Edges: []*graph.Edge{edge}},
+	}
+	// Inspect reuse before the resolver runs so a later pass cannot repair a stale bind.
+	idx.commitIncrementalStages([]*incrementalBatchStage{stage}, &reparsePendingEnrichmentBatch{deferResolverCatchup: true})
+	require.Equal(t, stub, edge.To)
 }

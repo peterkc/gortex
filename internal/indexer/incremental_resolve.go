@@ -190,7 +190,8 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 	// Determine the small set of captured targets actually referenced by this
 	// extraction, then check their existence once. Same-file targets are about
 	// to be re-added and deliberately do not need a store lookup.
-	targetIDSet := make(map[string]struct{})
+	presenceIDs := make(map[string]struct{})
+	bareIDs := make(map[string]struct{})
 	for _, e := range edges {
 		if e == nil || !graph.IsUnresolvedTarget(e.To) {
 			continue
@@ -200,21 +201,30 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 			continue
 		}
 		v := idx[reuseKey{from: e.From, kind: e.Kind, recv: edgeReceiverType(e), name: name}]
-		if v == nil {
+		if v == nil || newNodes[v.to] != nil {
 			continue
 		}
-		if newNodes[v.to] == nil {
-			targetIDSet[v.to] = struct{}{}
+		if e.Meta[graph.MetaGoBareLookup] == true {
+			bareIDs[v.to] = struct{}{}
+		} else {
+			presenceIDs[v.to] = struct{}{}
 		}
 	}
-	targetIDs := make([]string, 0, len(targetIDSet))
-	for id := range targetIDSet {
-		targetIDs = append(targetIDs, id)
+	ids := func(set map[string]struct{}) []string {
+		out := make([]string, 0, len(set))
+		for id := range set {
+			out = append(out, id)
+		}
+		return out
 	}
-	var existingTargets map[string]graph.NodeKindRow
-	if len(targetIDs) > 0 {
-		// This projection returns no rows on error: leave those stubs for resolution.
-		existingTargets, _ = graph.GetNodeKindsByIDsContext(context.Background(), g, targetIDs)
+	var present map[string]struct{}
+	if len(presenceIDs) > 0 {
+		present = graph.LookupExistingNodeIDs(g, ids(presenceIDs))
+	}
+	var bareTargets map[string]graph.NodeKindRow
+	if len(bareIDs) > 0 {
+		// On error the projection returns no rows. Only stamped edges need them.
+		bareTargets, _ = graph.GetNodeKindsByIDsContext(context.Background(), g, ids(bareIDs))
 	}
 	reused := 0
 	for _, e := range edges {
@@ -230,11 +240,15 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		if v == nil {
 			continue // miss, or poisoned ambiguous key
 		}
-		target, exists := existingTargets[v.to]
-		if fresh := newNodes[v.to]; fresh != nil {
-			target, exists = graph.NodeKindRow{Kind: fresh.Kind, FilePath: fresh.FilePath}, true
-		}
-		if !exists || !resolver.GoBareLookupAllows(e, target.Kind, target.FilePath) {
+		if e.Meta[graph.MetaGoBareLookup] == true {
+			target, exists := bareTargets[v.to]
+			if fresh := newNodes[v.to]; fresh != nil {
+				target, exists = graph.NodeKindRow{Kind: fresh.Kind, FilePath: fresh.FilePath}, true
+			}
+			if !exists || !resolver.GoBareLookupAllows(e, target.Kind, target.FilePath) {
+				continue
+			}
+		} else if _, exists := present[v.to]; !exists && newNodes[v.to] == nil {
 			continue
 		}
 		e.To = v.to
