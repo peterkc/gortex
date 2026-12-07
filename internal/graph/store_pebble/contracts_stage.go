@@ -607,7 +607,7 @@ func (b *BuildStore) checkContractEndpoints(ctx context.Context, budget *contrac
 			return err
 		}
 		for _, id := range []string{e.From, e.To} {
-			n, releaseNode, err := pendingSealValue(b.pending, budget, "endpoint-node", pendingNodeKey(id), decodeNode)
+			n, releaseNode, err := pendingSealValue(b.pending, nil, "endpoint-node", pendingNodeKey(id), decodeNode)
 			if err != nil {
 				return err
 			}
