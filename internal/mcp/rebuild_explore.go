@@ -34,7 +34,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	switch class {
 	case rerank.QueryClassSymbol:
 		// The folded candidate index matches bare names, not paths or qualified names.
-		if !sourceDeclarationQueryText(needle) || strings.ContainsAny(needle, ".:") {
+		if !sourceDeclarationQueryText(needle) {
 			return nil, fmt.Errorf("pinned Explore declaration query shape: %w", errors.ErrUnsupported)
 		}
 	case rerank.QueryClassConcept:
