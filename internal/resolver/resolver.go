@@ -4235,8 +4235,8 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 			// `Language` to whichever repo sorted first.
 			matches = dirMatchesImport(dir, importPath)
 		} else if goExtern {
-			// A partial checkout may omit go.mod. Match its entire package
-			// directory to the import, not just a shared basename.
+			// Without exact ownership, match the entire package directory
+			// to the import, not just a shared basename.
 			rel := strings.TrimPrefix(dir, c.RepoPrefix+"/")
 			matches = ownership == GoPackageOwnershipExact || dirMatchesImport(rel, importPath)
 		} else {
@@ -4249,15 +4249,16 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 				}
 				continue
 			}
-			if goExtern && !crossRepo {
+			if goExtern && !crossRepo && !hasGoExternTarget(e, spec) {
 				e.Meta = maps.Clone(e.Meta)
 				if e.Meta == nil {
 					e.Meta = make(map[string]any)
 				}
-				e.Meta["go_extern_target"] = graph.UnresolvedMarker + "extern::" + spec
+				e.Meta["go_extern_target"] = goExternTargetPrefix + spec
 			}
 			e.To = c.ID
 			if crossRepo {
+				clearLocalGoExternTarget(e)
 				e.CrossRepo = true
 			} else if preferLocal {
 				// A restub can retain the prior target's foreign flag.
@@ -4270,6 +4271,7 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 
 	if foreignFallback != nil {
 		e.To = foreignFallback.ID
+		clearLocalGoExternTarget(e)
 		e.CrossRepo = true
 		stats.Resolved++
 		return
@@ -6653,10 +6655,9 @@ func lastPathComponent(path string) string {
 // precision gate that stops a loose `*/go` match from resolving every
 // tree-sitter binding to whichever repo happens to sort first.
 //
-// Used only to authorise *cross-repo* candidates: a precise import-path
-// match is real evidence the caller depends on that repo. Same-repo
-// candidates don't need it — a same-repo match can't be the cross-repo
-// false positive this guards against.
+// Cross-repo directory fallback requires this evidence. Same-repo Go
+// candidates with unknown package ownership also require it, using their
+// whole repo-relative package directory.
 func dirMatchesImport(dir, importPath string) bool {
 	if dir == "" || importPath == "" {
 		return false
