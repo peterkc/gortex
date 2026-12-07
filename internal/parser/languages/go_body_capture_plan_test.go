@@ -286,7 +286,8 @@ func legacyBodyCaptureClosureCaptures(closureID string, funcLit *sitter.Node, sr
 			Line:     int(n.StartPoint().Row) + 1,
 			Origin:   graph.OriginASTInferred,
 			Meta: map[string]any{
-				"name": name,
+				"name":                 name,
+				graph.MetaGoBareLookup: true,
 			},
 		})
 		return true

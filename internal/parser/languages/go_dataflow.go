@@ -470,6 +470,9 @@ func (w *goFlowWalker) handleCall(n *sitter.Node, lhsLocals []string) {
 						"arg_position": i,
 					},
 				}
+				if !strings.ContainsAny(graph.UnresolvedName(calleeText), ".:") {
+					edge.Meta[graph.MetaGoBareLookup] = true
+				}
 				w.result.Edges = append(w.result.Edges, edge)
 			}
 		}

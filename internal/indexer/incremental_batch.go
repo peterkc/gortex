@@ -786,24 +786,25 @@ func (idx *Indexer) commitIncrementalStages(
 		}
 	}
 
-	freshIDs := make(map[string]struct{})
-	structuralPrior := structuralPriorIDs(stages)
-	for _, stage := range stages {
-		for _, node := range stage.result.Nodes {
-			if node != nil && node.ID != "" {
-				freshIDs[node.ID] = struct{}{}
+	// Fresh nodes take precedence: an unchanged ID can now have a different kind.
+	existingTargets := func() map[string]*graph.Node {
+		existing := make(map[string]*graph.Node, len(view.nodesByID))
+		evicted := structuralPriorIDs(stages)
+		for id, node := range view.nodesByID {
+			if _, replaced := evicted[id]; !replaced {
+				existing[id] = node
 			}
 		}
-	}
-	existing := make(map[string]struct{}, len(view.nodesByID)+len(freshIDs))
-	for id := range view.nodesByID {
-		if _, evicted := structuralPrior[id]; !evicted {
-			existing[id] = struct{}{}
+		for _, stage := range stages {
+			for _, node := range stage.result.Nodes {
+				if node != nil && node.ID != "" {
+					existing[node.ID] = node
+				}
+			}
 		}
+		return existing
 	}
-	for id := range freshIDs {
-		existing[id] = struct{}{}
-	}
+	existing := existingTargets()
 
 	var structural, metadata []*incrementalBatchStage
 	for _, stage := range stages {
@@ -845,16 +846,7 @@ func (idx *Indexer) commitIncrementalStages(
 	// A validation failure above may have promoted another replacement. Rebuild
 	// target existence and apply captured resolutions only after classification
 	// has reached its final form.
-	structuralPrior = structuralPriorIDs(stages)
-	existing = make(map[string]struct{}, len(view.nodesByID)+len(freshIDs))
-	for id := range view.nodesByID {
-		if _, evicted := structuralPrior[id]; !evicted {
-			existing[id] = struct{}{}
-		}
-	}
-	for id := range freshIDs {
-		existing[id] = struct{}{}
-	}
+	existing = existingTargets()
 	for _, stage := range structural {
 		applyResolvedOutEdgesFromView(stage.result.Edges, stage.reuse, existing)
 		if !idx.deferGlobalPasses.Load() {
@@ -1038,7 +1030,7 @@ func captureIncrementalStateFromView(
 func applyResolvedOutEdgesFromView(
 	edges []*graph.Edge,
 	reuse map[reuseKey]*reuseVal,
-	existing map[string]struct{},
+	existing map[string]*graph.Node,
 ) int {
 	if len(reuse) == 0 {
 		return 0
@@ -1059,7 +1051,8 @@ func applyResolvedOutEdgesFromView(
 		if value == nil {
 			continue
 		}
-		if _, ok := existing[value.to]; !ok {
+		target := existing[value.to]
+		if target == nil || !resolver.GoBareLookupAllows(edge, target.Kind, target.FilePath) {
 			continue
 		}
 		oldTo := edge.To
@@ -1084,7 +1077,7 @@ func applyResolvedOutEdgesFromView(
 func prepareMetadataRefreshFromView(
 	stage *incrementalBatchStage,
 	outByNode map[string][]*graph.Edge,
-	existing map[string]struct{},
+	existing map[string]*graph.Node,
 ) bool {
 	priorByID := make(map[string]*graph.Node, len(stage.priorNodes))
 	for _, node := range stage.priorNodes {

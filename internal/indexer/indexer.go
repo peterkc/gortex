@@ -5580,10 +5580,10 @@ func (idx *Indexer) indexFile(
 	// eviction removed and this AddBatch re-adds under identical IDs — without
 	// them a same-file call's resolution + tier is lost to a full re-resolve on
 	// every structural save.
-	newNodeIDs := make(map[string]struct{}, len(result.Nodes))
+	newNodes := make(map[string]*graph.Node, len(result.Nodes))
 	for _, n := range result.Nodes {
 		if n != nil {
-			newNodeIDs[n.ID] = struct{}{}
+			newNodes[n.ID] = n
 		}
 	}
 	// A using-stamp change re-prices every visibility-narrowed verdict in
@@ -5596,7 +5596,7 @@ func (idx *Indexer) indexFile(
 	if len(legacyIDs) > 0 {
 		reuseIdx, priorUnresolved = nil, nil
 	}
-	if reused := applyResolvedOutEdges(idx.graph, result.Edges, reuseIdx, newNodeIDs); reused > 0 {
+	if reused := applyResolvedOutEdges(idx.graph, result.Edges, reuseIdx, newNodes); reused > 0 {
 		idx.logger.Debug("indexer: reused prior resolutions",
 			zap.Int("edges", reused), zap.String("file", graphPath))
 	}

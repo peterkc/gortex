@@ -1,10 +1,12 @@
 package indexer
 
 import (
+	"context"
 	"sort"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 // Incremental resolution reuse for the single-file edit path.
@@ -179,24 +181,17 @@ func captureIncrementalState(g graph.Store, graphPath string) (reuse map[reuseKe
 // match a captured resolution, BEFORE they are added to the graph (so no edge
 // re-keying is needed). Returns how many edges were reused.
 //
-// newIDs holds the IDs of the nodes about to be re-added by the caller's
-// AddBatch. It exists for the same-file case: when a call's target lives in the
-// re-parsed file, eviction removed the target node before this runs, so a bare
-// point lookup for v.to would miss and the edge would fall through to a full
-// re-resolve — which rebinds the target correctly but drops its origin/tier to
-// the resolver's heuristic default. Because node IDs are file::Name (line- and
-// content-independent), a same-file target re-appears under an identical ID, so
-// "present in newIDs" recovers exactly the reuse that a not-yet-added target
-// would otherwise lose. A target absent from BOTH the graph and newIDs was
-// genuinely deleted and is still skipped.
-func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]*reuseVal, newIDs map[string]struct{}) int {
+// newNodes holds the fresh targets about to be re-added. They take precedence
+// over the store: an ID can survive a reparse with a different node kind.
+func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]*reuseVal, newNodes map[string]*graph.Node) int {
 	if len(idx) == 0 {
 		return 0
 	}
 	// Determine the small set of captured targets actually referenced by this
 	// extraction, then check their existence once. Same-file targets are about
 	// to be re-added and deliberately do not need a store lookup.
-	targetIDSet := make(map[string]struct{})
+	presenceIDs := make(map[string]struct{})
+	bareIDs := make(map[string]struct{})
 	for _, e := range edges {
 		if e == nil || !graph.IsUnresolvedTarget(e.To) {
 			continue
@@ -206,20 +201,30 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 			continue
 		}
 		v := idx[reuseKey{from: e.From, kind: e.Kind, recv: edgeReceiverType(e), name: name}]
-		if v == nil {
+		if v == nil || newNodes[v.to] != nil {
 			continue
 		}
-		if _, reAdded := newIDs[v.to]; !reAdded {
-			targetIDSet[v.to] = struct{}{}
+		if e.Meta[graph.MetaGoBareLookup] == true {
+			bareIDs[v.to] = struct{}{}
+		} else {
+			presenceIDs[v.to] = struct{}{}
 		}
 	}
-	targetIDs := make([]string, 0, len(targetIDSet))
-	for id := range targetIDSet {
-		targetIDs = append(targetIDs, id)
+	ids := func(set map[string]struct{}) []string {
+		out := make([]string, 0, len(set))
+		for id := range set {
+			out = append(out, id)
+		}
+		return out
 	}
-	var existingTargets map[string]struct{}
-	if len(targetIDs) > 0 {
-		existingTargets = graph.LookupExistingNodeIDs(g, targetIDs)
+	var present map[string]struct{}
+	if len(presenceIDs) > 0 {
+		present = graph.LookupExistingNodeIDs(g, ids(presenceIDs))
+	}
+	var bareTargets map[string]graph.NodeKindRow
+	if len(bareIDs) > 0 {
+		// On error the projection returns no rows. Only stamped edges need them.
+		bareTargets, _ = graph.GetNodeKindsByIDsContext(context.Background(), g, ids(bareIDs))
 	}
 	reused := 0
 	for _, e := range edges {
@@ -235,12 +240,16 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		if v == nil {
 			continue // miss, or poisoned ambiguous key
 		}
-		if _, exists := existingTargets[v.to]; !exists {
-			if _, reAdded := newIDs[v.to]; !reAdded {
-				continue // captured target genuinely deleted since the snapshot
+		if e.Meta[graph.MetaGoBareLookup] == true {
+			target, exists := bareTargets[v.to]
+			if fresh := newNodes[v.to]; fresh != nil {
+				target, exists = graph.NodeKindRow{Kind: fresh.Kind, FilePath: fresh.FilePath}, true
 			}
-			// Same-file target: evicted above, re-added by AddBatch below under
-			// an identical ID — reuse its prior resolution and provenance tier.
+			if !exists || !resolver.GoBareLookupAllows(e, target.Kind, target.FilePath) {
+				continue
+			}
+		} else if _, exists := present[v.to]; !exists && newNodes[v.to] == nil {
+			continue
 		}
 		e.To = v.to
 		e.Confidence = v.confidence

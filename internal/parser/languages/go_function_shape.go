@@ -894,7 +894,7 @@ func emitGoSpawnEdge(c goDeferredCall, callerID, target, filePath string, result
 	if !c.spawn {
 		return
 	}
-	result.Edges = append(result.Edges, &graph.Edge{
+	edge := &graph.Edge{
 		From:     callerID,
 		To:       target,
 		Kind:     graph.EdgeSpawns,
@@ -904,7 +904,11 @@ func emitGoSpawnEdge(c goDeferredCall, callerID, target, filePath string, result
 		Meta: map[string]any{
 			"mode": "goroutine",
 		},
-	})
+	}
+	if !c.isSelector {
+		edge.Meta[graph.MetaGoBareLookup] = true
+	}
+	result.Edges = append(result.Edges, edge)
 }
 
 // canonicalizeGoTypeRef returns a type-name string suitable for use

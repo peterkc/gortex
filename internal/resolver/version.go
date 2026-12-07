@@ -54,7 +54,8 @@ import (
 // no language counts among them.
 // Ambiguous Go interface calls no longer bind to a guessed implementation.
 // JSX renders_child binds the exact relative import and withholds a missed binding.
-const ResolutionSemanticsVersion = 15
+// Bare Go names no longer bind methods or cross-directory functions.
+const ResolutionSemanticsVersion = 16
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

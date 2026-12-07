@@ -32,12 +32,12 @@ func metadataRegressionNodes() []*graph.Node {
 func metadataRegressionRefresh(mode string, g graph.Store, nodes []*graph.Node, edges []*graph.Edge) ([]graph.EdgeReindex, bool) {
 	fresh := make([]*graph.Node, len(nodes))
 	ids := make([]string, 0, len(nodes))
-	existing := make(map[string]struct{}, len(nodes))
+	existing := make(map[string]*graph.Node, len(nodes))
 	for i, node := range nodes {
 		copyNode := *node
 		fresh[i] = &copyNode
 		ids = append(ids, node.ID)
-		existing[node.ID] = struct{}{}
+		existing[node.ID] = fresh[i]
 	}
 	if mode == "point" {
 		return metadataEdgeRefreshes(g, "sample.go", nodes, fresh, edges)

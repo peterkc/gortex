@@ -177,11 +177,12 @@ func TestIncrementalReusePrefetchesTargetsOnce(t *testing.T) {
 		{From: "a.go::A", To: graph.UnresolvedMarker + "Target", Kind: graph.EdgeCalls},
 		{From: "a.go::B", To: graph.UnresolvedMarker + "Target", Kind: graph.EdgeReferences},
 	}
-	if reused := applyResolvedOutEdges(counted, edges, reuse, nil); reused != 2 {
+	store := &failingKindProjection{Store: counted}
+	if reused := applyResolvedOutEdges(store, edges, reuse, nil); reused != 2 {
 		t.Fatalf("reused = %d, want 2", reused)
 	}
-	if counted.getNodeCalls != 0 || counted.getNodesBatchCalls != 1 {
-		t.Fatalf("apply target reads: point=%d batch=%d, want 0/1", counted.getNodeCalls, counted.getNodesBatchCalls)
+	if counted.getNodeCalls != 0 || counted.getNodesBatchCalls != 1 || len(store.projected) != 0 {
+		t.Fatalf("apply target reads: point=%d batch=%d projected=%v, want 0/1/none", counted.getNodeCalls, counted.getNodesBatchCalls, store.projected)
 	}
 	for _, e := range edges {
 		if e.To != "lib.go::Target" || e.Origin != graph.OriginLSPResolved {

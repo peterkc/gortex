@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -4609,6 +4610,40 @@ func (r *Resolver) resolveImport(e *graph.Edge, importPath string, stats *Resolv
 	stats.External++
 }
 
+// GoBareLookupAllows checks a cached target against the same visibility rule
+// as a fresh bare lookup. Other edges keep their existing reuse policy.
+func GoBareLookupAllows(e *graph.Edge, kind graph.NodeKind, file string) bool {
+	return e.Meta[graph.MetaGoBareLookup] != true || goBareCallable(kind, filePathDir(e.FilePath), filePathDir(file))
+}
+
+func goBareCallable(kind graph.NodeKind, callerDir, targetDir string) bool {
+	return kind == graph.KindFunction && callerDir == targetDir
+}
+
+// goBareCallables narrows only the callable ranks. Selector and imported calls
+// take separate paths ("*." and "extern::"); a bare name has neither a
+// receiver for a method nor import evidence for a cross-directory function.
+func (r *Resolver) goBareCallables(e *graph.Edge, candidates []*graph.Node) []*graph.Node {
+	if e.Meta[graph.MetaGoBareLookup] != true {
+		return candidates
+	}
+	dir := r.dirFor(e.FilePath)
+	hidden := func(c *graph.Node) bool {
+		return !goBareCallable(c.Kind, dir, r.dirFor(c.FilePath))
+	}
+	i := slices.IndexFunc(candidates, hidden)
+	if i < 0 {
+		return candidates
+	}
+	visible := slices.Clone(candidates[:i])
+	for _, c := range candidates[i+1:] {
+		if !hidden(c) {
+			visible = append(visible, c)
+		}
+	}
+	return visible
+}
+
 func (r *Resolver) resolveFunctionCall(e *graph.Edge, funcName string, stats *ResolveStats) {
 	// A restubbed C# using-static bind keeps its tag through the restub;
 	// the tier re-stamps it on a rebind, and nothing else may inherit it.
@@ -4622,6 +4657,7 @@ func (r *Resolver) resolveFunctionCall(e *graph.Edge, funcName string, stats *Re
 	}
 	callerRepo := r.callerRepoPrefix(e)
 	candidates := withoutReExportForwarders(r.cachedFindNodesByNameInRepoForEdge(funcName, callerRepo, e))
+	candidates = r.goBareCallables(e, candidates)
 	if len(candidates) == 0 {
 		// No same-repo candidate. A genuine cross-repo callee is left
 		// unresolved here for CrossRepoResolver — which alone carries the
@@ -4951,6 +4987,7 @@ func (r *Resolver) resolveTypeOrFunc(e *graph.Edge, name string, stats *ResolveS
 	}
 
 	// If no type found, try as function (e.g., bare function name passed as value).
+	candidates = r.goBareCallables(e, candidates)
 	for _, c := range candidates {
 		if c.Kind == graph.KindFunction || c.Kind == graph.KindMethod {
 			if r.dirFor(c.FilePath) == callerDir {
