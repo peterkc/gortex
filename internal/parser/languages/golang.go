@@ -454,11 +454,9 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	parser.EachMatch(e.qAll, root, src, func(m parser.QueryResult) {
 		switch {
 
+		// Package: just a marker; not emitted as a graph node.
 		case m.Captures["pkg.name"] != nil:
-			if fileNode.Meta == nil {
-				fileNode.Meta = map[string]any{}
-			}
-			fileNode.Meta[graph.MetaGoPackageName] = m.Captures["pkg.name"].Text
+			// No-op (the package name is not currently surfaced as a node).
 
 		case m.Captures["func.def"] != nil:
 			root.WithScratch(func() {
@@ -908,10 +906,10 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	}
 
 	// --- Calls ---
-	localCalls := goLocalCallAliases(src, calls)
+	localCalls := goLocalCallSites(src, calls)
 	for _, arg := range bareArgs {
-		if alias, local := localCalls[arg.start]; local {
-			stampGoLocalCall(arg.edge, alias)
+		if localCalls[arg.start] {
+			stampGoLocalCall(arg.edge)
 		}
 	}
 	for _, c := range calls {
@@ -940,7 +938,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
-				emitGoSpawnEdge(c, callerID, target, filePath, result)
+				emitGoSpawnEdge(c, edge, result)
 				continue
 			}
 			// Temporal workflow → activity / child-workflow dispatch:
@@ -1037,7 +1035,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
-				emitGoSpawnEdge(c, callerID, target, filePath, result)
+				emitGoSpawnEdge(c, edge, result)
 				continue
 			}
 		}
@@ -1049,10 +1047,8 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				From: callerID, To: target,
 				Kind: graph.EdgeCalls, FilePath: filePath, Line: c.line,
 			}
-			if c.callNode != nil {
-				if alias, shadowed := localCalls[c.callNode.StartByte()]; shadowed {
-					stampGoLocalCall(edge, alias)
-				}
+			if c.callNode != nil && localCalls[c.callNode.StartByte()] {
+				stampGoLocalCall(edge)
 			}
 			stampGoGenericInstantiation(edge, c)
 			applyGoGRPCRegisterMeta(edge, c, src, tenv)
@@ -1063,7 +1059,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			stampReturnUsage(edge, c.returnUsage)
 			attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
 			result.Edges = append(result.Edges, edge)
-			emitGoSpawnEdge(c, callerID, target, filePath, result)
+			emitGoSpawnEdge(c, edge, result)
 			continue
 		}
 		if importPath, ok := imports[c.receiver]; ok {
@@ -1081,7 +1077,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			stampReturnUsage(edge, c.returnUsage)
 			attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
 			result.Edges = append(result.Edges, edge)
-			emitGoSpawnEdge(c, callerID, target, filePath, result)
+			emitGoSpawnEdge(c, edge, result)
 			continue
 		}
 		target = "unresolved::*." + c.method
@@ -1130,7 +1126,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		stampReturnUsage(edge, c.returnUsage)
 		attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
 		result.Edges = append(result.Edges, edge)
-		emitGoSpawnEdge(c, callerID, target, filePath, result)
+		emitGoSpawnEdge(c, edge, result)
 	}
 
 	// --- Observability events ---

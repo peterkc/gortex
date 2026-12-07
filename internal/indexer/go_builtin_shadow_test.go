@@ -34,9 +34,41 @@ func Count(xs []string) int { return 1 }
 		require.True(t, graph.IsUnresolvedTarget(shadow[0]), "got %s, want unresolved", shadow[0])
 	})
 	t.Run("Alias", func(t *testing.T) {
-		require.Equal(t, []string{"fixture/target.go::Count"}, calls("LocalShadow"))
+		require.Equal(t, []string{"unresolved::go-local::len"}, calls("LocalShadow"))
 	})
 	t.Run("SameLine", func(t *testing.T) {
-		require.ElementsMatch(t, []string{"fixture::builtin::go::len", "fixture/target.go::Count"}, calls("SameLine"))
+		require.ElementsMatch(t, []string{"fixture::builtin::go::len", "unresolved::go-local::len"}, calls("SameLine"))
 	})
+}
+
+func TestGoLocalCallAliasEditChain(t *testing.T) {
+	const decl = "package p\nfunc Helper() {}\n"
+	f, _, l := mcpChainFixture(t, map[string]string{
+		"use.go":  "package p\nfunc Use() { f := Helper; f() }\n",
+		"decl.go": decl,
+	}, false)
+	for _, step := range []struct{ name, file, src string }{
+		{"unique", "extra.go", "package p\n"},
+		{"tie", "tie.go", decl},
+		{"unique_again", "tie.go", "package p\n"},
+		{"other_package", "decl.go", "package other\nfunc Helper() {}\n"},
+	} {
+		mcpEdit(t, l, f, func() { builderWriteFile(t, f.worktree, step.file, step.src) })
+		t.Run(step.name, func(t *testing.T) {
+			flat := builderOpenStore(t, "flat-"+step.name)
+			builderIndex(t, flat, f.worktree)
+			view := chainMaterialize(t, f)
+			defer view.Close()
+			const caller = "repo/use.go::Use"
+			out := view.Reader.GetOutEdges(caller)
+			require.Equal(t, builderRenderEdges(flat.GetOutEdges(caller)), builderRenderEdges(out))
+			var calls []string
+			for _, e := range out {
+				if e.Kind == graph.EdgeCalls {
+					calls = append(calls, e.To)
+				}
+			}
+			require.Equal(t, []string{"unresolved::go-local::f"}, calls)
+		})
+	}
 }

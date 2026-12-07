@@ -890,15 +890,15 @@ func isGoroutineSpawn(callExpr *sitter.Node) bool {
 // kind (drop spawns) while concurrency analyses can see both. Meta
 // records mode=goroutine so downstream consumers can distinguish
 // from future async/Promise spawn modes.
-func emitGoSpawnEdge(c goDeferredCall, callerID, target, filePath string, result *parser.ExtractionResult) {
+func emitGoSpawnEdge(c goDeferredCall, call *graph.Edge, result *parser.ExtractionResult) {
 	if !c.spawn {
 		return
 	}
 	edge := &graph.Edge{
-		From:     callerID,
-		To:       target,
+		From:     call.From,
+		To:       call.To,
 		Kind:     graph.EdgeSpawns,
-		FilePath: filePath,
+		FilePath: call.FilePath,
 		Line:     c.line,
 		Origin:   graph.OriginASTResolved,
 		Meta: map[string]any{
@@ -907,6 +907,9 @@ func emitGoSpawnEdge(c goDeferredCall, callerID, target, filePath string, result
 	}
 	if !c.isSelector {
 		edge.Meta[graph.MetaGoBareLookup] = true
+		if call.Meta[graph.MetaGoLocalCallAlias] == true {
+			edge.Meta[graph.MetaGoLocalCallAlias] = true
+		}
 	}
 	result.Edges = append(result.Edges, edge)
 }

@@ -24,7 +24,7 @@ func TestGoBareLookupRestubAcrossRoutes(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			dir := t.TempDir()
 			caller, callee := filepath.Join(dir, "use.go"), filepath.Join(dir, "decl.go")
-			const use = "package p\nfunc Use(x int){ Hook(x) }\nfunc Local(Hook func(int), x int){ Hook(x) }\n"
+			const use = "package p\nfunc Use(x int){ Hook(x) }\nfunc Local(Hook func(int), x int){ Hook(x) }\nfunc Alias(x int){ f := Hook; f(x) }\n"
 			const decl = "package p\ntype T struct{}\nfunc (T) Hook(int) {}\n"
 			writeFile(t, caller, use)
 			writeFile(t, callee, decl+"func Hook(int) {}\n")
@@ -43,10 +43,13 @@ func TestGoBareLookupRestubAcrossRoutes(t *testing.T) {
 			t.Cleanup(idx.Close)
 			_, err := idx.Index(dir)
 			require.NoError(t, err)
-			check := func(stage, want string, kinds ...graph.EdgeKind) {
+			check := func(stage, want string, boundArg bool) {
 				t.Helper()
-				for _, tc := range []struct{ owner, target string }{{"Use", want}, {"Local", "unresolved::go-local::Hook"}} {
-					for _, kind := range kinds {
+				for _, tc := range []struct{ owner, target string }{{"Use", want}, {"Local", "unresolved::go-local::Hook"}, {"Alias", "unresolved::go-local::f"}} {
+					for _, kind := range []graph.EdgeKind{graph.EdgeCalls, graph.EdgeArgOf} {
+						if tc.owner == "Use" && kind == graph.EdgeArgOf && !boundArg {
+							continue // Provider withdrawal drops bound arg_of until the caller is reparsed.
+						}
 						from := "use.go::" + tc.owner
 						if kind == graph.EdgeArgOf {
 							from += "#param:x"
@@ -57,27 +60,26 @@ func TestGoBareLookupRestubAcrossRoutes(t *testing.T) {
 								targets = append(targets, e.To)
 								require.Equal(t, true, e.Meta[graph.MetaGoBareLookup], stage)
 								_, local := e.Meta[graph.MetaGoLocalCallAlias]
-								require.Equal(t, tc.owner == "Local", local, stage)
+								require.Equal(t, tc.owner != "Use", local, stage)
 							}
 						}
 						require.Equal(t, []string{tc.target}, targets, "%s: %s %s", stage, from, kind)
 					}
 				}
 			}
-			check("cold", "decl.go::Hook", graph.EdgeCalls, graph.EdgeArgOf)
+			check("cold", "decl.go::Hook", true)
 			// Withdraw only the function; the same-name method stays available.
 			writeFile(t, callee, decl)
 			require.NoError(t, idx.IndexFile(callee))
 			idx.resolver.ResolveFilesAndIncoming([]string{"decl.go"})
-			// Provider withdrawal drops arg_of until the caller is reparsed.
-			check("callee edit", "unresolved::Hook", graph.EdgeCalls)
+			check("callee edit", "unresolved::Hook", false)
 			writeFile(t, caller, "// edit\n"+use)
 			require.NoError(t, idx.IndexFile(caller))
-			check("caller edit", "unresolved::Hook", graph.EdgeCalls, graph.EdgeArgOf)
+			check("caller edit", "unresolved::Hook", true)
 			writeFile(t, callee, decl+"func Hook(int) {}\n")
 			require.NoError(t, idx.IndexFile(callee))
 			idx.resolver.ResolveFilesAndIncoming([]string{"decl.go"})
-			check("callee restored", "decl.go::Hook", graph.EdgeCalls, graph.EdgeArgOf)
+			check("callee restored", "decl.go::Hook", true)
 		})
 	}
 }
@@ -127,7 +129,7 @@ func Alias() { cancel := cancel; defer cancel() }
 			localEdge := callEdgeFrom(t, s, local)
 			aliasEdge := callEdgeFrom(t, s, alias)
 			require.Equal(t, localStub, localEdge.To)
-			require.Equal(t, prodCancel, aliasEdge.To)
+			require.Equal(t, localStub, aliasEdge.To)
 			require.Equal(t, graph.KindFunction, s.GetNode(testCancel).Kind)
 			if name == "upgrade" {
 				state, ok, err := s.GetRepoIndexState("repo")
@@ -151,7 +153,7 @@ func Alias() { cancel := cancel; defer cancel() }
 			s.ReindexEdge(edge, stub)
 			localEdge.To, aliasEdge.To = prodCancel, testCancel
 			s.ReindexEdge(localEdge, localStub)
-			s.ReindexEdge(aliasEdge, prodCancel)
+			s.ReindexEdge(aliasEdge, localStub)
 			require.NoError(t, cold.Close(t.Context()))
 			require.NoError(t, s.Close())
 			if name == "same_version_edit" {
@@ -175,10 +177,10 @@ func Alias() { cancel := cancel; defer cancel() }
 			require.Equal(t, true, after.Meta[graph.MetaGoBareLookup])
 			require.Equal(t, stub, after.To)
 			localAfter, aliasAfter := callEdgeFrom(t, s, local), callEdgeFrom(t, s, alias)
-			require.Equal(t, "", localAfter.Meta[graph.MetaGoLocalCallAlias])
+			require.Equal(t, true, localAfter.Meta[graph.MetaGoLocalCallAlias])
 			require.Equal(t, localStub, localAfter.To)
-			require.Equal(t, "cancel", aliasAfter.Meta[graph.MetaGoLocalCallAlias])
-			require.Equal(t, prodCancel, aliasAfter.To)
+			require.Equal(t, true, aliasAfter.Meta[graph.MetaGoLocalCallAlias])
+			require.Equal(t, localStub, aliasAfter.To)
 		})
 	}
 }
@@ -234,8 +236,7 @@ func TestGoLocalCallSingleFileReuse(t *testing.T) {
 		meta       map[string]any
 		want       string
 	}{
-		{"parameter", "unresolved::go-local::cancel", map[string]any{graph.MetaGoBareLookup: true, graph.MetaGoLocalCallAlias: ""}, "unresolved::go-local::cancel"},
-		{"alias", "unresolved::cancel", map[string]any{graph.MetaGoBareLookup: true, graph.MetaGoLocalCallAlias: "cancel"}, "unresolved::cancel"},
+		{"local", "unresolved::go-local::cancel", map[string]any{graph.MetaGoBareLookup: true, graph.MetaGoLocalCallAlias: true}, "unresolved::go-local::cancel"},
 		{"unstamped", "unresolved::cancel", nil, target},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

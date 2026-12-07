@@ -466,12 +466,10 @@ func edgeReceiverType(e *graph.Edge) string {
 	return ""
 }
 
-// reuseIdentifier mirrors resolver.identifierFromTarget for the reuse key:
-// it extracts the bare referenced name and returns "" for targets a dedicated
-// global pass owns (import/pyrel/grpc), so those are never reused here.
+// reuseIdentifier returns the bare referenced name for the reuse key, or ""
+// for a local Go call or a target owned by a global pass (import/pyrel/grpc).
 func reuseIdentifier(e *graph.Edge) string {
 	if _, local := e.Meta[graph.MetaGoLocalCallAlias]; local {
-		// Only the resolver can prove the local's current package-function target.
 		return ""
 	}
 	target := graph.UnresolvedName(e.To)

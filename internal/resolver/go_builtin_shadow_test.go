@@ -70,13 +70,13 @@ func Count(xs []string) int { return 3 }`,
 	New(g).ResolveAll()
 	for _, tc := range []struct{ caller, target string }{
 		{"Shadow", ""},
-		{"LocalShadow", "p2/target.go::Count"},
+		{"LocalShadow", "unresolved::go-local::len"},
 		{"Builtin", "builtin::go::len"},
 		{"Later", "builtin::go::len"},
 		{"Sibling", "builtin::go::len"},
 		{"Reassigned", ""},
 		{"Append", ""},
-		{"Nested", "p2/target.go::Count"},
+		{"Nested", "unresolved::go-local::len"},
 		{"RHSShadowed", ""},
 		{"NonShort", ""},
 		{"CaseScope", ""},
@@ -111,7 +111,7 @@ func TestResolveGoBuiltinPackageShadowParity(t *testing.T) {
 	}
 }
 
-func TestResolveGoBuiltinAliasRequiresPackageFunction(t *testing.T) {
+func TestGoLocalCallAliasStaysUnresolved(t *testing.T) {
 	for _, tc := range []struct{ name, path, decl string }{
 		{"other_package", "p2/target.go", "package decoy\nfunc Count(xs []string) int { return 1 }"},
 		{"other_dir", "decoy/target.go", "package p2\nfunc Count(xs []string) int { return 1 }"},
@@ -123,12 +123,22 @@ func TestResolveGoBuiltinAliasRequiresPackageFunction(t *testing.T) {
 				"p2/flow.go": "package p2\nfunc Run(xs []string) int { len := Count; return len(xs) }",
 				tc.path:      tc.decl,
 			})
+			check := func() {
+				t.Helper()
+				const stub = "unresolved::go-local::len"
+				var args []string
+				for _, e := range g.GetOutEdges("p2/flow.go::Run#param:xs") {
+					if e.Kind == graph.EdgeArgOf {
+						args = append(args, e.To)
+					}
+				}
+				require.Equal(t, []string{stub}, args, "arg_of")
+				require.Equal(t, stub, goBuiltinShadowTestCall(t, g, "p2/flow.go::Run"))
+			}
 			New(g).ResolveAll()
-			target := goBuiltinShadowTestCall(t, g, "p2/flow.go::Run")
-			require.True(t, graph.IsUnresolvedTarget(target), "per-repo: got %s, want unresolved", target)
+			check()
 			NewCrossRepo(g).ResolveAll()
-			target = goBuiltinShadowTestCall(t, g, "p2/flow.go::Run")
-			require.True(t, graph.IsUnresolvedTarget(target), "cross-repo: got %s, want unresolved", target)
+			check()
 		})
 	}
 }
@@ -145,8 +155,8 @@ func Use(ctx context.Context) {
 }`, 5, "unresolved::go-local::cancel")
 }
 
-func TestGoLocalCallKeepsProvenFnValue(t *testing.T) {
-	checkGoCallSite(t, "func Use() { hook := Target; hook() }", 2, "p/decl.go::Target")
+func TestGoLocalCallAliasDoesNotBindTarget(t *testing.T) {
+	checkGoCallSite(t, "func Use() { hook := Target; hook() }", 2, "unresolved::go-local::hook")
 }
 
 func TestGoLocalCallLexicalScope(t *testing.T) {
@@ -162,21 +172,38 @@ func TestGoLocalCallLexicalScope(t *testing.T) {
 	}
 }
 
-func checkGoCallSite(t *testing.T, use string, line int, want string) {
+func TestGoLocalCallSpawns(t *testing.T) {
+	for _, tc := range []struct{ name, use, stub string }{
+		{"parameter", "func Use(hook func()) { go hook() }", "unresolved::go-local::hook"},
+		{"alias", "func Use() { f := cancel; go f() }", "unresolved::go-local::f"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkGoCallSite(t, tc.use, 2, tc.stub, graph.EdgeSpawns)
+		})
+	}
+}
+
+func checkGoCallSite(t *testing.T, use string, line int, want string, extra ...graph.EdgeKind) {
 	t.Helper()
 	g := buildMultiLangGraph(t, map[string]string{
 		"p/use.go":  "package p\n" + use,
-		"p/decl.go": "package p\nfunc hook() {}\nfunc cancel() {}\nfunc Target() {}",
+		"p/decl.go": "package p\nfunc hook() {}\nfunc cancel() {}\nfunc Target() {}\nfunc f() {}",
 	})
 	check := func(stage string) {
 		t.Helper()
-		var targets []string
-		for e := range graph.EdgesLightSeq(g, graph.EdgeCalls) {
-			if e.FilePath == "p/use.go" && e.Line == line {
-				targets = append(targets, e.To)
+		for _, kind := range append(extra, graph.EdgeCalls) {
+			var targets []string
+			for e := range g.EdgesByKind(kind) {
+				if e.FilePath == "p/use.go" && e.Line == line {
+					targets = append(targets, e.To)
+					if kind == graph.EdgeSpawns {
+						require.Equal(t, true, e.Meta[graph.MetaGoBareLookup], stage)
+						require.Equal(t, true, e.Meta[graph.MetaGoLocalCallAlias], stage)
+					}
+				}
 			}
+			require.Equal(t, []string{want}, targets, "%s %s", stage, kind)
 		}
-		require.Equal(t, []string{want}, targets, stage)
 	}
 	New(g).ResolveAll()
 	check("per-repo")

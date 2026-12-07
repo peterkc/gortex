@@ -5,21 +5,18 @@ import (
 	goparser "go/parser"
 	"go/scanner"
 	"go/token"
-	"go/types"
 
 	"github.com/zzet/gortex/internal/graph"
 )
 
-// goLocalCallAliases records local binding evidence by call byte offset.
-// An empty value means the binding is known, but its target is not. Use the
-// standard parser's lexical objects rather than reconstructing Go scopes from
-// line ranges (which cannot distinguish the two sides of a := or sibling blocks).
-// This does not type-check or load imports.
-func goLocalCallAliases(src []byte, calls []goDeferredCall) map[uint32]string {
+// goLocalCallSites records bare calls to local bindings by byte offset.
+// The standard parser distinguishes sibling blocks and the two sides of :=
+// without type-checking or loading imports.
+func goLocalCallSites(src []byte, calls []goDeferredCall) map[uint32]bool {
 	if !needsGoLocalCallParse(src, calls) {
 		return nil
 	}
-	return parseGoLocalCallAliases(src)
+	return parseGoLocalCallSites(src)
 }
 
 // Only parse when a bare call name also occurs outside a known call
@@ -63,59 +60,25 @@ func needsGoLocalCallParse(src []byte, calls []goDeferredCall) bool {
 	}
 }
 
-//nolint:staticcheck // See goLocalCallAliases. Obj and Scope are only syntactic binding evidence.
-func parseGoLocalCallAliases(src []byte) map[uint32]string {
+//nolint:staticcheck // Obj and Scope are only syntactic binding evidence.
+func parseGoLocalCallSites(src []byte) map[uint32]bool {
 	files := token.NewFileSet()
 	f, err := goparser.ParseFile(files, "source.go", src, 0)
 	if err != nil {
 		return nil
 	}
 	file := files.File(f.Pos())
-	writes := map[*ast.Object]int{}
-	initializers := map[*ast.AssignStmt]bool{}
-	shadowed := map[uint32]*ast.Ident{}
-	write := func(expr ast.Expr) {
-		if id, ok := ast.Unparen(expr).(*ast.Ident); ok && id.Obj != nil {
-			writes[id.Obj]++
-		}
-	}
-	ast.PreorderStack(f, nil, func(n ast.Node, ancestors []ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.AssignStmt:
-			for _, lhs := range n.Lhs {
-				write(lhs)
-			}
-			if _, ok := ancestors[len(ancestors)-1].(*ast.BlockStmt); ok && n.Tok == token.DEFINE {
-				initializers[n] = true
-			}
-		case *ast.RangeStmt:
-			if n.Tok == token.ASSIGN {
-				write(n.Key)
-				write(n.Value)
-			}
-		case *ast.UnaryExpr:
-			if n.Op == token.AND {
-				write(n.X) // An escaped address defeats the non-reassignment proof.
-			}
-		case *ast.CallExpr:
-			if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok && id.Obj != nil && f.Scope.Lookup(id.Name) != id.Obj {
-				shadowed[uint32(file.Offset(n.Pos()))] = id
-			}
-		}
-		return true
-	})
-	aliases := make(map[uint32]string, len(shadowed))
-	for offset, id := range shadowed {
-		aliases[offset] = ""
-		decl, ok := id.Obj.Decl.(*ast.AssignStmt)
-		if !ok || !initializers[decl] || decl.End() > id.Pos() || len(decl.Lhs) != 1 || len(decl.Rhs) != 1 || writes[id.Obj] != 1 {
+	local := make(map[uint32]bool)
+	for n := range ast.Preorder(f) {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
 			continue
 		}
-		if rhs, ok := decl.Rhs[0].(*ast.Ident); ok && rhs.Obj == f.Scope.Lookup(rhs.Name) && types.Universe.Lookup(rhs.Name) == nil {
-			aliases[offset] = rhs.Name
+		if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && id.Obj != nil && f.Scope.Lookup(id.Name) != id.Obj {
+			local[uint32(file.Offset(call.Pos()))] = true
 		}
 	}
-	return aliases
+	return local
 }
 
 // goDeferredArg pairs an argument edge emitted during the body walk with
@@ -125,13 +88,8 @@ type goDeferredArg struct {
 	edge  *graph.Edge
 }
 
-func stampGoLocalCall(edge *graph.Edge, alias string) {
-	edge.Meta[graph.MetaGoLocalCallAlias] = alias
-	if alias == "" {
-		// A qualified local stub cannot be rewritten by either builtin lookup
-		// (including the identity-only store path) or bare-name resolution.
-		edge.To = "unresolved::go-local::" + graph.UnresolvedName(edge.To)
-		return
-	}
-	edge.To = "unresolved::" + alias
+func stampGoLocalCall(edge *graph.Edge) {
+	edge.Meta[graph.MetaGoLocalCallAlias] = true
+	// A qualified local stub cannot be rewritten by builtin or bare-name lookup.
+	edge.To = "unresolved::go-local::" + graph.UnresolvedName(edge.To)
 }

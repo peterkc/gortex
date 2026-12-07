@@ -1204,10 +1204,5 @@ func ConfidenceLabelFor(kind EdgeKind, confidence float64) string {
 // property a true instantiation guarantees and the impostors never have.
 const MetaGenericInstantiation = "generic_instantiation"
 
-const (
-	// MetaGoLocalCallAlias marks a bare call bound to a local. Its value names
-	// a package-function alias, or is empty if there is no proven target.
-	MetaGoLocalCallAlias = "go_local_call_alias"
-	// MetaGoPackageName is the package clause on a Go file node.
-	MetaGoPackageName = "go_package_name"
-)
+// MetaGoLocalCallAlias marks a Go call through a parameter or local variable.
+const MetaGoLocalCallAlias = "go_local_call_alias"

@@ -40,13 +40,13 @@ func TestGoBuiltinShadowParseGate(t *testing.T) {
 				}
 			})
 			require.NotEmpty(t, calls)
-			aliases := goLocalCallAliases(src, calls)
+			sites := goLocalCallSites(src, calls)
 			if !tc.parse {
 				// The parser returns a non-nil map even when nothing binds.
-				require.Nil(t, aliases, "the second parse should be skipped")
+				require.Nil(t, sites, "the second parse should be skipped")
 				return
 			}
-			require.Contains(t, aliases, calls[0].callNode.StartByte(), "the shadow must reach lexical analysis")
+			require.Contains(t, sites, calls[0].callNode.StartByte(), "the shadow must reach lexical analysis")
 		})
 	}
 }
