@@ -595,7 +595,7 @@ func rebuildDependencySeed(n *graph.Node) bool {
 func (b *BuildStore) checkContractEndpoints(ctx context.Context, budget *contractsSealBudget, revision uint32) error {
 	prefix := contractBatchKey('e', nil)
 	return pendingVisit(ctx, b.pending, prefix, func(r row) error {
-		e, releaseDecode, err := pendingSealValue(b.pending, budget, "endpoint-edge", r.key[len(prefix):], decodeEdge)
+		e, releaseDecode, err := pendingSealValue(b.pending, nil, "endpoint-edge", r.key[len(prefix):], decodeEdge)
 		if err != nil {
 			return err
 		}
