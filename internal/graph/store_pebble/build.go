@@ -293,7 +293,7 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		return nil
 	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyNode}, func(r row) error {
-		n, releaseDecode, err := borrowSealValue(gold.budget, "collect-node", r, decodeNode)
+		n, releaseDecode, err := borrowSealValue(nil, "collect-node", r, decodeNode)
 		if err != nil {
 			return err
 		}
