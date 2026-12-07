@@ -519,6 +519,6 @@ func (e rebuildBuiltinReceiverExtractor) AssetClass() parser.AssetClass {
 
 func (e rebuildBuiltinReceiverExtractor) ExtractWithOptions(path string, src []byte, opts parser.ExtractionOptions) (*parser.ExtractionResult, error) {
 	opts.CaptureBuiltinReceiverFacts = true
-	opts.CaptureJSTSImportFacts = capturesRebuildJSTSModuleFacts(e.Extractor.Language())
+	opts.CaptureJSTSImportFacts = capturesRebuildJSTSModuleFacts(e.Language())
 	return e.capture.ExtractWithOptions(path, src, opts)
 }
