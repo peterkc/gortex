@@ -89,8 +89,8 @@ func borrowSealValue[T any](b *contractsSealBudget, path string, r row, decode f
 	return v, release, nil
 }
 
-func pendingSealValue[T any](b *BuildStore, budget *contractsSealBudget, path string, key []byte, decode func([]byte) (T, error)) (v T, release func(), err error) {
-	v, err = pendingGet(b.pending, key, func(raw []byte) (T, error) {
+func pendingSealValue[T any](db pendingGetter, budget *contractsSealBudget, path string, key []byte, decode func([]byte) (T, error)) (v T, release func(), err error) {
+	v, err = pendingGet(db, key, func(raw []byte) (T, error) {
 		var err error
 		var value T
 		value, release, err = borrowSealValue(budget, path, row{key, raw}, decode)
