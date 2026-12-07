@@ -7,6 +7,56 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 )
 
+func TestCrossRepoGoInterfaceDispatchControls(t *testing.T) {
+	const callerFile = "consumer/pkg/call.go"
+	const caller = callerFile + "::Call"
+	const providerFile = "provider/pkg/methods.go"
+	const want = providerFile + "::Worker.Run"
+
+	for _, tc := range []struct {
+		name, file, repo, language string
+		kind                       graph.NodeKind
+	}{
+		{"concrete", callerFile, "consumer", "go", graph.KindType},
+		{"other-directory", "consumer/other/types.go", "consumer", "go", graph.KindInterface},
+		// Nested prefixes can put different repos' graph paths in the same directory.
+		{"other-repo", "consumer/pkg/types.go", "consumer/pkg", "go", graph.KindInterface},
+		// An unscoped receiver lookup would mistake the TypeScript interface for a Go type.
+		{"other-language", "consumer/pkg/types.ts", "consumer", "typescript", graph.KindInterface},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := graph.New()
+			g.AddBatch([]*graph.Node{
+				{ID: callerFile, Kind: graph.KindFile, Name: "call.go", FilePath: callerFile, Language: "go", RepoPrefix: "consumer"},
+				{ID: caller, Kind: graph.KindFunction, Name: "Call", FilePath: callerFile, Language: "go", RepoPrefix: "consumer"},
+				{ID: tc.file + "::Worker", Kind: tc.kind, Name: "Worker", FilePath: tc.file, Language: tc.language, RepoPrefix: tc.repo},
+				{ID: want, Kind: graph.KindMethod, Name: "Run", FilePath: providerFile, Language: "go", RepoPrefix: "provider", Meta: map[string]any{"receiver": "Worker"}},
+				{ID: providerFile + "::Other.Run", Kind: graph.KindMethod, Name: "Run", FilePath: providerFile, Language: "go", RepoPrefix: "provider", Meta: map[string]any{"receiver": "Other"}},
+			}, []*graph.Edge{{
+				From: caller, To: "unresolved::*.Run", Kind: graph.EdgeCalls, FilePath: callerFile,
+				Meta: map[string]any{"receiver_type": "Worker"},
+			}})
+			// Only the cross-repo pass may bind the imported method candidates.
+			wireImport(g, callerFile, "provider", providerFile)
+			if tc.repo != "consumer" {
+				wireImport(g, callerFile, tc.repo, tc.file)
+			}
+			master := New(g)
+			master.SetStampTerminal(true)
+			_, err := master.ResolveAllContext(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "unresolved::*.Run", storedOutEdge(t, g, caller, graph.EdgeCalls).To, "after per-repo resolution")
+
+			_, err = NewCrossRepo(g).ResolveAllContext(t.Context())
+			require.NoError(t, err)
+			call := storedOutEdge(t, g, caller, graph.EdgeCalls)
+			require.Equal(t, want, call.To, "after cross-repo resolution")
+			require.Equal(t, graph.OriginASTResolved, call.Origin)
+			require.True(t, call.CrossRepo)
+		})
+	}
+}
+
 func TestCrossRepoPreservesGoPackageGuardAcrossWithdrawalAndRestore(t *testing.T) {
 	for name, open := range map[string]func(*testing.T) graph.Store{
 		"memory": func(*testing.T) graph.Store { return graph.New() },
