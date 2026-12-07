@@ -496,7 +496,7 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, budget *contractsSe
 		if err := b.claimContractRow('c', key); err != nil {
 			return err
 		}
-		old, releaseDecode, err := pendingSealValue(b.pending, budget, "batch-edge", key, decodeEdge)
+		old, releaseDecode, err := pendingSealValue(b.pending, nil, "batch-edge", key, decodeEdge)
 		if err != nil {
 			return err
 		}
