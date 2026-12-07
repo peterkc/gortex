@@ -29,25 +29,60 @@ func (s *Snapshot) ScopedOutlineCounts(scope graph.NodeScope) (graph.OutlineCoun
 	return s.ScopedOutlineCountsFiltered(scope, graph.OutlineEdgeFilter{})
 }
 
+// StagedOutline is the node summary and the relation sections a caller requested.
+type StagedOutline struct {
+	graph.OutlineCounts
+	Files int
+	Mains []*graph.Node
+}
+
+// StagedOutlineCounts reads only the requested sections. The caller must check
+// the matching stages and relation coverage on this snapshot first.
+func (s *Snapshot) StagedOutlineCounts(ctx context.Context, scope graph.NodeScope, withImports, withEdges bool) (StagedOutline, error) {
+	return s.scopedOutlineCounts(ctx, scope, graph.OutlineEdgeFilter{}, withImports, withEdges)
+}
+
 func (s *Snapshot) ScopedOutlineCountsFiltered(scope graph.NodeScope, filter graph.OutlineEdgeFilter) (graph.OutlineCounts, error) {
-	out := graph.OutlineCounts{ByLanguage: make(map[string]int)}
+	out, err := s.scopedOutlineCounts(context.Background(), scope, filter, true, true)
+	s.retain(err)
+	return out.OutlineCounts, err
+}
+
+func (s *Snapshot) scopedOutlineCounts(ctx context.Context, scope graph.NodeScope, filter graph.OutlineEdgeFilter, withImports, withEdges bool) (StagedOutline, error) {
+	out := StagedOutline{OutlineCounts: graph.OutlineCounts{ByLanguage: make(map[string]int)}}
 	type outlineNode struct {
 		kind graph.NodeKind
 		path string
 	}
 	allowed := make(map[string]outlineNode)
-	admit := func(n *graph.Node) bool {
+	admit := func(n *graph.Node) (bool, error) {
 		if scope.Allows(n) {
-			allowed[n.ID] = outlineNode{kind: n.Kind, path: n.FilePath}
+			if withImports || withEdges {
+				allowed[n.ID] = outlineNode{kind: n.Kind, path: n.FilePath}
+			}
 			out.TotalNodes++
 			if n.Language != "" {
 				out.ByLanguage[n.Language]++
 			}
+			if n.Kind == graph.KindFile {
+				out.Files++
+			}
+			if n.Name == "main" && (n.Kind == graph.KindFunction || n.Kind == graph.KindMethod) {
+				out.Mains = append(out.Mains, n)
+			}
 		}
-		return true
+		return true, nil
 	}
 	if len(scope.RepoAllow) == 0 {
-		decodeRows(s, []byte{familyNode}, decodeNodeLight, admit)
+		if err := scan(ctx, s, []byte{familyNode}, func(_, raw []byte) (bool, error) {
+			n, err := decodeNodeLight(raw)
+			if err != nil {
+				return false, err
+			}
+			return admit(n)
+		}); err != nil {
+			return StagedOutline{}, err
+		}
 	} else {
 		// NodeScope admits unowned nodes even with a repository narrow.
 		repos := []string{""}
@@ -56,10 +91,15 @@ func (s *Snapshot) ScopedOutlineCountsFiltered(scope graph.NodeScope, filter gra
 				repos = append(repos, repo)
 			}
 		}
-		s.NodesLightInScopeSeq(repos, nil)(admit)
+		slices.Sort(repos)
+		for _, repo := range repos {
+			if err := s.scanIndexedNodes(ctx, keyStrings([]byte{familyRepo}, repo), decodeNodeLight, admit); err != nil {
+				return StagedOutline{}, err
+			}
+		}
 	}
 	if err := s.ReadError(); err != nil {
-		return graph.OutlineCounts{}, err
+		return StagedOutline{}, err
 	}
 	imports := make(map[string]int)
 	decode := decodeEdgeLight
@@ -70,24 +110,40 @@ func (s *Snapshot) ScopedOutlineCountsFiltered(scope graph.NodeScope, filter gra
 	for _, id := range slices.Sorted(maps.Keys(allowed)) {
 		n := allowed[id]
 		node := graph.Node{Kind: n.kind}
-		decodeRows(s, keyStrings([]byte{familyEdge, edgeOut}, id), decode, func(e *graph.Edge) bool {
-			if to, ok := allowed[e.To]; ok && filter.Allows(e, &node, &graph.Node{Kind: to.kind}) {
-				out.TotalEdges++
+		if withEdges {
+			prefix := keyStrings([]byte{familyEdge, edgeOut}, id)
+			if err := scan(ctx, s, prefix, func(_, raw []byte) (bool, error) {
+				e, err := decode(raw)
+				if err != nil {
+					return false, err
+				}
+				if to, ok := allowed[e.To]; ok && filter.Allows(e, &node, &graph.Node{Kind: to.kind}) {
+					out.TotalEdges++
+				}
+				return true, nil
+			}); err != nil {
+				return StagedOutline{}, err
 			}
-			return true
-		})
+		}
 		// Imports are scoped at the target, including imports from outside
 		// the selected repositories. The incoming kind key bounds that read.
-		if !slices.Contains(filter.ExcludeKinds, graph.EdgeImports) {
+		if withImports && !slices.Contains(filter.ExcludeKinds, graph.EdgeImports) {
 			prefix := keyStrings([]byte{familyEdge, edgeIn}, id, string(graph.EdgeImports))
-			decodeRows(s, prefix, decode, func(e *graph.Edge) bool {
+			if err := scan(ctx, s, prefix, func(_, raw []byte) (bool, error) {
+				e, err := decode(raw)
+				if err != nil {
+					return false, err
+				}
 				var from *graph.Node
 				if source, ok := allowed[e.From]; ok {
 					from = &graph.Node{Kind: source.kind}
 				} else if len(filter.ExcludeNodeKinds) != 0 {
 					var ok bool
 					if from, ok = outsideSources[e.From]; !ok {
-						from = s.lightNode(e.From)
+						from, err = point(s, keyStrings([]byte{familyNode}, e.From), decodeNodeLight)
+						if err != nil {
+							return false, err
+						}
 						outsideSources[e.From] = from
 					}
 				}
@@ -98,17 +154,16 @@ func (s *Snapshot) ScopedOutlineCountsFiltered(scope graph.NodeScope, filter gra
 					}
 					imports[path]++
 				}
-				return true
-			})
-		}
-		if err := s.ReadError(); err != nil {
-			return graph.OutlineCounts{}, err
+				return true, nil
+			}); err != nil {
+				return StagedOutline{}, err
+			}
 		}
 	}
 	for path, count := range imports {
 		out.FileImports = append(out.FileImports, graph.FileImportCountRow{FilePath: path, Count: count})
 	}
-	return out, nil
+	return out, ctx.Err()
 }
 
 func (s *Snapshot) NodesByKindInRepos(kind graph.NodeKind, repos []string) iter.Seq[*graph.Node] {

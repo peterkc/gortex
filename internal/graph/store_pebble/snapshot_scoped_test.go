@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,40 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 )
+
+func TestSnapshotOutlineStageCounts(t *testing.T) {
+	_, _, snap := pairedSnapshot(t, []*graph.Node{
+		{ID: "a.go", Kind: graph.KindFile, RepoPrefix: "repo", Language: "go"},
+		{ID: "main", Kind: graph.KindFunction, Name: "main", RepoPrefix: "repo", Language: "go"},
+		{ID: "outside", Kind: graph.KindFunction, RepoPrefix: "other", Language: "python"},
+	}, []*graph.Edge{
+		{From: "main", To: "a.go", Kind: graph.EdgeCalls},
+		{From: "outside", To: "a.go", Kind: graph.EdgeImports},
+	})
+	reads := trackSnapshotReads(snap)
+	type mark struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), mark{}, true))
+	defer cancel()
+	scope := graph.NodeScope{RepoAllow: map[string]bool{"repo": true}}
+	got, err := snap.StagedOutlineCounts(ctx, scope, false, false)
+	require.NoError(t, err)
+	require.Equal(t, 2, got.TotalNodes)
+	require.Equal(t, 1, got.Files)
+	require.Equal(t, map[string]int{"go": 2}, got.ByLanguage)
+	require.Len(t, got.Mains, 1)
+	require.Equal(t, "main", got.Mains[0].ID)
+	require.Equal(t, []string{string(keyStrings([]byte{familyRepo}, "")), string(keyStrings([]byte{familyRepo}, "repo"))}, reads.scans)
+	for _, readCtx := range reads.scanContexts {
+		require.Equal(t, true, readCtx.Value(mark{}))
+	}
+	got, err = snap.StagedOutlineCounts(ctx, scope, true, true)
+	require.NoError(t, err)
+	require.Equal(t, 1, got.TotalEdges)
+	require.Equal(t, []graph.FileImportCountRow{{FilePath: "a.go", Count: 1}}, got.FileImports)
+	cancel()
+	_, err = snap.StagedOutlineCounts(ctx, scope, true, true)
+	require.ErrorIs(t, err, context.Canceled)
+}
 
 func TestSnapshotScopedOutlineReadBounds(t *testing.T) {
 	nodes := []*graph.Node{

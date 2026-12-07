@@ -40,6 +40,9 @@ type rebuildProfileFixture struct {
 	edges      []*graph.Edge
 	text       map[string]string
 	danglingID string
+
+	outlineRelations store_pebble.StageTables
+	outlineContracts store_pebble.StageTables
 }
 
 func stageRebuildProfile(t *testing.T, profile store_pebble.Profile, marker byte, stop store_pebble.Stage, deferred []string) *rebuildProfileFixture {
@@ -81,6 +84,11 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	for i, id := range ids[3:] {
 		f.edges = append(f.edges, edge("seed", id, graph.EdgeCalls, 10+i), edge(id, ids[2], incoming[i], 20+i))
 	}
+	if marker == 5 {
+		f.nodes[0].Name = "main"
+		f.nodes = append(f.nodes, &graph.Node{ID: file, Name: "a.go", FilePath: file, RepoPrefix: "repo", Kind: graph.KindFile, Language: "go"})
+		f.edges = append(f.edges, edge("seed", file, graph.EdgeImports, 31))
+	}
 	const specifier = "example.org/outside::Export"
 	raw := edge("seed", "unresolved::import::example.org/outside::Export", graph.EdgeImports, 4)
 	require.NoError(t, worker.AddParsedFile("repo", store_pebble.ParseFacts{
@@ -115,7 +123,7 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	base, err := worker.RetainFileGraph(ctx, fileGraph)
 	require.NoError(t, err)
 	f.publish(t, fileGraph)
-	if stop == store_pebble.StageFileGraph {
+	if stop == store_pebble.StageFileGraph && marker != 5 {
 		return f
 	}
 	var valid bool
@@ -130,6 +138,16 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	require.NoError(t, worker.CheckRebuildIsolationCoverage(deferred))
 	relations, err := worker.PrepareRelations(ctx, t.TempDir(), base, nil)
 	require.NoError(t, err)
+	if marker == 5 {
+		f.outlineRelations = relations
+		if len(deferred) == 0 {
+			retained, err := worker.RetainRelations(ctx, base, relations)
+			require.NoError(t, err)
+			f.outlineContracts, err = worker.PrepareContracts(ctx, t.TempDir(), retained, func(func(store_pebble.RebuildContractBatch, error) bool) {}, store_pebble.ContractCoverage{})
+			require.NoError(t, err)
+		}
+		return f
+	}
 	f.publish(t, relations)
 	if stop == store_pebble.StageRelations {
 		return f
@@ -287,6 +305,148 @@ func requireRebuildProfile(t *testing.T, obj map[string]any, profile store_pebbl
 	t.Helper()
 	require.Equal(t, map[string]any{"profile": string(profile)}, obj["index"])
 	require.Equal(t, map[string]any{"stage": "search", "pending": []any{}}, obj["freshness"])
+}
+
+func TestRebuildMCPGetSymbolDeclarations(t *testing.T) {
+	manifest := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageManifest, nil)
+	manifest.counts(t, 0, 0)
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageFileGraph, nil)
+	f.counts(t, 3, 0)
+	var opens, releases atomic.Int32
+	current := manifest
+	checkout := t.TempDir()
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.graph.AddNode(&graph.Node{ID: "sibling::OnlyNative", Name: "OnlyNative", Kind: graph.KindFunction, RepoPrefix: "sibling"})
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		opens.Add(1)
+		return RebuildSnapshotPin{Snapshot: current.head.OpenSnapshot(), Release: func() { releases.Add(1) }, RepoPrefix: "repo", CheckoutRoot: checkout}, nil
+	}
+	got := rebuildWireJSON(t, srv, "get_symbol", map[string]any{"id": "seed"}, true)
+	require.Equal(t, "stage_pending", got["error_code"])
+	require.Equal(t, map[string]any{"need": "file_graph", "published": "manifest"}, got["data"])
+	require.NotContains(t, got, "id")
+	current = f
+	pending := map[string]any{"stage": "file_graph", "pending": []any{"relations", "contracts", "derived", "search"}, "complete": false}
+	decl := rebuildWireJSON(t, srv, "get_symbol", map[string]any{"id": "seed"}, false)
+	require.Equal(t, "seed", decl["id"])
+	require.Equal(t, "repo/src/a.go", decl["file_path"])
+	require.Equal(t, filepath.Join(checkout, "src/a.go"), decl["absolute_file_path"])
+	require.Equal(t, pending, decl["freshness"])
+	require.Equal(t, "declarations", decl["scope"])
+	require.Equal(t, map[string]any{"profile": "default"}, decl["index"])
+	for i, args := range []map[string]any{
+		{"id": "missing"}, {"id": "sibling::OnlyNative"}, {"id": filepath.Join(filepath.Dir(checkout), "a.go") + "::seed"}, {"id": "seed", "repo": "sibling"},
+	} {
+		got := rebuildWireJSONContext(t, WithSessionID(t.Context(), []string{"missing", "sibling", "outside", "repo"}[i]), srv, "get_symbol", args, false)
+		require.Equal(t, "symbol_not_found", got["condition"])
+		require.Equal(t, "declarations", got["scope"])
+		require.Contains(t, got["message"], "no source declaration")
+		require.Equal(t, pending, got["freshness"])
+		require.NotContains(t, got, "file_path")
+	}
+	for _, args := range []map[string]any{{"id": "config::PORT"}, {"id": "seed", requiredCapabilitiesArgName: []any{"graph.contracts"}}} {
+		got := rebuildWireJSON(t, srv, "get_symbol", args, true)
+		require.Equal(t, "stage_pending", got["error_code"])
+		require.Equal(t, map[string]any{"need": "contracts", "published": "file_graph"}, got["data"])
+	}
+	require.EqualValues(t, 8, opens.Load())
+	require.Equal(t, opens.Load(), releases.Load())
+	native := rebuildFixtureServer(t, f, nil)
+	args := map[string]any{"id": "seed", "detail": "full"}
+	got = rebuildWireJSON(t, srv, "get_symbol", args, false)
+	require.Equal(t, rebuildWireJSON(t, native, "get_symbol", args, false), got)
+	require.NotContains(t, got, "freshness")
+	require.EqualValues(t, 8, opens.Load())
+}
+
+func TestRebuildMCPRepoOutlineStages(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 5, store_pebble.StageFileGraph, nil)
+	f.counts(t, 4, 0)
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.graph.AddNode(&graph.Node{ID: "native-only", Kind: graph.KindFile, FilePath: "native.go", Language: "python"})
+	native := rebuildWireJSON(t, srv, "get_repo_outline", nil, false)
+	require.NotContains(t, native, "sections")
+	require.NotContains(t, native, "freshness")
+	var opened, released atomic.Int32
+	srv.pinRebuildSnapshot = func(ctx context.Context) (RebuildSnapshotPin, error) {
+		snap := f.head.OpenSnapshot()
+		if opened.Add(1) == 1 {
+			if _, err := f.head.PublishStage(ctx, f.outlineRelations); err != nil {
+				_ = snap.Close()
+				return RebuildSnapshotPin{}, err
+			}
+		}
+		return RebuildSnapshotPin{Snapshot: snap, Release: func() { released.Add(1) }, RepoPrefix: "repo"}, nil
+	}
+	readOutlineJSON := func(server *Server) (map[string]any, string) {
+		t.Helper()
+		text := rebuildWireText(t, callToolFrame(t, server, t.Context(), "get_repo_outline", map[string]any{"format": "json"}), false)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &body))
+		return body, text
+	}
+	checkCommon := func(got map[string]any) map[string]any {
+		t.Helper()
+		require.NotContains(t, got, "files")
+		require.NotContains(t, got, "communities")
+		require.NotContains(t, got, "hotspots")
+		require.Equal(t, []string{"seed"}, rebuildResultIDs(t, got, "entry_points"))
+		summary := got["summary"].(map[string]any)
+		require.Equal(t, float64(1), summary["files"])
+		require.Equal(t, float64(4), summary["total_nodes"])
+		require.Equal(t, []any{map[string]any{"name": "go", "nodes": float64(4)}}, summary["languages"])
+		return summary
+	}
+	first, firstText := readOutlineJSON(srv)
+	require.Equal(t, map[string]any{"relations": "pending", "summary": "available", "entry_points": "available", "communities": "unsupported", "hotspots": "unsupported"}, first["sections"])
+	firstSummary := checkCommon(first)
+	require.NotContains(t, firstSummary, "total_edges")
+	require.NotContains(t, first, "most_imported_files")
+	require.Equal(t, map[string]any{"stage": "file_graph", "pending": []any{"relations", "contracts", "derived", "search"}, "complete": false}, first["freshness"])
+	require.Equal(t, `{"entry_points":[{"file_path":"repo/src/a.go","id":"seed","name":"main"}],"freshness":{"complete":false,"pending":["relations","contracts","derived","search"],"stage":"file_graph"},"index":{"profile":"default"},"sections":{"communities":"unsupported","entry_points":"available","hotspots":"unsupported","relations":"pending","summary":"available"},"summary":{"files":1,"languages":[{"name":"go","nodes":4}],"primary_language":"go","total_nodes":4}}`, firstText)
+	require.EqualValues(t, 1, released.Load())
+	f.counts(t, 4, 4)
+	ctx := WithSessionID(t.Context(), t.Name())
+	srv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+	imports := []any{map[string]any{"path": "repo/src/a.go", "import_count": float64(1)}}
+	relations := rebuildWireJSONContext(t, ctx, srv, "explore", map[string]any{"operation": "outline", "format": "json"}, false)
+	require.Equal(t, map[string]any{"relations": "pending", "summary": "available", "entry_points": "available", "communities": "unsupported", "hotspots": "unsupported"}, relations["sections"])
+	relationsSummary := checkCommon(relations)
+	require.NotContains(t, relationsSummary, "total_edges")
+	require.NotContains(t, relations, "most_imported_files")
+	require.Equal(t, map[string]any{"stage": "relations", "pending": []any{"contracts", "derived", "search"}, "complete": false}, relations["freshness"])
+	f.publish(t, f.outlineContracts)
+	f.reopen(t)
+	f.counts(t, 4, 4)
+	complete := rebuildWireJSON(t, srv, "get_repo_outline", nil, false)
+	require.Equal(t, map[string]any{"relations": "available", "summary": "available", "entry_points": "available", "communities": "unsupported", "hotspots": "unsupported"}, complete["sections"])
+	completeSummary := checkCommon(complete)
+	require.Equal(t, float64(3), completeSummary["total_edges"])
+	require.Equal(t, imports, complete["most_imported_files"])
+	require.Equal(t, map[string]any{"stage": "contracts", "pending": []any{"derived", "search"}}, complete["freshness"])
+	require.EqualValues(t, 3, opened.Load())
+	require.Equal(t, opened.Load(), released.Load())
+	wrong := rebuildWireJSONContext(t, WithSessionID(t.Context(), "outline-wrong-owner"), srv, "get_repo_outline", map[string]any{"repo": "other"}, false)
+	require.Equal(t, float64(0), wrong["summary"].(map[string]any)["files"])
+	require.Equal(t, float64(0), wrong["summary"].(map[string]any)["total_nodes"])
+
+	mixed := stageRebuildProfile(t, store_pebble.DefaultProfile, 5, store_pebble.StageFileGraph, []string{"python"})
+	mixed.publish(t, mixed.outlineRelations)
+	mixed.counts(t, 4, 4)
+	got, mixedText := readOutlineJSON(rebuildFixtureServer(t, mixed, mixed.pin))
+	require.Equal(t, map[string]any{"relations": "links_not_available", "summary": "available", "entry_points": "available", "communities": "unsupported", "hotspots": "unsupported"}, got["sections"])
+	mixedSummary := checkCommon(got)
+	require.NotContains(t, mixedSummary, "total_edges")
+	require.NotContains(t, got, "most_imported_files")
+	require.Equal(t, map[string]any{"stage": "relations", "pending": []any{"contracts", "derived", "search"}, "complete": false, "coverage": "links not available for python"}, got["freshness"])
+	require.Equal(t, `{"entry_points":[{"file_path":"repo/src/a.go","id":"seed","name":"main"}],"freshness":{"complete":false,"coverage":"links not available for python","pending":["contracts","derived","search"],"stage":"relations"},"index":{"profile":"default"},"sections":{"communities":"unsupported","entry_points":"available","hotspots":"unsupported","relations":"links_not_available","summary":"available"},"summary":{"files":1,"languages":[{"name":"go","nodes":4}],"primary_language":"go","total_nodes":4}}`, mixedText)
+
+	manifest := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageManifest, nil)
+	manifest.counts(t, 0, 0)
+	pending := rebuildWireJSON(t, rebuildFixtureServer(t, manifest, manifest.pin), "get_repo_outline", nil, true)
+	require.Equal(t, "stage_pending", pending["error_code"])
+	require.Equal(t, map[string]any{"need": "file_graph", "published": "manifest"}, pending["data"])
+	require.NotContains(t, pending, "summary")
 }
 
 func TestRebuildMCPProfileSearch(t *testing.T) {

@@ -28,6 +28,7 @@ type RecoverableGuidance struct {
 	Message        string         `json:"message"`
 	SuggestedTools []string       `json:"suggested_tools,omitempty"`
 	TrackCommand   string         `json:"track_command,omitempty"`
+	Scope          string         `json:"scope,omitempty"`
 	Data           map[string]any `json:"data,omitempty"`
 }
 

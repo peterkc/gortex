@@ -1721,6 +1721,9 @@ func reindexedReceiptPath(paths []string, root string, result *indexer.IndexResu
 }
 
 func (s *Server) handleGetSymbol(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		return s.handleRebuildSymbol(ctx, req, read)
+	}
 	id, err := s.symbolIDArg(ctx, req)
 	if err != nil {
 		return mcp.NewToolResultError("id is required"), nil

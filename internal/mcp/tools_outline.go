@@ -10,6 +10,7 @@ import (
 
 	"github.com/zzet/gortex/internal/analysis"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/query"
 )
 
@@ -25,6 +26,9 @@ import (
 // follows up with smart_context, find_usages, etc. on specific symbols
 // surfaced here.
 func (s *Server) handleGetRepoOutline(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		return s.handleRebuildRepoOutline(ctx, req, read)
+	}
 
 	// Bound sessions aggregate the request reader's scope in the backend.
 	// Keep unbound sessions on the cached Stats / EdgeCount path.
@@ -60,6 +64,72 @@ func (s *Server) handleGetRepoOutline(ctx context.Context, req mcp.CallToolReque
 	return s.respondJSONOrTOON(ctx, req, payload)
 }
 
+func (s *Server) handleRebuildRepoOutline(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead) (*mcp.CallToolResult, error) {
+	if err := read.snapshot.RequireStage(store_pebble.StageFileGraph); err != nil {
+		return nil, err
+	}
+	resolved, refusal := s.resolveScope(ctx, req, IntentAnalyze)
+	if refusal != nil {
+		return refusal, nil
+	}
+	sections := map[string]string{
+		"summary":      "available",
+		"entry_points": "available",
+		"relations":    "pending",
+		"communities":  "unsupported",
+		"hotspots":     "unsupported",
+	}
+	var pending *store_pebble.ErrStagePending
+	var links *store_pebble.ErrLinksNotAvailable
+	err := read.snapshot.RequireRelationCoverageContext(ctx, nil, nil)
+	switch {
+	case errors.As(err, &pending):
+		// The entire relation section waits for both Relations and Contracts.
+	case errors.As(err, &links):
+		sections["relations"] = "links_not_available"
+		read.coverage = links.Error()
+	case err != nil:
+		return nil, err
+	default:
+		if err := read.snapshot.RequireStage(store_pebble.StageContracts); err == nil {
+			sections["relations"] = "available"
+		} else if !errors.As(err, &pending) {
+			return nil, err
+		}
+	}
+	withRelations := sections["relations"] == "available"
+	read.partial = !withRelations
+	var counts store_pebble.StagedOutline
+	session, bound := s.sessionScopeOptions(ctx)
+	if rebuildFileScopeAllows(queryOptionsForResolvedScope(resolved), read.checkout) &&
+		(!bound || rebuildFileScopeAllows(session, read.checkout)) {
+		scope := graph.NodeScope{WorkspaceID: resolved.WorkspaceID, ProjectID: resolved.ProjectID, RepoAllow: resolved.RepoAllow}
+		if read.checkout.RepoPrefix != "" {
+			scope.RepoAllow = map[string]bool{read.checkout.RepoPrefix: true}
+		}
+		counts, err = read.snapshot.StagedOutlineCounts(ctx, scope, withRelations, withRelations)
+		if err != nil {
+			return nil, err
+		}
+	}
+	summary := outlineLanguageSummary(counts.TotalNodes, counts.ByLanguage)
+	summary["files"] = counts.Files
+	payload := map[string]any{
+		"summary":      summary,
+		"sections":     sections,
+		"entry_points": entryPointsForNodes(counts.Mains, nil, 10),
+	}
+	if withRelations {
+		summary["total_edges"] = counts.TotalEdges
+		imports := make(map[string]int, len(counts.FileImports))
+		for _, row := range counts.FileImports {
+			imports[row.FilePath] = row.Count
+		}
+		payload["most_imported_files"] = rankImportedFiles(imports, outlineMostImportedLimit)
+	}
+	return s.respondJSONOrTOON(ctx, req, payload)
+}
+
 const outlineMostImportedLimit = 10
 
 type outlineLanguage struct {
@@ -67,11 +137,32 @@ type outlineLanguage struct {
 	Nodes int    `json:"nodes"`
 }
 
+func outlineLanguageSummary(total int, langCounts map[string]int) map[string]any {
+	const topLanguagesN = 5
+	var languages []outlineLanguage
+	for name, n := range langCounts {
+		languages = append(languages, outlineLanguage{Name: name, Nodes: n})
+	}
+	sort.Slice(languages, func(i, j int) bool {
+		if languages[i].Nodes != languages[j].Nodes {
+			return languages[i].Nodes > languages[j].Nodes
+		}
+		return languages[i].Name < languages[j].Name
+	})
+	primaryLang := ""
+	if len(languages) > 0 {
+		primaryLang = languages[0].Name
+	}
+	if len(languages) > topLanguagesN {
+		languages = languages[:topLanguagesN]
+	}
+	return map[string]any{"total_nodes": total, "primary_language": primaryLang, "languages": languages}
+}
+
 func (s *Server) buildRepoOutline(ctx context.Context, reader graph.Reader, opts query.QueryOptions, bound bool) (map[string]any, error) {
 	const (
 		topHotspotsN    = 5
 		topEntryPointsN = 10
-		topLanguagesN   = 5
 	)
 
 	scope := graph.NodeScope{WorkspaceID: opts.WorkspaceID, ProjectID: opts.ProjectID, RepoAllow: opts.RepoAllow}
@@ -178,23 +269,6 @@ func (s *Server) buildRepoOutline(ctx context.Context, reader graph.Reader, opts
 		maps.Copy(langCounts, stats.ByLanguage)
 		totalScopedNodes = stats.TotalNodes
 	}
-	var languages []outlineLanguage
-	for name, n := range langCounts {
-		languages = append(languages, outlineLanguage{Name: name, Nodes: n})
-	}
-	sort.Slice(languages, func(i, j int) bool {
-		if languages[i].Nodes != languages[j].Nodes {
-			return languages[i].Nodes > languages[j].Nodes
-		}
-		return languages[i].Name < languages[j].Name
-	})
-	primaryLang := ""
-	if len(languages) > 0 {
-		primaryLang = languages[0].Name
-	}
-	if len(languages) > topLanguagesN {
-		languages = languages[:topLanguagesN]
-	}
 
 	// Edge count, bounded to edges whose endpoints are both in scope.
 	// Unbound sessions never set inScope, so the count is exactly
@@ -216,12 +290,8 @@ func (s *Server) buildRepoOutline(ctx context.Context, reader graph.Reader, opts
 		}
 	}
 
-	summary := map[string]any{
-		"total_nodes":      totalScopedNodes,
-		"total_edges":      totalEdges,
-		"primary_language": primaryLang,
-		"languages":        languages,
-	}
+	summary := outlineLanguageSummary(totalScopedNodes, langCounts)
+	summary["total_edges"] = totalEdges
 
 	// Communities — top N by member count, filtered to communities
 	// with at least one member inside the session's workspace.

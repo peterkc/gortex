@@ -38,6 +38,10 @@ type rebuildRead struct {
 	checkout     RebuildSnapshotPin
 	nameOnly     bool
 	manifestOnly bool
+
+	// partial and coverage describe a successful reply with withheld sections.
+	partial  bool
+	coverage string
 }
 
 func rebuildReadFromContext(ctx context.Context) *rebuildRead {
@@ -74,7 +78,7 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		capabilities.required = append(capabilities.required, nested.required...)
 		unsupported = unsupported || nested.requireComplete || len(nested.required) > 0 || len(nested.optional) > 0
 	}
-	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
+	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
 		if err := snap.RequireStage(store_pebble.StageContracts); err != nil {
 			return finishRebuildRead(ctx, leaf, read, nil, err)
 		}
@@ -95,6 +99,81 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 	return finishRebuildRead(ctx, leaf, read, res, err)
+}
+
+func (s *Server) handleRebuildSymbol(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead) (*mcp.CallToolResult, error) {
+	id, err := req.RequireString("id")
+	if err != nil {
+		return mcp.NewToolResultError("id is required"), nil
+	}
+	if err := read.snapshot.RequireStage(store_pebble.StageFileGraph); err != nil {
+		return nil, err
+	}
+	resolved, refusal := s.resolveScope(ctx, req, toolIntentForName(req.Params.Name))
+	if refusal != nil {
+		return refusal, nil
+	}
+	read.partial = read.witness.Stage == store_pebble.StageFileGraph
+	miss := func() *mcp.CallToolResult {
+		if !read.partial {
+			return symbolNotFoundGuidance(id)
+		}
+		return newRecoverableResult(RecoverableGuidance{
+			Condition:      ErrCodeSymbolNotFound,
+			Message:        fmt.Sprintf("no source declaration matches symbol id %q", id),
+			SuggestedTools: []string{"search_symbols"},
+			Scope:          "declarations",
+			Data:           map[string]any{"id": id},
+		})
+	}
+	session, bound := s.sessionScopeOptions(ctx)
+	if !rebuildFileScopeAllows(queryOptionsForResolvedScope(resolved), read.checkout) ||
+		(bound && !rebuildFileScopeAllows(session, read.checkout)) {
+		return miss(), nil
+	}
+	for _, candidate := range read.symbolIDs(id) {
+		node, err := read.snapshot.GetNodeContext(ctx, candidate)
+		if err != nil {
+			return nil, err
+		}
+		if node == nil || (node.RepoPrefix != "" && node.RepoPrefix != read.checkout.RepoPrefix) ||
+			!resolvedScopeAllowsNode(resolved, node) || !s.nodeInSessionScope(ctx, node) {
+			continue
+		}
+		s.sessionFor(ctx).recordSymbol(node.ID)
+		brief := s.withAbsPath(ctx, node).Brief()
+		if read.partial {
+			brief["scope"] = "declarations"
+		}
+		return s.respondScopedJSONOrTOON(ctx, req, brief, resolved)
+	}
+	return miss(), nil
+}
+
+func (r *rebuildRead) symbolIDs(id string) []string {
+	path, name, ok := strings.Cut(id, "::")
+	if !ok {
+		return []string{id}
+	}
+	if filepath.IsAbs(path) {
+		if !filepath.IsAbs(r.checkout.CheckoutRoot) {
+			return nil
+		}
+		rel, err := filepath.Rel(r.checkout.CheckoutRoot, path)
+		if err != nil {
+			return nil
+		}
+		path = rel
+	}
+	if !filepath.IsLocal(path) || filepath.Clean(path) == "." {
+		return nil
+	}
+	id = filepath.ToSlash(filepath.Clean(path)) + "::" + name
+	prefix := r.checkout.RepoPrefix
+	if prefix != "" && !strings.HasPrefix(id, prefix+"/") {
+		return []string{id, prefix + "/" + id}
+	}
+	return []string{id}
 }
 
 func (r *rebuildRead) absoluteFilePath(n *graph.Node) string {
@@ -149,6 +228,9 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 	profile := err == nil && res != nil && !res.IsError
 	incomplete := false
 	coverage := ""
+	if read != nil {
+		incomplete, coverage = read.partial, read.coverage
+	}
 	if err != nil {
 		var pending *store_pebble.ErrStagePending
 		var links *store_pebble.ErrLinksNotAvailable
