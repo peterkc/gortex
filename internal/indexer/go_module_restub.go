@@ -10,6 +10,11 @@ func goModuleRestubTarget(e *graph.Edge, fallback string) string {
 	if spec, ok := e.Meta["go_import"].(string); ok && spec != "" && e.CrossRepo && strings.HasSuffix(e.FilePath, ".go") {
 		return graph.UnresolvedMarker + "extern::" + spec
 	}
+	if !e.CrossRepo && strings.HasSuffix(e.FilePath, ".go") {
+		if target, _ := e.Meta["go_extern_target"].(string); strings.HasPrefix(target, graph.UnresolvedMarker+"extern::") {
+			return target
+		}
+	}
 	return fallback
 }
 
