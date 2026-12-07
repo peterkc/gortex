@@ -498,7 +498,12 @@ def score_cut(cut: dict, labels: list) -> dict:
                               "minimum_multiplicity_deficit": max(0, len(unknown) - len(possible))})
         for x in cohort:
             eid = x["id"]
-            origins[eid].update(r.get("origin", "<absent>") for r in rows[key])
+            origins[eid].update(
+                r.get("origin", "<absent>") for r in rows[key]
+                if r["kind"] != "member_of" or endpoint(
+                    r["from"], x["source"], cut["nodes"], x["language"]
+                )
+            )
             verdict = digits[eid]
             if verdict == "W" or (x["mandatory"] and x["mode"] == "positive"
                                   and verdict != "C"):

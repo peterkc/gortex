@@ -147,6 +147,34 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual(score.score_cut(cut(row(), other), [label("calls")])
                          ["label_verdicts"], {"calls": "W"})
 
+    def test_member_of_origins_ignore_receiver_row(self):
+        owner = row("member_of")
+        receiver = row("member_of", "x.go::F")
+        receiver["from"] = "x.go::F#param:owner"
+        receiver["origin"] = "ast"
+        for edges, verdict, origin in (
+            ((owner, receiver), "C", "ast_resolved"),
+            ((receiver,), "U", "<no-row>"),
+        ):
+            with self.subTest(verdict=verdict):
+                observed = cut(*edges)
+                observed["nodes"][receiver["from"]] = {
+                    "kind": "param", "file_path": "x.go", "name": "owner",
+                }
+                result = score.score_cut(
+                    observed, [label("owner", "member_of")]
+                )
+                self.assertEqual(result["label_verdicts"], {"owner": verdict})
+                self.assertEqual(result["unscored_rows"], {"member_of": 1})
+                self.assertEqual(result["raw_row_origins"]["ast"], 1)
+                self.assertEqual(
+                    result["label_origin_sets"], {"owner": [origin]}
+                )
+                self.assertEqual(
+                    [(s["origin_set"], s[verdict]) for s in result["strata"]],
+                    [((origin,), 1)],
+                )
+
     def test_fallback_includes_unlabelled_rows_outside_selected_files(self):
         other = row("annotated")
         other["file_path"] = "elsewhere.go"
