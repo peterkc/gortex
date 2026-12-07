@@ -45,7 +45,7 @@ type DeclaredLater[Future any] struct{}
 				name string
 				line int
 			}{{"Item", 6}, {"Box", 6}, {"Other", 6}, {"Other", 7}, {"Box", 7}, {"Item", 7}} {
-				want = append(want, &graph.Edge{From: "type_refs.go::Handler", To: "unresolved::" + item.name, Kind: graph.EdgeReferences, FilePath: "type_refs.go", Line: item.line, Origin: graph.OriginASTResolved, Meta: map[string]any{"ref_context": "generic_arg"}})
+				want = append(want, &graph.Edge{From: "type_refs.go::Handler", To: "unresolved::" + item.name, Kind: graph.EdgeReferences, FilePath: "type_refs.go", Line: item.line, Origin: graph.OriginASTResolved, Meta: map[string]any{"ref_context": "generic_arg", graph.MetaGoBareLookup: true}})
 			}
 			require.Equal(t, want, got, "all edge fields, order and scope must match the original two-pass extraction")
 			before := goScratchSemantics(t, result)

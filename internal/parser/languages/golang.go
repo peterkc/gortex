@@ -1036,6 +1036,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		if !c.isSelector {
 			target = "unresolved::" + c.callName
 			edge := &graph.Edge{
+				Meta: map[string]any{graph.MetaGoBareLookup: true},
 				From: callerID, To: target,
 				Kind: graph.EdgeCalls, FilePath: filePath, Line: c.line,
 			}
@@ -1161,10 +1162,14 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		if callerID == "" {
 			callerID = filePath
 		}
-		result.Edges = append(result.Edges, &graph.Edge{
+		edge := &graph.Edge{
 			From: callerID, To: "unresolved::" + r.typeName,
 			Kind: r.kind, FilePath: filePath, Line: r.line,
-		})
+		}
+		if r.pkg == "" {
+			edge.Meta = map[string]any{graph.MetaGoBareLookup: true}
+		}
+		result.Edges = append(result.Edges, edge)
 	}
 
 	// --- Type assertions + declaration type references ---
@@ -1173,10 +1178,14 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		if callerID == "" {
 			callerID = filePath
 		}
-		result.Edges = append(result.Edges, &graph.Edge{
+		edge := &graph.Edge{
 			From: callerID, To: "unresolved::" + r.typeName,
 			Kind: r.kind, FilePath: filePath, Line: r.line,
-		})
+		}
+		if r.pkg == "" {
+			edge.Meta = map[string]any{graph.MetaGoBareLookup: true}
+		}
+		result.Edges = append(result.Edges, edge)
 	}
 
 	// --- Function/method values passed as arguments ---
@@ -1208,6 +1217,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		result.Edges = append(result.Edges, &graph.Edge{
 			From: callerID, To: "unresolved::" + v.name,
 			Kind: graph.EdgeReads, FilePath: filePath, Line: v.line,
+			Meta: map[string]any{graph.MetaGoBareLookup: true},
 		})
 	}
 
@@ -1223,6 +1233,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		result.Edges = append(result.Edges, &graph.Edge{
 			From: callerID, To: "unresolved::" + v.name,
 			Kind: graph.EdgeReads, FilePath: filePath, Line: v.line,
+			Meta: map[string]any{graph.MetaGoBareLookup: true},
 		})
 	}
 

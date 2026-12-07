@@ -393,7 +393,7 @@ func emitGoPlannedClosureCaptures(closureID string, work *goPlannedClosure, file
 		result.Edges = append(result.Edges, &graph.Edge{
 			From: closureID, To: "unresolved::" + name, Kind: graph.EdgeCaptures,
 			FilePath: filePath, Line: int(ref.node.StartPoint().Row) + 1,
-			Origin: graph.OriginASTInferred, Meta: map[string]any{"name": name},
+			Origin: graph.OriginASTInferred, Meta: map[string]any{"name": name, graph.MetaGoBareLookup: true},
 		})
 	}
 }

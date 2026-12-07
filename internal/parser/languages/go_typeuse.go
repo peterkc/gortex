@@ -61,7 +61,7 @@ func emitGoTypeArgReferences(work goTailWork, src []byte, filePath, fileID strin
 			return
 		}
 		seen[key] = true
-		result.Edges = append(result.Edges, &graph.Edge{
+		edge := &graph.Edge{
 			From:     ownerID,
 			To:       "unresolved::" + t,
 			Kind:     graph.EdgeReferences,
@@ -76,7 +76,11 @@ func emitGoTypeArgReferences(work goTailWork, src []byte, filePath, fileID strin
 			// name-match guard from dropping them as name-only guesses.
 			Origin: graph.OriginASTResolved,
 			Meta:   map[string]any{"ref_context": "generic_arg"},
-		})
+		}
+		if t == name { // qualified_type is reduced to its final name above
+			edge.Meta[graph.MetaGoBareLookup] = true
+		}
+		result.Edges = append(result.Edges, edge)
 	}
 
 	// emitTypeLeaves descends a type subtree and emits a reference for

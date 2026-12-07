@@ -1,5 +1,9 @@
 package graph
 
+// MetaGoBareLookup records a receiverless identifier at its Go source site.
+// A restubbed selector can have the same target text, but lacks this evidence.
+const MetaGoBareLookup = "go_bare_lookup"
+
 type EdgeKind string
 
 const (

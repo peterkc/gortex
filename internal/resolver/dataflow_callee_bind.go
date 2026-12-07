@@ -173,7 +173,7 @@ func dataflowPackageCalleeNames(edges []*graph.Edge, idx *calleeIndex) []string 
 			continue
 		}
 		name := graph.UnresolvedName(e.To)
-		if strings.HasPrefix(name, "*.") || len(idx.byFile[e.FilePath][name]) > 0 {
+		if strings.HasPrefix(name, "*.") || (e.Meta[graph.MetaGoBareLookup] != true && len(idx.byFile[e.FilePath][name]) > 0) {
 			continue
 		}
 		if _, dup := seen[name]; !dup {
@@ -246,6 +246,11 @@ func bindDataflowCalleeEdge(e *graph.Edge, idx *calleeIndex) string {
 		// Qualified (a::b), extern, or per-binding (#...) shape — owned by
 		// other passes.
 		return ""
+	case e.Meta[graph.MetaGoBareLookup] == true:
+		// byFile includes methods; only byDir indexes functions alone.
+		if ids := idx.byDir[filePathDir(e.FilePath)][name]; len(ids) == 1 {
+			chosen = ids[0]
+		}
 	default:
 		// Bare identifier: same-file first, then same-package function.
 		if ids := idx.byFile[e.FilePath][name]; len(ids) == 1 {
