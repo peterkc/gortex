@@ -109,7 +109,7 @@ func (g *rebuildCountGraph) keepEdges(edges []*graph.Edge) []*graph.Edge {
 		from, to := g.byID[e.From] != nil, g.byID[e.To] != nil
 		// A checked node-free endpoint belongs to its incident leased node,
 		// but an existing foreign endpoint must never enter the count.
-		if (from && to) || (from && g.Reader.GetNode(e.To) == nil) || (to && g.Reader.GetNode(e.From) == nil) {
+		if (from && to) || (from && g.GetNode(e.To) == nil) || (to && g.GetNode(e.From) == nil) {
 			kept = append(kept, e)
 		}
 	}

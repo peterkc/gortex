@@ -131,11 +131,13 @@ func (s *Server) handleAnalyzeConnectedComponents(
 	})
 }
 
-// runComponents picks the engine-native path when the backing
-// store implements graph.ComponentFinder, otherwise falls back to
-// the in-process analysis.ComputeWCC / ComputeSCC.
+// runComponents computes over the leased reader on a pin. Without a pin,
+// it prefers graph.ComponentFinder, then the in-process algorithms.
 func (s *Server) runComponents(ctx context.Context, directed bool, opts analysis.ComponentOptions) []analysis.ComponentResult {
 	if read := rebuildReadFromContext(ctx); read != nil && read.counts != nil {
+		if directed {
+			return analysis.ComputeSCC(read.counts, opts)
+		}
 		return analysis.ComputeWCC(read.counts, opts)
 	}
 	if store := s.backendStore(); store != nil {
