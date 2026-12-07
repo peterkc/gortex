@@ -312,6 +312,11 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 	if !ok {
 		return res
 	}
+	if req.Params.Name == "export_graph" && profile {
+		fields["index"] = index
+		header, _ := json.Marshal(fields)
+		return rebuildTextResult(res, "// freshness: "+string(header)+"\n"+text)
+	}
 	var obj map[string]any
 	jsonObject := json.Unmarshal([]byte(text), &obj) == nil && obj != nil
 	if res.IsError && !jsonObject {
