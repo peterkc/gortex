@@ -73,7 +73,7 @@ func (s *goldSeal) visit(r row) error {
 		if r.key[1] != edgeOut {
 			return s.relation(r.key, r.value, true)
 		}
-		e, releaseDecode, err := borrowSealValue(s.refs.budget, "gold-edge", r, decodeEdge)
+		e, releaseDecode, err := borrowSealValue(nil, "gold-edge", r, decodeEdge)
 		if err != nil {
 			return err
 		}
