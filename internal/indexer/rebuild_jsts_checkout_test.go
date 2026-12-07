@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -29,6 +30,25 @@ func TestRebuildJSTSCheckoutCoScope(t *testing.T) {
 	require.Equal(t, []string{"unresolved::F"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
 }
 
+func TestRebuildJSTSCheckoutRelativeMiss(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		externalCalls bool
+	}{
+		{"synthesisOff", false},
+		{"synthesisOn", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := rebuildJSTSCheckoutSnapshot(t, tc.externalCalls, map[string]string{
+				"app/use.ts":        "import * as ns from '../lib/u';\nexport function Caller() { return ns.F(); }\n",
+				"lib/u.ts":          "export * from 'outside';",
+				"decoys/u/rogue.ts": "export function F() {}",
+			})
+			require.Equal(t, []string{"unresolved::extern::../lib/u::F"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+		})
+	}
+}
+
 func rebuildJSTSCheckoutTargets(edges []*graph.Edge, kind graph.EdgeKind) []string {
 	var targets []string
 	for _, edge := range edges {
@@ -46,6 +66,7 @@ func rebuildJSTSCheckoutSnapshot(t *testing.T, externalCalls bool, files map[str
 		writeRebuildTSAliasFixtureFile(t, root, file, data)
 	}
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
+	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", strconv.FormatBool(externalCalls))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cfg := config.Default().Index
@@ -56,7 +77,7 @@ func rebuildJSTSCheckoutSnapshot(t *testing.T, externalCalls bool, files map[str
 	req := rebuildBuildRequest{
 		Root: root, ParseDir: t.TempDir(), ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
 		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"typescript": {1}, "javascript": {2}, "json": {3}},
-		Bounds: rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10}, ExternalCallsEnabled: externalCalls,
+		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
 		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
 	}
 	headDir := filepath.Join(t.TempDir(), "head")

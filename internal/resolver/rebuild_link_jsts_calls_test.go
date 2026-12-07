@@ -52,7 +52,7 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"nestedCollision", "app/use.ts", "import { F } from '../lib/f';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "function outer() {\n  function F() { return 1; }\n  return F();\n}\nconst api = { F: () => 2 };\nconst { F } = api;\nexport { F };"}},
 		{"nestedSameLine", "app/use.ts", "import { F } from '../lib/f';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "function outer() { function F() {} } export function F() {}"}},
 		{"jsAndTsSibling", "app/use.ts", "import { F } from '../lib/f.js';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 1; }", "lib/f.js": "export function F() { return 2; }"}},
-		{"relativeExternMiss", "app/use.ts", "import * as ns from '../lib/u';\nns.F();", "dep::../lib/u::F", map[string]string{"lib/u.ts": "export * from 'outside';", "decoys/u/rogue.ts": "export function F() {}"}},
+		{"relativeExternMiss", "app/use.ts", "import * as ns from '../lib/u';\nns.F();", "unresolved::extern::../lib/u::F", map[string]string{"lib/u.ts": "export * from 'outside';", "decoys/u/rogue.ts": "export function F() {}"}},
 		{"externNamespace", "app/use.ts", "import * as io from 'fs';\nio.readFile();", "stdlib::fs::readFile", map[string]string{"fs.d.ts": "declare module 'fs' { export function readFile(): void; }"}},
 		{"externDefault", "app/use.ts", "import fs from 'fs';\nfs.readFile();", "stdlib::fs::readFile", map[string]string{"fs.d.ts": "declare module 'fs' { const fs: { readFile(): void }; export default fs; }"}},
 		{"parseErrorNoImport", "app/use.ts", "export {};\nfunction local() {}\nlocal();\nconst bad = ;", "app/use.ts::local", map[string]string{"lib/f.ts": "export function local() {}"}},
@@ -154,7 +154,7 @@ func TestRebuildJSTSBindings(t *testing.T) {
 						nodes = append(nodes, &graph.Node{ID: "app/Comp.vue", FilePath: "app/Comp.vue", Language: "vue", Kind: graph.KindFile})
 					}
 					build.AddBatch(nodes, rows)
-					inputs := rebuildMainImportInputs{jsts: rebuildJSTSImportInputs{
+					inputs := rebuildMainImportInputs{requireRelativeCallEndpoint: true, jsts: rebuildJSTSImportInputs{
 						pathAlias: func(caller, spec string) (string, string, error) {
 							stem, err := tsalias.ResolveFrozenAlias(caller, spec, config, func(file string) (bool, error) {
 								_, exists := sources[file]

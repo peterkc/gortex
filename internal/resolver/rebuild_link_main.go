@@ -45,6 +45,10 @@ type RebuildMainInputs struct {
 	// DependencyContractsReady certifies that all dependency contracts from
 	// the frozen root go.mod input were seeded before the frontier opened.
 	DependencyContractsReady bool
+	// RequireRelativeCallEndpoint keeps a relative external miss unresolved
+	// unless its terminal already has an owner in the private graph. Checkout
+	// workers require this; direct native-parity callers can retain raw terminals.
+	RequireRelativeCallEndpoint bool
 	// SkipPlaceholderSources carries the frozen native reconciliation setting.
 	SkipPlaceholderSources bool
 }
@@ -70,7 +74,9 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 	reconcileSources bool, in RebuildMainInputs,
 ) (err error) {
 	imports := rebuildMainImportInputs{
-		jsts:                     rebuildJSTSImportInputs{pathAlias: in.PathAlias, rewriteNpm: in.RewriteNpm, heldPoint: in.HeldImportPoint},
+		jsts:                        rebuildJSTSImportInputs{pathAlias: in.PathAlias, rewriteNpm: in.RewriteNpm, heldPoint: in.HeldImportPoint},
+		requireRelativeCallEndpoint: in.RequireRelativeCallEndpoint,
+
 		markImportIsolation:      in.MarkImportIsolation,
 		goOwnership:              in.GoOwnership,
 		checkGoExtern:            in.CheckGoExtern,

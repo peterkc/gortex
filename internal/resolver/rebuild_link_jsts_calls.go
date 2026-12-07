@@ -101,9 +101,16 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			(strings.HasPrefix(key.module, "./") || strings.HasPrefix(key.module, "../")) {
 			spec := key.module + "::" + key.member
 			if graph.UnresolvedName(edge.To) == "extern::"+spec {
-				// Keep the native terminal for a relative extern miss, without
-				// reconsidering unrelated same-name candidates after the closure.
-				edge.To = "dep::" + spec
+				// Do not reconsider same-name candidates after the closure.
+				// A publishable build must already own this terminal.
+				terminal := "dep::" + spec
+				if f.imports.requireRelativeCallEndpoint {
+					n, err := f.view.Node(ctx, terminal)
+					if err != nil || n == nil {
+						return err
+					}
+				}
+				edge.To = terminal
 			}
 		}
 		return nil

@@ -154,6 +154,8 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 		return err
 	}
 	return resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
+		RequireRelativeCallEndpoint: true,
+
 		SelectCallers:            census.selectPendingCallers,
 		Receipts:                 census.receipts,
 		DependencyContractsReady: dependencyContractsReady,

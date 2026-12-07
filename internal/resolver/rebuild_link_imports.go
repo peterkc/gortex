@@ -12,6 +12,8 @@ import (
 )
 
 type rebuildMainImportInputs struct {
+	requireRelativeCallEndpoint bool
+
 	jsts                     rebuildJSTSImportInputs
 	markImportIsolation      func(caller, event, targetFile, deferred, cause string) error
 	goOwnership              func(GoImportCandidate) (GoPackageOwnershipResult, error)
