@@ -45,6 +45,8 @@ type rebuildRead struct {
 	exploreRelationsRequired bool
 	counts                   *rebuildCountGraph
 
+	architectureContractsRequired bool
+
 	// partial and coverage describe a successful reply with withheld sections.
 	partial  bool
 	coverage string
@@ -99,8 +101,10 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned Explore ranked retrieval: %w", errors.ErrUnsupported))
 	}
 	read.exploreRelationsRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapIncomingEdges)
+	read.architectureContractsRequired = leaf.Params.Name == "get_architecture" && slices.Contains(capabilities.required, graphview.CapContracts)
 	otherRequired := slices.ContainsFunc(capabilities.required, func(id graphview.CapabilityID) bool {
-		return !read.exploreRelationsRequired || id != graphview.CapIncomingEdges
+		return !(read.exploreRelationsRequired && id == graphview.CapIncomingEdges ||
+			read.architectureContractsRequired && id == graphview.CapContracts)
 	})
 	if unsupported || capabilities.requireComplete || len(capabilities.optional) != 0 || otherRequired || OverlayViewFromContext(ctx) != nil {
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
