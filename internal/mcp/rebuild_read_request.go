@@ -158,7 +158,17 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 		return res
 	}
 	var obj map[string]any
-	if json.Unmarshal([]byte(text), &obj) == nil && obj != nil {
+	jsonObject := json.Unmarshal([]byte(text), &obj) == nil && obj != nil
+	if res.IsError && !jsonObject {
+		// The legacy handler may reject arguments with plain text. A
+		// pinned refusal uses JSON regardless of the requested format.
+		res = rebuildTextResult(res, toolResultText(NewStructuredErrorResult(StructuredError{
+			ErrorCode: ErrCodeInvalidArgument,
+			Message:   text,
+		})))
+		jsonObject = true
+	}
+	if jsonObject {
 		res = decorateResultWithFreshness(res, fields)
 		if !profile {
 			return res

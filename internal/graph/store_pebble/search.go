@@ -19,6 +19,7 @@ import (
 
 var (
 	_ graph.SymbolSearchReader         = (*Snapshot)(nil)
+	_ graph.SymbolFTSCounter           = (*Snapshot)(nil)
 	_ graph.SymbolBundleSearcher       = (*Snapshot)(nil)
 	_ graph.ScopedSymbolBundleSearcher = (*Snapshot)(nil)
 )
@@ -156,6 +157,14 @@ func searchPostingRanges(repo, term string, paths []string) []searchRange {
 // does not implement the write side of graph.ContentSearcher.
 func (s *Snapshot) SearchContent(_, _ string, _ int) ([]graph.ContentHit, error) {
 	return nil, fmt.Errorf("pebble content search: %w", errors.ErrUnsupported)
+}
+
+// SymbolFTSCount lets the search engine admit the saved corpus without
+// process-local Add calls or a scan of the graph.
+func (s *Snapshot) SymbolFTSCount() (int, error) {
+	stats, err := point(s, searchKey("stats"), searchReadStats)
+	s.retain(err) // The readiness adapter cannot return the storage error itself.
+	return int(stats.Rows), err
 }
 
 func (s *Snapshot) SearchSymbols(q string, limit int) ([]graph.SymbolHit, error) {

@@ -256,6 +256,11 @@ func TestRebuildMCPProfileSearch(t *testing.T) {
 			} else {
 				f.counts(t, 7, 12)
 			}
+			snap := f.head.OpenSnapshot()
+			t.Cleanup(func() { require.NoError(t, snap.Close()) })
+			docs, err := snap.SymbolFTSCount()
+			require.NoError(t, err)
+			require.Equal(t, snap.NodeCount(), docs, "saved FTS documents must admit ranked search")
 			srv, native := rebuildFixtureServer(t, f, f.pin), rebuildFixtureServer(t, f, nil)
 			for _, text := range []string{"ctx", "path", "ctx ctx"} {
 				args := map[string]any{"query": text, "assist": "off", "limit": 1, "repo": "repo"}
@@ -330,8 +335,14 @@ func TestRebuildMCPProfileWalk(t *testing.T) {
 		srv := rebuildFixtureServer(t, f, f.pin)
 		wide := rebuildWireJSON(t, srv, "walk_graph", map[string]any{"id": "seed", "edge_kinds": "calls"}, false)
 		require.Contains(t, rebuildResultIDs(t, wide, "nodes"), "sibling/src/b.go::Reachable")
-		ctx := WithSessionCWD(t.Context(), alias)
-		frame := callToolFrame(t, srv, ctx, "nav", map[string]any{"operation": "walk", "id": "seed", "repo": "repo", "edge_kinds": "calls"})
+		const session = "rebuild-profile-walk"
+		srv.NoteSessionToolPolicy(session, FacadeSurfaceVersion, "hide")
+		ctx := WithSessionCWD(WithSessionID(t.Context(), session), alias)
+		frame := callToolFrame(t, srv, ctx, "trace", map[string]any{
+			"operation": "walk",
+			"target":    map[string]any{"symbol": "seed"},
+			"options":   map[string]any{"repo": "repo", "edge_kinds": "calls"},
+		})
 		text := rebuildWireText(t, frame, false)
 		var narrow map[string]any
 		require.NoError(t, json.Unmarshal([]byte(text), &narrow))
@@ -428,6 +439,9 @@ func TestRebuildMCPReadRefusals(t *testing.T) {
 	f.counts(t, 3, 3)
 	srv = rebuildFixtureServer(t, f, f.pin)
 	got = rebuildWireJSON(t, srv, "walk_graph", map[string]any{"id": "seed", "edge_kinds": "contains", "format": "gcx"}, true)
+	require.Equal(t, string(ErrCodeInvalidArgument), got["error_code"])
+	require.Contains(t, got["message"], `unknown edge kind "contains"`)
+	got = rebuildWireJSON(t, srv, "walk_graph", map[string]any{"id": "seed", "edge_kinds": "defines", "format": "gcx"}, true)
 	require.Equal(t, "group_off", got["error_code"])
 	require.Equal(t, "graph group is off: structure (index.profile=default)", got["message"])
 	requireRebuildProfile(t, got, f.profile)
