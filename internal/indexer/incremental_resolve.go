@@ -199,7 +199,7 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 			continue
 		}
 		v := idx[reuseKey{from: e.From, kind: e.Kind, recv: edgeReceiverType(e), name: name}]
-		if v == nil || newNodes[v.to] != nil {
+		if v == nil || newNodes[v.to] != nil || !reuseGoImportMatches(e, v.semanticMeta) {
 			continue
 		}
 		if e.Meta[graph.MetaGoBareLookup] == true {
@@ -241,6 +241,11 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		if v == nil {
 			continue // miss, or poisoned ambiguous key
 		}
+		// The reuse key keeps only the bare name; a selector can keep its
+		// spelling while its import changes. Re-resolve a different spec.
+		if !reuseGoImportMatches(e, v.semanticMeta) {
+			continue
+		}
 		if e.Meta[graph.MetaGoBareLookup] == true {
 			target, exists := bareTargets[v.to]
 			if fresh := newNodes[v.to]; fresh != nil {
@@ -262,6 +267,19 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		reused++
 	}
 	return reused
+}
+
+func reuseGoImportMatches(e *graph.Edge, meta map[string]any) bool {
+	local, _ := meta["go_extern_target"].(string)
+	foreign, _ := meta["go_import"].(string)
+	if local == "" && foreign == "" {
+		return true
+	}
+	target := graph.UnresolvedName(e.To)
+	if local != "" && graph.UnresolvedMarker+target != local {
+		return false
+	}
+	return foreign == "" || target == "extern::"+foreign
 }
 
 // csharpVisibilityStamp canonicalises the file-node using stamps that

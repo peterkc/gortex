@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -332,26 +333,51 @@ func (cr *CrossRepoResolver) applyGoModuleReindexes(batch []graph.EdgeReindex, s
 	if _, err := DetectCrossRepoEdgesForReindexes(cr.graph, batch); err != nil {
 		cr.recordMaterializationRefusal(stats, err)
 	}
-	// Provider restubs park returned-value sources on the bare symbol,
-	// while the call retains its package-qualified import, even as a terminal.
-	sourceReindexes := slices.Clone(batch)
-	for _, row := range batch {
-		if row.Edge.Kind != graph.EdgeCalls || isSyntheticResolveTarget(row.Edge.To) {
-			continue
-		}
-		spec := goModuleEdgeSpec(row.Edge)
-		if sep := strings.LastIndex(spec, "::"); sep >= 0 {
-			sourceReindexes = append(sourceReindexes, graph.EdgeReindex{
-				Edge: row.Edge, OldTo: graph.UnresolvedMarker + spec[sep+2:],
-			})
-		}
+	if os.Getenv("GORTEX_RESOLVE_FROM_RECONCILE") != "0" {
+		cr.reconcileGoModuleSources(batch)
 	}
-	reconcilePlaceholderSources(cr.graph, nil, sourceReindexes)
 	for _, row := range batch {
 		cr.noteRetargetedCall(row.Edge)
 		cr.noteDemotedGoModuleCall(row.Edge)
 	}
 	return true
+}
+
+// Reconcile the source at the same file and line as its call. A parked
+// qualified source can outlive its stub and become a symbol-bearing dep ID,
+// even when the call itself has converged to a package-only terminal.
+func (cr *CrossRepoResolver) reconcileGoModuleSources(batch []graph.EdgeReindex) {
+	sourceReindexes := slices.Clone(batch)
+	var terminals []graph.PlaceholderRepoint
+	for _, row := range batch {
+		e := row.Edge
+		if e.Kind != graph.EdgeCalls || isSyntheticResolveTarget(e.To) {
+			continue
+		}
+		spec := goModuleEdgeSpec(e)
+		if sep := strings.LastIndex(spec, "::"); sep >= 0 {
+			// Keep the bare probe for legacy foreign restubs.
+			sourceReindexes = append(sourceReindexes, graph.EdgeReindex{
+				Edge: e, OldTo: graph.UnresolvedMarker + spec[sep+2:],
+			})
+		}
+		if spec == "" {
+			target, _ := e.Meta["go_extern_target"].(string)
+			spec, _ = strings.CutPrefix(target, goExternTargetPrefix)
+		}
+		sep := strings.LastIndex(spec, "::")
+		if sep < 0 {
+			continue
+		}
+		dep := "dep::" + spec
+		if row.OldTo == dep || row.OldTo == externalCallPrefix+"dep::"+spec[:sep] {
+			terminals = append(terminals, graph.PlaceholderRepoint{
+				OldFrom: dep, FilePath: e.FilePath, Line: e.Line, NewFrom: e.To,
+			})
+		}
+	}
+	repoints := graph.PlaceholderSourceRepoints(sourceReindexes)
+	graph.ReconcilePlaceholderSources(cr.graph, append(repoints, terminals...))
 }
 
 // ResolveDeferredGoModuleEdges needs no directory, dependency or whole-repo frontier.

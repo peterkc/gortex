@@ -75,14 +75,18 @@ func TestIncrementalGoProducerWithdrawalAndRestoreRejectsNestedDecoy(t *testing.
 	require.Empty(t, result.FailedFiles)
 	require.Nil(t, store.GetNode(producer))
 	call := callEdgeFrom(t, store, caller)
-	require.True(t, graph.IsUnresolvedTarget(call.To), "the cross-repo tail must preserve the per-repo package refusal")
-	require.Empty(t, call.Origin)
-	require.Zero(t, call.Confidence)
+	// A qualified restub can become an external call while the provider is
+	// absent; both the marker and the parked flow must still name its package.
+	const parked = "dep::example.test/app/producer::Produce"
+	require.Equal(t, "external-call::dep::example.test/app/producer", call.To)
+	require.Equal(t, parked, call.Meta["go_extern_target"])
+	var flowSources []string
 	for _, edge := range store.GetInEdges(caller) {
 		if edge.Kind == graph.EdgeValueFlow {
-			require.NotEqual(t, decoy, edge.From, "a rejected call must not synthesize a decoy value-flow producer")
+			flowSources = append(flowSources, edge.From)
 		}
 	}
+	require.Equal(t, []string{parked}, flowSources, "withdrawal must not bind returned-value flow to the decoy")
 	writeFile(t, producerPath, producerSource)
 	result, err = mi.IncrementalReindexRepo("fixture", []string{producerPath})
 	require.NoError(t, err)
