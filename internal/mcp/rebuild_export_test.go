@@ -2,10 +2,13 @@ package mcp
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -166,9 +169,35 @@ func TestRebuildMCPExportCypherFacade(t *testing.T) {
 	res, err := srv.handleSetPlanningMode(ctx, makeReq("set_planning_mode", map[string]any{"mode": "planning"}))
 	require.NoError(t, err)
 	require.False(t, res.IsError)
-	blocked := rebuildWireJSONContext(t, WithAuthorizedToolCall(ctx, "edit"), srv, "edit", args, true)
-	require.Equal(t, string(ErrCodeToolBlockedByMode), blocked["error_code"])
-	require.NotContains(t, blocked, "freshness")
+	var pins atomic.Int32
+	pin := srv.pinRebuildSnapshot
+	srv.pinRebuildSnapshot = func(ctx context.Context) (RebuildSnapshotPin, error) {
+		pins.Add(1)
+		return pin(ctx)
+	}
+	outputPath := filepath.Join(t.TempDir(), "blocked.cypher")
+	fileArgs := map[string]any{"operation": "export_graph", "arguments": map[string]any{"format": "cypher", "output_path": outputPath}}
+	// The daemon leaves a blocked call unmarked. Cover both an inline read
+	// and a file write at the HandleMessage boundary it uses.
+	for _, deniedArgs := range []map[string]any{args, fileArgs} {
+		frame := callToolFrame(t, srv, ctx, "edit", deniedArgs)
+		var reply struct {
+			Error  struct{ Code int } `json:"error"`
+			Result json.RawMessage    `json:"result"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(frame), &reply))
+		require.Equal(t, -32602, reply.Error.Code, frame)
+		require.Empty(t, reply.Result, frame)
+	}
+	require.False(t, srv.IsToolEnabledForSession(ctx, "edit"))
+	_, err = os.Stat(outputPath)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Zero(t, pins.Load())
+
+	// Wrapper-level coverage only: the daemon would not mark this call.
+	wrapperBlocked := rebuildWireJSONContext(t, WithAuthorizedToolCall(ctx, "edit"), srv, "edit", args, true)
+	require.Equal(t, string(ErrCodeToolBlockedByMode), wrapperBlocked["error_code"])
+	require.NotContains(t, wrapperBlocked, "freshness")
 }
 
 func TestRebuildExportBuiltinBoundary(t *testing.T) {
