@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,9 +160,17 @@ func TestRebuildMCPExportCypherFacade(t *testing.T) {
 	res, err := srv.handleSetPlanningMode(ctx, makeReq("set_planning_mode", map[string]any{"mode": "planning"}))
 	require.NoError(t, err)
 	require.False(t, res.IsError)
-	blocked := rebuildWireJSONContext(t, ctx, srv, "edit", args, true)
-	require.Equal(t, ErrCodeToolBlockedByMode, blocked["error_code"])
-	require.NotContains(t, blocked, "freshness")
+	// Planning hides the edit facade before MCP dispatch. Use the registered
+	// handler to test that the hard gate still refuses a direct call.
+	editTool := srv.MCPServer().GetTool("edit")
+	require.NotNil(t, editTool)
+	blocked, err := editTool.Handler(ctx, makeReq("edit", args))
+	require.NoError(t, err)
+	require.True(t, blocked.IsError)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal([]byte(toolResultText(blocked)), &body))
+	require.Equal(t, string(ErrCodeToolBlockedByMode), body["error_code"])
+	require.NotContains(t, body, "freshness")
 }
 
 func TestRebuildExportBuiltinBoundary(t *testing.T) {
