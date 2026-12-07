@@ -74,19 +74,31 @@ func TestIncrementalGoProducerWithdrawalAndRestoreRejectsNestedDecoy(t *testing.
 	require.NoError(t, err)
 	require.Empty(t, result.FailedFiles)
 	require.Nil(t, store.GetNode(producer))
-	call := callEdgeFrom(t, store, caller)
+	type withdrawal struct {
+		callTarget   string
+		symbolMarker any
+		flowSources  []string
+	}
+	withdrawnState := func(g graph.Store) withdrawal {
+		call := callEdgeFrom(t, g, caller)
+		state := withdrawal{callTarget: call.To, symbolMarker: call.Meta["go_extern_target"]}
+		for _, edge := range g.GetInEdges(caller) {
+			if edge.Kind == graph.EdgeValueFlow {
+				state.flowSources = append(state.flowSources, edge.From)
+			}
+		}
+		return state
+	}
+	incremental := withdrawnState(store)
+	_, withdrawnCold := index()
+	coldWithdrawal := withdrawnState(withdrawnCold)
+	require.Equal(t, coldWithdrawal, incremental, "independent cold parse must agree while the provider is withdrawn")
 	// A qualified restub can become an external call while the provider is
 	// absent; both the marker and the parked flow must still name its package.
 	const parked = "dep::example.test/app/producer::Produce"
-	require.Equal(t, "external-call::dep::example.test/app/producer", call.To)
-	require.Equal(t, parked, call.Meta["go_extern_target"])
-	var flowSources []string
-	for _, edge := range store.GetInEdges(caller) {
-		if edge.Kind == graph.EdgeValueFlow {
-			flowSources = append(flowSources, edge.From)
-		}
-	}
-	require.Equal(t, []string{parked}, flowSources, "withdrawal must not bind returned-value flow to the decoy")
+	require.Equal(t, "external-call::dep::example.test/app/producer", incremental.callTarget)
+	require.Equal(t, parked, incremental.symbolMarker)
+	require.Equal(t, []string{parked}, incremental.flowSources, "withdrawal must not bind returned-value flow to the decoy")
 	writeFile(t, producerPath, producerSource)
 	result, err = mi.IncrementalReindexRepo("fixture", []string{producerPath})
 	require.NoError(t, err)
