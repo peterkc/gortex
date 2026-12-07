@@ -1,0 +1,6 @@
+# b3 patch 1 RED on 79f29eab (= 7c7be8d4 + impl's red.diff, folder 02ce18c9); expected RED in four TestRebuildMCP* parents, NativeControls GREEN (REPORT.md:83)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPProfileSearch|TestRebuildMCPProfileWalk|TestRebuildMCPReadPinAcrossPublish|TestRebuildMCPReadRefusals|TestRebuildMCPReadNativeControls)$
