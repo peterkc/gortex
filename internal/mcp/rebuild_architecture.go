@@ -22,15 +22,11 @@ func (s *Server) handleRebuildArchitecture(ctx context.Context, req mcp.CallTool
 	if errMsg != "" {
 		return mcp.NewToolResultError(errMsg), nil
 	}
-	resolved, refusal := s.resolveScope(ctx, req, toolIntentForName(req.Params.Name))
-	if refusal != nil {
-		return refusal, nil
-	}
 	lease := read.checkout
 	owner := lease.RepoPrefix
+	// Like native architecture, honor the session scope but not request repo/project/workspace options.
 	session, bound := s.sessionScopeOptions(ctx)
-	admitted := rebuildFileScopeAllows(queryOptionsForResolvedScope(resolved), lease) &&
-		(!bound || rebuildFileScopeAllows(session, lease))
+	admitted := !bound || rebuildFileScopeAllows(session, lease)
 	sections := map[string]string{
 		"summary":     "available",
 		"contracts":   "pending",
