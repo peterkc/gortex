@@ -1528,29 +1528,33 @@ func restubIncomingRefsFromView(
 			}
 			restub := frontier.requiresRestub(node)
 			stub := graph.UnresolvedMarker + node.Name
-			// The sites (file, line) of the references another file keeps
-			// into this definition, and the repository prefix their
-			// placeholder carries: the dataflow edges keyed FROM the
-			// definition at those sites follow the reference below.
+			// A dataflow source follows the exact placeholder of the
+			// reference at its site, including any Go package qualifier.
 			var refSites map[dataflowSourceSite]string
-			for _, edge := range view.inByNode[node.ID] {
-				if edge == nil || !graph.IsResolvableRefEdge(edge.Kind) || graph.IsUnresolvedTarget(edge.To) {
-					continue
-				}
-				if _, sourceEvicted := evicted[edge.From]; sourceEvicted {
-					continue
-				}
-				if refSites == nil {
-					refSites = make(map[dataflowSourceSite]string)
-				}
-				site := dataflowSourceSite{filePath: edge.FilePath, line: edge.Line}
-				if _, seen := refSites[site]; !seen {
-					refSites[site] = graph.RepoPrefixOfID(edge.From)
+			if restub {
+				for _, edge := range view.inByNode[node.ID] {
+					if edge == nil || !graph.IsResolvableRefEdge(edge.Kind) || graph.IsUnresolvedTarget(edge.To) {
+						continue
+					}
+					if _, sourceEvicted := evicted[edge.From]; sourceEvicted {
+						continue
+					}
+					if refSites == nil {
+						refSites = make(map[dataflowSourceSite]string)
+					}
+					site := dataflowSourceSite{filePath: edge.FilePath, line: edge.Line}
+					if _, seen := refSites[site]; !seen {
+						placeholder := goModuleRestubTarget(edge, stub)
+						if prefix := graph.RepoPrefixOfID(edge.From); prefix != "" {
+							placeholder = prefix + "/" + placeholder
+						}
+						refSites[site] = placeholder
+					}
 				}
 			}
 			if len(refSites) > 0 || !restub {
 				for _, edge := range dataflowSourcesFollowingReferences(
-					view.outByNode[node.ID], refSites, reparsed, restub, stub) {
+					view.outByNode[node.ID], refSites, reparsed, restub) {
 					if _, duplicate := carriedSeen[edge]; !duplicate {
 						carriedSeen[edge] = struct{}{}
 						carried = append(carried, edge)
@@ -1652,7 +1656,7 @@ func reparsedPaths(stages []*incrementalBatchStage) map[string]struct{} {
 //     index of the edited tree holds exactly these rows, so all of them are
 //     re-stated — the whole set, so a store that composes the re-stated
 //     source over the layer below sees it unchanged;
-//   - the references into it are parked under the name's stub: a whole index
+//   - the references into it are parked under their own stub: a whole index
 //     keys a dataflow edge (arg_of, value_flow) from the placeholder of the
 //     reference at its site and moves it to what the reference binds to, so
 //     the dataflow rows at a parked reference's site are re-stated keyed from
@@ -1669,7 +1673,6 @@ func dataflowSourcesFollowingReferences(
 	refSites map[dataflowSourceSite]string,
 	reparsed map[string]struct{},
 	restub bool,
-	stub string,
 ) []*graph.Edge {
 	var restate []*graph.Edge
 	for _, edge := range out {
@@ -1686,15 +1689,12 @@ func dataflowSourcesFollowingReferences(
 		if !graph.PlaceholderSourceKind(edge.Kind) {
 			continue
 		}
-		prefix, atReference := refSites[dataflowSourceSite{filePath: edge.FilePath, line: edge.Line}]
+		placeholder, atReference := refSites[dataflowSourceSite{filePath: edge.FilePath, line: edge.Line}]
 		if !atReference {
 			continue
 		}
 		parked := *edge
-		parked.From = stub
-		if prefix != "" {
-			parked.From = prefix + "/" + stub
-		}
+		parked.From = placeholder
 		restate = append(restate, &parked)
 	}
 	return restate

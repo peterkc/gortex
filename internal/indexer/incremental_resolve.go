@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -25,12 +26,9 @@ import (
 // graph, so the resolver skips it and only touches genuinely-new edges.
 //
 // Correctness is conservative by construction: a shape whose resolved edges
-// differ in target, confidence, origin or confidence label (the key cannot
-// tell them apart: one call site confirmed by a semantic pass and another left
-// at its heuristic tier share it) is dropped and re-resolved from scratch
-// (reuseBindDiffers), and a captured target that no longer exists is ignored. The
-// reuse therefore can only ever reproduce a prior resolution or fall back to
-// the full resolver — never invent a wrong target.
+// differ in target, confidence, origin, confidence label, or carried binding
+// markers is dropped and re-resolved. Missing captured targets are ignored.
+// Reuse either reproduces a prior resolution or falls back to the resolver.
 
 type reuseKey struct {
 	from string
@@ -151,26 +149,23 @@ func captureIncrementalState(g graph.Store, graphPath string) (reuse map[reuseKe
 				continue
 			}
 			k := reuseKey{from: e.From, kind: e.Kind, recv: edgeReceiverType(e), name: tgt.Name}
+			// Keep binding markers, but not confirmation provenance. A key
+			// whose sites differ only in confirmation meta stays reusable.
+			meta := reuseMetaForKeys(e, reuseCarriedMetaKeys)
 			if cur, seen := reuse[k]; seen {
-				if cur != nil && reuseBindDiffers(cur, e) {
+				if cur != nil && (reuseBindDiffers(cur, e) || !reflect.DeepEqual(cur.semanticMeta, meta)) {
 					reuse[k] = nil // ambiguous -> never reuse
 				}
 				continue
 			}
-			// No semanticMeta: this capture keeps no confirmation meta and
-			// applyResolvedOutEdges restores none. Two sites of a key that bind
-			// alike and differ in that meta alone (a provider-confirmed
-			// extractor edge beside a provider-added edge) therefore cannot
-			// pass it to each other here, so, unlike the batch capture
-			// (captureIncrementalStateFromView), this key stays reusable.
-			// TestReuseCaptureKeepsConfirmationMetaPerSite pins both.
 			reuse[k] = &reuseVal{
-				to:         e.To,
-				confidence: e.Confidence,
-				confLabel:  e.ConfidenceLabel,
-				origin:     e.Origin,
-				tier:       e.Tier,
-				resolution: reuseResolutionTag(e),
+				to:           e.To,
+				confidence:   e.Confidence,
+				confLabel:    e.ConfidenceLabel,
+				origin:       e.Origin,
+				tier:         e.Tier,
+				resolution:   reuseResolutionTag(e),
+				semanticMeta: meta,
 			}
 		}
 	}
@@ -257,6 +252,7 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		e.Origin = v.origin
 		e.Tier = v.tier
 		applyReuseResolutionTag(e, v.resolution)
+		applyReuseSemanticMeta(e, v.semanticMeta)
 		reused++
 	}
 	return reused

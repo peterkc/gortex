@@ -27,6 +27,10 @@ func TestReuseCaptureKeepsOneBindPerKeyOnlyWhenEverySiteAgrees(t *testing.T) {
 		{"another confidence", func(e graph.Edge) graph.Edge { e.Confidence = 1; return e }, 0},
 		{"another origin", func(e graph.Edge) graph.Edge { e.Origin = graph.OriginLSPResolved; return e }, 0},
 		{"another label", func(e graph.Edge) graph.Edge { e.ConfidenceLabel = "EXTRACTED"; return e }, 0},
+		{"different Go restub marker", func(e graph.Edge) graph.Edge {
+			e.Meta = map[string]any{"go_extern_target": "unresolved::extern::example.test/lib::Target"}
+			return e
+		}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			first, second := heuristic, tc.second(heuristic)
