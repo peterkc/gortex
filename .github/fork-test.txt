@@ -1,0 +1,6 @@
+# b2M M-ENDPOINT-NODE on 6caa0d4e: decode/mutant-endpoint-node-d97.diff on a2ee9eb2; single named test per REPORT.md (part4 decode folder seal e3d21cae; expectation decode/REPORT.md)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/graph/store_pebble ^TestContractsStagePublishesExactDiff$
