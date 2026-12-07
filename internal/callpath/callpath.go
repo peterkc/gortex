@@ -139,14 +139,20 @@ type Result struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-// Engine is the call-path query backend. It holds a reference to the graph and
-// is concurrency-safe by relying only on graph.Store's read methods.
+// Reader is the read-only graph surface needed by the call-path search.
+type Reader interface {
+	GetNode(string) *graph.Node
+	GetInEdges(string) []*graph.Edge
+	GetOutEdges(string) []*graph.Edge
+}
+
+// Engine is the call-path query backend. It relies on its reader for concurrent use.
 type Engine struct {
-	g graph.Store
+	g Reader
 }
 
 // New returns an engine backed by the given graph.
-func New(g graph.Store) *Engine { return &Engine{g: g} }
+func New(g Reader) *Engine { return &Engine{g: g} }
 
 // ShortestPath returns the shortest A→B path over the CALLS-class call graph
 // (and up to opts.K equal-length alternates), or a structured Gap diagnosing
