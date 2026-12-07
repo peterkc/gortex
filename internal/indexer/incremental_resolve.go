@@ -196,7 +196,7 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		if e == nil || !graph.IsUnresolvedTarget(e.To) {
 			continue
 		}
-		name := reuseIdentifier(graph.UnresolvedName(e.To))
+		name := reuseIdentifier(e)
 		if name == "" {
 			continue
 		}
@@ -231,9 +231,9 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		if e == nil || !graph.IsUnresolvedTarget(e.To) {
 			continue
 		}
-		name := reuseIdentifier(graph.UnresolvedName(e.To))
+		name := reuseIdentifier(e)
 		if name == "" {
-			continue // import/pyrel/grpc targets are owned by global passes
+			continue
 		}
 		k := reuseKey{from: e.From, kind: e.Kind, recv: edgeReceiverType(e), name: name}
 		v := idx[k]
@@ -469,7 +469,12 @@ func edgeReceiverType(e *graph.Edge) string {
 // reuseIdentifier mirrors resolver.identifierFromTarget for the reuse key:
 // it extracts the bare referenced name and returns "" for targets a dedicated
 // global pass owns (import/pyrel/grpc), so those are never reused here.
-func reuseIdentifier(target string) string {
+func reuseIdentifier(e *graph.Edge) string {
+	if _, local := e.Meta[graph.MetaGoLocalCallAlias]; local {
+		// Only the resolver can prove the local's current package-function target.
+		return ""
+	}
+	target := graph.UnresolvedName(e.To)
 	switch {
 	case strings.HasPrefix(target, "*."):
 		return strings.TrimPrefix(target, "*.")
