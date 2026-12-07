@@ -144,7 +144,10 @@ func TestRebuildMCPFindFilesManifest(t *testing.T) {
 	requireRebuildFiles(t, manifest, []string{"repo/café.go", "repo/link.go", "repo/testdata/sample.go"}, map[string]any{
 		"stage": "manifest", "pending": []any{"file_graph", "relations", "contracts", "derived", "search"}, "complete": false,
 	})
-	alias := rebuildWireJSON(t, srv, "search", map[string]any{
+	const session = "rebuild-manifest-search"
+	srv.NoteSessionToolPolicy(session, FacadeSurfaceVersion, "hide")
+	ctx := WithSessionID(t.Context(), session)
+	alias := rebuildWireJSONContext(t, ctx, srv, "search", map[string]any{
 		"operation": "files",
 		"options":   map[string]any{"glob": "**/*.go", "repo": rebuildFilesRepo},
 		"format":    "json",
@@ -179,8 +182,7 @@ func TestRebuildMCPFindFilesManifest(t *testing.T) {
 	})
 	pin := srv.pinRebuildSnapshot
 	srv.pinRebuildSnapshot = nil
-	// This native control is the same session's sixth graph read.
-	native := rebuildWireJSON(t, srv, "find_files", args, false, true)
+	native := rebuildWireJSON(t, srv, "find_files", args, false)
 	delete(reply, "freshness")
 	delete(reply, "index")
 	require.Equal(t, native, reply, "completed file membership and rows must match native")
@@ -189,7 +191,8 @@ func TestRebuildMCPFindFilesManifest(t *testing.T) {
 		f.publish(t, tables)
 	}
 	f.savedCounts(t, 3, 4)
-	requireRebuildFiles(t, rebuildWireJSON(t, srv, "find_files", args, false), completeIDs, map[string]any{
+	// The facade has a separate session. This is the default session's sixth read.
+	requireRebuildFiles(t, rebuildWireJSON(t, srv, "find_files", args, false, true), completeIDs, map[string]any{
 		"stage": "search", "pending": []any{},
 	})
 }

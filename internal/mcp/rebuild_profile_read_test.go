@@ -246,7 +246,12 @@ func rebuildWireText(t *testing.T, frame string, isError bool, wantNote ...bool)
 
 func rebuildWireJSON(t *testing.T, srv *Server, name string, args map[string]any, isError bool, wantNote ...bool) map[string]any {
 	t.Helper()
-	text := rebuildWireText(t, callToolFrame(t, srv, t.Context(), name, args), isError, wantNote...)
+	return rebuildWireJSONContext(t, t.Context(), srv, name, args, isError, wantNote...)
+}
+
+func rebuildWireJSONContext(t *testing.T, ctx context.Context, srv *Server, name string, args map[string]any, isError bool, wantNote ...bool) map[string]any {
+	t.Helper()
+	text := rebuildWireText(t, callToolFrame(t, srv, ctx, name, args), isError, wantNote...)
 	var obj map[string]any
 	require.NoError(t, json.Unmarshal([]byte(text), &obj), text)
 	return obj
@@ -349,7 +354,15 @@ func TestRebuildMCPProfileSearch(t *testing.T) {
 				require.Equal(t, expected, rebuildResultIDs(t, pinnedAll, "results"), text)
 				require.Equal(t, nativeAll["total"], pinnedAll["total"], text)
 			}
-			alias := rebuildWireJSON(t, srv, "search", map[string]any{"operation": "symbols", "query": "path", "options": map[string]any{"limit": 1, "assist": "off"}}, false)
+			const session = "rebuild-profile-search"
+			srv.NoteSessionToolPolicy(session, FacadeSurfaceVersion, "hide")
+			ctx := WithSessionID(t.Context(), session)
+			alias := rebuildWireJSONContext(t, ctx, srv, "search", map[string]any{
+				"operation": "symbols",
+				"query":     "path",
+				"options":   map[string]any{"limit": 1, "assist": "off"},
+				"format":    "json",
+			}, false)
 			requireRebuildProfile(t, alias, profile)
 			require.Len(t, rebuildResultIDs(t, alias, "results"), 1)
 			got := rebuildWireText(t, callToolFrame(t, srv, t.Context(), "search_symbols", map[string]any{"query": "ctx ctx", "assist": "off", "format": "toon"}), false)
