@@ -12,12 +12,8 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 )
 
-// A package-qualified call (p.F() from package q) whose target is renamed
-// away is parked under its import-qualified stub, which the changed file's
-// incoming leg never enumerates: when the rename is undone only the
-// referrer's own outgoing re-resolution binds it again, and that
-// re-resolution is the affected-by pass. Checked on the whole-root and the
-// per-file entrypoint; without the affected-by pass the call stays pending.
+// A package-qualified call must keep its import and symbol when its target
+// is renamed away, then rebind when the target returns without a caller edit.
 func TestAffectedByRebindsAPackageQualifiedCaller(t *testing.T) {
 	for _, entry := range []string{"reindex_paths", "index_file"} {
 		t.Run(entry, func(t *testing.T) {
@@ -56,13 +52,19 @@ func TestAffectedByRebindsAPackageQualifiedCaller(t *testing.T) {
 				}
 				require.NoError(t, err)
 			}
-			// Rename F away: the caller's reference is parked under its
-			// import-qualified stub.
+			// Rename F away and compare the parked call with a fresh index.
 			save("package p\n\nfunc G(x int) int { return x }\n")
-			require.True(t, graph.IsUnresolvedTarget(callTargetFrom(t, g, callerID)),
-				"with F renamed away the caller must be pending, got %s", callTargetFrom(t, g, callerID))
-			// Undo: F is declared again, and only the caller's own outgoing
-			// re-resolution can find the parked reference.
+			cold := graph.New()
+			coldIdx := New(cold, builderRegistry(), cfg, zap.NewNop())
+			coldIdx.SetRepoPrefix(builderRepoPrefix)
+			_, err = coldIdx.Index(root)
+			require.NoError(t, err)
+			parked := callEdgeFrom(t, cold, callerID)
+			require.Equal(t, "external-call::dep::example.test/m/p", parked.To)
+			require.Equal(t, "dep::example.test/m/p::F", parked.Meta["go_extern_target"])
+			require.Equal(t, parked, callEdgeFrom(t, g, callerID))
+
+			// Undo: the caller still points at the package terminal, not a bare stub.
 			save("package p\n\nfunc F(x int) int { return x }\n")
 			require.Equal(t, fnNodeID(t, g, aFile, "F"), callTargetFrom(t, g, callerID),
 				"after the rename was undone, q's package-qualified call must be bound to F again")
