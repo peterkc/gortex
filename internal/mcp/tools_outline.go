@@ -26,15 +26,14 @@ import (
 // follows up with smart_context, find_usages, etc. on specific symbols
 // surfaced here.
 func (s *Server) handleGetRepoOutline(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if read := rebuildReadFromContext(ctx); read != nil {
-		return s.handleRebuildRepoOutline(ctx, req, read)
-	}
-
 	// Bound sessions aggregate the request reader's scope in the backend.
 	// Keep unbound sessions on the cached Stats / EdgeCount path.
 	opts, bound := s.sessionScopeOptions(ctx)
 	if bound {
 		opts, _ = s.scopeOptionsWithRepoNarrow(ctx, repoAllowFromContext(ctx))
+	}
+	if read := rebuildReadFromContext(ctx); read != nil {
+		return s.handleRebuildRepoOutline(ctx, req, read, opts)
 	}
 
 	// Every node / edge read below goes through the request's reader, so
@@ -64,13 +63,9 @@ func (s *Server) handleGetRepoOutline(ctx context.Context, req mcp.CallToolReque
 	return s.respondJSONOrTOON(ctx, req, payload)
 }
 
-func (s *Server) handleRebuildRepoOutline(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead) (*mcp.CallToolResult, error) {
+func (s *Server) handleRebuildRepoOutline(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead, opts query.QueryOptions) (*mcp.CallToolResult, error) {
 	if err := read.snapshot.RequireStage(store_pebble.StageFileGraph); err != nil {
 		return nil, err
-	}
-	resolved, refusal := s.resolveScope(ctx, req, IntentAnalyze)
-	if refusal != nil {
-		return refusal, nil
 	}
 	sections := map[string]string{
 		"summary":      "available",
@@ -100,10 +95,8 @@ func (s *Server) handleRebuildRepoOutline(ctx context.Context, req mcp.CallToolR
 	withRelations := sections["relations"] == "available"
 	read.partial = !withRelations
 	var counts store_pebble.StagedOutline
-	session, bound := s.sessionScopeOptions(ctx)
-	if rebuildFileScopeAllows(queryOptionsForResolvedScope(resolved), read.checkout) &&
-		(!bound || rebuildFileScopeAllows(session, read.checkout)) {
-		scope := graph.NodeScope{WorkspaceID: resolved.WorkspaceID, ProjectID: resolved.ProjectID, RepoAllow: resolved.RepoAllow}
+	if rebuildFileScopeAllows(opts, read.checkout) {
+		scope := graph.NodeScope{WorkspaceID: opts.WorkspaceID, ProjectID: opts.ProjectID, RepoAllow: opts.RepoAllow}
 		if read.checkout.RepoPrefix != "" {
 			scope.RepoAllow = map[string]bool{read.checkout.RepoPrefix: true}
 		}

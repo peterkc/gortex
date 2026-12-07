@@ -426,9 +426,11 @@ func TestRebuildMCPRepoOutlineStages(t *testing.T) {
 	require.Equal(t, map[string]any{"stage": "contracts", "pending": []any{"derived", "search"}}, complete["freshness"])
 	require.EqualValues(t, 3, opened.Load())
 	require.Equal(t, opened.Load(), released.Load())
-	wrong := rebuildWireJSONContext(t, WithSessionID(t.Context(), "outline-wrong-owner"), srv, "get_repo_outline", map[string]any{"repo": "other"}, false)
+	wrongCtx := outlineBoundContext(srv, "outline-wrong-owner", "", map[string]bool{"other": true})
+	wrong := rebuildWireJSONContext(t, wrongCtx, srv, "get_repo_outline", map[string]any{"format": "json"}, false)
 	require.Equal(t, float64(0), wrong["summary"].(map[string]any)["files"])
 	require.Equal(t, float64(0), wrong["summary"].(map[string]any)["total_nodes"])
+	require.Equal(t, "available", wrong["sections"].(map[string]any)["relations"])
 
 	mixed := stageRebuildProfile(t, store_pebble.DefaultProfile, 5, store_pebble.StageFileGraph, []string{"python"})
 	mixed.publish(t, mixed.outlineRelations)
@@ -447,6 +449,34 @@ func TestRebuildMCPRepoOutlineStages(t *testing.T) {
 	require.Equal(t, "stage_pending", pending["error_code"])
 	require.Equal(t, map[string]any{"need": "file_graph", "published": "manifest"}, pending["data"])
 	require.NotContains(t, pending, "summary")
+}
+
+func TestRebuildMCPLeaseExcludesSibling(t *testing.T) {
+	const sibling = "sibling/src/b.go::Reachable"
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 3, store_pebble.StageFileGraph, nil)
+	f.counts(t, 4, 0)
+	snap := f.head.OpenSnapshot()
+	row, err := snap.GetNodeContext(t.Context(), sibling)
+	closeErr := snap.Close()
+	require.NoError(t, err)
+	require.NoError(t, closeErr)
+	require.NotNil(t, row)
+	require.Equal(t, "sibling", row.RepoPrefix)
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		return RebuildSnapshotPin{Snapshot: f.head.OpenSnapshot(), Release: func() {}, RepoPrefix: "repo"}, nil
+	}
+	t.Run("symbol", func(t *testing.T) {
+		got := rebuildWireJSON(t, srv, "get_symbol", map[string]any{"id": sibling}, false)
+		require.Equal(t, "symbol_not_found", got["condition"])
+		require.Equal(t, "declarations", got["scope"])
+		require.NotContains(t, got, "file_path")
+	})
+	t.Run("outline", func(t *testing.T) {
+		got := rebuildWireJSON(t, srv, "get_repo_outline", map[string]any{"format": "json"}, false)
+		require.Equal(t, float64(3), got["summary"].(map[string]any)["total_nodes"])
+		require.Equal(t, "pending", got["sections"].(map[string]any)["relations"])
+	})
 }
 
 func TestRebuildMCPProfileSearch(t *testing.T) {
