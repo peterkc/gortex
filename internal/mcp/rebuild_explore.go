@@ -70,7 +70,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 			return nil, err
 		}
 	}
-	if len(nodes) > 0 && read.witness.Stage != store_pebble.StageFileGraph {
+	if read.witness.Stage != store_pebble.StageFileGraph {
 		var missing *store_pebble.ErrLinksNotAvailable
 		if err := read.snapshot.RequireRelationCoverageContext(ctx, nil, nil); errors.As(err, &missing) {
 			read.coverage = missing.Error()
