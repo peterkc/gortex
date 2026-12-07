@@ -426,23 +426,40 @@ func TestRebuildOlderCaptureVersionReceiptsAreStale(t *testing.T) {
 			payload := encodeRebuildTestParseFacts(t, store_pebble.ParseFacts{
 				File: graph.FileMetaRow{FilePath: tc.file}, EffectiveLanguage: tc.language,
 			})
-			keyForVersions := func(receiver, contract uint64) rebuildDigest {
-				b := append([]byte("gortex/rebuild/contract-parse-receiver\x00"), ordinary[:]...)
+			keyForVersions := func(receiver, contract, module uint64) rebuildDigest {
+				domain := "gortex/rebuild/contract-parse-receiver\x00"
+				if module != 0 {
+					domain = "gortex/rebuild/contract-parse-jsts-module\x00"
+				}
+				b := append([]byte(domain), ordinary[:]...)
 				b = append(b, store_pebble.ContractParseFactsFormat)
 				b = binary.AppendUvarint(b, receiver)
+				if module != 0 {
+					b = binary.AppendUvarint(b, module)
+				}
 				b = binary.AppendUvarint(b, contract)
 				b = binary.AppendUvarint(b, postExtractionPolicyVersion)
 				b = binary.AppendUvarint(b, uint64(extractorVersionForLang(tc.language)))
 				b = binary.AppendUvarint(b, 0)
 				return input.parseKey(blake3.Sum256(append(b, idx.rebuildContractPolicy().suffix...)))
 			}
+			var moduleVersion uint64
+			if capturesRebuildJSTSModuleFacts(tc.language) {
+				moduleVersion = rebuildJSTSModuleCaptureVersion
+			}
 			currentKey := input.parseKey(idx.rebuildExtractorRecipe(recipe, input))
-			require.Equal(t, currentKey, keyForVersions(rebuildBuiltinReceiverCaptureVersion, rebuildContractCaptureVersion),
+			require.Equal(t, currentKey, keyForVersions(rebuildBuiltinReceiverCaptureVersion, rebuildContractCaptureVersion, moduleVersion),
 				"the old keys must use the current recipe layout")
 
-			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+3)
+			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+4)
+			if moduleVersion != 0 {
+				old := keyForVersions(rebuildBuiltinReceiverCaptureVersion, rebuildContractCaptureVersion, 0)
+				require.NotEqual(t, currentKey, old)
+				require.NoError(t, store.write(old, payload))
+				oldKeys = append(oldKeys, old)
+			}
 			for _, version := range tc.versions {
-				key := keyForVersions(version, rebuildContractCaptureVersion)
+				key := keyForVersions(version, rebuildContractCaptureVersion, moduleVersion)
 				require.NotEqual(t, currentKey, key, "old receiver capture receipt must miss")
 				require.NoError(t, store.write(key, payload))
 				oldKeys = append(oldKeys, key)
@@ -451,7 +468,7 @@ func TestRebuildOlderCaptureVersionReceiptsAreStale(t *testing.T) {
 			// capture version matches. Version 2 can contain a borrowed Go shape;
 			// version 3 can lack a fixture contract receipt.
 			for _, version := range []uint64{1, 2, 3} {
-				key := keyForVersions(rebuildBuiltinReceiverCaptureVersion, version)
+				key := keyForVersions(rebuildBuiltinReceiverCaptureVersion, version, moduleVersion)
 				require.NotEqual(t, currentKey, key)
 				require.NoError(t, store.write(key, payload))
 				oldKeys = append(oldKeys, key)

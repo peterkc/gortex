@@ -249,11 +249,15 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 
 		case m.Captures["call.expr"] != nil:
 			expr := m.Captures["call.expr"]
-			calls = append(calls, jsDeferredCall{
+			call := jsDeferredCall{
 				name:        m.Captures["call.name"].Text,
 				line:        expr.StartLine + 1,
 				returnUsage: classifyReturnUsage(expr.Node, src, jsTSReturnUsageSpec),
-			})
+			}
+			if opts.CaptureJSTSImportFacts {
+				call.expr = expr.Node
+			}
+			calls = append(calls, call)
 
 		case m.Captures["var.def"] != nil:
 			def := m.Captures["var.def"]
@@ -344,6 +348,10 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 	if opts.CaptureBuiltinReceiverFacts {
 		builtinReceivers = collectJSBuiltinReceivers(root, src, e.Language())
 	}
+	var moduleFacts *rebuildJSTSModuleCapture
+	if opts.CaptureJSTSImportFacts {
+		moduleFacts = collectRebuildJSTSModule(root, src, e.Language(), builtinReceivers)
+	}
 	for _, c := range calls {
 		callerID := findEnclosingFunc(funcRanges, c.line)
 		if callerID == "" {
@@ -368,6 +376,7 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 						Origin: graph.OriginASTResolved, Confidence: 0.92,
 					}
 					stampReturnUsage(edge, c.returnUsage)
+					moduleFacts.stamp(edge, c.expr)
 					result.Edges = append(result.Edges, edge)
 					continue
 				}
@@ -381,6 +390,7 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 						Origin: graph.OriginASTResolved, Confidence: 0.9,
 					}
 					stampReturnUsage(edge, c.returnUsage)
+					moduleFacts.stamp(edge, c.expr)
 					result.Edges = append(result.Edges, edge)
 					continue
 				}
@@ -391,6 +401,7 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				builtinReceivers.stamp(edge, c.expr)
+				moduleFacts.stamp(edge, c.expr)
 				result.Edges = append(result.Edges, edge)
 				continue
 			}
@@ -400,6 +411,7 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 			}
 			stampReturnUsage(edge, c.returnUsage)
 			builtinReceivers.stamp(edge, c.expr)
+			moduleFacts.stamp(edge, c.expr)
 			result.Edges = append(result.Edges, edge)
 			continue
 		}
@@ -412,6 +424,7 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 					Origin: graph.OriginASTResolved, Confidence: 0.9,
 				}
 				stampReturnUsage(edge, c.returnUsage)
+				moduleFacts.stamp(edge, c.expr)
 				result.Edges = append(result.Edges, edge)
 				continue
 			}
@@ -421,6 +434,7 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 				Meta: map[string]any{"via": "store-factory", "store_binding": binding, "store_action": c.name},
 			}
 			stampReturnUsage(edge, c.returnUsage)
+			moduleFacts.stamp(edge, c.expr)
 			result.Edges = append(result.Edges, edge)
 			continue
 		}
@@ -429,8 +443,10 @@ func (e *JavaScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 			Kind: graph.EdgeCalls, FilePath: filePath, Line: c.line,
 		}
 		stampReturnUsage(edge, c.returnUsage)
+		moduleFacts.stamp(edge, c.expr)
 		result.Edges = append(result.Edges, edge)
 	}
+	moduleFacts.finish(fileNode)
 
 	// --- Event pub/sub edges ---
 	var pubsubEvents []pubsubEvent

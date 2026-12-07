@@ -21,6 +21,9 @@ func resolveRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 }
 
 func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *graph.Edge, name string) (rebuildMainQuery, error) {
+	if q, handled, err := rebuildJSTSCallQuery(ctx, f, edge); handled || err != nil {
+		return q, err
+	}
 	caller, err := f.view.Node(ctx, edge.From)
 	if err != nil {
 		return rebuildMainQuery{}, err

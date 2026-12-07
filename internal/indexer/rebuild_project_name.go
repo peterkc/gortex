@@ -300,7 +300,8 @@ func (req rebuildBuildRequest) projectRecipe(cloneThreshold float64) store_pebbl
 	// builtin status, skipped Go sibling builtin status, function-literal
 	// bare-name scope, and receipt-only workspace checks for Redux Thunk,
 	// RTK Query, and Sidekiq.
-	_, _ = h.Write([]byte("gortex/rebuild/project-name/v12\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
+	// v13 separates heads with JS/TS import-closure linking.
+	_, _ = h.Write([]byte("gortex/rebuild/project-name/v13\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
 	if req.SkipPlaceholderSources {
 		_, _ = h.Write([]byte{1})
 	} else {
