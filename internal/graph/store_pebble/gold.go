@@ -191,16 +191,18 @@ func (s *sortedRuns) writeRun(path string) (err error) {
 	var widths sealedTableWidths
 	var charge sealWriterCharge
 	if s.budget != nil {
-		if s.format != sstable.TableFormatPebblev3 {
-			return invalid("unsupported Contracts scratch SST format")
+		if s.format != sstable.TableFormatPebblev3 || (opts.Comparer != nil && opts.Comparer != pebble.DefaultComparer) {
+			return invalid("unsupported Contracts scratch SST format or comparer")
 		}
 		opts.Compression = sstable.NoCompression
 		opts.DisableValueBlocks = true
 		charge = sealWriterCharge{budget: s.budget}
 		next := charge
 		widths.path = path
+		var prev []byte
 		for _, r := range s.rows {
-			next = next.prospective(r.key, r.value)
+			next = next.prospective(prev, r.key, r.value)
+			prev = r.key
 			widths.add(r.key, r.value)
 		}
 		if err := charge.reserve(next); err != nil {
@@ -432,6 +434,7 @@ func writeCheckedGoldDiff(
 		diffStats = &rows.budget.receipt.Diff
 	}
 	charge := sealWriterCharge{budget: rows.budget, compressed: true}
+	var diffPrev []byte
 	closeTable := func() error {
 		if w == nil {
 			return nil
@@ -439,7 +442,10 @@ func writeCheckedGoldDiff(
 		old := w
 		w = nil // Do not close again if an observer panics after Close.
 		if rows.budget != nil {
-			defer charge.release()
+			defer func() {
+				diffPrev = nil
+				charge.release()
+			}()
 		}
 		if diffStats != nil {
 			defer func() { rows.budget.writers-- }()
@@ -495,8 +501,9 @@ func writeCheckedGoldDiff(
 			value = nil // DELETE has no value in the output table.
 		}
 		rotate := w == nil || w.Raw().EstimatedSize() >= goldBufferBytes
+		var next sealWriterCharge
 		if rows.budget != nil {
-			next := charge.prospective(key, value)
+			next = charge.prospective(diffPrev, key, value)
 			rawLimit, rowLimit := uint64(goldBufferBytes), uint64(sealTableRows)
 			if rows.budget.tableBytes != 0 {
 				rawLimit = min(rawLimit, rows.budget.tableBytes)
@@ -513,22 +520,23 @@ func writeCheckedGoldDiff(
 			if len(paths) >= maxTables {
 				return fmt.Errorf("%w: at most %d data tables", ErrStageTableLimit, maxTables)
 			}
+			opts := rows.options.MakeWriterOptions(goldLevel, rows.format)
 			var inventory uint64
 			if rows.budget != nil {
-				if rows.format != sstable.TableFormatPebblev3 {
-					return invalid("unsupported Contracts diff SST format")
+				if rows.format != sstable.TableFormatPebblev3 || (opts.Comparer != nil && opts.Comparer != pebble.DefaultComparer) {
+					return invalid("unsupported Contracts diff SST format or comparer")
 				}
 				inventory = uint64(len(rows.dir) + 256)
 				if err := rows.budget.reserve("Contracts output path", inventory); err != nil {
 					return err
 				}
 				defer func() { rows.budget.release(inventory) }()
-				if err := charge.reserve(charge.prospective(key, value)); err != nil {
+				if err := charge.reserve(charge.prospective(nil, key, value)); err != nil {
 					return err
 				}
 			}
 			path := filepath.Join(rows.dir, fmt.Sprintf("gold-%04d.sst", len(paths)))
-			w, err = newTable(path, rows.options.MakeWriterOptions(goldLevel, rows.format))
+			w, err = newTable(path, opts)
 			if err != nil {
 				if rows.budget != nil {
 					charge.release()
@@ -546,9 +554,12 @@ func writeCheckedGoldDiff(
 				widths = sealedTableWidths{path: filepath.Base(path)}
 			}
 		} else if rows.budget != nil {
-			if err := charge.reserve(charge.prospective(key, value)); err != nil {
+			if err := charge.reserve(next); err != nil {
 				return err
 			}
+		}
+		if rows.budget != nil {
+			diffPrev = append(diffPrev[:0], key...)
 		}
 		if rows.trackWidths {
 			widths.add(key, value)

@@ -792,14 +792,16 @@ func TestContractsSealMemoryBudget(t *testing.T) {
 		s := sortedRuns{dir: t.TempDir(), name: "contracts-refs", options: headOptions(), format: sstable.TableFormatPebblev3, limit: goldBufferBytes, budget: &budget}
 		value := make([]byte, sealBlockBytes)
 		charge := sealWriterCharge{budget: &budget}
+		var prev []byte
 		for n := range 2048 {
 			key := []byte(fmt.Sprintf("same-prefix-long-enough-%06d", n))
 			require.NoError(t, s.addCopy(key, value))
-			charge = charge.prospective(key, value)
+			charge = charge.prospective(prev, key, value)
+			prev = key
 		}
 		// A live diff reservation cannot also pay for the scratch writer.
 		diff := sealWriterCharge{budget: &budget, compressed: true}
-		require.NoError(t, diff.reserve(diff.prospective([]byte("old"), nil)))
+		require.NoError(t, diff.reserve(diff.prospective(nil, []byte("old"), nil)))
 		defer diff.release()
 		path := filepath.Join(s.dir, "refs.sst")
 		budget.limit = budget.used + charge.workspace() - 1
@@ -1106,4 +1108,44 @@ func TestContractsSealLiveDiffAndRefs(t *testing.T) {
 	gold.release()
 	refs.release()
 	require.Zero(t, budget.used)
+}
+
+// Long common prefixes do not make every row's full key live in the root.
+// Reproduce the wide env identities from the native producer without a parser.
+func TestContractsSealWideProducerRows(t *testing.T) {
+	b, head, base := contractsSealFixture(t)
+	const envCount = 80
+	nodes := make([]*graph.Node, 0, envCount)
+	for i := range envCount {
+		literal := fmt.Sprintf("V%03d%s", i, strings.Repeat("X", 8192))
+		id := "env::" + literal
+		nodes = append(nodes, &graph.Node{ID: id, Name: id, Kind: graph.KindContract, Language: "contract", FilePath: "old.go",
+			Meta: map[string]any{"type": "env", "role": "provider", "contract_meta": map[string]any{"var": literal}}})
+	}
+	var peak uint64
+	var receipt *ContractsSealReceipt
+	ctx := WithContractsSealObserver(t.Context(), func(cut ContractsSealCut) {
+		peak = max(peak, cut.PeakBytes)
+		if cut.Name == "exit" {
+			receipt = cut.Receipt
+			require.Zero(t, cut.UsedBytes)
+		}
+	})
+	stage, err := b.PrepareContracts(ctx, t.TempDir(), base, contractBatches(RebuildContractBatch{Nodes: nodes}), ContractCoverage{})
+	require.NoError(t, err)
+	_, err = head.PublishStage(ctx, stage)
+	require.NoError(t, err)
+	require.NotNil(t, receipt)
+	require.Greater(t, receipt.Gold.Rows, uint64(envCount*25), "real expanded name index")
+	require.GreaterOrEqual(t, receipt.Refs.Tables, uint64(2), "real threshold spill plus drain")
+	require.GreaterOrEqual(t, receipt.Diff.MaxKeyBytes, uint64(2*len(nodes[0].ID)), "real long exact-name key")
+	// This is a test assertion, not an admission limit. Leave headroom above
+	// the actual row buffers and the one-copy roots and lower partitions.
+	require.Less(t, peak, uint64(384<<20))
+	var ids int
+	require.NoError(t, b.VisitPreparedContractIDs(ctx, stage, func(string) error {
+		ids++
+		return nil
+	}))
+	require.Equal(t, envCount, ids)
 }

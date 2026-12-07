@@ -182,11 +182,42 @@ func sealEncoderCapacity(n uint64) uint64 {
 type sealWriterCharge struct {
 	budget                          *contractsSealBudget
 	used, rows, raw, keys, key, row uint64
+	sepBytes, maxSep, lastSep       uint64
 	compressed                      bool
 }
 
-func (w *sealWriterCharge) prospective(key, value []byte) sealWriterCharge {
+// A v3 data block ends between consecutive input keys, or at EOF. The
+// default comparer can use just the common prefix and the first differing
+// byte when there is room to increment it (Pebble base/comparer.go:322–366).
+// Fall back to the full preceding key for all other separator cases.
+func sealSeparatorWidth(prev, next []byte) uint64 {
+	for i := range min(len(prev), len(next)) {
+		if prev[i] == next[i] {
+			continue
+		}
+		if prev[i] < next[i] && (i < len(next)-1 || int(prev[i])+1 < int(next[i])) {
+			return uint64(i + 1)
+		}
+		break
+	}
+	return uint64(len(prev))
+}
+
+func sealSuccessorWidth(key []byte) uint64 {
+	for i, b := range key {
+		if b != 0xff {
+			return uint64(i + 1)
+		}
+	}
+	return uint64(len(key))
+}
+
+func (w *sealWriterCharge) prospective(prev, key, value []byte) sealWriterCharge {
 	next := *w
+	sep := sealSeparatorWidth(prev, key)
+	next.sepBytes += sep
+	next.maxSep = max(next.maxSep, sep)
+	next.lastSep = sealSuccessorWidth(key)
 	k, r := uint64(len(key)), uint64(len(key))+uint64(len(value))
 	next.rows++
 	next.raw += r + sealRowSlotBytes
@@ -226,15 +257,20 @@ func (w *sealWriterCharge) workspace() uint64 {
 	n := min(max(w.rows, 1), (w.raw+8)/low+1)
 	key := w.key + 8
 	data := sealBlockBytes + w.row + 32
-	lower := min(w.keys, n*w.key) + 48*n
+	// Index keys are a subset of adjacent separators, not a copy of every
+	// raw key. A partition contributes only its last separator to the root.
+	sep := max(w.maxSep, w.lastSep)
+	lowerKeys := min(w.sepBytes+w.lastSep, n*sep)
+	lower := lowerKeys + 48*n
 	parts := min(n, (lower+8)/low+1)
-	maxPart := min(lower+8, sealBlockBytes+w.key+56)
-	root := min(w.keys, parts*w.key) + 48*parts + 8
+	maxPart := min(lower+8, sealBlockBytes+sep+56)
+	rootKeys := min(lowerKeys, parts*sep)
+	root := rootKeys + 48*parts + 8
 
 	// Superseded 16-block slabs waste less than the next partition's
 	// length. The last slab adds at most sixteen maximum partitions.
 	slabs := 2*(lower+8*parts) + 16*maxPart
-	separators := 2*min(w.keys, parts*w.key) + max(512<<10, w.key)
+	separators := 2*rootKeys + max(512<<10, sep)
 	partSlots := 2 * sealSliceCapacity(64*max(parts, 32))
 	copyBytes := func(size uint64) uint64 {
 		if w.compressed {
@@ -247,5 +283,11 @@ func (w *sealWriterCharge) workspace() uint64 {
 	dataBuffers := 2*sealEncoderCapacity(data) + 2*sealSliceCapacity(4*(min(w.rows, data)/16+2)) + copyBytes(data)
 	indexBuffers := 4*sealEncoderCapacity(maxPart) + 4*sealSliceCapacity(4*(min(n, maxPart)+2))
 	rootBuffers := 2*sealEncoderCapacity(root) + 2*sealSliceCapacity(4*(parts+1)) + copyBytes(max(maxPart, root, 4096))
-	return 128<<10 + dataBuffers + indexBuffers + rootBuffers + slabs + separators + partSlots + 16*sealSliceCapacity(key)
+	ownedPrevKey := uint64(0)
+	if w.compressed {
+		// The streaming diff owns its preceding user key across cursor moves.
+		// Scratch input is already owned by the sorter and needs no copy.
+		ownedPrevKey = 2 * sealSliceCapacity(w.key)
+	}
+	return 128<<10 + dataBuffers + indexBuffers + rootBuffers + slabs + separators + partSlots + 16*sealSliceCapacity(key) + ownedPrevKey
 }
