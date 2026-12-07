@@ -25,11 +25,9 @@ import (
 // This pass closes that gap cheaply and without touching the hot per-edge
 // resolver, via three call-site-local / index lookups (O(1) per edge):
 //
-//   - bare `unresolved::<name>` callee → the sole SAME-FILE function/method of
-//     that name, else the sole SAME-PACKAGE function (Go package function names
-//     are unique, so a same-dir function match is unambiguous). Matched by
-//     FilePath / dir equality, so no repo-prefix logic — identical behaviour in
-//     bare and prefixed graphs.
+//   - stamped bare Go callee → the sole same-directory function, never a method.
+//   - other bare callee → the sole same-file function/method, or the sole
+//     same-directory function if there is no same-file candidate.
 //   - `unresolved::*.<method>` callee → the method the call resolver already
 //     bound for a `calls` / `references` edge at the SAME call site (file+line),
 //     reusing the receiver-type work resolveMethodCall already did there.
@@ -108,12 +106,8 @@ func (r *Resolver) bindDataflowCalleeRefsForFile(filePath string) {
 		}
 	}
 	fileEdges := r.fileOutEdges(filePath)
-	// Same-package functions: the package's files are the ones r.dirIndex[dir]
-	// lists. Only a bare-name dataflow edge the file itself cannot bind
-	// consults them, and only under the names such edges carry, so the lookup
-	// is one batched name read filtered to the package's files rather than a
-	// read of every node of every file in the package (hundreds of files for a
-	// large package, on every save).
+	// Read directory functions in one batch for stamped Go names and for
+	// other bare names without a same-file candidate.
 	dir := filePathDir(filePath)
 	if names := dataflowPackageCalleeNames(fileEdges, idx); len(names) > 0 && len(r.dirIndex[dir]) > 0 {
 		packageFiles := make(map[string]struct{}, len(r.dirIndex[dir]))
@@ -161,10 +155,8 @@ func (r *Resolver) bindDataflowCalleeRefsForFile(filePath string) {
 	collector.flush()
 }
 
-// dataflowPackageCalleeNames is the sorted set of names a same-package
-// lookup can serve: the bare names of the arg_of /
-// value_flow edges with no same-file candidate, which are the only names
-// bindDataflowCalleeEdge looks up in the same-package index.
+// dataflowPackageCalleeNames lists bare callees that need the directory index:
+// stamped Go names always do; other names do only on a same-file miss.
 func dataflowPackageCalleeNames(edges []*graph.Edge, idx *calleeIndex) []string {
 	seen := make(map[string]struct{})
 	var names []string

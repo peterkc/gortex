@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -4617,9 +4618,16 @@ func (r *Resolver) goBareCallables(e *graph.Edge, candidates []*graph.Node) []*g
 		return candidates
 	}
 	dir := r.dirFor(e.FilePath)
-	var visible []*graph.Node
-	for _, c := range candidates {
-		if c.Kind == graph.KindFunction && r.dirFor(c.FilePath) == dir {
+	hidden := func(c *graph.Node) bool {
+		return c.Kind != graph.KindFunction || r.dirFor(c.FilePath) != dir
+	}
+	i := slices.IndexFunc(candidates, hidden)
+	if i < 0 {
+		return candidates
+	}
+	visible := slices.Clone(candidates[:i])
+	for _, c := range candidates[i+1:] {
+		if !hidden(c) {
 			visible = append(visible, c)
 		}
 	}

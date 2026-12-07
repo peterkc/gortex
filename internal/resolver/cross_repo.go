@@ -1261,6 +1261,10 @@ func (cr *CrossRepoResolver) resolveEdge(e *graph.Edge, stats *CrossRepoStats, b
 	}
 
 	switch {
+	case e.Meta[graph.MetaGoBareLookup] == true:
+		// The per-repo pass already checked the same directory. A bare Go
+		// name has no import evidence for a cross-repo or remote retry.
+		stats.Unresolved++
 	case strings.HasSuffix(e.FilePath, ".go") && strings.HasPrefix(target, "extern::"):
 		cr.resolveGoExtern(e, strings.TrimPrefix(target, "extern::"), stats)
 	case strings.HasPrefix(target, "import::"):
