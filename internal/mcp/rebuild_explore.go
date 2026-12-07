@@ -175,8 +175,6 @@ func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptio
 		case err == nil:
 			incoming = append(incoming, graph.EdgeMatches)
 			outgoing = append(outgoing, graph.EdgeMatches)
-		case errors.Is(err, contracts.ErrContractCoverageIncomplete) && !read.exploreRelationsRequired:
-			read.coverage = contracts.ErrContractCoverageIncomplete.Error()
 		default:
 			return nil, err
 		}
