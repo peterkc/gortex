@@ -409,7 +409,15 @@ func (idx *Indexer) incrementalWatcherPaths(root string, paths []string, mode in
 		})
 		names := mode.publication.beginPatchLap(patchResolve)
 		idx.resolveReceiptNamePendings(receipt)
+		var goCallers []string
+		if idx.repositoryMutationOwner == nil {
+			goCallers = idx.resolver.ResolveGoModuleIncomingForFiles(files)
+		}
 		names.end()
+		if len(goCallers) > 0 {
+			idx.materializeDataflowParamsForFiles(goCallers)
+			idx.persistRefFactsForFiles(goCallers)
+		}
 	} else if needed && !exact {
 		idx.observeIncrementalCatchup("resolve", nil)
 		resolve := mode.publication.beginPatchLap(patchResolve)

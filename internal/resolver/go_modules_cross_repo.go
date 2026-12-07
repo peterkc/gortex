@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/zzet/gortex/internal/graph"
+	"go.uber.org/zap"
 )
 
 func (cr *CrossRepoResolver) SetGoModules(modules map[string]string) {
@@ -223,6 +224,77 @@ func (cr *CrossRepoResolver) retryGoModuleDeps(ctx context.Context, stats *Cross
 	state.modules, state.revision, state.complete = maps.Clone(cr.goModules), cr.goModuleRevision, true
 	state.replacements = maps.Clone(cr.goModuleReplacements)
 	return nil
+}
+
+// ResolveGoModuleIncomingForFiles retries package-qualified calls into the
+// edited definitions. Standalone saves have no workspace Go module tail.
+func (r *Resolver) ResolveGoModuleIncomingForFiles(files []string) []string {
+	var goFiles []string
+	for _, file := range files {
+		if strings.HasSuffix(file, ".go") {
+			goFiles = append(goFiles, file)
+		}
+	}
+	if len(goFiles) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refreshGoModules()
+	if len(r.goModules) == 0 {
+		return nil
+	}
+	cr := NewCrossRepo(r.graph)
+	cr.SetLogger(r.logger)
+	cr.SetGoModules(r.goModules)
+	edges, fact, err := cr.goModuleIncomingEdgesBounded(r.graph.GetFileNodesByPaths(goFiles), goFiles, &graph.IncomingSourceBudget{})
+	logIncomingAdmissionRefusal(r.logger, "go_module_incoming", fact.Keys, fact, err)
+	if len(edges) == 0 {
+		return nil
+	}
+
+	var pending []*graph.Edge
+	var oldTargets []string
+	for _, edge := range edges {
+		if resolutionExempt(edge) || !strings.HasSuffix(edge.FilePath, ".go") {
+			continue
+		}
+		copy := *edge
+		copy.Meta = maps.Clone(edge.Meta)
+		delete(copy.Meta, "external_call")
+		copy.To = goExternTargetPrefix + goModuleEdgeSpec(edge)
+		copy.Confidence, copy.ConfidenceLabel, copy.Origin, copy.Tier = 0, "", "", ""
+		pending = append(pending, &copy)
+		oldTargets = append(oldTargets, edge.To)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	// Use the same ownership and package-member checks as cold resolution.
+	defer r.buildPassIndexesForPending(pending)()
+	defer r.clearLookupCache()
+	if err := r.warmLookupCache(pending); err != nil {
+		r.logger.Warn("resolver: Go package preparation failed", zap.Error(err))
+		return nil
+	}
+	var batch []graph.EdgeReindex
+	stats := &ResolveStats{}
+	for i, e := range pending {
+		r.resolveEdge(e, stats)
+		if graph.IsUnresolvedTarget(e.To) || isSyntheticResolveTarget(e.To) || e.To == oldTargets[i] {
+			continue
+		}
+		batch = append(batch, graph.EdgeReindex{Edge: e, OldTo: oldTargets[i]})
+	}
+	if !cr.applyGoModuleReindexes(batch, nil) {
+		r.logger.Warn("Go module incoming batch dropped", zap.Int("edges", len(batch)))
+		return nil
+	}
+	rebound := make(map[string]struct{}, len(batch))
+	for _, row := range batch {
+		rebound[row.Edge.FilePath] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(rebound))
 }
 
 // goModuleIncomingEdges probes only package-qualified placeholders owned by the
