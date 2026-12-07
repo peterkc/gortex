@@ -226,6 +226,38 @@ func TestRendersChildEmittedModuleExtension(t *testing.T) {
 	}
 }
 
+func TestRendersChildModuleImportFallback(t *testing.T) {
+	for _, tc := range []struct{ name, app, file, src, tag, want string }{
+		{"default", `import Button from './real.jsx';`, "real.jsx", `export default function Button() {}`, "Button", "real.jsx::Button"},
+		// JS records the declaration name, not its default-export status.
+		{"renamed default", `import Button from './real.jsx';`, "real.jsx", `export default function Widget() {}`, "Button", "unresolved::Button"},
+		{"default provider", `import ChildProvider from './providers/ChildProvider.jsx';`, "providers/ChildProvider.jsx", `export default function Child() {}`, "ChildProvider", "providers/ChildProvider.jsx::Child"},
+		{"side effect", `import './Child.css'; function Child() {}`, "", "", "Child", "app.jsx::Child"},
+		{"lazy", `const Child = React.lazy(() => import('./Child'));`, "Child.jsx", `export default function Child() {}`, "Child", "Child.jsx::Child"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"app.jsx": tc.app + "\nexport function App() { return <" + tc.tag + "/>; }"}
+			if tc.file != "" {
+				files[tc.file] = tc.src
+			}
+			g := buildGraphFromSources(t, files)
+			New(g).ResolveAll()
+			ResolveReactHooksContext(g)
+			assertRenderedTarget(t, g, "app.jsx::App", tc.want, false)
+		})
+	}
+}
+
+func TestRendersChildNamedMissSameBasename(t *testing.T) {
+	g := buildGraphFromSources(t, map[string]string{
+		"app.jsx":   `import { Child } from './Child.jsx'; export function App() { return <Child/>; }`,
+		"Child.jsx": `export function Other() {}`,
+		"decoy.jsx": `export function Child() {}`,
+	})
+	New(g).ResolveAll()
+	assertRenderedTarget(t, g, "app.jsx::App", "unresolved::Child", false)
+}
+
 func TestRendersChildImportMiss(t *testing.T) {
 	for _, name := range []string{"Child", "ChildProvider"} {
 		for _, missingFile := range []bool{false, true} {

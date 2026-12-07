@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -109,7 +110,7 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 	}
 	if importPath != "" {
 		file := probeJSTSFile(r.cachedGetNode, expandJSTSSpecifier(nil, e.FilePath, importPath))
-		if targetID := file + "::" + exportName; file != "" && r.cachedGetNode(targetID) != nil {
+		if targetID := file + "::" + cmp.Or(exportName, componentName); file != "" && r.cachedGetNode(targetID) != nil {
 			e.To = targetID
 			e.Origin = graph.OriginASTResolved
 			e.Confidence = 0.95
@@ -120,8 +121,8 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 			delete(e.Meta, jsxRelativeImportMiss)
 			return
 		}
-		if strings.HasPrefix(importPath, ".") && (file == "" || !r.hasModuleReExport(file)) {
-			// A relative binding is evidence against a same-named decoy.
+		if exportName != "" && strings.HasPrefix(importPath, ".") && (file == "" || !r.hasModuleReExport(file)) {
+			// Only a named import tells us which export is missing.
 			if e.Meta == nil {
 				e.Meta = map[string]any{}
 			}
@@ -130,51 +131,40 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 			return
 		}
 	}
-	// A wildcard or over-cap barrel has no named binding nodes to check.
+	// A module edge or wildcard barrel cannot prove that an export is missing.
 	delete(e.Meta, jsxRelativeImportMiss)
 	r.resolveTypeOrFunc(e, componentName, stats)
 }
 
-// importBindingTarget returns the (module path, export name) for the component
-// the caller file imported under the given LOCAL name (as used in the JSX), or
-// ("","") when the name was not imported (so it is locally defined and the
-// cascade should handle it). The export name differs from the local name for an
-// aliased import (`import { Avatar as Ava }` — local Ava, export Avatar) and is
-// what the component node is named by.
+// importBindingTarget prefers an explicit named binding to a module whose
+// basename matches the JSX tag. The latter has no known export name.
 func (r *Resolver) importBindingTarget(filePath, localName string) (path, exportName string) {
 	for _, e := range r.graph.GetOutEdges(filePath) {
 		if e.Kind != graph.EdgeImports {
 			continue
 		}
 		p, local, export := importBindingOf(e)
-		if local == localName && p != "" {
+		if local != localName || p == "" {
+			continue
+		}
+		if export != "" {
 			return p, export
 		}
+		path = cmp.Or(path, p)
 	}
-	return "", ""
+	return path, ""
 }
 
-// importBindingOf returns the (module path, LOCAL binding name, EXPORT name) an
-// import edge carries. A per-binding named edge is
-// `unresolved::import::<path>::<orig>` (export = <orig>, local = Alias if
-// renamed else <orig>); a module edge is `unresolved::import::<path>` whose
-// export/local is the path basename — the default-import convention
-// `import Button from './Button'`.
+// A named import carries its export name and optional local alias. A module
+// edge carries neither for JS/TS; its basename is only a lookup hint.
 func importBindingOf(e *graph.Edge) (path, local, exportName string) {
-	const pfx = "unresolved::import::"
-	to := e.To
-	if rest, ok := strings.CutPrefix(to, pfx); ok {
-		if i := strings.LastIndex(rest, "::"); i >= 0 {
-			path, exportName = rest[:i], rest[i+2:]
-		} else {
-			path, exportName = rest, importPathBasename(rest)
-		}
-	} else {
-		path, exportName = to, importPathBasename(to)
+	path = e.To
+	if rest, ok := strings.CutPrefix(e.To, "unresolved::import::"); ok {
+		path, exportName = splitImportSpecSymbol(rest)
 	}
-	local = exportName
-	if e.Alias != "" {
-		local = e.Alias // the name used at the JSX render site
+	local = cmp.Or(e.Alias, exportName)
+	if local == "" {
+		local = importPathBasename(path)
 	}
 	return path, local, exportName
 }
