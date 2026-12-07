@@ -474,11 +474,14 @@ func (c *rebuildJSTSClosure) checkValueAmbiguity(ctx context.Context, caller, na
 		}
 		for i := 1; i < len(facts); i += 4 {
 			public, module, upstream := facts[i], facts[i+1], facts[i+2]
+			if module == "" || (public == "\x00import") != (file == caller) {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := c.charge(ctx, len(public)+len(module)+len(upstream)+len(facts[i+3])+64); err != nil {
 				return err
-			}
-			if module == "" || (public == "\x00import") != (file == caller) {
-				continue
 			}
 			target, err := c.modulePoint(ctx, file, module, upstream)
 			if err != nil {

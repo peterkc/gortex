@@ -83,6 +83,7 @@ const rebuildStreamingCaptureVersion = 1
 const rebuildBuiltinReceiverCaptureVersion = 9
 
 // ES module capture is independent of builtin receivers and held script hosts.
+// 2: Export rows carry the local declaration line used to prove binding.
 const rebuildJSTSModuleCaptureVersion = 2
 
 func capturesRebuildJSTSModuleFacts(lang string) bool {

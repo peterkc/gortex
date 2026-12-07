@@ -188,9 +188,10 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 				if err != nil {
 					return err
 				}
-				if file == nil || file.Meta[graph.RebuildJSTSModuleMeta] == nil {
-					return fmt.Errorf("%w: JS/TS import closure for %q in %q", errRebuildMainRule, target, e.FilePath)
+				if file != nil && file.Meta[graph.RebuildJSTSModuleMeta] != nil {
+					break
 				}
+				return fmt.Errorf("%w: JS/TS import closure for %q in %q", errRebuildMainRule, target, e.FilePath)
 			case choices.dir.id != "":
 				pick = choices.dir
 				if choices.dirCount == 1 && e.Kind == graph.EdgeCalls && e.Origin == "" {
@@ -311,10 +312,12 @@ type rebuildFunctionPick struct {
 }
 
 type rebuildFunctionChoices struct {
-	first, file, dir, value, dirValue, localValue rebuildFunctionPick
-	count, fileCount, dirCount                    int
-	values, dirValues                             int
-	localShadow, importable                       bool
+	first, file, dir, value, dirValue rebuildFunctionPick
+	count, fileCount, dirCount        int
+	values, dirValues                 int
+	localShadow, importable           bool
+
+	localValue rebuildFunctionPick
 }
 
 func (c *rebuildFunctionChoices) consider(e *graph.Edge, n *graph.Node, target, dir string, web, member bool) {

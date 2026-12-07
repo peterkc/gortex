@@ -56,6 +56,11 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"parseErrorNoImport", "app/use.ts", "export {};\nfunction local() {}\nlocal();\nconst bad = ;", "app/use.ts::local", map[string]string{"lib/f.ts": "export function local() {}"}},
 		{"evalLocal", "app/use.ts", "export {};\nfunction local() {}\nlocal();\nconst evaluate = eval;", "app/use.ts::local", map[string]string{"lib/f.ts": "export function local() {}"}},
 		{"vueValueAmbiguity", "app/use.ts", "import Comp from './Comp.vue'; import { F } from '../lib/f';\nF();", "lib/f.ts::F", map[string]string{"lib/f.ts": "type Make = () => number; const impl = () => 1; export const F = impl as Make;"}},
+		{"overloadExport", "app/use.ts", "import { F } from '../lib/f';\nF('x');", "lib/f.ts::F", map[string]string{"lib/f.ts": "export function F(a: string): void;\nexport function F(a: number): void;\nexport function F(a: any) { return a; }"}},
+		{"duplicateDeclaration", "app/use.ts", "import { F } from '../lib/f';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 1; } export function F() { return 2; }"}},
+		{"vueNamedImport", "app/use.ts", "import { F } from './Comp.vue';\nF();", "unresolved::F", map[string]string{"app/Comp.vue": "<script lang=\"ts\">export function F() {}</script>"}},
+		{"vueStarBarrel", "app/use.ts", "import { F } from './barrel';\nF();", "unresolved::F", map[string]string{"app/barrel.ts": "export * from './Comp.vue';", "app/Comp.vue": "<script lang=\"ts\">export function F() {}</script>"}},
+		{"valueAmbigViaJsSibling", "app/use.ts", "import { x } from '../lib/a'; import { other } from '../lib/c.js';\nx();", "lib/a.ts::x", map[string]string{"lib/a.ts": "const impl = () => 1; export const x = impl as () => number;", "lib/c.ts": "export const other = 1; export const x = 2;", "lib/c.js": "export const other = 1;"}},
 		{"ordinaryObjectMember", "app/use.ts", "import { api } from '../lib/f';\napi.F();", "unresolved::*.F", map[string]string{"lib/f.ts": "export const api = { F() {} }; export function F() {}"}},
 		{"bareExportedNamespace", "app/use.ts", "import { ns } from '../lib/index';\nns();", "unresolved::ns", map[string]string{"lib/index.ts": "export * as ns from './f';", "lib/f.ts": "export function ns() {}"}},
 		{"workspace", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "packages/pkg/src/index.ts::F", map[string]string{"packages/pkg/src/index.ts": "export function F() {}"}},
@@ -74,6 +79,8 @@ func TestRebuildJSTSBindings(t *testing.T) {
 						var ext parser.Extractor = languages.NewTypeScriptExtractor()
 						if strings.HasSuffix(file, ".js") {
 							ext = languages.NewJavaScriptExtractor()
+						} else if strings.HasSuffix(file, ".vue") {
+							ext = languages.NewVueExtractor()
 						}
 						res, err := parser.Extract(ext, file, []byte(sources[file]), parser.ExtractionOptions{CaptureBuiltinReceiverFacts: true, CaptureJSTSImportFacts: true})
 						require.NoError(t, err)
@@ -138,6 +145,12 @@ func TestRebuildJSTSBindings(t *testing.T) {
 					}))
 					require.Len(t, got, 1)
 					require.Equal(t, tt.want, got[0].To)
+					if tt.name == "overloadExport" {
+						target, err := build.RebuildView().Node(ctx, got[0].To)
+						require.NoError(t, err)
+						require.NotNil(t, target)
+						require.Equal(t, 3, target.StartLine)
+					}
 					if strings.HasPrefix(tt.want, "lib/") || strings.HasPrefix(tt.want, "packages/") {
 						require.Equal(t, graph.OriginASTResolved, got[0].Origin)
 						require.Equal(t, 0.9, got[0].Confidence)
@@ -187,6 +200,16 @@ func TestRebuildJSTSClosureRefusesBoundsAndInputErrors(t *testing.T) {
 }
 
 func TestRebuildJSTSClosureLargeBarrel(t *testing.T) {
+	t.Run("function", func(t *testing.T) {
+		testRebuildJSTSClosureLargeBarrel(t, graph.KindFunction)
+	})
+	t.Run("const", func(t *testing.T) {
+		testRebuildJSTSClosureLargeBarrel(t, graph.KindVariable) // TS emits `export const` as a variable.
+	})
+}
+
+func testRebuildJSTSClosureLargeBarrel(t *testing.T, kind graph.NodeKind) {
+	t.Helper()
 	ctx, build, opts := frontierFixture(t, 0)
 	const src, dst = "use.ts", "target.ts"
 	module := []string{"module"}
@@ -194,9 +217,9 @@ func TestRebuildJSTSClosureLargeBarrel(t *testing.T) {
 		name := fmt.Sprintf("f%d", i)
 		module = append(module, name, "", name, "1")
 	}
-	leaf := &graph.Node{ID: dst + "::f1", FilePath: dst, Name: "f1", Language: "typescript", Kind: graph.KindFunction, StartLine: 1}
+	leaf := &graph.Node{ID: dst + "::f1", FilePath: dst, Name: "f1", Language: "typescript", Kind: kind, StartLine: 1}
 	build.AddBatch([]*graph.Node{
-		{ID: src, FilePath: src, Language: "typescript", Kind: graph.KindFile, Meta: map[string]any{graph.RebuildJSTSModuleMeta: []string{"module"}}},
+		{ID: src, FilePath: src, Language: "typescript", Kind: graph.KindFile, Meta: map[string]any{graph.RebuildJSTSModuleMeta: []string{"module", "\x00import", "./target", "*", "0"}}},
 		{ID: dst, FilePath: dst, Language: "typescript", Kind: graph.KindFile, Meta: map[string]any{graph.RebuildJSTSModuleMeta: module}},
 		leaf,
 	}, []*graph.Edge{
@@ -261,6 +284,38 @@ func TestRebuildJSTSExportRequiresDefines(t *testing.T) {
 	got := rebuildFnPointerSaved(t, build)
 	require.Len(t, got, 2)
 	require.Equal(t, "unresolved::F", got[0].To)
+}
+
+func TestRebuildJSTSExportRequiresDeclarationLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, captured string
+		defines, start int
+	}{
+		{"staleDefines", "1", 1, 2},   // An edge from a different declaration sharing the ID.
+		{"unprovedExport", "0", 0, 0}, // Zero is not a source line.
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, build, opts := frontierFixture(t, 0)
+			const src, dst = "use.ts", "target.ts"
+			leaf := &graph.Node{ID: dst + "::F", FilePath: dst, Name: "F", Language: "typescript", Kind: graph.KindFunction, StartLine: tc.start}
+			build.AddBatch([]*graph.Node{
+				{ID: src, FilePath: src, Language: "typescript", Kind: graph.KindFile, Meta: map[string]any{graph.RebuildJSTSModuleMeta: []string{"module"}}},
+				{ID: dst, FilePath: dst, Language: "typescript", Kind: graph.KindFile, Meta: map[string]any{graph.RebuildJSTSModuleMeta: []string{"module", "F", "", "F", tc.captured}}},
+				leaf,
+			}, []*graph.Edge{
+				{From: src, To: "unresolved::F", Kind: graph.EdgeCalls, FilePath: src, Line: 2, Meta: map[string]any{graph.RebuildJSTSCallMeta: []string{"import", "./target", "F", ""}}},
+				{From: dst, To: leaf.ID, Kind: graph.EdgeDefines, FilePath: dst, Line: tc.defines},
+			})
+			require.NoError(t, runRebuildMain(ctx, build, opts, false, RebuildMainInputs{}))
+			got := rebuildFnPointerSaved(t, build)
+			require.Len(t, got, 2)
+			for _, e := range got {
+				if e.Kind == graph.EdgeCalls {
+					require.Equal(t, "unresolved::F", e.To)
+				}
+			}
+		})
+	}
 }
 
 func TestRebuildJSTSValueCacheOrder(t *testing.T) {

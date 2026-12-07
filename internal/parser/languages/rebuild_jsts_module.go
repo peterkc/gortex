@@ -74,7 +74,8 @@ func rebuildJSTSLocalLines(root *sitter.Node, src []byte) map[string]int {
 	register := func(n *sitter.Node, visit func(string, int)) {
 		line := int(n.StartPoint().Row) + 1
 		switch n.Type() {
-		case "function_declaration", "generator_function_declaration", "function_signature", "function_expression", "generator_function",
+		// An overload signature has no graph node or implementation to bind.
+		case "function_declaration", "generator_function_declaration", "function_expression", "generator_function",
 			"class_declaration", "abstract_class_declaration", "enum_declaration":
 			if name := n.ChildByFieldName("name"); name != nil {
 				visit(name.Content(src), line)
