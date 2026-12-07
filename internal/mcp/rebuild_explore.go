@@ -49,9 +49,6 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	if class == rerank.QueryClassSymbol && rebuildFileScopeAllows(opts, read.checkout) &&
 		(!bound || rebuildFileScopeAllows(session, read.checkout)) {
 		// Intersect the resolved and session scopes with the selected checkout before limiting matches.
-		if read.checkout.RepoPrefix != "" {
-			opts.RepoAllow = map[string]bool{read.checkout.RepoPrefix: true}
-		}
 		opts.SearchNodeFilter = func(n *graph.Node) bool {
 			if n.FilePath == "" || (n.RepoPrefix == "") != (read.checkout.RepoPrefix == "") || !exploreLocalizableKind(n.Kind) {
 				return false
