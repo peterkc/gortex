@@ -1,0 +1,10 @@
+# PR #140 (gtx-xblb.2) on 2fab0e5d: whole internal/resolver and whole internal/indexer, race on amd64; indexer in the full set's four name groups (ops/b2final-full)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
