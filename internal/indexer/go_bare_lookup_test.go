@@ -24,7 +24,7 @@ func TestGoBareLookupRestubAcrossRoutes(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			dir := t.TempDir()
 			caller, callee := filepath.Join(dir, "use.go"), filepath.Join(dir, "decl.go")
-			const use = "package p\nfunc Use(x int){ Hook(x) }\n"
+			const use = "package p\nfunc Use(x int){ Hook(x) }\nfunc Local(Hook func(int), x int){ Hook(x) }\n"
 			const decl = "package p\ntype T struct{}\nfunc (T) Hook(int) {}\n"
 			writeFile(t, caller, use)
 			writeFile(t, callee, decl+"func Hook(int) {}\n")
@@ -45,19 +45,23 @@ func TestGoBareLookupRestubAcrossRoutes(t *testing.T) {
 			require.NoError(t, err)
 			check := func(stage, want string, kinds ...graph.EdgeKind) {
 				t.Helper()
-				for _, kind := range kinds {
-					from := "use.go::Use"
-					if kind == graph.EdgeArgOf {
-						from += "#param:x"
-					}
-					var targets []string
-					for _, e := range g.GetOutEdges(from) {
-						if e.Kind == kind {
-							targets = append(targets, e.To)
-							require.Equal(t, true, e.Meta[graph.MetaGoBareLookup], stage)
+				for _, tc := range []struct{ owner, target string }{{"Use", want}, {"Local", "unresolved::go-local::Hook"}} {
+					for _, kind := range kinds {
+						from := "use.go::" + tc.owner
+						if kind == graph.EdgeArgOf {
+							from += "#param:x"
 						}
+						var targets []string
+						for _, e := range g.GetOutEdges(from) {
+							if e.Kind == kind {
+								targets = append(targets, e.To)
+								require.Equal(t, true, e.Meta[graph.MetaGoBareLookup], stage)
+								_, local := e.Meta[graph.MetaGoLocalCallAlias]
+								require.Equal(t, tc.owner == "Local", local, stage)
+							}
+						}
+						require.Equal(t, []string{tc.target}, targets, "%s: %s %s", stage, from, kind)
 					}
-					require.Equal(t, []string{want}, targets, "%s: %s", stage, kind)
 				}
 			}
 			check("cold", "decl.go::Hook", graph.EdgeCalls, graph.EdgeArgOf)

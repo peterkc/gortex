@@ -13,6 +13,7 @@ import (
 // names. Collection emits no graph facts: metrics and shape phases retain
 // their original positions, and every queue is consumed before scratch reset.
 type goBodyCapturePlan struct {
+	bareArgs *[]goDeferredArg
 	closures []goPlannedClosure
 	channels []*sitter.Node
 	flow     []*sitter.Node
@@ -465,6 +466,7 @@ func emitGoPlannedDataflow(ownerID string, ownerStartLine int, plan *goBodyCaptu
 		scope.bindings[name] = []string{paramID}
 	}
 	walker := &goFlowWalker{
+		bareArgs:       plan.bareArgs,
 		ownerID:        ownerID,
 		ownerStartLine: ownerStartLine,
 		filePath:       filePath,

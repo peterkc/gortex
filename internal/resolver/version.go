@@ -55,7 +55,7 @@ import (
 // Ambiguous Go interface calls no longer bind to a guessed implementation.
 // JSX renders_child binds the exact relative import and withholds a missed binding.
 // Bare Go names no longer bind methods or cross-directory functions.
-// Go builtin-name calls respect local lexical bindings before attribution.
+// Go bare calls respect local lexical bindings before name or builtin lookup.
 const ResolutionSemanticsVersion = 17
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two

@@ -133,6 +133,57 @@ func TestResolveGoBuiltinAliasRequiresPackageFunction(t *testing.T) {
 	}
 }
 
+func TestGoParamCallDoesNotBindShadowedPackageFunc(t *testing.T) {
+	checkGoCallSite(t, "func Use(hook func()) { hook() }", 2, "unresolved::go-local::hook")
+}
+
+func TestGoLocalCallDoesNotBindPackageFunc(t *testing.T) {
+	checkGoCallSite(t, `import "context"
+func Use(ctx context.Context) {
+	_, cancel := context.WithCancel(ctx)
+	defer cancel()
+}`, 5, "unresolved::go-local::cancel")
+}
+
+func TestGoLocalCallKeepsProvenFnValue(t *testing.T) {
+	checkGoCallSite(t, "func Use() { hook := Target; hook() }", 2, "p/decl.go::Target")
+}
+
+func TestGoLocalCallLexicalScope(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"closure", "hook := func() {}; return func() { hook() }", "unresolved::go-local::hook"},
+		{"package", "hook(); return nil", "p/decl.go::hook"},
+		{"later", "hook(); hook := func() {}; return hook", "p/decl.go::hook"},
+		{"sibling", "{ hook := func() {}; _ = hook }; hook(); return nil", "p/decl.go::hook"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkGoCallSite(t, "func Use() func() { "+tc.body+" }", 2, tc.want)
+		})
+	}
+}
+
+func checkGoCallSite(t *testing.T, use string, line int, want string) {
+	t.Helper()
+	g := buildMultiLangGraph(t, map[string]string{
+		"p/use.go":  "package p\n" + use,
+		"p/decl.go": "package p\nfunc hook() {}\nfunc cancel() {}\nfunc Target() {}",
+	})
+	check := func(stage string) {
+		t.Helper()
+		var targets []string
+		for e := range graph.EdgesLightSeq(g, graph.EdgeCalls) {
+			if e.FilePath == "p/use.go" && e.Line == line {
+				targets = append(targets, e.To)
+			}
+		}
+		require.Equal(t, []string{want}, targets, stage)
+	}
+	New(g).ResolveAll()
+	check("per-repo")
+	NewCrossRepo(g).ResolveAll()
+	check("cross-repo")
+}
+
 func goBuiltinShadowTestCall(t *testing.T, g graph.Store, owner string) string {
 	t.Helper()
 	var targets []string

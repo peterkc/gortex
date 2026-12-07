@@ -19,6 +19,9 @@ func TestGoBuiltinShadowParseGate(t *testing.T) {
 		{"binding of uncalled name", "func f(xs []int) int { cap := 0; return len(xs) + cap }", false},
 		{"short declaration", "func f(xs []int) int { len := Count; return len(xs) }", true},
 		{"parameter", "func f(len int) { len() }", true},
+		{"same-file function", "func hook() {}; func f() { hook() }", false},
+		{"selector", "func f() { obj.hook(); hook() }", false},
+		{"ordinary callback", "func f(hook func()) { hook() }", true},
 		{"var", "func f() { var len func(); len() }", true},
 		// A name followed by '(' isn't necessarily a call: Go allows a
 		// parenthesized type in a parameter or variable declaration.
@@ -37,7 +40,7 @@ func TestGoBuiltinShadowParseGate(t *testing.T) {
 				}
 			})
 			require.NotEmpty(t, calls)
-			aliases := goBuiltinShadowAliases(src, calls)
+			aliases := goLocalCallAliases(src, calls)
 			if !tc.parse {
 				// The parser returns a non-nil map even when nothing binds.
 				require.Nil(t, aliases, "the second parse should be skipped")

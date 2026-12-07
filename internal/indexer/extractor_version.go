@@ -92,7 +92,7 @@ var extractorVersions = map[string]int{
 	"php":        2,                                      // class/interface inheritance now emits typed structural edges
 	"csharp":     24,                                     // receiverless calls bound by a local function / delegate parameter / local carry local_shadow (was: partial / conditionally-compiled properties carry their recorded ownership span)
 	"scala":      2,                                      // explicitly instantiated generic calls emit call edges
-	"go":         10,                                     // builtin-name calls carry lexical shadow and package-function alias evidence
+	"go":         10,                                     // bare calls carry lexical binding and package-function alias evidence
 	"cpp":        2,                                      // templated and namespace-qualified calls emit call edges
 	"swift":      2,                                      // generic calls and ordinary member calls emit call edges
 	"sql":        2,                                      // dollar-quoted bodies are blanked before parsing so a plpgsql body the grammar cannot read no longer drops its CREATE FUNCTION; CREATE PROCEDURE is indexed

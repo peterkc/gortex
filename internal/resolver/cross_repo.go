@@ -1261,7 +1261,7 @@ func (cr *CrossRepoResolver) resolveEdge(e *graph.Edge, stats *CrossRepoStats, b
 	}
 
 	switch {
-	case e.Meta[graph.MetaGoBareLookup] == true || e.Meta[graph.MetaGoBuiltinAlias] != nil:
+	case e.Meta[graph.MetaGoBareLookup] == true || e.Meta[graph.MetaGoLocalCallAlias] != nil:
 		// Neither bare Go names nor lexical aliases can bind outside their package.
 		stats.Unresolved++
 	case strings.HasSuffix(e.FilePath, ".go") && strings.HasPrefix(target, "extern::"):

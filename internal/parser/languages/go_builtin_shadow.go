@@ -1,38 +1,35 @@
 package languages
 
 import (
-	"bytes"
 	"go/ast"
 	goparser "go/parser"
+	"go/scanner"
 	"go/token"
 	"go/types"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/zzet/gortex/internal/graph"
 )
 
-// goBuiltinShadowAliases records local binding evidence by call byte offset.
+// goLocalCallAliases records local binding evidence by call byte offset.
 // An empty value means the binding is known, but its target is not. Use the
 // standard parser's lexical objects rather than reconstructing Go scopes from
 // line ranges (which cannot distinguish the two sides of a := or sibling blocks).
 // This does not type-check or load imports.
-func goBuiltinShadowAliases(src []byte, calls []goDeferredCall) map[uint32]string {
-	if !needsGoBuiltinShadowParse(src, calls) {
+func goLocalCallAliases(src []byte, calls []goDeferredCall) map[uint32]string {
+	if !needsGoLocalCallParse(src, calls) {
 		return nil
 	}
-	return parseGoBuiltinShadowAliases(src)
+	return parseGoLocalCallAliases(src)
 }
 
-// Only parse when a called builtin name also occurs outside a known call
+// Only parse when a bare call name also occurs outside a known call
 // start. Do not infer calls from '(' alone: a binding can have a parenthesized
-// type, as in func f(len (func())). Comments and strings may conservatively
-// trigger the parse; they cannot provide binding evidence.
-func needsGoBuiltinShadowParse(src []byte, calls []goDeferredCall) bool {
+// type, as in func f(len (func())).
+func needsGoLocalCallParse(src []byte, calls []goDeferredCall) bool {
 	names := map[string]struct{}{}
 	callStarts := map[uint32]struct{}{}
 	for _, call := range calls {
-		if call.isSelector || !goPredeclaredFunction(call.callName) {
+		if call.isSelector || call.callName == "" {
 			continue
 		}
 		names[call.callName] = struct{}{}
@@ -40,33 +37,34 @@ func needsGoBuiltinShadowParse(src []byte, calls []goDeferredCall) bool {
 			callStarts[call.callNode.StartByte()] = struct{}{}
 		}
 	}
-	for name := range names {
-		for from := 0; from < len(src); {
-			i := bytes.Index(src[from:], []byte(name))
-			if i < 0 {
-				break
-			}
-			start := from + i
-			from = start + len(name)
-			if _, knownCall := callStarts[uint32(start)]; knownCall {
-				continue
-			}
-			before, _ := utf8.DecodeLastRune(src[:start])
-			after, _ := utf8.DecodeRune(src[from:])
-			if !goIdentRune(before) && !goIdentRune(after) {
+	if len(names) == 0 {
+		return false
+	}
+	// Scan once, not once per distinct callee. Only an identifier token
+	// outside the known calls can be its declaration.
+	file := token.NewFileSet().AddFile("source.go", -1, len(src))
+	var s scanner.Scanner
+	s.Init(file, src, func(token.Position, string) {}, 0)
+	var prev token.Token
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return false
+		}
+		// A function declaration name and a selector field cannot bind a local.
+		if tok == token.IDENT && prev != token.FUNC && prev != token.PERIOD {
+			_, called := names[lit]
+			_, callSite := callStarts[uint32(file.Offset(pos))]
+			if called && !callSite {
 				return true
 			}
 		}
+		prev = tok
 	}
-	return false
 }
 
-func goIdentRune(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
-}
-
-//nolint:staticcheck // See goBuiltinShadowAliases. Obj and Scope are only syntactic binding evidence.
-func parseGoBuiltinShadowAliases(src []byte) map[uint32]string {
+//nolint:staticcheck // See goLocalCallAliases. Obj and Scope are only syntactic binding evidence.
+func parseGoLocalCallAliases(src []byte) map[uint32]string {
 	files := token.NewFileSet()
 	f, err := goparser.ParseFile(files, "source.go", src, 0)
 	if err != nil {
@@ -100,7 +98,7 @@ func parseGoBuiltinShadowAliases(src []byte) map[uint32]string {
 				write(n.X) // An escaped address defeats the non-reassignment proof.
 			}
 		case *ast.CallExpr:
-			if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok && goPredeclaredFunction(id.Name) && id.Obj != nil && f.Scope.Lookup(id.Name) != id.Obj {
+			if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok && id.Obj != nil && f.Scope.Lookup(id.Name) != id.Obj {
 				shadowed[uint32(file.Offset(n.Pos()))] = id
 			}
 		}
@@ -120,12 +118,15 @@ func parseGoBuiltinShadowAliases(src []byte) map[uint32]string {
 	return aliases
 }
 
-func goPredeclaredFunction(name string) bool {
-	_, ok := types.Universe.Lookup(name).(*types.Builtin)
-	return ok
+// goDeferredArg pairs an argument edge emitted during the body walk with
+// the call expression used by the file-wide lexical pass. Lines alone collide.
+type goDeferredArg struct {
+	start uint32
+	edge  *graph.Edge
 }
 
-func stampGoBuiltinShadow(edge *graph.Edge, alias string) {
+func stampGoLocalCall(edge *graph.Edge, alias string) {
+	edge.Meta[graph.MetaGoLocalCallAlias] = alias
 	if alias == "" {
 		// A qualified local stub cannot be rewritten by either builtin lookup
 		// (including the identity-only store path) or bare-name resolution.
@@ -133,5 +134,4 @@ func stampGoBuiltinShadow(edge *graph.Edge, alias string) {
 		return
 	}
 	edge.To = "unresolved::" + alias
-	edge.Meta[graph.MetaGoBuiltinAlias] = alias
 }

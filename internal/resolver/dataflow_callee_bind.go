@@ -220,7 +220,7 @@ func indexName(m map[string]map[string][]string, key, name, id string) {
 // rewrite happened (for the batched reindex) or "" when the edge was left alone
 // (not an unresolved target, no unambiguous match, or a shape another pass owns).
 func bindDataflowCalleeEdge(e *graph.Edge, idx *calleeIndex) string {
-	if e == nil || !dataflowCalleeTargetShape(e.To) {
+	if e == nil || e.Meta[graph.MetaGoLocalCallAlias] != nil || !dataflowCalleeTargetShape(e.To) {
 		return ""
 	}
 	name := graph.UnresolvedName(e.To)

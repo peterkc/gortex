@@ -3996,8 +3996,8 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 	}
 
 	switch {
-	case e.Meta[graph.MetaGoBuiltinAlias] != nil:
-		r.resolveGoBuiltinAlias(e, stats)
+	case e.Meta[graph.MetaGoLocalCallAlias] != nil:
+		r.resolveGoLocalCallAlias(e, stats)
 	case e.Kind == graph.EdgeCalls && phpEdgeMetaString(e, "eloquent_model") != "" && r.resolvePHPDeclaredStatic(e, stats):
 		// A PHP class's declared method wins over the Eloquent shortcut.
 	case strings.HasPrefix(target, "grpc::"):

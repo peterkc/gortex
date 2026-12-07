@@ -7,8 +7,12 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 )
 
-func (r *Resolver) resolveGoBuiltinAlias(e *graph.Edge, stats *ResolveStats) {
-	name, _ := e.Meta[graph.MetaGoBuiltinAlias].(string)
+func (r *Resolver) resolveGoLocalCallAlias(e *graph.Edge, stats *ResolveStats) {
+	name, _ := e.Meta[graph.MetaGoLocalCallAlias].(string)
+	if name == "" {
+		stats.Unresolved++
+		return
+	}
 	pkg := goAliasPackageName(r.cachedGetNode(e.FilePath))
 	var picked *graph.Node
 	if pkg != "" {
