@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -51,18 +52,6 @@ func (s *Server) confineCallerPaths(ctx context.Context) bool {
 }
 
 func (s *Server) handleExportGraph(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	// reader serves the node / edge snapshot the cypher and graphml writers
-	// emit, so an overlay-active caller exports its own buffers.
-	reader := s.readerFor(ctx)
-	// The mermaid scopes run community detection and process discovery, which
-	// build their own indexes over a graph.Store, so those diagrams are
-	// rendered from the base corpus even when the request carries an overlay
-	// view. A routed view never reaches here: the export writes files, so the
-	// mutation gate refuses it before the handler runs.
-	g := s.graph
-	if g == nil {
-		return mcp.NewToolResultError("export: graph is not initialised"), nil
-	}
 	args := req.GetArguments()
 	format := strings.ToLower(stringArgOrDefault(args, "format", "cypher"))
 
@@ -73,6 +62,20 @@ func (s *Server) handleExportGraph(ctx context.Context, req mcp.CallToolRequest)
 	}
 	for _, k := range splitCSVArg(stringArg(args, "kinds")) {
 		opts.Kinds = append(opts.Kinds, graph.NodeKind(strings.ToLower(k)))
+	}
+	if read := rebuildReadFromContext(ctx); read != nil {
+		// Check the normalized leaf again before any native output path.
+		if !rebuildInlineCypher(args) {
+			return nil, fmt.Errorf("pinned export format or file output: %w", errors.ErrUnsupported)
+		}
+		return s.handleRebuildInlineCypher(ctx, req, read, opts)
+	}
+	// The request reader serves Cypher and GraphML, including overlays.
+	// Mermaid's community and process passes still need the base store.
+	reader := s.readerFor(ctx)
+	g := s.graph
+	if g == nil {
+		return mcp.NewToolResultError("export: graph is not initialised"), nil
 	}
 	mermaidOpts := exporter.MermaidOpts{
 		Scope:          stringArgOrDefault(args, "scope", "architecture"),
