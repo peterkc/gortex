@@ -300,7 +300,7 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 	paths, err := writeCheckedGoldDiff(ctx, old, &gold, goldFileCap-1, func(r row) error {
 		switch r.key[0] {
 		case familyShape:
-			_, releaseDecode, err := borrowSealValue(budget, "gold-shape", r, decodeContractShape)
+			_, releaseDecode, err := borrowSealValue(nil, "gold-shape", r, decodeContractShape)
 			if err != nil {
 				return err
 			}
