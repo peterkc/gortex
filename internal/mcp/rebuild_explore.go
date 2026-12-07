@@ -86,6 +86,10 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 		switch {
 		case errors.As(err, &missing) && !read.exploreRelationsRequired:
 			read.coverage = missing.Error()
+			targets, err = read.exploreRings(ctx, opts, nodes)
+			if err != nil {
+				return nil, err
+			}
 		case err != nil:
 			return nil, err
 		default:
