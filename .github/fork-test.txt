@@ -1,0 +1,8 @@
+# b3 trace_path fix1 pre-handoff GREEN on dca17973 (impl SELECTORS.txt) + TestRebuildMCPExportCypherFacade as its own job; information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPTracePathStagesAndLease|TestRebuildMCPTracePathMixedAndCapabilities|TestHandleTracePath_FoundChain|TestHandleTracePath_NotFoundDiagnosis|TestHandleTracePath_MissingSource|TestHandleTracePath_GCXFormat|TestSmartContextCallPaths|TestGCXSmartContext_CallPaths)$
+pkg ./internal/callpath ^(TestShortestPath_EdgeMatchesCrossService|TestShortestPath_IncludeReferencesFalse|TestPathsToAnchor|TestPathsToAnchor_EmptyAnchor)$
+pkg ./internal/mcp/ ^TestRebuildMCPExportCypherFacade$
