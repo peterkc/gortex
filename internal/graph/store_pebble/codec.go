@@ -178,11 +178,25 @@ func readEdgeMetadata(b []byte, metadata func(*recordCursor) map[string]any) (*g
 
 // Latch the first parse error so field decoding stays in wire order.
 type recordCursor struct {
-	buf []byte
-	err error
+	buf     []byte
+	err     error
+	reserve func(int64) error // only set for checked receipt decode
 }
 
-func (d *recordCursor) str() string { return string(d.bytes()) }
+func (d *recordCursor) charge(n int64) bool {
+	if d.err == nil && d.reserve != nil && n != 0 {
+		d.err = d.reserve(n)
+	}
+	return d.err == nil
+}
+
+func (d *recordCursor) str() string {
+	b := d.bytes()
+	if d.reserve != nil && !d.charge(v3Alloc(int64(len(b)))) {
+		return ""
+	}
+	return string(b)
+}
 
 func (d *recordCursor) bytes() []byte {
 	if d.err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/zzet/gortex/internal/graph"
@@ -350,15 +351,33 @@ func (v RebuildView) VisitRebuildHeldUnresolvedSites(ctx context.Context, visit 
 // supported receipt. The caller owns the decoded slices and uses this only
 // while the private cut is open. Holdout keys are immutable during the cut.
 func (b *BuildStore) SelectRebuildLinkFacts(ctx context.Context, f ParseFacts) (ParseFacts, error) {
+	return b.SelectRebuildLinkFactsCharged(ctx, f, nil, nil)
+}
+
+// SelectRebuildLinkFactsCharged budgets temporary selection scratch. When
+// reserve is non-nil, refund returns admitted bytes to the same balance.
+func (b *BuildStore) SelectRebuildLinkFactsCharged(ctx context.Context, f ParseFacts, reserve func(int64) error, refund func(int64)) (ParseFacts, error) {
 	anyHeld, err := rebuildGuardHasPrefix(ctx, b.pending, rebuildHoldoutKey('n', nil))
 	if err != nil || !anyHeld {
 		return f, err
 	}
-	return b.selectRebuildLinkFacts(ctx, f)
+	return b.selectRebuildLinkFactsCharged(ctx, f, reserve, refund)
 }
 
 func (b *BuildStore) selectRebuildLinkFacts(ctx context.Context, f ParseFacts) (ParseFacts, error) {
+	return b.selectRebuildLinkFactsCharged(ctx, f, nil, nil)
+}
+
+func (b *BuildStore) selectRebuildLinkFactsCharged(ctx context.Context, f ParseFacts, reserve func(int64) error, refund func(int64)) (ParseFacts, error) {
 	var err error
+	var memoBytes int64
+	if reserve != nil {
+		memoBytes = parseReceiptMapBytes(0, 8)
+		if err := reserve(memoBytes); err != nil {
+			return ParseFacts{}, err
+		}
+		defer func() { refund(memoBytes) }()
+	}
 	seen := make(map[string]bool)
 	held := func(id string) bool {
 		if dropped, ok := seen[id]; ok {
@@ -371,7 +390,22 @@ func (b *BuildStore) selectRebuildLinkFacts(ctx context.Context, f ParseFacts) (
 			return false
 		}
 		var dropped bool
-		dropped, err = pendingGet(b.pending, rebuildHoldoutKey('n', pendingNodeKey(id)), fnPointerPresent)
+		if reserve == nil {
+			dropped, err = pendingGet(b.pending, rebuildHoldoutKey('n', pendingNodeKey(id)), fnPointerPresent)
+		} else {
+			// A string+bool slot includes padding to string alignment.
+			next := parseReceiptMapBytes(len(seen)+1, 8)
+			if next > memoBytes {
+				if err = reserve(next - memoBytes); err != nil {
+					return false
+				}
+				memoBytes = next
+			}
+			dropped, err = b.probeReceiptHoldout(id, reserve, refund)
+			if err != nil {
+				return false
+			}
+		}
 		seen[id] = dropped
 		return dropped
 	}
@@ -389,6 +423,19 @@ func (b *BuildStore) selectRebuildLinkFacts(ctx context.Context, f ParseFacts) (
 	}
 	f.File.NodeCount = len(f.Nodes)
 	return f, nil
+}
+
+func (b *BuildStore) probeReceiptHoldout(id string, reserve func(int64) error, refund func(int64)) (bool, error) {
+	prefix := [4]byte{rebuildHoldoutPrefix[0], rebuildHoldoutPrefix[1], 'n', familyNode}
+	// appendKeyString escapes each NUL and adds a two-byte terminator.
+	width := v3Add(int64(len(prefix)+2), v3Add(int64(len(id)), int64(strings.Count(id, "\x00"))))
+	charge := v3Alloc(width)
+	if err := reserve(charge); err != nil {
+		return false, err
+	}
+	defer refund(charge)
+	key := append(make([]byte, 0, int(width)), prefix[:]...)
+	return pendingGet(b.pending, appendKeyString(key, id), fnPointerPresent)
 }
 
 // RestoreRebuildDeclarations closes the private cut after all resolver and C3

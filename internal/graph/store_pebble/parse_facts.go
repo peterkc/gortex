@@ -98,16 +98,25 @@ func EncodeParseFacts(f ParseFacts) ([]byte, error) {
 }
 
 func DecodeParseFacts(raw []byte) (ParseFacts, error) {
+	return decodeParseFacts(raw, nil)
+}
+
+func decodeParseFacts(raw []byte, reserve func(int64) error) (ParseFacts, error) {
 	if len(raw) == 0 || (raw[0] != parseFactsFormat && raw[0] != parseFactsWithLanguageFormat) {
 		return ParseFacts{}, invalid("parse facts format")
 	}
-	d := recordCursor{buf: raw[1:]}
+	d := recordCursor{buf: raw[1:], reserve: reserve}
 	f := ParseFacts{File: graph.FileMetaRow{FilePath: d.str(), ContentHash: d.str(), Size: d.integer(), Errors: d.str()}}
+	if reserve != nil && d.err != nil {
+		return ParseFacts{}, d.err
+	}
 	if f.File.FilePath == "" || f.File.Size < 0 {
 		return ParseFacts{}, invalid("parse file metadata")
 	}
-	for range parseFactCount(&d, 1) {
-		n, err := decodeNode(d.bytes())
+	n := parseFactCount(&d, 1)
+	f.Nodes = parseReceiptSlice[*graph.Node](&d, n)
+	for i := 0; i < n && d.err == nil; i++ {
+		n, err := decodeParseReceiptRow(&d, decodeNode)
 		if err != nil {
 			return ParseFacts{}, err
 		}
@@ -117,8 +126,10 @@ func DecodeParseFacts(raw []byte) (ParseFacts, error) {
 		f.Nodes = append(f.Nodes, n)
 	}
 	f.File.NodeCount = len(f.Nodes)
-	for range parseFactCount(&d, 1) {
-		e, err := decodeEdge(d.bytes())
+	n = parseFactCount(&d, 1)
+	f.Edges = parseReceiptSlice[*graph.Edge](&d, n)
+	for i := 0; i < n && d.err == nil; i++ {
+		e, err := decodeParseReceiptRow(&d, decodeEdge)
 		if err != nil {
 			return ParseFacts{}, err
 		}
@@ -127,32 +138,53 @@ func DecodeParseFacts(raw []byte) (ParseFacts, error) {
 		}
 		f.Edges = append(f.Edges, e)
 	}
-	for range parseFactCount(&d, 2) {
+	n = parseFactCount(&d, 2)
+	f.Constants = parseReceiptSlice[graph.ConstantValueRow](&d, n)
+	for i := 0; i < n && d.err == nil; i++ {
 		id, value := d.str(), d.str()
+		if reserve != nil && d.err != nil {
+			break
+		}
 		if id == "" {
 			return ParseFacts{}, invalid("parse constant without a node")
 		}
 		f.Constants = append(f.Constants, graph.ConstantValueRow{NodeID: id, FilePath: f.File.FilePath, Value: value})
 	}
 	last := ""
-	for range parseFactCount(&d, 2) {
+	n = parseFactCount(&d, 2)
+	for i := 0; i < n && d.err == nil; i++ {
 		id := d.str()
+		if reserve != nil && d.err != nil {
+			break
+		}
 		if id <= last {
 			return ParseFacts{}, invalid("parse shingle node order")
 		}
 		last = id
-		var values []uint64
-		for range parseFactCount(&d, 8) {
+		count := parseFactCount(&d, 8)
+		values := parseReceiptSlice[uint64](&d, count)
+		for j := 0; j < count && d.err == nil; j++ {
 			values = append(values, binary.LittleEndian.Uint64(d.buf))
 			d.buf = d.buf[8:]
 		}
+		if reserve != nil && d.err != nil {
+			break
+		}
 		if f.Shingles == nil {
+			if reserve != nil && !d.charge(parseReceiptMapBytes(n, 24)) {
+				break
+			}
 			f.Shingles = make(map[string][]uint64)
 		}
 		f.Shingles[id] = values
 	}
-	for range parseFactCount(&d, 2) {
+	n = parseFactCount(&d, 2)
+	f.Symbols = parseReceiptSlice[graph.SymbolFTSItem](&d, n)
+	for i := 0; i < n && d.err == nil; i++ {
 		id, tokens := d.str(), d.str()
+		if reserve != nil && d.err != nil {
+			break
+		}
 		if id == "" {
 			return ParseFacts{}, invalid("parse symbol without a node")
 		}
@@ -160,7 +192,7 @@ func DecodeParseFacts(raw []byte) (ParseFacts, error) {
 	}
 	if raw[0] == parseFactsWithLanguageFormat {
 		f.EffectiveLanguage = d.str()
-		if f.EffectiveLanguage == "" {
+		if f.EffectiveLanguage == "" && (reserve == nil || d.err == nil) {
 			return ParseFacts{}, invalid("missing effective parse language")
 		}
 	}

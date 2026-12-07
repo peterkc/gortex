@@ -99,6 +99,21 @@ func readFactMetaValue(d *recordCursor, depth int) any {
 	}
 	tag := d.buf[0]
 	d.buf = d.buf[1:]
+	if d.reserve != nil {
+		var box int64
+		switch tag {
+		case metaTagString:
+			box = 16
+		case metaTagInt, metaTagInt64, metaTagUint64, metaTagFloat64:
+			box = 8
+		case metaTagStrSlice, metaTagIntSlice, metaTagI64Slice, metaTagU64Slice, metaTagBools, metaTagF64Slice,
+			contractMetaStringMapSlice, metaTagMapSlice, metaTagAnySlice:
+			box = 24
+		}
+		if !d.charge(v3Alloc(box)) {
+			return nil
+		}
+	}
 	switch tag {
 	case metaTagNil:
 		return nil

@@ -50,14 +50,9 @@ func (idx *Indexer) rebuildSelectedDataflowReceipts(ctx context.Context, job reb
 				}
 			}
 			recipe := idx.rebuildExtractorRecipe(job.recipes[input.Language], input)
-			raw, err := store.read(input.parseKey(recipe))
+			facts, err := store.loadBaseReceipt(ctx, input, recipe, nil)
 			if err != nil {
-				yield(store_pebble.ParseFacts{}, fmt.Errorf("%w: reload %q for dataflow lift: %w", errParseEntryCorrupt, input.Path, err))
-				return
-			}
-			facts, err := store_pebble.DecodeContractParseFactsBase(raw)
-			if err != nil {
-				yield(store_pebble.ParseFacts{}, fmt.Errorf("%w: decode %q for dataflow lift: %w", errParseEntryCorrupt, input.Path, err))
+				yield(store_pebble.ParseFacts{}, err)
 				return
 			}
 			if facts.File.FilePath != input.Path || facts.EffectiveLanguage != census.byPath[input.Path] {
@@ -76,4 +71,21 @@ func (idx *Indexer) rebuildSelectedDataflowReceipts(ctx context.Context, job reb
 			}
 		}
 	}
+}
+
+func (s rebuildParseStore) loadBaseReceipt(ctx context.Context, input rebuildInput, recipe rebuildDigest, lease *rebuildReceiptLease) (store_pebble.ParseFacts, error) {
+	var facts store_pebble.ParseFacts
+	var decodeErr error
+	if err := s.withReceiptRaw(ctx, input.parseKey(recipe), lease, func(raw []byte) {
+		facts, decodeErr = store_pebble.DecodeContractParseFactsBaseCharged(raw, lease.reserve(ctx))
+	}); err != nil {
+		if lease != nil && rebuildReceiptError(err) {
+			return store_pebble.ParseFacts{}, err
+		}
+		return store_pebble.ParseFacts{}, fmt.Errorf("%w: reload %q for dataflow lift: %w", errParseEntryCorrupt, input.Path, err)
+	}
+	if decodeErr != nil && !rebuildReceiptError(decodeErr) {
+		decodeErr = fmt.Errorf("%w: decode %q for dataflow lift: %w", errParseEntryCorrupt, input.Path, decodeErr)
+	}
+	return facts, decodeErr
 }

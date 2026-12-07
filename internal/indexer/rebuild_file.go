@@ -121,8 +121,15 @@ func (idx *Indexer) loadRebuildFileWith(ctx context.Context, src source.ContentS
 }
 
 func (idx *Indexer) decodeRebuildFileReceipt(input rebuildInput, payload []byte) (store_pebble.ParseFacts, *contracts.FileFacts, error) {
-	base, facts, _, err := store_pebble.DecodeContractParseFacts(payload)
+	return idx.decodeRebuildFileReceiptCharged(input, payload, nil, nil)
+}
+
+func (idx *Indexer) decodeRebuildFileReceiptCharged(input rebuildInput, payload []byte, reserve func(int64) error, refund func(int64)) (store_pebble.ParseFacts, *contracts.FileFacts, error) {
+	base, facts, _, err := store_pebble.DecodeContractParseFactsCharged(payload, reserve, refund)
 	if err != nil {
+		if rebuildReceiptError(err) {
+			return store_pebble.ParseFacts{}, nil, err
+		}
 		return store_pebble.ParseFacts{}, nil, fmt.Errorf("%w: %s: %w", errParseEntryCorrupt, input.Path, err)
 	}
 	if base.File.FilePath != input.Path {

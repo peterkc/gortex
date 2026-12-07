@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph"
@@ -50,11 +51,16 @@ func encodeContractFactSuffix(v2 []byte, facts *contracts.FileFacts) ([]byte, er
 // DecodeContractParseFactsBase reads the embedded v2 facts after admission
 // has checked the full receipt. It does not validate the contract suffix.
 func DecodeContractParseFactsBase(raw []byte) (ParseFacts, error) {
-	base, _, err := decodeContractParseFactsBase(raw)
+	return DecodeContractParseFactsBaseCharged(raw, nil)
+}
+
+// DecodeContractParseFactsBaseCharged decodes the checked base against reserve.
+func DecodeContractParseFactsBaseCharged(raw []byte, reserve func(int64) error) (ParseFacts, error) {
+	base, _, err := decodeContractParseFactsBase(raw, reserve)
 	return base, err
 }
 
-func decodeContractParseFactsBase(raw []byte) (ParseFacts, []byte, error) {
+func decodeContractParseFactsBase(raw []byte, reserve func(int64) error) (ParseFacts, []byte, error) {
 	if len(raw) == 0 || raw[0] != ContractParseFactsFormat {
 		return ParseFacts{}, nil, invalid("contract parse facts format")
 	}
@@ -63,7 +69,7 @@ func decodeContractParseFactsBase(raw []byte) (ParseFacts, []byte, error) {
 	if len(v2) == 0 || v2[0] != parseFactsWithLanguageFormat {
 		return ParseFacts{}, nil, invalid("contract receipt requires v2 base facts")
 	}
-	base, err := DecodeParseFacts(v2)
+	base, err := decodeParseFacts(v2, reserve)
 	if err != nil {
 		return ParseFacts{}, nil, err
 	}
@@ -72,12 +78,21 @@ func decodeContractParseFactsBase(raw []byte) (ParseFacts, []byte, error) {
 
 // DecodeContractParseFacts requires a complete contract receipt; v2 is not a
 // built-empty contract result. factBytes is the exact encoded contract suffix.
-func DecodeContractParseFacts(raw []byte) (base ParseFacts, facts *contracts.FileFacts, factBytes int, err error) {
-	base, suffix, err := decodeContractParseFactsBase(raw)
+func DecodeContractParseFacts(raw []byte) (ParseFacts, *contracts.FileFacts, int, error) {
+	return DecodeContractParseFactsCharged(raw, nil, nil)
+}
+
+// DecodeContractParseFactsCharged decodes the full receipt against reserve.
+// When reserve is set, refund must return temporary validation bytes.
+func DecodeContractParseFactsCharged(raw []byte, reserve func(int64) error, refund func(int64)) (base ParseFacts, facts *contracts.FileFacts, factBytes int, err error) {
+	base, suffix, err := decodeContractParseFactsBase(raw, reserve)
 	if err != nil {
 		return ParseFacts{}, nil, 0, err
 	}
-	d := recordCursor{buf: suffix}
+	d := recordCursor{buf: suffix, reserve: reserve}
+	if !parseReceiptObject[contracts.FileFacts](&d) {
+		return ParseFacts{}, nil, 0, d.err
+	}
 	factBytes = len(suffix)
 	facts = &contracts.FileFacts{
 		ScanSkipped:           d.boolean(),
@@ -92,13 +107,17 @@ func DecodeContractParseFacts(raw []byte) (base ParseFacts, facts *contracts.Fil
 	if err := d.finish(); err != nil {
 		return ParseFacts{}, nil, 0, err
 	}
-	if err := checkContractParseFacts(base, facts); err != nil {
+	if err := checkContractParseFactsWithCharge(base, facts, reserve, refund); err != nil {
 		return ParseFacts{}, nil, 0, err
 	}
 	return base, facts, factBytes, nil
 }
 
 func checkContractParseFacts(base ParseFacts, f *contracts.FileFacts) error {
+	return checkContractParseFactsWithCharge(base, f, nil, nil)
+}
+
+func checkContractParseFactsWithCharge(base ParseFacts, f *contracts.FileFacts, reserve func(int64) error, refund func(int64)) error {
 	if f == nil || base.EffectiveLanguage == "" || f.Shapes == nil {
 		return invalid("missing contract facts, shapes, or effective language")
 	}
@@ -107,6 +126,13 @@ func checkContractParseFacts(base ParseFacts, f *contracts.FileFacts) error {
 	}
 	if f.ScanSkipped && (len(f.Records) != 0 || len(f.Questions) != 0) {
 		return invalid("contract records on a skipped scan")
+	}
+	if reserve != nil {
+		n := receiptValidationBytes(base, f)
+		if err := reserve(n); err != nil {
+			return err
+		}
+		defer refund(n)
 	}
 	path := pathkey.Normalize(base.File.FilePath)
 	var classKeys map[string]struct{}
@@ -280,7 +306,13 @@ func readFactSlice[T any](d *recordCursor, read func(*recordCursor) T) []T {
 	if n < 0 {
 		return nil
 	}
-	out := make([]T, 0)
+	out := parseReceiptSlice[T](d, n)
+	if d.err != nil {
+		return nil
+	}
+	if out == nil {
+		out = []T{}
+	}
 	for i := 0; i < n && d.err == nil; i++ {
 		out = append(out, read(d))
 	}
@@ -299,6 +331,12 @@ func readFactMap[T any](d *recordCursor, read func(*recordCursor) T) map[string]
 	n := factCount(d)
 	if n < 0 {
 		return nil
+	}
+	if d.reserve != nil {
+		var zero T
+		if !d.charge(parseReceiptMapBytes(n, int64(unsafe.Sizeof(zero)))) {
+			return nil
+		}
 	}
 	out := make(map[string]T)
 	var previous string
@@ -392,7 +430,7 @@ func writeFactShape(e *contractFactsEncoder, shape *contracts.Shape) {
 }
 
 func readFactShape(d *recordCursor) *contracts.Shape {
-	if !d.boolean() {
+	if !d.boolean() || !parseReceiptObject[contracts.Shape](d) {
 		return nil
 	}
 	return &contracts.Shape{
@@ -461,7 +499,7 @@ func writeFactRouter(e *contractFactsEncoder, router *contracts.RouterFacts) {
 }
 
 func readFactRouter(d *recordCursor) *contracts.RouterFacts {
-	if !d.boolean() {
+	if !d.boolean() || !parseReceiptObject[contracts.RouterFacts](d) {
 		return nil
 	}
 	return &contracts.RouterFacts{
@@ -499,11 +537,10 @@ func writeFactConfigKey(e *contractFactsEncoder, node *graph.Node) {
 }
 
 func readFactConfigKey(d *recordCursor) *graph.Node {
-	row := d.bytes()
 	if d.err != nil {
 		return nil
 	}
-	node, err := decodeNode(row)
+	node, err := decodeParseReceiptRow(d, decodeNode)
 	if err != nil {
 		d.err = err
 	}

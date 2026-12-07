@@ -30,7 +30,11 @@ func (s rebuildParseStore) entry(key rebuildDigest) string {
 	return filepath.Join(s.dir, hex.EncodeToString(key[:]))
 }
 
-func (s rebuildParseStore) read(key rebuildDigest) (payload []byte, err error) {
+func (s rebuildParseStore) read(key rebuildDigest) ([]byte, error) {
+	return s.readCharged(key, nil)
+}
+
+func (s rebuildParseStore) readCharged(key rebuildDigest, reserve func(int64) error) (payload []byte, err error) {
 	name := s.entry(key)
 	f, err := os.Open(name)
 	if err != nil {
@@ -52,6 +56,14 @@ func (s rebuildParseStore) read(key rebuildDigest) (payload []byte, err error) {
 		return nil, fmt.Errorf("%w: %x: %w", errParseEntryCorrupt, key, err)
 	}
 	size := int(st.Size() - parseEntryHeader)
+	if reserve != nil {
+		if header[0] != parseEntryFormat || !bytes.Equal(header[1:33], key[:]) {
+			return nil, fmt.Errorf("%w: %x", errParseEntryCorrupt, key)
+		}
+		if err := reserve(int64(size)); err != nil {
+			return nil, err
+		}
+	}
 	payload = make([]byte, size)
 	if _, err := io.ReadFull(f, payload); err != nil {
 		return nil, fmt.Errorf("%w: %x: %w", errParseEntryCorrupt, key, err)

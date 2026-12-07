@@ -69,17 +69,27 @@ func (r rebuildContractReceiptReader) load(ctx context.Context, input rebuildInp
 // loadRaw is the checked immutable receipt decode. Held-out inputs may use it
 // only in the separate omission inventory, never in a link-facing reducer.
 func (r rebuildContractReceiptReader) loadRaw(ctx context.Context, input rebuildInput) (store_pebble.ParseFacts, *contracts.FileFacts, error) {
+	return r.loadRawCharged(ctx, input, nil)
+}
+
+func (r rebuildContractReceiptReader) loadRawCharged(ctx context.Context, input rebuildInput, lease *rebuildReceiptLease) (store_pebble.ParseFacts, *contracts.FileFacts, error) {
 	if err := ctx.Err(); err != nil {
 		return store_pebble.ParseFacts{}, nil, err
 	}
 	recipe := r.idx.rebuildExtractorRecipe(r.job.recipes[input.Language], input)
-	raw, err := r.store.read(input.parseKey(recipe))
-	if err != nil {
+	var base store_pebble.ParseFacts
+	var facts *contracts.FileFacts
+	var decodeErr error
+	if err := r.store.withReceiptRaw(ctx, input.parseKey(recipe), lease, func(raw []byte) {
+		base, facts, decodeErr = r.idx.decodeRebuildFileReceiptCharged(input, raw, lease.reserve(ctx), lease.refund)
+	}); err != nil {
+		if lease != nil && rebuildReceiptError(err) {
+			return store_pebble.ParseFacts{}, nil, err
+		}
 		return store_pebble.ParseFacts{}, nil, fmt.Errorf("%w: reload %q for contracts: %w", errParseEntryCorrupt, input.Path, err)
 	}
-	base, facts, err := r.idx.decodeRebuildFileReceipt(input, raw)
-	if err != nil {
-		return store_pebble.ParseFacts{}, nil, err
+	if decodeErr != nil {
+		return store_pebble.ParseFacts{}, nil, decodeErr
 	}
 	if base.EffectiveLanguage != r.census.byPath[input.Path] {
 		return store_pebble.ParseFacts{}, nil, fmt.Errorf("%w: contract receipt attribution for %q", errParseEntryCorrupt, input.Path)
