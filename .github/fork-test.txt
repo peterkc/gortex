@@ -1,0 +1,6 @@
+# b2M F1-SLICE-GROWTH on 826af631: decode/fix1-mutant-slice-growth.diff on a2ee9eb2; single named test per REPORT.md (part4 decode folder seal e3d21cae; expectation decode/REPORT.md)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/graph/store_pebble ^TestContractsDecodeTypedSliceGrowthCharge$

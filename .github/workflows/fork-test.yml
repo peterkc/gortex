@@ -58,16 +58,22 @@ name: fork-test
 # and a list whose groups are all ^$ is refused. Each job has a 45 minute
 # limit and each go test call keeps -timeout=40m, unless a timeout line
 # raises both.
-# Caches: ci/** refs only restore. A push to fork main runs the warm job,
-# which compiles every test binary with race off on ubuntu-24.04 and
-# ubuntu-24.04-arm and saves one cache per runner on main, where every ref can
-# read it. ci/** refs save nothing, so the repository stays under GitHub's
-# 10 GB cache limit; a race-off list on a new ref starts from main's build
-# instead of cold. Race-on lists start cold: their cache cost about 1 GB.
-# The warm job deletes main's older fork-test caches after each save.
+# Caches: ci/** refs only restore. A run can restore only caches of its own
+# ref or of the default branch, which is `next` on this fork. A push to `next`
+# (or a manual run on `next`) runs the warm job, which compiles every test
+# binary with race off on ubuntu-24.04 and ubuntu-24.04-arm and saves one cache
+# per runner on `next`, where every ref can read it. Pushes to main still warm
+# main's own cache, which only main can read. ci/** refs save nothing, so the
+# repository stays under GitHub's 10 GB cache limit; a race-off list on a new
+# ref starts from the warm build instead of cold. Race-on lists fall back to
+# the race-off cache: only its module cache is shared, and the race build
+# starts cold (a race cache would cost about 1 GB). The warm job deletes its
+# branch's older fork-test caches after each save.
 on:
   push:
-    branches: ['ci/**', main]
+    branches: ['ci/**', main, next]
+  # Seeds the warm cache on `next` without a push (run it on `next`).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -83,7 +89,7 @@ env:
 
 jobs:
   warm:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next'
     name: warm (${{ matrix.os }}, race ${{ matrix.race }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -133,23 +139,23 @@ jobs:
           path: |
             ${{ steps.go-paths.outputs.build }}
             ${{ steps.go-paths.outputs.modules }}
-          key: fork-test-go-${{ matrix.os }}-race-${{ matrix.race }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+          key: fork-test-go-${{ matrix.os }}-race-${{ matrix.race }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-${{ github.ref_name }}-${{ github.run_id }}
 
-      # Keep only the newest main cache per runner and race mode.
-      - name: Delete older main caches
+      # Keep only the newest cache of this branch per runner and race mode.
+      - name: Delete older caches of this branch
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PREFIX: fork-test-go-${{ matrix.os }}-race-${{ matrix.race }}-
-          KEEP: fork-test-go-${{ matrix.os }}-race-${{ matrix.race }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+          KEEP: fork-test-go-${{ matrix.os }}-race-${{ matrix.race }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-${{ github.ref_name }}-${{ github.run_id }}
         run: |
           set -euo pipefail
-          gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$PREFIX" -L 100 --json id,key |
+          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$PREFIX" -L 100 --json id,key |
             jq -r --arg keep "$KEEP" '.[] | select(.key != $keep) | .id' |
             while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY"; done
 
   plan:
-    if: github.ref != 'refs/heads/main'
+    if: startsWith(github.ref, 'refs/heads/ci/')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -394,9 +400,28 @@ jobs:
             ${{ steps.go-paths.outputs.build }}
             ${{ steps.go-paths.outputs.modules }}
           key: fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}
+          # Race-off keys last: for a race-on list they give only the modules.
           restore-keys: |
-            fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-main-
+            fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-
             fork-test-go-${{ matrix.os }}-race-${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}-${{ steps.go-paths.outputs.version }}-
+            fork-test-go-${{ matrix.os }}-race-false-${{ steps.go-paths.outputs.version }}-${{ hashFiles('go.sum') }}-
+            fork-test-go-${{ matrix.os }}-race-false-${{ steps.go-paths.outputs.version }}-
+
+      # A bounded retry for an external fault, not a fix: on a cold module
+      # cache proxy.golang.org has reset HTTP/2 streams (INTERNAL_ERROR), which
+      # failed go test -list before any test ran. At most 3 attempts with a
+      # fixed wait; it never wraps go test.
+      - name: Download modules
+        shell: bash
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            echo "go mod download: attempt $attempt of 3"
+            if go mod download; then exit 0; fi
+            if (( attempt < 3 )); then sleep 20; fi
+          done
+          echo "::error::go mod download failed 3 times (module proxy); no test ran"
+          exit 1
 
       # The go test step needs bash 4 or newer; macOS ships 3.2.
       - name: Install bash on macOS
