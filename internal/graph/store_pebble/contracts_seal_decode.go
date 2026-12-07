@@ -96,10 +96,6 @@ func pendingSealValue[T any](db pendingGetter, budget *contractsSealBudget, path
 		value, release, err = borrowSealValue(budget, path, row{key, raw}, decode)
 		return value, err
 	})
-	if err != nil && release != nil {
-		release()
-		release = nil
-	}
 	if release == nil {
 		release = func() {}
 	}
