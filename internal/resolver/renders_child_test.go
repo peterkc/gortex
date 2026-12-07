@@ -248,6 +248,15 @@ func TestRendersChildModuleImportFallback(t *testing.T) {
 	}
 }
 
+func TestRendersChildLocalExportAlias(t *testing.T) {
+	g := buildGraphFromSources(t, map[string]string{
+		"app.jsx":  `import { Public as Child } from './real.jsx'; export function App() { return <Child/>; }`,
+		"real.jsx": `function Child() {} export { Child as Public };`,
+	})
+	New(g).ResolveAll()
+	assertRenderedTarget(t, g, "app.jsx::App", "real.jsx::Child", true)
+}
+
 func TestRendersChildNamedMissSameBasename(t *testing.T) {
 	g := buildGraphFromSources(t, map[string]string{
 		"app.jsx":   `import { Child } from './Child.jsx'; export function App() { return <Child/>; }`,

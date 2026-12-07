@@ -110,7 +110,12 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 	}
 	if importPath != "" {
 		file := probeJSTSFile(r.cachedGetNode, expandJSTSSpecifier(nil, e.FilePath, importPath))
-		if targetID := file + "::" + cmp.Or(exportName, componentName); file != "" && r.cachedGetNode(targetID) != nil {
+		// A local export list can leave only the declaration name indexed.
+		for _, name := range []string{exportName, componentName} {
+			targetID := file + "::" + name
+			if file == "" || name == "" || r.cachedGetNode(targetID) == nil {
+				continue
+			}
 			e.To = targetID
 			e.Origin = graph.OriginASTResolved
 			e.Confidence = 0.95
