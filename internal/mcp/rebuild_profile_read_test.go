@@ -219,6 +219,7 @@ func rebuildWireText(t *testing.T, frame string, isError bool) string {
 		Result *struct {
 			IsError bool `json:"isError"`
 			Content []struct {
+				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"result"`
@@ -226,8 +227,13 @@ func rebuildWireText(t *testing.T, frame string, isError bool) string {
 	require.NoError(t, json.Unmarshal([]byte(frame), &envelope))
 	require.NotNil(t, envelope.Result, frame)
 	require.Equal(t, isError, envelope.Result.IsError, frame)
-	require.Len(t, envelope.Result.Content, 1, frame)
-	return envelope.Result.Content[0].Text
+	content := envelope.Result.Content
+	// Allow only the known one-shot session note, separate from the tool payload.
+	if !isError && len(content) == 2 && content[1].Type == "text" && content[1].Text == momentumNote(momentumReadThreshold) {
+		content = content[:1]
+	}
+	require.Len(t, content, 1, frame)
+	return content[0].Text
 }
 
 func rebuildWireJSON(t *testing.T, srv *Server, name string, args map[string]any, isError bool) map[string]any {
