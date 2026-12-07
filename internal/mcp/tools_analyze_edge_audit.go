@@ -57,15 +57,25 @@ func (s *Server) handleAnalyzeEdgeAudit(ctx context.Context, req mcp.CallToolReq
 	// allow-set), drop edges/nodes outside it so every count map and
 	// diagnostic array recomputes from the in-scope subgraph. Unbound
 	// requests skip the gate entirely — a byte-for-byte no-op.
-	scoped := s.scopeFiltersActive(ctx)
-
-	// Both scans and every endpoint lookup share one reader, so the
-	// tiers grade the state this request reads — the caller's buffers
-	// when a view is active.
-	reader := s.readerFor(ctx)
+	var reader graph.Reader
+	scoped := false
+	read := rebuildReadFromContext(ctx)
+	if read != nil {
+		// The count reader already applied the lease and subject scope.
+		// Do not run the native both-node gate on checked node-free edges.
+		reader = read.counts
+	} else {
+		scoped = s.scopeFiltersActive(ctx)
+		reader = s.readerFor(ctx)
+	}
 	// The audit grades every edge's provenance tier, so it reads the whole
 	// edge set by design; it is an analyze kind and runs in the slow lane.
 	for _, e := range reader.AllEdges() {
+		// Native SQLite reads suppress these rows. Pebble's persisted audit
+		// samples them separately, never as ordinary topology.
+		if read != nil && graph.StructuralEdgeTargetInvalid(e.Kind, e.To) {
+			continue
+		}
 		if scoped && (!s.analyzeNodeVisible(ctx, reader.GetNode(e.From)) || !s.analyzeNodeVisible(ctx, reader.GetNode(e.To))) {
 			continue
 		}
