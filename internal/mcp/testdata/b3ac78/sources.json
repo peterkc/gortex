@@ -1,0 +1,7 @@
+{
+  "a.py": "import os\n\ndef env_only():\n    return os.getenv(\"HELD_ONLY\")\n\ndef shared():\n    return os.getenv(\"SHARED\")\n",
+  "src/shop/__init__.py": "",
+  "src/shop/pricing.py": "def apply_discount(price):\n    return price // 2\n",
+  "tests/test_pricing.py": "from shop.pricing import apply_discount\n\ndef test_discount():\n    assert apply_discount(2) == 1\n",
+  "z.go": "package p\n\nimport \"os\"\n\nfunc Read() {\n\t_ = os.Getenv(\"SHARED\")\n\t_ = os.Getenv(\"SECOND\")\n\t_ = len(\"a\")\n\tprintln()\n}\n\nvar println = report\n\nfunc report() {}\n"
+}

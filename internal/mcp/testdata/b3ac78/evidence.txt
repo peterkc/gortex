@@ -1,0 +1,12 @@
+capture/input-manifest.json
+capture/full/graph.ndjson
+capture/full/inputs.json
+capture/full/raw-declarations.ndjson
+capture/full/types-bindings.json
+capture/selected/graph.ndjson
+capture/selected/inputs.json
+checks/hypotheses.json
+replies/control-status.json
+replies/control/replies.ndjson
+replies/full/replies.ndjson
+replies/selected/replies.ndjson

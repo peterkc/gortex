@@ -1,0 +1,32 @@
+{
+  "a.py": {
+    "language": "python",
+    "selection": "held",
+    "sha256": "d6321c338554d27fc0a466177506ea9b5962d98499199e37d96f274b0de2fe29",
+    "size": 107
+  },
+  "src/shop/__init__.py": {
+    "language": "python",
+    "selection": "held",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0
+  },
+  "src/shop/pricing.py": {
+    "language": "python",
+    "selection": "held",
+    "sha256": "8eafd76da3829034579ec053c3151364bbcbe1d6585c9672b8f5b368b45c9fd8",
+    "size": 49
+  },
+  "tests/test_pricing.py": {
+    "language": "python",
+    "selection": "held",
+    "sha256": "468ec7b54cce4453aad49e73d0ecd603beff1e1953d6b2bb7f58af23b2c9a8e9",
+    "size": 96
+  },
+  "z.go": {
+    "language": "go",
+    "selection": "supported",
+    "sha256": "68232dc99f6e8d7473e6ad2841883bc5ebc45d46b18aa802ba21f2af7e848d1b",
+    "size": 155
+  }
+}
