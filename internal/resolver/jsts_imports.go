@@ -183,13 +183,20 @@ func probeJSTSFile(getNode func(string) *graph.Node, stem string) string {
 			}
 		}
 	}
-	for _, ext := range jsTSImportExts {
-		if id := stem + ext; isFile(id) {
-			return id
-		}
+	if file := probeJSTSSourceExts(getNode, stem); file != "" {
+		return file
+	}
+	return probeJSTSSourceExts(getNode, stem+"/index")
+}
+
+// probeJSTSSourceExts tries source files at this stem, without directory fallback.
+func probeJSTSSourceExts(getNode func(string) *graph.Node, stem string) string {
+	if stem == "" {
+		return ""
 	}
 	for _, ext := range jsTSImportExts {
-		if id := stem + "/index" + ext; isFile(id) {
+		id := stem + ext
+		if n := getNode(id); n != nil && n.Kind == graph.KindFile {
 			return id
 		}
 	}

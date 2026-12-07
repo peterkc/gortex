@@ -115,6 +115,43 @@ export function Call() { return helper(); }`,
 	}
 }
 
+func TestRendersChildDirectorySpecifier(t *testing.T) {
+	const app = "ui/pages/app.tsx"
+	for _, tc := range []struct{ spec, index string }{
+		{".", "ui/pages/index.tsx"},
+		{"..", "ui/index.jsx"},
+	} {
+		for _, tag := range []string{"Child", "Missing"} {
+			t.Run(tc.spec+"/"+tag, func(t *testing.T) {
+				g := buildGraphFromSources(t, map[string]string{
+					app:      `import { ` + tag + ` } from '` + tc.spec + `'; export function App() { return <` + tag + `/>; }`,
+					tc.index: `export function Child() {}`,
+				})
+				edges := slices.Collect(g.EdgesByKind(graph.EdgeRendersChild))
+				require.Len(t, edges, 1)
+				e := edges[0]
+				New(g).resolveEdge(e, &ResolveStats{})
+				if tag == "Missing" {
+					require.Equal(t, "unresolved::Missing", e.To)
+					require.Equal(t, tc.spec+"::Missing", e.Meta["jsx_relative_import_miss"])
+					return
+				}
+				require.Equal(t, tc.index+"::Child", e.To)
+				require.Equal(t, "import_binding", e.Meta["resolution"])
+			})
+		}
+	}
+}
+
+func TestRendersChildDirectoryWithoutIndex(t *testing.T) {
+	g := buildGraphFromSources(t, map[string]string{
+		"ui/app.tsx":         `import { Child } from '.'; export function App() { return <Child/>; }`,
+		"ui/index/index.tsx": `export function Child() {}`,
+	})
+	New(g).ResolveAll()
+	assertRenderedTarget(t, g, "ui/app.tsx::App", "unresolved::Child", false)
+}
+
 func TestRendersChildNamedBarrelImport(t *testing.T) {
 	const binding = "components/index.ts::Button"
 	const definition = "components/Button.tsx::Button"
@@ -233,6 +270,8 @@ func TestRendersChildModuleImportFallback(t *testing.T) {
 		{"renamed default", `import Button from './real.jsx';`, "real.jsx", `export default function Widget() {}`, "Button", "unresolved::Button"},
 		{"default provider", `import ChildProvider from './providers/ChildProvider.jsx';`, "providers/ChildProvider.jsx", `export default function Child() {}`, "ChildProvider", "providers/ChildProvider.jsx::Child"},
 		{"side effect", `import './Child.css'; function Child() {}`, "", "", "Child", "app.jsx::Child"},
+		{"side effect jsx", `import './Child.jsx'; function Child() {}`, "Child.jsx", `export function Child() {}`, "Child", "app.jsx::Child"},
+		{"side effect extensionless", `import './Child'; function Child() {}`, "Child.jsx", `export function Child() {}`, "Child", "app.jsx::Child"},
 		{"lazy", `const Child = React.lazy(() => import('./Child'));`, "Child.jsx", `export default function Child() {}`, "Child", "Child.jsx::Child"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

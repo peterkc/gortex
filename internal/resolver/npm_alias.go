@@ -109,7 +109,21 @@ func (r *Resolver) resolveRendersChild(e *graph.Edge, componentName string, stat
 		importPath, exportName = r.importBindingTarget(e.FilePath, componentName)
 	}
 	if importPath != "" {
-		file := probeJSTSFile(r.cachedGetNode, expandJSTSSpecifier(nil, e.FilePath, importPath))
+		// A module basename is only a hint; it does not shadow a declaration.
+		if exportName == "" {
+			if local := r.cachedGetNode(e.FilePath + "::" + componentName); local != nil {
+				e.To = local.ID
+				stats.Resolved++
+				return
+			}
+		}
+		var file string
+		if importPath == "." || importPath == ".." {
+			stem := expandJSTSSpecifier(nil, e.FilePath, importPath+"/index")
+			file = probeJSTSSourceExts(r.cachedGetNode, stem)
+		} else {
+			file = probeJSTSFile(r.cachedGetNode, expandJSTSSpecifier(nil, e.FilePath, importPath))
+		}
 		// A local export list can leave only the declaration name indexed.
 		for _, name := range []string{exportName, componentName} {
 			targetID := file + "::" + name
