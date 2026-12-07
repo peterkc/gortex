@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -73,9 +74,28 @@ func TestRebuildMCPTracePathStagesAndLease(t *testing.T) {
 
 	const denied = `{"condition":"symbol_not_found","data":{"id":"seed"},"freshness":{"pending":["derived","search"],"stage":"contracts"},"index":{"profile":"default"},"message":"no symbol with id \"seed\" is in the index — it may be spelled differently, live in an unindexed file, or be a local. Search for it rather than reading by id.","recoverable":true,"suggested_tools":["search_symbols","find_usages","search_text"]}`
 	t.Run("request_repo", func(t *testing.T) {
+		t.Setenv(toolArgGuardEnv, "warn")
 		bindRebuildCountFixture(srv, f, "shared-ws")
-		args := map[string]any{"source_id": "seed", "sink_id": "tail", "format": "json", "repo": "repo-b"}
-		require.Equal(t, denied, rebuildWireText(t, callToolFrame(t, srv, WithSessionID(t.Context(), t.Name()), "trace_path", args), false)) // mutant: no scope guard
+		ctx := WithSessionID(t.Context(), t.Name())
+		args := map[string]any{"source_id": "seed", "sink_id": "tail", "format": "json"}
+		want := rebuildWireText(t, callToolFrame(t, srv, ctx, "trace_path", args), false)
+		require.Contains(t, want, `"found":true`)
+		args["repo"] = "repo-b"
+		frame := callToolFrame(t, srv, ctx, "trace_path", args)
+		var reply struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(frame), &reply))
+		require.False(t, reply.Result.IsError, frame)
+		require.Len(t, reply.Result.Content, 2, frame)
+		require.Equal(t, want, reply.Result.Content[0].Text) // RED and restore-request-narrowing mutant
+		const warning = "_ignored_options: repo — not options of trace_path; valid options: format, include_references, k, max_bytes, max_depth, max_frontier, min_tier, sink_id, source_id, view"
+		require.Equal(t, warning, reply.Result.Content[1].Text)
 	})
 	t.Run("session_ceiling", func(t *testing.T) {
 		bindRebuildCountFixture(srv, f, "")
