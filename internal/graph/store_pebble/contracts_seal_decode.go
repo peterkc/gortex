@@ -50,9 +50,7 @@ func borrowSealValue[T any](b *contractsSealBudget, path string, r row, decode f
 	if err != nil {
 		return zero, nil, err
 	}
-	if err := b.reserve("decoded Contracts value", shape.ChargedBytes); err != nil {
-		return zero, nil, &contractsDecodeCapacityError{err}
-	}
+	// Mutant: invoke the decoder without debiting the shape.
 	v, err := decode(r.value)
 	if err != nil {
 		outerPath := b.decodePath
