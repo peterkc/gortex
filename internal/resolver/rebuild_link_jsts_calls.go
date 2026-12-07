@@ -274,6 +274,27 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	if n.Kind != graph.KindFile || n.ID != path || n.FilePath != path || !isJSTSPath(path) || n.RepoPrefix != source.RepoPrefix {
 		return "", nil
 	}
+	if !c.checkingCompetitors && !rebuildJSTSUncapturedHost(path) {
+		// The native import row keeps its first hit. The call closure
+		// also needs to know whether the relative stem has an alternative.
+		stem := expandJSTSSpecifier(nil, file, module)
+		stem = stem[:len(stem)-len(jsTSExt(stem))]
+		var probeErr error
+		alternate := probeJSTSFile(func(id string) *graph.Node {
+			if id == path || probeErr != nil {
+				return nil
+			}
+			var sibling *graph.Node
+			sibling, probeErr = c.node(ctx, id)
+			return sibling
+		}, stem)
+		if probeErr != nil {
+			return "", probeErr
+		}
+		if alternate != "" {
+			c.incomplete = true
+		}
+	}
 	ext := jsTSExt(module)
 	if !c.checkingCompetitors && ext != "" && jsTSExt(path) == ext {
 		stem := strings.TrimSuffix(path, ext)

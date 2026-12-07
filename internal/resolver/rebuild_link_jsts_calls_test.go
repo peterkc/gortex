@@ -72,6 +72,9 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"fallbackAlias", "app/use.ts", "import { F } from '@lib/exact';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() {}"}},
 		{"adversarialCoScope", "app/use.ts", "import { F } from '@lib/exact';\nF();", "unresolved::F", map[string]string{"lib/real.ts": "export function F() { return 123; }", "lib/decoy.ts": "export function F() { return 'wrong'; }", "other.js": "export {};"}},
 		{"baseURLOnly", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "unresolved::F", map[string]string{"lib/local/@scope/pkg.ts": "export function F() {}", "packages/pkg/src/index.ts": "export function F() { return 2; }"}},
+		{"relativeStemCollision", "app/use.ts", "import { F } from './lib/f';\nF();", "unresolved::F", map[string]string{"app/lib/f.ts": "export function F() {}", "app/lib/f.tsx": "export function F() { return 2; }"}},
+		{"aliasNativeMissRewrite", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "unresolved::F", map[string]string{"packages/pkg/src/index.ts": "export function F() {}"}},
+		{"aliasNativeMissReceiver", "app/use.ts", "import * as fs from 'fs';\nfs.readFile();", "unresolved::extern::fs::readFile", map[string]string{"fs.d.ts": "declare module 'fs' { export function readFile(): void; }"}},
 		{"exactTsxAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"exactTsxAliasUnique", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"extensionlessAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
@@ -105,6 +108,10 @@ func TestRebuildJSTSBindings(t *testing.T) {
 				baseURL = `,"baseUrl":"./lib/local"`
 			case "extensionlessAliasAmbiguous":
 				aliasTargets = `["./lib/f"]`
+			case "aliasNativeMissRewrite":
+				aliasName, aliasTargets = "@scope/pkg", `["./lib/missing.ts"]`
+			case "aliasNativeMissReceiver":
+				aliasName, aliasTargets = "fs", `["./lib/missing.ts"]`
 			case "reviewAliasDirectory":
 				aliasName, aliasTargets = "fs", `["./lib/dir"]`
 			case "reviewAliasEmittedFallback":
