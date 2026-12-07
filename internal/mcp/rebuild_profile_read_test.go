@@ -62,11 +62,18 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	if marker == 2 {
 		ids[2] = "replacement"
 	}
+	if marker == 6 {
+		ids[0] = file + "::Read"
+	}
 	kinds := []graph.NodeKind{graph.KindFunction, graph.KindFunction, graph.KindFunction, graph.KindLocal, graph.KindParam, graph.KindGenericParam, graph.KindClosure}
 	for i, id := range ids {
 		n := &graph.Node{ID: id, Name: id, FilePath: file, RepoPrefix: "repo", Kind: kinds[i], Language: "go", StartLine: i + 1}
 		if marker == 4 && i == 1 {
 			n.Name = "seed" // A second declaration for cursor continuation.
+		}
+		if marker == 6 && i == 0 {
+			n.Name = "Read"
+			graph.SetRetrievalMetadata(n, graph.RetrievalMetadata{Signature: "func Read()"})
 		}
 		f.nodes = append(f.nodes, n)
 		f.text[id] = "ctx path"
@@ -77,12 +84,12 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	edge := func(from, to string, kind graph.EdgeKind, line int) *graph.Edge {
 		return &graph.Edge{From: from, To: to, Kind: kind, FilePath: file, Line: line, Origin: graph.OriginASTInferred}
 	}
-	f.edges = []*graph.Edge{edge("seed", "middle", graph.EdgeCalls, 2), edge("middle", ids[2], graph.EdgeCalls, 3), edge("seed", "middle", graph.EdgeContains, 8)}
+	f.edges = []*graph.Edge{edge(ids[0], "middle", graph.EdgeCalls, 2), edge("middle", ids[2], graph.EdgeCalls, 3), edge(ids[0], "middle", graph.EdgeContains, 8)}
 	// No incoming-kind ties in the walk parity fixture. D61 covers edge
 	// tie order separately from equal-score search ties.
 	incoming := []graph.EdgeKind{graph.EdgeReferences, graph.EdgeTests, graph.EdgeImports, graph.EdgeImplements}
 	for i, id := range ids[3:] {
-		f.edges = append(f.edges, edge("seed", id, graph.EdgeCalls, 10+i), edge(id, ids[2], incoming[i], 20+i))
+		f.edges = append(f.edges, edge(ids[0], id, graph.EdgeCalls, 10+i), edge(id, ids[2], incoming[i], 20+i))
 	}
 	if marker == 5 {
 		f.nodes[0].Name = "main"
@@ -90,7 +97,7 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		f.edges = append(f.edges, edge("seed", file, graph.EdgeImports, 31))
 	}
 	const specifier = "example.org/outside::Export"
-	raw := edge("seed", "unresolved::import::example.org/outside::Export", graph.EdgeImports, 4)
+	raw := edge(ids[0], "unresolved::import::example.org/outside::Export", graph.EdgeImports, 4)
 	require.NoError(t, worker.AddParsedFile("repo", store_pebble.ParseFacts{
 		EffectiveLanguage: "go", File: graph.FileMetaRow{FilePath: file, NodeCount: len(f.nodes)},
 		Nodes: f.nodes, Edges: append(append([]*graph.Edge(nil), f.edges...), raw),

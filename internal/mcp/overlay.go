@@ -235,7 +235,7 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		// A facade call is lowered to its legacy name once here; both of the
 		// gates below read that name rather than resolving it twice.
 		legacyName, _ := s.legacyToolName(&req)
-		if s.pinRebuildSnapshot != nil && (legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief") {
+		if s.pinRebuildSnapshot != nil && (legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief") {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact ||
 				capabilities.requireComplete || len(capabilities.required) > 0 || len(capabilities.optional) > 0
 			res, hErr := s.serveRebuildRead(ctx, req, unsupported, capabilities, h)

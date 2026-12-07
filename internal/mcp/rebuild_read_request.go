@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	wire "github.com/gortexhq/gcx-go"
@@ -13,6 +14,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/graphview"
 	"github.com/zzet/gortex/internal/query"
 )
 
@@ -78,12 +80,18 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		capabilities.required = append(capabilities.required, nested.required...)
 		unsupported = unsupported || nested.requireComplete || len(nested.required) > 0 || len(nested.optional) > 0
 	}
-	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
+	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline" || leaf.Params.Name == "explore") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
 		if err := snap.RequireStage(store_pebble.StageContracts); err != nil {
 			return finishRebuildRead(ctx, leaf, read, nil, err)
 		}
 		// Contract reads are not part of this pinned reader slice.
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned contract reads: %w", errors.ErrUnsupported))
+	}
+	if leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapSearchSymbols) {
+		if err := snap.RequireStage(store_pebble.StageSearch); err != nil {
+			return finishRebuildRead(ctx, leaf, read, nil, err)
+		}
+		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned Explore ranked retrieval: %w", errors.ErrUnsupported))
 	}
 	if unsupported || OverlayViewFromContext(ctx) != nil {
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))

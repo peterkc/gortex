@@ -2765,6 +2765,9 @@ func (s *Server) handleExplore(ctx context.Context, req mcp.CallToolRequest) (*m
 	if task == "" {
 		return mcp.NewToolResultError("task is required"), nil
 	}
+	if read := rebuildReadFromContext(ctx); read != nil {
+		return s.handleRebuildExplore(ctx, req, read, task)
+	}
 	// Classify artifact intent from the untouched task. Query shaping below is
 	// intentionally optimized for source symbols and may discard the exact
 	// paths, keys, flags, and environment names needed by config/CI searches.

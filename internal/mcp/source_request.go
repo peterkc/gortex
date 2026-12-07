@@ -48,10 +48,8 @@ func (s *Server) resolveSourceRequestView(ctx context.Context, selector graphvie
 			return nil, nil
 		}
 		fq = parseFieldQuery(req.GetString("query", ""))
-		for _, char := range fq.Text {
-			if !unicode.IsLetter(char) && !unicode.IsDigit(char) && !strings.ContainsRune("_.$:", char) {
-				return nil, nil
-			}
+		if !sourceDeclarationQueryText(fq.Text) {
+			return nil, nil
 		}
 		class := rerank.ClassifyQuery(fq.Text)
 		if pinned := strings.TrimSpace(req.GetString("query_class", "")); pinned != "" {
@@ -163,6 +161,16 @@ func (s *Server) resolveSourceRequestView(ctx context.Context, selector graphvie
 		view.freshness = &requestFreshnessOutcome{deadline: freshness.effectiveDeadline(time.Now(), ctx)}
 	}
 	return view, nil
+}
+
+// sourceDeclarationQueryText accepts one literal name, not prose tokens.
+func sourceDeclarationQueryText(text string) bool {
+	for _, char := range text {
+		if !unicode.IsLetter(char) && !unicode.IsDigit(char) && !strings.ContainsRune("_.$:", char) {
+			return false
+		}
+	}
+	return true
 }
 
 func sourceRequestView(ctx context.Context) *requestView {
