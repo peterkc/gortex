@@ -277,11 +277,15 @@ var reuseCarriedMetaKeys = []string{"go_import", "go_extern_target"}
 // without this provenance would leave the edge different from the one a whole
 // index confirms.
 func reuseSemanticMeta(edge *graph.Edge) map[string]any {
+	return reuseMetaForKeys(edge, reuseSemanticMetaKeys, reuseCarriedMetaKeys)
+}
+
+func reuseMetaForKeys(edge *graph.Edge, keyGroups ...[]string) map[string]any {
 	if edge == nil || len(edge.Meta) == 0 {
 		return nil
 	}
 	var out map[string]any
-	for _, keys := range [][]string{reuseSemanticMetaKeys, reuseCarriedMetaKeys} {
+	for _, keys := range keyGroups {
 		for _, key := range keys {
 			if value, ok := edge.Meta[key]; ok {
 				if out == nil {
