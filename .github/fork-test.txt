@@ -1,0 +1,17 @@
+# b3 2D stack CI WHOLE on exact head fe74c08f (race), review's trim: mcp (2 name groups), callpath, store_pebble whole + mcp importers whole (streamable, server, serverstack, agents/codex, cmd/gortex); store_pebble-only importers indexer, resolver, storage/backend compile and link only (^$)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/callpath .
+pkg ./internal/graph/store_pebble .
+pkg ./internal/mcp/streamable .
+pkg ./internal/server .
+pkg ./internal/serverstack .
+pkg ./internal/agents/codex .
+pkg ./cmd/gortex .
+pkg ./internal/indexer ^$
+pkg ./internal/resolver ^$
+pkg ./internal/storage/backend ^$
