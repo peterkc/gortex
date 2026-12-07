@@ -14,7 +14,6 @@ import (
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
-	"github.com/zzet/gortex/internal/pathkey"
 	querypkg "github.com/zzet/gortex/internal/query"
 )
 
@@ -238,23 +237,6 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 		match(repoRelativePath(n), n.RepoPrefix, n.Language, n.ID)
 	}
 	switch {
-	case read != nil && read.manifestOnly && ownerAllowed:
-		repo := read.checkout.RepoPrefix
-		err := read.snapshot.ManifestFiles(ctx, func(row store_pebble.ManifestFile) error {
-			if debug {
-				visited++
-			}
-			rel := pathkey.Normalize(row.Path)
-			id := rel
-			if repo != "" {
-				id = repo + "/" + rel
-			}
-			match(strings.ReplaceAll(rel, "\\", "/"), repo, row.Language, id)
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
 	case read != nil && ownerAllowed:
 		if err := read.snapshot.VisitNodesByKind(ctx, graph.KindFile, visitFile); err != nil {
 			return nil, err
