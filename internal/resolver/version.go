@@ -52,7 +52,8 @@ import (
 // A Go field read or write whose only evidence is a same-directory match among
 // two or more same-named fields stays unresolved. For a Go caller, a field with
 // no language counts among them.
-const ResolutionSemanticsVersion = 13
+// Ambiguous Go interface calls no longer bind to a guessed implementation.
+const ResolutionSemanticsVersion = 14
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
