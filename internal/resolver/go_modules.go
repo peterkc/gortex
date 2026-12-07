@@ -203,6 +203,21 @@ func goModuleCandidate(modules map[string]string, importPath string, candidates 
 	return match
 }
 
+const goExternTargetPrefix = graph.UnresolvedMarker + "extern::"
+
+func hasGoExternTarget(e *graph.Edge, spec string) bool {
+	target, _ := e.Meta["go_extern_target"].(string)
+	priorSpec, ok := strings.CutPrefix(target, goExternTargetPrefix)
+	return ok && priorSpec == spec
+}
+
+func clearLocalGoExternTarget(e *graph.Edge) {
+	if _, ok := e.Meta["go_extern_target"]; ok {
+		e.Meta = maps.Clone(e.Meta)
+		delete(e.Meta, "go_extern_target")
+	}
+}
+
 func bindGoModuleEdge(e *graph.Edge, match *graph.Node, callerRepo, ownModule string, replacements map[string][]GoModuleReplacement) {
 	e.CrossRepo = callerRepo != "" && match.RepoPrefix != "" && match.RepoPrefix != callerRepo
 	// Only foreign or replacement bindings depend on a module-map recheck.
@@ -214,8 +229,8 @@ func bindGoModuleEdge(e *graph.Edge, match *graph.Node, callerRepo, ownModule st
 		}
 		if e.CrossRepo {
 			delete(e.Meta, "go_extern_target")
-		} else {
-			e.Meta["go_extern_target"] = graph.UnresolvedMarker + "extern::" + spec
+		} else if !hasGoExternTarget(e, spec) {
+			e.Meta["go_extern_target"] = goExternTargetPrefix + spec
 		}
 		importPath := spec[:sep]
 		_, replaced := goModuleReplacementFor(replacements, callerRepo, importPath)

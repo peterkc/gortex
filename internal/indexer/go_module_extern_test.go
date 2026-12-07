@@ -929,3 +929,33 @@ func TestGoExternPackageOpenAfterProviderEdit(t *testing.T) {
 		})
 	}
 }
+
+// Known limit (gtx-xblb.31): with Unknown ownership, a go.work member's
+// package stays external when its whole repo-relative directory does not
+// match the import path. Full indexing and caller edits agree.
+func TestGoExternGoWorkMemberStaysExternal(t *testing.T) {
+	t.Setenv("GORTEX_MERKLE", "0")
+	root := t.TempDir()
+	const callerFile = "services/api/cmd/main.go"
+	const source = "package main\nimport \"example.com/api/store\"\nfunc Use() { store.Open() }\n"
+	builderWriteTree(t, root, map[string]string{
+		"go.work":                     "go 1.22\nuse ./services/api\n",
+		"services/api/go.mod":         "module example.com/api\n",
+		"services/api/store/store.go": "package store\nfunc Open() {}\n",
+		callerFile:                    source,
+	})
+	g := graph.New()
+	cm := newTestConfigManager(t)
+	cm.Global().Repos = []config.RepoEntry{{Name: "mono", Path: root}}
+	mi := NewMultiIndexer(g, newTestRegistry(), search.NewNull(), cm, zap.NewNop())
+	defer mi.Close(t.Context())
+	_, err := mi.IndexAll()
+	require.NoError(t, err)
+	const caller = "mono/" + callerFile + "::Use"
+	const want = "external-call::dep::example.com/api/store"
+	assert.Equal(t, want, callEdgeFrom(t, g, caller).To, "full index")
+
+	builderWriteFile(t, root, callerFile, source+"func Extra() {}\n")
+	require.NoError(t, mi.GetIndexer("mono").IndexFile(filepath.Join(root, callerFile)))
+	assert.Equal(t, want, callEdgeFrom(t, g, caller).To, "after caller edit")
+}
