@@ -1,0 +1,6 @@
+# b3 2D.2 fix1 pre-handoff GREEN on c4974d5b (impl patch2D2/fix1 SELECTORS.txt); information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPArchitectureWire|TestRebuildMCPArchitectureStages|TestRebuildMCPArchitectureCoverage|TestRebuildMCPArchitecturePathAndOwner|TestRebuildMCPArchitectureNodeFreeSource|TestRebuildMCPArchitectureMatches|TestRebuildMCPExportCypherProof|TestRebuildMCPEdgeAuditWire|TestRebuildMCPEdgeAuditProof)$
