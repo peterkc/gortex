@@ -16,6 +16,7 @@ import (
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_sqlite"
 	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/query"
 	"go.uber.org/zap"
@@ -38,6 +39,7 @@ type ac78Reply struct {
 	Panic            string                 `json:"panic,omitempty"`
 	AnalysisSnapshot *ac78AnalysisSnapshot  `json:"analysis_snapshot,omitempty"`
 	TextIndex        string                 `json:"text_index,omitempty"`
+	CommunityMembers *map[string][]string   `json:"community_members,omitempty"`
 }
 
 type ac78AnalysisSnapshot struct {
@@ -125,6 +127,11 @@ func ac78Replies(t *testing.T, full, selected ac78Capture, evidence map[string][
 
 func ac78RunRequests(t *testing.T, arm string, capture ac78Capture, requests []ac78Request, checks *ac78Checks, text ac78TextSource) []byte {
 	t.Helper()
+	if _, sqlite := capture.store.(*store_sqlite.Store); sqlite {
+		for _, probe := range requests[:max(0, len(requests)-1)] {
+			require.NotEqual(t, "get_communities", probe.tool, "%s: get_communities must be last on SQLite", arm)
+		}
+	}
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	for _, probe := range requests {
@@ -237,6 +244,15 @@ func ac78RunRequests(t *testing.T, arm string, capture ac78Capture, requests []a
 			want := "cold"
 			if probe.tool == "get_communities" {
 				want = "populated"
+				members := make(map[string][]string)
+				if scoped := srv.communitiesInSessionScope(t.Context(), srv.getCommunities()); scoped != nil {
+					for _, c := range scoped.Communities {
+						ids := slices.Clone(c.Members)
+						slices.Sort(ids)
+						members[c.ID] = ids
+					}
+				}
+				row.CommunityMembers = &members
 			}
 			checks.equal(t, label+"/snapshot-state", want, state)
 		case "find_declaration":
