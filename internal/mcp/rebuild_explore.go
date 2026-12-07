@@ -56,12 +56,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 			if n.FilePath == "" || (n.RepoPrefix == "") != (read.checkout.RepoPrefix == "") || !exploreLocalizableKind(n.Kind) {
 				return false
 			}
-			switch n.Kind {
-			case graph.KindContract, graph.KindContractBridge, graph.KindConfigKey:
-				return false
-			default:
-				return true
-			}
+			return true
 		}
 		limit := clampInt(req.GetInt("max_symbols", exploreDefaultMaxSymbols), 1, exploreMaxMaxSymbols)
 		var err error
