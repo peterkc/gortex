@@ -49,6 +49,11 @@ func (p Profile) keepsEdge(kind graph.EdgeKind) bool {
 
 const localNodeGroup = "locals and parameters"
 
+// RequireNodeGroups refuses an explicit request for an unmaterialized node group.
+func (s *Snapshot) RequireNodeGroups(kinds ...graph.NodeKind) error {
+	return s.requireNodeGroups(kinds...)
+}
+
 func (s *Snapshot) requireNodeGroups(kinds ...graph.NodeKind) error {
 	for _, kind := range kinds {
 		if !s.profile.keepsNode(kind) {
@@ -56,6 +61,11 @@ func (s *Snapshot) requireNodeGroups(kinds ...graph.NodeKind) error {
 		}
 	}
 	return nil
+}
+
+// RequireEdgeGroups refuses an explicit request for an unmaterialized edge group.
+func (s *Snapshot) RequireEdgeGroups(kinds ...graph.EdgeKind) error {
+	return s.requireEdgeGroups(kinds...)
 }
 
 func (s *Snapshot) requireEdgeGroups(kinds ...graph.EdgeKind) error {

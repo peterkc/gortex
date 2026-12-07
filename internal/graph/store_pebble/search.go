@@ -171,7 +171,19 @@ func (s *Snapshot) SearchSymbolBundles(q string, limit int) ([]graph.SymbolBundl
 }
 
 func (s *Snapshot) SearchSymbolBundlesRepoScoped(q string, repos []string, limit int) ([]graph.SymbolBundle, error) {
-	hits, err := s.SearchSymbolsRepoScopedContext(context.Background(), q, repos, limit)
+	return s.SearchSymbolBundlesRepoScopedContext(context.Background(), q, repos, limit)
+}
+
+func (s *Snapshot) SearchSymbolBundlesContext(ctx context.Context, q string, limit int) ([]graph.SymbolBundle, error) {
+	return s.SearchSymbolBundlesPathScopedContext(ctx, q, nil, nil, limit)
+}
+
+func (s *Snapshot) SearchSymbolBundlesRepoScopedContext(ctx context.Context, q string, repos []string, limit int) ([]graph.SymbolBundle, error) {
+	return s.SearchSymbolBundlesPathScopedContext(ctx, q, repos, nil, limit)
+}
+
+func (s *Snapshot) SearchSymbolBundlesPathScopedContext(ctx context.Context, q string, repos, paths []string, limit int) ([]graph.SymbolBundle, error) {
+	hits, err := s.search(ctx, q, repos, paths, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +191,7 @@ func (s *Snapshot) SearchSymbolBundlesRepoScoped(q string, repos []string, limit
 	for _, h := range hits {
 		ids = append(ids, h.NodeID)
 	}
-	nodes, err := s.GetNodesByIDsContext(context.Background(), ids)
+	nodes, err := s.GetNodesByIDsContext(ctx, ids)
 	if err != nil {
 		return nil, err
 	}

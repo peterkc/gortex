@@ -26,6 +26,10 @@ func (s *Server) buildRerankContext(ctx context.Context, query string) *rerank.C
 // classes while preserving the same cosine provider once it is warm. The
 // loading class does not alter the inner/outer pipeline's ranking-class timing.
 func (s *Server) buildSymbolRerankContext(ctx context.Context, query string, loadingClass rerank.QueryClass) *rerank.Context {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		repo, project := s.sessionLocality(ctx)
+		return &rerank.Context{Graph: read.snapshot, RepoPrefix: repo, ProjectID: project}
+	}
 	getEmbedder := embedding.SharedCodeEmbedder
 	if isIdentifierClass(loadingClass) {
 		getEmbedder = embedding.LoadedSharedCodeEmbedder

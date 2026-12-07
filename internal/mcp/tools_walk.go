@@ -2,10 +2,12 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/query"
 )
 
@@ -71,6 +73,21 @@ func (s *Server) handleWalkGraph(ctx context.Context, req mcp.CallToolRequest) (
 		maxDepth = 8
 	}
 
+	read := rebuildReadFromContext(ctx)
+	if read != nil {
+		if err := read.snapshot.RequireEdgeGroups(edgeKinds...); err != nil {
+			return nil, err
+		}
+		if err := read.snapshot.RequireStage(store_pebble.StageRelations); err != nil {
+			return nil, err
+		}
+		if err := read.snapshot.RequireRelationCoverageContext(ctx, nil, nil); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(req.GetString("community", "")) != "" {
+			return nil, fmt.Errorf("community filter: %w", errors.ErrUnsupported)
+		}
+	}
 	eng := s.engineFor(ctx)
 	seed := eng.GetSymbol(id)
 	if seed == nil {
@@ -91,7 +108,7 @@ func (s *Server) handleWalkGraph(ctx context.Context, req mcp.CallToolRequest) (
 	// result (analysis not yet run) makes the filter a no-op.
 	commID, nodeToComm := s.resolveCommunityFilter(req.GetString("community", ""))
 
-	sg := eng.WalkBudgeted(id, query.WalkOptions{
+	opts := query.WalkOptions{
 		EdgeKinds:   edgeKinds,
 		Direction:   direction,
 		TokenBudget: tokenBudget,
@@ -101,7 +118,16 @@ func (s *Server) handleWalkGraph(ctx context.Context, req mcp.CallToolRequest) (
 		RepoAllow:   resolved.RepoAllow,
 		CommunityID: commID,
 		NodeToComm:  nodeToComm,
-	})
+	}
+	var sg *query.SubGraph
+	if read == nil {
+		sg = eng.WalkBudgeted(id, opts)
+	} else {
+		sg, err = eng.WalkBudgetedContext(ctx, id, opts)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	budgetHit, stoppedAt := sg.BudgetHit, sg.StoppedAtDepth
 	sg = filterSubGraphByResolvedScope(sg, resolved)

@@ -237,7 +237,10 @@ func (s *Server) symbolPageIdentity(ctx context.Context, req mcplib.CallToolRequ
 		identity["overlay_reader"] = fmt.Sprintf("%p", OverlayViewFromContext(ctx))
 	}
 	known := false
-	if revision, ok := s.readerFor(ctx).(interface{ SearchMutationRevision() (uint64, bool) }); ok {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		identity["publication"] = read.witness
+		known = true
+	} else if revision, ok := s.readerFor(ctx).(interface{ SearchMutationRevision() (uint64, bool) }); ok {
 		v, hasRevision := revision.SearchMutationRevision()
 		if hasRevision {
 			identity["revision"] = v
@@ -343,7 +346,7 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 	if identity != entry.identity {
 		return symbolPageError("query, scope, or view changed"), nil, true
 	}
-	if !symbolPageRevisionKnown(s.readerFor(ctx)) {
+	if rebuildReadFromContext(ctx) == nil && !symbolPageRevisionKnown(s.readerFor(ctx)) {
 		return symbolPageError("view has no authoritative mutation revision"), nil, true
 	}
 	replay, ok, replayErr := entry.storage.replay(ctx, cursor.Page)
@@ -627,7 +630,7 @@ func (s *Server) renderSymbolSequence(ctx context.Context, req mcplib.CallToolRe
 		published = append(published, &node)
 	}
 	remaining := stage.pending - len(returned)
-	if entry.nextPage > 0 && (remaining > 0 || more) && !symbolPageRevisionKnown(s.readerFor(ctx)) {
+	if entry.nextPage > 0 && (remaining > 0 || more) && rebuildReadFromContext(ctx) == nil && !symbolPageRevisionKnown(s.readerFor(ctx)) {
 		return symbolPageError("view has no authoritative mutation revision"), nil
 	}
 	if remaining == 0 && !more {

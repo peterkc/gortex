@@ -159,6 +159,9 @@ func OverlayViewFromContext(ctx context.Context) *graph.OverlaidView {
 // the helper is cheap but the indirection still matters at million-
 // edge scales.
 func (s *Server) readerFor(ctx context.Context) graph.Reader {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		return read.snapshot
+	}
 	if status := contractConsumerStatusFromContext(ctx); status != nil && status.navigate {
 		if reader, err := contractAnalysisFromContext(ctx).composedReader(ctx, s.requestBaseReader(ctx)); err == nil {
 			return reader
@@ -231,6 +234,9 @@ func (s *Server) nodeGetterFor(ctx context.Context) graph.NodeGetter {
 // on a base request and WithViewLayers is then WithReader exactly, so
 // nothing on that path changes.
 func (s *Server) engineFor(ctx context.Context) *query.Engine {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		return read.engine
+	}
 	if s == nil || s.engine == nil {
 		return nil
 	}

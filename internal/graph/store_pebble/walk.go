@@ -138,6 +138,14 @@ func (s *Snapshot) visitKindEdges(ctx context.Context, id string, direction grap
 	return nil
 }
 
+// VisitFrontier streams materialized neighbors in edge order from this snapshot.
+func (s *Snapshot) VisitFrontier(ctx context.Context, id string, direction graph.Direction, kinds []graph.EdgeKind, visit func(graph.FrontierHop)) error {
+	return s.visitFrontier(ctx, []string{id}, direction, kinds, func(h graph.FrontierHop) (bool, error) {
+		visit(h)
+		return true, nil
+	})
+}
+
 type walkEdge struct {
 	edge     *graph.Edge
 	neighbor string

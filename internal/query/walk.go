@@ -1,6 +1,8 @@
 package query
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -122,6 +124,25 @@ func walkBudgetTokens(bytesEstimate int) int {
 // expansion. Unresolved / external neighbours are skipped, and the
 // workspace/project scope in opts is enforced exactly as bfs does.
 func (e *Engine) WalkBudgeted(startID string, opts WalkOptions) *SubGraph {
+	sg, _ := e.walkBudgeted(nil, startID, opts, nil)
+	return sg
+}
+
+type checkedFrontier interface {
+	VisitFrontier(context.Context, string, graph.Direction, []graph.EdgeKind, func(graph.FrontierHop)) error
+}
+
+// WalkBudgetedContext keeps the public admission and budget policy while
+// getting each expansion and its neighbors from the selected snapshot.
+func (e *Engine) WalkBudgetedContext(ctx context.Context, startID string, opts WalkOptions) (*SubGraph, error) {
+	frontier, ok := e.g.(checkedFrontier)
+	if !ok {
+		return nil, fmt.Errorf("checked frontier: %w", errors.ErrUnsupported)
+	}
+	return e.walkBudgeted(ctx, startID, opts, frontier)
+}
+
+func (e *Engine) walkBudgeted(ctx context.Context, startID string, opts WalkOptions, frontier checkedFrontier) (*SubGraph, error) {
 	maxDepth := opts.MaxDepth
 	if maxDepth <= 0 {
 		maxDepth = 8
@@ -160,7 +181,7 @@ func (e *Engine) WalkBudgeted(startID string, opts WalkOptions) *SubGraph {
 	byteEstimate := 0
 	if n := e.g.GetNode(startID); n != nil {
 		if !opts.scopeAllows(n) {
-			return &SubGraph{}
+			return &SubGraph{}, nil
 		}
 		allNodes = append(allNodes, n)
 		byteEstimate += walkTokenEstimate
@@ -174,6 +195,45 @@ func (e *Engine) WalkBudgeted(startID string, opts WalkOptions) *SubGraph {
 			stoppedAtDepth = cur.depth
 		}
 		if cur.depth >= maxDepth {
+			continue
+		}
+
+		admit := func(edge *graph.Edge, neighborID string, n *graph.Node) {
+			if n == nil || graph.IsUnresolvedTarget(neighborID) || strings.HasPrefix(neighborID, "external::") || !opts.scopeAllows(n) {
+				return
+			}
+			if opts.CommunityID != "" && opts.NodeToComm != nil {
+				if comm, ok := opts.NodeToComm[neighborID]; ok && comm != opts.CommunityID {
+					return
+				}
+			}
+			// Include cross-edges to already visited nodes. When the budget
+			// fills, already queued nodes still contribute their edges.
+			allEdges = append(allEdges, edge)
+			if visited[neighborID] {
+				return
+			}
+			if opts.TokenBudget > 0 && walkBudgetTokens(byteEstimate+walkTokenEstimate) > opts.TokenBudget {
+				budgetHit = true
+				return
+			}
+			visited[neighborID] = true
+			allNodes = append(allNodes, n)
+			byteEstimate += walkTokenEstimate
+			queue = append(queue, item{id: neighborID, depth: cur.depth + 1})
+		}
+		if frontier != nil {
+			dir := graph.DirectionForward
+			if both {
+				dir = graph.DirectionBoth
+			} else if !forward {
+				dir = graph.DirectionBackward
+			}
+			if err := frontier.VisitFrontier(ctx, cur.id, dir, opts.EdgeKinds, func(h graph.FrontierHop) {
+				admit(h.Edge, h.Neighbor.ID, h.Neighbor)
+			}); err != nil {
+				return nil, err
+			}
 			continue
 		}
 
@@ -215,50 +275,7 @@ func (e *Engine) WalkBudgeted(startID string, opts WalkOptions) *SubGraph {
 				continue
 			}
 
-			n := e.g.GetNode(neighborID)
-			if n == nil {
-				continue
-			}
-			if !opts.scopeAllows(n) {
-				continue
-			}
-
-			// Community gate: when the caller pins a CommunityID, a
-			// neighbour with a *different* defined membership is dropped
-			// along with the edge that reached it. A neighbour with no
-			// membership (a structural node Leiden never partitioned)
-			// passes — it was never in any community to be excluded
-			// from. The filter is a no-op when CommunityID is empty or
-			// NodeToComm was not supplied.
-			if opts.CommunityID != "" && opts.NodeToComm != nil {
-				if comm, ok := opts.NodeToComm[neighborID]; ok && comm != opts.CommunityID {
-					continue
-				}
-			}
-
-			// The edge is part of the result regardless of whether its
-			// target node is new — a cross-edge between two visited
-			// nodes is still a real relationship.
-			allEdges = append(allEdges, edge)
-
-			if visited[neighborID] {
-				continue
-			}
-
-			// Token budget: stop appending nodes once the running
-			// estimate would exceed the budget. Already-queued nodes
-			// still drain so their edges are recorded, but no deeper
-			// frontier is added.
-			if opts.TokenBudget > 0 &&
-				walkBudgetTokens(byteEstimate+walkTokenEstimate) > opts.TokenBudget {
-				budgetHit = true
-				continue
-			}
-
-			visited[neighborID] = true
-			allNodes = append(allNodes, n)
-			byteEstimate += walkTokenEstimate
-			queue = append(queue, item{id: neighborID, depth: cur.depth + 1})
+			admit(edge, neighborID, e.g.GetNode(neighborID))
 		}
 	}
 
@@ -270,5 +287,5 @@ func (e *Engine) WalkBudgeted(startID string, opts WalkOptions) *SubGraph {
 		Truncated:      budgetHit,
 		BudgetHit:      budgetHit,
 		StoppedAtDepth: stoppedAtDepth,
-	}
+	}, nil
 }

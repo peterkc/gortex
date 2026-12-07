@@ -151,6 +151,18 @@ func (e *Engine) WithReader(r graph.Reader) *Engine {
 	return &clone
 }
 
+// WithSnapshotSearch binds graph and text reads for one published snapshot.
+func (e *Engine) WithSnapshotSearch(ctx context.Context, reader interface {
+	graph.Reader
+	graph.SymbolSearchReader
+}) *Engine {
+	clone := e.WithReader(reader)
+	clone.requestCtx = ctx
+	clone.corpusSeen = &atomic.Bool{}
+	clone.SetSearch(search.NewSymbolSearcherBackend(reader))
+	return clone
+}
+
 // Reader returns the engine's currently-bound graph reader. Tool
 // handlers that need to walk the same view the engine sees use this
 // to keep their direct-graph reads consistent with the engine's

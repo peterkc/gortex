@@ -1,0 +1,207 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	wire "github.com/gortexhq/gcx-go"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/query"
+)
+
+type rebuildReadKey struct{}
+
+type rebuildRead struct {
+	snapshot *store_pebble.Snapshot
+	engine   *query.Engine
+	witness  store_pebble.Witness
+	nameOnly bool
+}
+
+func rebuildReadFromContext(ctx context.Context) *rebuildRead {
+	read, _ := ctx.Value(rebuildReadKey{}).(*rebuildRead)
+	return read
+}
+
+// Only the handler worker owns the snapshot. The deadline firewall may
+// return to the client before this worker finishes reading it.
+func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, unsupported bool, h server.ToolHandlerFunc) (*mcp.CallToolResult, error) {
+	if rebuildReadFromContext(ctx) != nil {
+		return s.invokeAcknowledgedLeaf(ctx, req, h)
+	}
+	snap, release, err := s.pinRebuildSnapshot(ctx)
+	if err != nil {
+		return finishRebuildRead(ctx, req, nil, nil, err)
+	}
+	defer release()
+	defer snap.Close()
+	witness, err := snap.Publication()
+	if err != nil {
+		return finishRebuildRead(ctx, req, nil, nil, err)
+	}
+	read := &rebuildRead{snapshot: snap, witness: witness}
+	if unsupported || OverlayViewFromContext(ctx) != nil {
+		return finishRebuildRead(ctx, req, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
+	}
+	overlay, err := s.snapshotOverlayRequestForCtx(ctx)
+	if err != nil {
+		return finishRebuildRead(ctx, req, read, nil, err)
+	}
+	if overlay != nil && len(overlay.files) != 0 {
+		return finishRebuildRead(ctx, req, read, nil, fmt.Errorf("buffer overlay: %w", errors.ErrUnsupported))
+	}
+	read.engine = s.engine.WithSnapshotSearch(ctx, snap)
+	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
+	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
+	return finishRebuildRead(ctx, req, read, res, err)
+}
+
+func (r *rebuildRead) checkSearch(ctx context.Context, req mcp.CallToolRequest, fq fieldQuery) error {
+	corpus, err := parseCorpus(req)
+	if err != nil {
+		return err
+	}
+	if corpus.includesContent() {
+		return fmt.Errorf("content search family is not built: %w", errors.ErrUnsupported)
+	}
+	kind := strings.TrimSpace(req.GetString("kind", ""))
+	if kind == "" {
+		kind = fq.Kind
+	}
+	kind, _ = reclassifyKindFlavor(kind)
+	for raw := range strings.SplitSeq(kind, ",") {
+		if err := r.snapshot.RequireNodeGroups(graph.NodeKind(strings.ToLower(strings.TrimSpace(raw)))); err != nil {
+			return err
+		}
+	}
+	if fq.Text == "" && fq.Name != "" {
+		r.nameOnly = r.witness.Stage != store_pebble.StageSearch
+		return r.snapshot.RequireStage(store_pebble.StageFileGraph)
+	}
+	if err := r.snapshot.RequireStage(store_pebble.StageSearch); err != nil {
+		return err
+	}
+	// A ranked answer depends on the selected graph's link coverage. Until
+	// partial-result projection is migrated, admit only fully checked scope.
+	return r.snapshot.RequireRelationCoverageContext(ctx, nil, nil)
+}
+
+func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead, res *mcp.CallToolResult, err error) (*mcp.CallToolResult, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err == nil && read != nil {
+		err = read.snapshot.ReadError()
+	}
+	profile := err == nil && res != nil && !res.IsError
+	incomplete := false
+	coverage := ""
+	if err != nil {
+		var pending *store_pebble.ErrStagePending
+		var links *store_pebble.ErrLinksNotAvailable
+		refusal := StructuredError{Message: err.Error()}
+		switch {
+		case errors.As(err, &pending):
+			refusal.ErrorCode = "stage_pending"
+			refusal.Data = map[string]any{"need": pending.Need.String(), "published": pending.Published.String()}
+			incomplete = true
+		case errors.As(err, &links):
+			refusal.ErrorCode = "links_not_available"
+			refusal.Data = map[string]any{"languages": append([]string{}, links.Languages...)}
+			incomplete, coverage = true, links.Error()
+		case errors.Is(err, store_pebble.ErrGroupOff):
+			refusal.ErrorCode, profile = "group_off", true
+		case errors.Is(err, store_pebble.ErrNotPublished):
+			refusal.ErrorCode = "not_published"
+		case errors.Is(err, errors.ErrUnsupported):
+			refusal.ErrorCode = "unsupported"
+		default:
+			refusal.ErrorCode = "read_error"
+		}
+		res = NewStructuredErrorResult(refusal)
+	}
+	if read == nil || res == nil {
+		return res, nil
+	}
+	return read.decorate(req, res, profile, incomplete || read.nameOnly, coverage), nil
+}
+
+func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult, profile, incomplete bool, coverage string) *mcp.CallToolResult {
+	stage := r.witness.Stage.String()
+	pending := []string{}
+	later := false
+	for _, next := range store_pebble.CoreStages() {
+		if later {
+			pending = append(pending, next.String())
+		}
+		later = later || next == r.witness.Stage
+	}
+	fields := map[string]any{"stage": stage, "pending": pending}
+	if incomplete {
+		fields["complete"] = false
+	}
+	if coverage != "" {
+		fields["coverage"] = coverage
+	}
+	index := map[string]any{}
+	if profile {
+		index["profile"] = string(r.witness.Profile)
+	}
+	text, ok := singleTextContent(res)
+	if !ok {
+		return res
+	}
+	var obj map[string]any
+	if json.Unmarshal([]byte(text), &obj) == nil && obj != nil {
+		res = decorateResultWithFreshness(res, fields)
+		if !profile {
+			return res
+		}
+		text, _ = singleTextContent(res)
+		_ = json.Unmarshal([]byte(text), &obj)
+		if existing, ok := obj["index"].(map[string]any); ok {
+			existing["profile"] = index["profile"]
+		} else {
+			obj["index"] = index
+		}
+		body, _ := json.Marshal(obj)
+		return rebuildTextResult(res, string(body))
+	}
+	pendingJSON, _ := json.Marshal(pending)
+	if strings.HasPrefix(text, wire.Tag) {
+		fields["pending"] = string(pendingJSON)
+		delete(fields, "coverage")
+		if profile {
+			fields["index.profile"] = index["profile"]
+		}
+		body, _ := injectGCXHeaderMeta(text, fields)
+		if coverage != "" {
+			header, rows, _ := strings.Cut(body, wire.RowSep)
+			body = header + wire.RowSep + wire.CommentPrefix + " " + coverage + wire.RowSep + rows
+		}
+		return rebuildTextResult(res, body)
+	}
+	line := "stage=" + stage + " pending=" + string(pendingJSON)
+	if incomplete {
+		line += " complete=false"
+	}
+	if coverage != "" {
+		line += " " + coverage
+	}
+	if profile {
+		line += " index.profile=" + string(r.witness.Profile)
+	}
+	switch req.GetString("format", "") {
+	case "mermaid":
+		line = "%% " + line
+	case "dot":
+		line = "// " + line
+	}
+	return rebuildTextResult(res, line+"\n"+text)
+}

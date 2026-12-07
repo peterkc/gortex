@@ -1154,7 +1154,7 @@ func (s *Server) invokeFacadeSpec(ctx context.Context, req mcpgo.CallToolRequest
 		outcome = facadeOutcomeInvalidArgument
 		return invalid, nil
 	}
-	if !facadeLegacyManagesOwnOverlay(spec.Legacy) {
+	if rebuildReadFromContext(ctx) == nil && !facadeLegacyManagesOwnOverlay(spec.Legacy) {
 		var viewErr error
 		ctx, _, viewErr = s.prepareOverlayRequest(ctx)
 		if viewErr != nil {
@@ -1169,14 +1169,16 @@ func (s *Server) invokeFacadeSpec(ctx context.Context, req mcpgo.CallToolRequest
 	forwarded.Params.Name = spec.Legacy
 	forwarded.Params.Arguments = normalized
 	forwarded.Params.RawArguments = nil
-	if refusal := s.awaitWatchedFreshness(ctx, spec.Legacy, forwarded, takeRequestFreshness(&forwarded)); refusal != nil {
-		return refusal, nil
+	if rebuildReadFromContext(ctx) == nil {
+		if refusal := s.awaitWatchedFreshness(ctx, spec.Legacy, forwarded, takeRequestFreshness(&forwarded)); refusal != nil {
+			return refusal, nil
+		}
+		ctx = withProjectedReadToolFacts(ctx, spec.Legacy)
+		ctx = s.captureToolFreshness(ctx)
+		ctx, forwarded = s.reserveToolFreshnessBudget(ctx, spec.Legacy, forwarded)
 	}
-	ctx = withProjectedReadToolFacts(ctx, spec.Legacy)
-	ctx = s.captureToolFreshness(ctx)
-	ctx, forwarded = s.reserveToolFreshnessBudget(ctx, spec.Legacy, forwarded)
 	result, err = legacy.handler(ctx, forwarded)
-	if err == nil {
+	if err == nil && rebuildReadFromContext(ctx) == nil {
 		// Book the retrieval half of the savings ledger under the LEGACY tool
 		// name, so a facade call and a direct legacy call land in the same
 		// per-tool bucket. Runs before decoration: the baseline is what the

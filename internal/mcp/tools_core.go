@@ -1782,7 +1782,9 @@ func (s *Server) handleGetSymbol(ctx context.Context, req mcp.CallToolRequest) (
 }
 
 func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolRequest) (searchResult *mcp.CallToolResult, searchErr error) {
+	read := rebuildReadFromContext(ctx)
 	var failureMu sync.Mutex
+	var pinnedSearchErr error
 	failedChannels := make(map[string]bool)
 	if refill, _ := ctx.Value(symbolPageRefillKey{}).(*symbolPageRefill); refill != nil {
 		if warning, ok := refill.sequence.template["search_warning"].(map[string]any); ok {
@@ -1791,8 +1793,11 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 			}
 		}
 	}
-	ctx = search.WithSearchFailureObserver(ctx, func(channel string, _ error) {
+	ctx = search.WithSearchFailureObserver(ctx, func(channel string, err error) {
 		failureMu.Lock()
+		if read != nil && pinnedSearchErr == nil {
+			pinnedSearchErr = err
+		}
 		failedChannels[channel] = true
 		failureMu.Unlock()
 	})
@@ -1818,7 +1823,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	if err != nil {
 		return mcp.NewToolResultError("query is required"), nil
 	}
-	if view := sourceRequestView(ctx); view != nil && view.sourceScope == "declarations" {
+	if view := sourceRequestView(ctx); read == nil && view != nil && view.sourceScope == "declarations" {
 		fq := parseFieldQuery(q)
 		resolved, refusal := s.resolveScope(ctx, requestWithInlineScopeClauses(req, fq), IntentLocate)
 		if refusal != nil {
@@ -1857,6 +1862,11 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// the clauses become post-filters and scope, merged with the
 	// explicit kind / repo / project arguments.
 	fq := parseFieldQuery(q)
+	if read != nil {
+		if err := read.checkSearch(ctx, req, fq); err != nil {
+			return nil, err
+		}
+	}
 	q = fq.Text
 	// A field-only name query still needs a retrieval needle on native
 	// backends, which reject empty text. Keep the residual query unchanged
@@ -1877,14 +1887,16 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	if errResult != nil {
 		return errResult, nil
 	}
-	ctx, err = s.bindPendingSearch(ctx)
-	if err != nil {
-		if errors.Is(err, projectionSuperseded) {
-			return searchRefusalToolResult(err), nil
+	if read == nil {
+		ctx, err = s.bindPendingSearch(ctx)
+		if err != nil {
+			if errors.Is(err, projectionSuperseded) {
+				return searchRefusalToolResult(err), nil
+			}
+			return nil, err
 		}
-		return nil, err
+		ctx = s.prepareSymbolRequestReader(ctx)
 	}
-	ctx = s.prepareSymbolRequestReader(ctx)
 	if offset == 0 && !isCompact(req) && !s.isGCX(ctx, req) && !s.isTOON(ctx, req) {
 		ctx = context.WithValue(ctx, symbolPageOwnerKey{}, sess)
 		ctx = context.WithValue(ctx, symbolPageCacheKey{}, s.symbolPages(ctx))
@@ -1991,7 +2003,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		}
 	}
 	identifierFastPath := !isSoup && isIdentifierClass(queryClass)
-	if identifierFastPath {
+	if identifierFastPath || read != nil {
 		scope.SkipVectorChannel = true
 	}
 
@@ -2023,7 +2035,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	if v, ok := req.GetArguments()["vocab_anchored"].(bool); ok {
 		vocabAnchored = v
 	}
-	engage := shouldEngageAssist(assist, q) && s.llmService != nil && s.llmService.Enabled()
+	engage := read == nil && shouldEngageAssist(assist, q) && s.llmService != nil && s.llmService.Enabled()
 	if isSoup || !expand.allowsLLMExpansion() {
 		engage = false
 	}
@@ -2526,7 +2538,21 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	if end < total {
 		nextCursor = encodeCursor(end)
 	}
-	indexWarning := s.indexFileFailureWarning(ctx, resolved, pathFilter)
+	if read != nil {
+		failureMu.Lock()
+		err := pinnedSearchErr
+		failureMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if err := read.snapshot.ReadError(); err != nil {
+			return nil, err
+		}
+	}
+	var indexWarning map[string]any
+	if read == nil {
+		indexWarning = s.indexFileFailureWarning(ctx, resolved, pathFilter)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2584,6 +2610,10 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		"query_class": queryClass.String(),
 	}
 	stampIndexFileFailureWarning(resp, indexWarning)
+	if read != nil && read.nameOnly {
+		resp["scope"] = "declarations"
+		resp["ranking"] = "lexical_name"
+	}
 	if nextCursor != "" {
 		resp["next_cursor"] = nextCursor
 	}
@@ -2605,7 +2635,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// and the graph page captured for the localization recovery contract above
 	// are all untouched, so an empty typed page still reads as empty to every
 	// contract check.
-	if (total == 0 || decomposed) && kindArg == "" && flavorArg == "" {
+	if read == nil && (total == 0 || decomposed) && kindArg == "" && flavorArg == "" {
 		if term, identifier := searchSymbolsContentFallbackTerm(q); identifier {
 			if section := s.searchSymbolsContentFallback(ctx, term, resolved, scope); section != nil {
 				resp["content_matches"] = section

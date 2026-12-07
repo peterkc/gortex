@@ -6,7 +6,7 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 )
 
-// SymbolSearcherBackend adapts a graph.SymbolSearcher into the
+// SymbolSearcherBackend adapts a graph.SymbolSearchReader into the
 // search.Backend the daemon's search-symbols path consumes.
 // Engine.gatherBackendCandidates and the rerank pipeline don't need
 // to know where the ranking comes from — they see a plain
@@ -33,14 +33,14 @@ import (
 // it doesn't rely on Add / Remove updating the FTS — those calls
 // happen through the direct SymbolSearcher surface.
 type SymbolSearcherBackend struct {
-	s graph.SymbolSearcher
+	s graph.SymbolSearchReader
 }
 
-// NewSymbolSearcherBackend wraps a SymbolSearcher in the
+// NewSymbolSearcherBackend wraps a SymbolSearchReader in the
 // search.Backend contract. The caller is responsible for keeping
 // the underlying SymbolSearcher alive — Close on this adapter is
 // a no-op and never touches the wrapped store.
-func NewSymbolSearcherBackend(s graph.SymbolSearcher) *SymbolSearcherBackend {
+func NewSymbolSearcherBackend(s graph.SymbolSearchReader) *SymbolSearcherBackend {
 	return &SymbolSearcherBackend{s: s}
 }
 

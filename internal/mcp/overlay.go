@@ -235,6 +235,11 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		// A facade call is lowered to its legacy name once here; both of the
 		// gates below read that name rather than resolving it twice.
 		legacyName, _ := s.legacyToolName(&req)
+		if s.pinRebuildSnapshot != nil && (legacyName == "search_symbols" || legacyName == "walk_graph") {
+			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact ||
+				capabilities.requireComplete || len(capabilities.required) > 0 || len(capabilities.optional) > 0
+			return s.serveRebuildRead(ctx, req, unsupported, h)
+		}
 		ctx = withPendingSymbolCapture(ctx, legacyName)
 		auditedProjectionRead := auditedProjectionReadRetry(legacyName, req)
 		controlOperation := checkoutControlOperationName(legacyName)

@@ -25,6 +25,7 @@ import (
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/daemon"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graphview"
 	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/llm"
@@ -145,6 +146,8 @@ type Server struct {
 	// them (ConnectSession / DisconnectSession / WithClientSession in
 	// conn_session.go). Keyed by daemon session id.
 	connSessions  sync.Map
+	pinRebuildSnapshot func(context.Context) (*store_pebble.Snapshot, func(), error)
+
 	engine        *query.Engine
 	graph         graph.Store
 	indexer       *indexer.Indexer
@@ -1491,6 +1494,9 @@ func prependUnique(slice []string, item string, maxLen int) []string {
 // MultiRepoOptions holds optional multi-repo components for the Server.
 // When nil or zero-valued, the server operates in single-repo mode.
 type MultiRepoOptions struct {
+	// PinRebuildSnapshot leases the already-selected serving checkout and opens
+	// its snapshot. The caller closes the snapshot before releasing the lease.
+	PinRebuildSnapshot func(context.Context) (*store_pebble.Snapshot, func(), error)
 	// Catalog pairs with g when this server builds its checkout lifecycle.
 	Catalog indexer.CheckoutCatalog
 	// EditAckMode is startup policy; empty inherits global config, then full.
@@ -1975,6 +1981,7 @@ func NewServer(engine *query.Engine, g graph.Store, idx *indexer.Indexer, watche
 	// Apply multi-repo options if provided.
 	if len(opts) > 0 {
 		o := opts[0]
+		s.pinRebuildSnapshot = o.PinRebuildSnapshot
 		s.multiIndexer = o.MultiIndexer
 		s.configManager = o.ConfigManager
 		s.lifecycle = o.CheckoutLifecycle
