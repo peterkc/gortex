@@ -283,6 +283,15 @@ func TestRendersChildModuleImportFallback(t *testing.T) {
 			New(g).ResolveAll()
 			ResolveReactHooksContext(g)
 			assertRenderedTarget(t, g, "app.jsx::App", tc.want, false)
+			if tc.want == "app.jsx::Child" {
+				edges := slices.Collect(g.EdgesByKind(graph.EdgeRendersChild))
+				require.Len(t, edges, 1)
+				e := edges[0]
+				resolution, stamped := e.Meta["resolution"]
+				if e.Origin != graph.OriginASTInferred || e.Confidence != 0 || stamped {
+					t.Errorf("local edge metadata = origin %q, confidence %v, resolution %v (present: %t); want ast_inferred, 0, no resolution stamp", e.Origin, e.Confidence, resolution, stamped)
+				}
+			}
 		})
 	}
 }
