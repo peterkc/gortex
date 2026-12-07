@@ -1,10 +1,12 @@
 package indexer
 
 import (
+	"context"
 	"sort"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 // Incremental resolution reuse for the single-file edit path.
@@ -179,17 +181,9 @@ func captureIncrementalState(g graph.Store, graphPath string) (reuse map[reuseKe
 // match a captured resolution, BEFORE they are added to the graph (so no edge
 // re-keying is needed). Returns how many edges were reused.
 //
-// newIDs holds the IDs of the nodes about to be re-added by the caller's
-// AddBatch. It exists for the same-file case: when a call's target lives in the
-// re-parsed file, eviction removed the target node before this runs, so a bare
-// point lookup for v.to would miss and the edge would fall through to a full
-// re-resolve — which rebinds the target correctly but drops its origin/tier to
-// the resolver's heuristic default. Because node IDs are file::Name (line- and
-// content-independent), a same-file target re-appears under an identical ID, so
-// "present in newIDs" recovers exactly the reuse that a not-yet-added target
-// would otherwise lose. A target absent from BOTH the graph and newIDs was
-// genuinely deleted and is still skipped.
-func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]*reuseVal, newIDs map[string]struct{}) int {
+// newNodes holds the fresh targets about to be re-added. They take precedence
+// over the store: an ID can survive a reparse with a different node kind.
+func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]*reuseVal, newNodes map[string]*graph.Node) int {
 	if len(idx) == 0 {
 		return 0
 	}
@@ -209,7 +203,7 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		if v == nil {
 			continue
 		}
-		if _, reAdded := newIDs[v.to]; !reAdded {
+		if newNodes[v.to] == nil {
 			targetIDSet[v.to] = struct{}{}
 		}
 	}
@@ -217,9 +211,10 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 	for id := range targetIDSet {
 		targetIDs = append(targetIDs, id)
 	}
-	var existingTargets map[string]struct{}
+	var existingTargets map[string]graph.NodeKindRow
 	if len(targetIDs) > 0 {
-		existingTargets = graph.LookupExistingNodeIDs(g, targetIDs)
+		// This projection returns no rows on error: leave those stubs for resolution.
+		existingTargets, _ = graph.GetNodeKindsByIDsContext(context.Background(), g, targetIDs)
 	}
 	reused := 0
 	for _, e := range edges {
@@ -235,12 +230,12 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		if v == nil {
 			continue // miss, or poisoned ambiguous key
 		}
-		if _, exists := existingTargets[v.to]; !exists {
-			if _, reAdded := newIDs[v.to]; !reAdded {
-				continue // captured target genuinely deleted since the snapshot
-			}
-			// Same-file target: evicted above, re-added by AddBatch below under
-			// an identical ID — reuse its prior resolution and provenance tier.
+		target, exists := existingTargets[v.to]
+		if fresh := newNodes[v.to]; fresh != nil {
+			target, exists = graph.NodeKindRow{Kind: fresh.Kind, FilePath: fresh.FilePath}, true
+		}
+		if !exists || !resolver.GoBareLookupAllows(e, target.Kind, target.FilePath) {
+			continue
 		}
 		e.To = v.to
 		e.Confidence = v.confidence

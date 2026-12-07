@@ -929,12 +929,12 @@ func metadataEdgeRefreshes(g graph.Store, graphPath string, priorNodes, freshNod
 	if len(priorByID) != len(freshNodes) {
 		return nil, false
 	}
-	newIDs := make(map[string]struct{}, len(freshNodes))
+	newNodes := make(map[string]*graph.Node, len(freshNodes))
 	for _, n := range freshNodes {
 		if n == nil || priorByID[n.ID] == nil {
 			return nil, false
 		}
-		newIDs[n.ID] = struct{}{}
+		newNodes[n.ID] = n
 	}
 
 	reuse, _, priorVis := captureIncrementalState(g, graphPath)
@@ -944,7 +944,7 @@ func metadataEdgeRefreshes(g graph.Store, graphPath string, priorNodes, freshNod
 		// refuse. Bail to the structural path, which re-resolves.
 		return nil, false
 	}
-	applyResolvedOutEdges(g, freshEdges, reuse, newIDs)
+	applyResolvedOutEdges(g, freshEdges, reuse, newNodes)
 
 	for _, edge := range freshEdges {
 		if edge != nil && priorByID[edge.From] == nil {

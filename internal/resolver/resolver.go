@@ -4610,6 +4610,16 @@ func (r *Resolver) resolveImport(e *graph.Edge, importPath string, stats *Resolv
 	stats.External++
 }
 
+// GoBareLookupAllows checks a cached target against the same visibility rule
+// as a fresh bare lookup. Other edges keep their existing reuse policy.
+func GoBareLookupAllows(e *graph.Edge, kind graph.NodeKind, file string) bool {
+	return e.Meta[graph.MetaGoBareLookup] != true || goBareCallable(kind, filePathDir(e.FilePath), filePathDir(file))
+}
+
+func goBareCallable(kind graph.NodeKind, callerDir, targetDir string) bool {
+	return kind == graph.KindFunction && callerDir == targetDir
+}
+
 // goBareCallables narrows only the callable ranks. Selector and imported calls
 // take separate paths ("*." and "extern::"); a bare name has neither a
 // receiver for a method nor import evidence for a cross-directory function.
@@ -4619,7 +4629,7 @@ func (r *Resolver) goBareCallables(e *graph.Edge, candidates []*graph.Node) []*g
 	}
 	dir := r.dirFor(e.FilePath)
 	hidden := func(c *graph.Node) bool {
-		return c.Kind != graph.KindFunction || r.dirFor(c.FilePath) != dir
+		return !goBareCallable(c.Kind, dir, r.dirFor(c.FilePath))
 	}
 	i := slices.IndexFunc(candidates, hidden)
 	if i < 0 {

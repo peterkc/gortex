@@ -49,13 +49,12 @@ func TestReuseCaptureKeepsOneBindPerKeyOnlyWhenEverySiteAgrees(t *testing.T) {
 			require.Equal(t, tc.reused, applyResolvedOutEdges(g, fresh(), reuse, nil), "captureIncrementalState")
 
 			byID := map[string]*graph.Node{}
-			existing := map[string]struct{}{}
 			for _, n := range nodes {
-				byID[n.ID], existing[n.ID] = n, struct{}{}
+				byID[n.ID] = n
 			}
 			viewReuse, _ := captureIncrementalStateFromView(nodes[:1], map[string][]*graph.Edge{from: {&first, &second}}, byID)
 			edges := fresh()
-			require.Equal(t, tc.reused, applyResolvedOutEdgesFromView(edges, viewReuse, existing), "captureIncrementalStateFromView")
+			require.Equal(t, tc.reused, applyResolvedOutEdgesFromView(edges, viewReuse, byID), "captureIncrementalStateFromView")
 			if tc.reused > 0 {
 				for _, e := range edges {
 					require.Equal(t, heuristic.To, e.To)
@@ -100,13 +99,12 @@ func TestReuseCaptureKeepsConfirmationMetaPerSite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			byID := map[string]*graph.Node{}
-			existing := map[string]struct{}{}
 			for _, n := range nodes {
-				byID[n.ID], existing[n.ID] = n, struct{}{}
+				byID[n.ID] = n
 			}
 			viewReuse, _ := captureIncrementalStateFromView(nodes[:1], map[string][]*graph.Edge{from: tc.stored}, byID)
 			require.Nil(t, viewReuse[reuseKey{from: from, kind: graph.EdgeCalls, name: "Target"}], "captureIncrementalStateFromView refuses the key")
-			require.Zero(t, applyResolvedOutEdgesFromView(fresh(), viewReuse, existing))
+			require.Zero(t, applyResolvedOutEdgesFromView(fresh(), viewReuse, byID))
 
 			g := graph.New()
 			stored := make([]*graph.Edge, 0, len(tc.stored))
