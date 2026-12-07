@@ -3,7 +3,9 @@ package store_pebble
 import (
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -164,4 +166,54 @@ func TestRebuildLinkFactsChargesMemoGrowth(t *testing.T) {
 	require.NoError(t, run(9, grown))
 	require.ErrorIs(t, run(9, grown-1), errTestReceiptBudget, "the ninth distinct key needs the new table and its probe")
 	require.ErrorIs(t, run(9, small), errTestReceiptBudget, "memo growth must refuse before the ninth insert")
+}
+
+func TestParseReceiptRowRefusesBeforeDecodeAllocation(t *testing.T) {
+	const size = 64 << 20
+	row, err := encodeNode(&graph.Node{ID: "file", Kind: graph.KindFile, Name: strings.Repeat("x", size), FilePath: "a.go"})
+	require.NoError(t, err)
+	d := recordCursor{buf: appendBytes(nil, row), reserve: func(n int64) error {
+		if n > size-1 {
+			return errTestReceiptBudget
+		}
+		return nil
+	}}
+
+	// The input already exists. Only a decode can allocate its detached name.
+	// Do not run in parallel: TotalAlloc is a process-wide counter.
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	node, err := decodeParseReceiptRow(&d, decodeNode)
+	runtime.ReadMemStats(&after)
+
+	require.ErrorIs(t, err, errTestReceiptBudget)
+	require.Nil(t, node)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= size/2 {
+		t.Fatalf("decode refusal allocated %d bytes; want less than %d", allocated, size/2)
+	}
+}
+
+func TestParseReceiptRowLegacyJSONArrayCharge(t *testing.T) {
+	row, err := encodeNode(&graph.Node{ID: "file", Kind: graph.KindFile, FilePath: "a.go", Meta: map[string]any{
+		"methods": json.RawMessage(`["GET","POST"]`),
+	}})
+	require.NoError(t, err)
+
+	// Go 1.27.3 64-bit, using the logical allocator model. This oracle
+	// does not call sealDecodePrice or any of its pricing helpers.
+	const nodeBytes = 256 + 3*16                     // node and its three strings
+	const metadataBytes = 48 + 346 + 16              // map header, group and key
+	const decoderBytes = 16 + 1306 + 5146 + 192 + 96 // text, decoder, cache, buffer and depth stacks
+	const arrayBytes = 32 + 96 + 32 + 64 + 32        // box, backing/growth, normalized backing, two strings/boxes, replacement box
+	const want = int64(nodeBytes + metadataBytes + decoderBytes + arrayBytes)
+	var charged int64
+	d := recordCursor{buf: appendBytes(nil, row), reserve: func(n int64) error {
+		charged += n
+		return nil
+	}}
+	node, err := decodeParseReceiptRow(&d, decodeNode)
+	require.NoError(t, err)
+	require.Equal(t, []string{"GET", "POST"}, node.Meta["methods"])
+	require.Equal(t, want, charged, "legacy JSON row charge includes the replacement slice box")
 }

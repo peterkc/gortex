@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -120,4 +121,29 @@ func TestRebuildReceiptLocalBudgetContracts(t *testing.T) {
 	require.ErrorIs(t, err, errParseEntryCorrupt)
 	require.NotErrorIs(t, err, errParseEntryTooLarge)
 	require.Zero(t, b.used)
+}
+
+func TestRebuildParseStoreRefusesBeforePayloadAllocation(t *testing.T) {
+	const size = 64 << 20
+	key := rebuildDigest{1}
+	store := rebuildParseStore{dir: t.TempDir(), limit: size}
+	require.NoError(t, store.write(key, make([]byte, size)))
+
+	// Do not run in parallel: TotalAlloc is a process-wide counter.
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	payload, err := store.readCharged(key, func(n int64) error {
+		if n > size-1 {
+			return errParseEntryTooLarge
+		}
+		return nil
+	})
+	runtime.ReadMemStats(&after)
+
+	require.ErrorIs(t, err, errParseEntryTooLarge)
+	require.Nil(t, payload)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= size/2 {
+		t.Fatalf("raw refusal allocated %d bytes; want less than %d", allocated, size/2)
+	}
 }
