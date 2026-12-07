@@ -101,7 +101,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	instruction, heading := rebuildExploreHitInstruction, "DECLARATION-ONLY"
 	if len(nodes) == 0 {
 		instruction = rebuildExploreMissInstruction
-	} else if slices.ContainsFunc(targets, func(t exploreTarget) bool { return len(t.callers)+len(t.callees) != 0 }) {
+	} else if len(targets) != 0 {
 		instruction, heading = rebuildExploreRingInstruction, "DECLARATIONS AND DIRECT RELATIONS"
 	}
 	if !req.GetBool("localize", false) {
