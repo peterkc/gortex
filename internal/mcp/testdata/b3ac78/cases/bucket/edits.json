@@ -1,0 +1,1 @@
+[{"name":"remove-len-sentinel","before":["N","builtin::go::len",{"id":"builtin::go::len","kind":"builtin","name":"len","file_path":"","start_line":0,"language":"go","fetched_at":"0001-01-01T00:00:00Z","meta":{"builtin":true,"builtin_kind":"func"}}],"after":null}]

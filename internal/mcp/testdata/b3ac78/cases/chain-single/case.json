@@ -1,0 +1,1 @@
+{"from":"src/f.ts::FuncRoot","middle":"dep/box.ts::Box.push","sink":"dep/box.ts::SinkStep"}

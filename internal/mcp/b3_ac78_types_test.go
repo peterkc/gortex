@@ -6,6 +6,9 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 type ac78TypeBinding struct {
@@ -80,6 +83,9 @@ func ac78TypeBindings(source string) ac78Bindings {
 		}
 		if obj != nil && obj.Pos().IsValid() {
 			p := fset.Position(obj.Pos())
+			if rel, err := filepath.Rel(runtime.GOROOT(), p.Filename); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				p.Filename = "$GOROOT/" + filepath.ToSlash(rel)
+			}
 			binding.DeclaringPosition = &p
 		}
 		out.Calls = append(out.Calls, binding)

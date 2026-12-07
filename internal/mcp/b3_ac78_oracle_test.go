@@ -118,14 +118,19 @@ func TestB3AC78Oracle(t *testing.T) {
 	}
 	require.Contains(t, manifest, "z.go")
 
+	bindings := ac78TypeBindings(sources["z.go"])
+	require.Empty(t, bindings.Errors, "independent Go binding witness failed")
 	evidence := map[string][]byte{"capture/input-manifest.json": manifestBytes}
+	ac78PutJSON(t, evidence, "capture/full/types-bindings.json", bindings)
+	base := ac78FixtureBase(t)
 	var checks ac78Checks
-	full := ac78Index(t, sources, manifest, "full", evidence, &checks)
-	selected := ac78Index(t, sources, manifest, "selected", evidence, &checks)
+	roots := map[string]string{"full": filepath.Join(base, "full"), "selected": filepath.Join(base, "selected")}
+	full := ac78Index(t, sources, manifest, "full", roots["full"], evidence, &checks)
+	selected := ac78Index(t, sources, manifest, "selected", roots["selected"], evidence, &checks)
 	ac78Replies(t, full, selected, evidence, &checks)
-	bindings, err := json.Marshal(ac78TypeBindings(sources["z.go"]))
-	require.NoError(t, err)
-	evidence["capture/full/types-bindings.json"] = append(bindings, '\n')
+	ac78SyntheticCases(t, base, roots, evidence, &checks)
+	ac78ChainCases(t, base, roots, evidence, &checks)
+	ac78PutJSON(t, evidence, "capture/fixture-roots.json", roots)
 	records, err := json.Marshal(checks)
 	require.NoError(t, err)
 	evidence["checks/hypotheses.json"] = append(records, '\n')
@@ -134,6 +139,11 @@ func TestB3AC78Oracle(t *testing.T) {
 	require.NoError(t, err)
 	names := strings.Fields(string(list))
 	require.Len(t, evidence, len(names))
+	totalBytes := 0
+	for _, data := range evidence {
+		totalBytes += len(data)
+	}
+	require.Less(t, totalBytes, 5_000_000, "AC-78 evidence payload exceeds the CI budget")
 	seen := make(map[string]bool)
 	for _, name := range names {
 		require.True(t, fs.ValidPath(name) && name != "." && !strings.Contains(name, "\\"), name)
@@ -157,6 +167,27 @@ func TestB3AC78Oracle(t *testing.T) {
 
 func ac78Digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
+func ac78PutJSON(t *testing.T, evidence map[string][]byte, name string, v any) {
+	t.Helper()
+	data, err := json.Marshal(v)
+	require.NoError(t, err, name)
+	evidence[name] = append(data, '\n')
+}
+
+func ac78FixtureBase(t *testing.T) string {
+	t.Helper()
+	base := filepath.Join(os.TempDir(), "gortex-b3ac78-511e5b3c")
+	require.True(t, filepath.IsAbs(base), "fixed AC-78 fixture root must be absolute")
+	// A second invocation must not remove the first invocation's fixtures.
+	lock := base + ".lock"
+	require.NoError(t, os.Mkdir(lock, 0o700), "acquire fixed AC-78 fixture root")
+	t.Cleanup(func() { require.NoError(t, os.Remove(lock)) })
+	require.NoError(t, os.RemoveAll(base), "remove old AC-78 fixture root")
+	require.NoError(t, os.Mkdir(base, 0o700))
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(base)) })
+	return base
+}
+
 func ac78Open(t *testing.T) *store_sqlite.Store {
 	t.Helper()
 	store, err := store_sqlite.Open(filepath.Join(t.TempDir(), "graph.sqlite"))
@@ -165,15 +196,18 @@ func ac78Open(t *testing.T) *store_sqlite.Store {
 	return store
 }
 
-func ac78NewIndexer(g graph.Store) *indexer.Indexer {
+func ac78NewIndexer(g graph.Store, langs ...string) *indexer.Indexer {
 	reg := parser.NewRegistry()
 	languages.RegisterAll(reg)
-	return indexer.New(g, reg, config.IndexConfig{Languages: []string{"go", "python"}, Workers: 1}, zap.NewNop())
+	if len(langs) == 0 {
+		langs = []string{"go", "python"}
+	}
+	return indexer.New(g, reg, config.IndexConfig{Languages: langs, Workers: 1}, zap.NewNop())
 }
 
-func ac78Index(t *testing.T, sources map[string]string, manifest map[string]ac78Source, arm string, evidence map[string][]byte, checks *ac78Checks) ac78Capture {
+func ac78Index(t *testing.T, sources map[string]string, manifest map[string]ac78Source, arm, root string, evidence map[string][]byte, checks *ac78Checks) ac78Capture {
 	t.Helper()
-	root := t.TempDir()
+	require.NoError(t, os.Mkdir(root, 0o700))
 	ingested := make(map[string]ac78Source)
 	for path, text := range sources {
 		entry := manifest[path]
@@ -189,34 +223,46 @@ func ac78Index(t *testing.T, sources map[string]string, manifest map[string]ac78
 		ingested[path] = entry
 	}
 	store := ac78Open(t)
-	idx := ac78NewIndexer(store)
+	var langs []string
+	chain := strings.HasPrefix(arm, "chain-")
+	if chain {
+		langs = []string{"typescript"}
+	}
+	idx := ac78NewIndexer(store, langs...)
 	ctx := t.Context()
 	var cut *ac78ParseCut
-	if arm == "full" {
-		cut = &ac78ParseCut{idx: idx, manifest: ingested}
+	if arm == "full" || chain {
+		require.Greater(t, len(ingested), 1, "the first parser-worker tick must not match the raw cut")
+		cut = &ac78ParseCut{idx: idx, manifest: ingested, all: chain}
 		ctx = progress.WithReporter(ctx, cut)
 	}
 	result, err := idx.IndexCtx(ctx, root)
 	require.NoError(t, err, arm)
 	require.NotNil(t, result)
-	checks.record(t, arm+"/index-result-errors", "none", result.Errors, len(result.Errors) == 0)
-	parseErrors := idx.ParseErrors()
-	checks.record(t, arm+"/parse-errors", "none", parseErrors, len(parseErrors) == 0)
-	checks.equal(t, arm+"/indexed-file-count", len(ingested), result.FileCount)
+	require.Empty(t, result.Errors, "%s index errors", arm)
+	require.Empty(t, idx.ParseErrors(), "%s parse errors", arm)
+	require.Zero(t, result.SkippedFiles, "%s skipped files", arm)
+	require.Equal(t, len(ingested), result.FileCount, "%s indexed file count", arm)
 	if cut != nil {
 		require.NoError(t, cut.err)
-		checks.equal(t, "full/raw-parse-cut-hits", 1, cut.hits)
-		checks.record(t, "full/raw-parse-cut-rows", "at least one", len(cut.rows), len(cut.rows) > 0)
+		require.Equal(t, 1, cut.hits, "%s raw capture requires exactly one post-join cut", arm)
+	}
+	if chain {
+		require.NotEmpty(t, cut.graph, "%s raw graph", arm)
+		evidence["capture/"+arm+"/raw-graph.ndjson"] = cut.graph
+	}
+	if arm == "full" {
+		require.NotEmpty(t, cut.rows, "empty FULL raw cut")
 		for _, file := range slices.Sorted(maps.Keys(ingested)) {
 			if ingested[file].Selection == "held" {
-				checks.equal(t, "full/raw-file/"+file, "python", cut.files[file])
+				require.Equal(t, "python", cut.files[file], "FULL raw capture missing %s", file)
 			}
 		}
 		evidence["capture/full/raw-declarations.ndjson"] = ac78NDJSON(cut.rows)
 	}
 	nodes, edges := store.AllNodes(), store.AllEdges()
-	checks.equal(t, arm+"/node-count", store.NodeCount(), len(nodes))
-	checks.equal(t, arm+"/edge-count", store.EdgeCount(), len(edges))
+	require.Len(t, nodes, store.NodeCount(), "%s publication nodes", arm)
+	require.Len(t, edges, store.EdgeCount(), "%s publication edges", arm)
 	found := make(map[string]string)
 	for _, n := range nodes {
 		if n.Kind == graph.KindFile {
@@ -227,10 +273,12 @@ func ac78Index(t *testing.T, sources map[string]string, manifest map[string]ac78
 	for path, entry := range ingested {
 		expectedFiles[path] = entry.Language
 	}
-	checks.equal(t, arm+"/publication-files", expectedFiles, found)
-	for _, site := range ac78NativeSites {
-		targets := ac78CallTargets(edges, site.line)
-		checks.equal(t, fmt.Sprintf("%s/publication-call-line-%d", arm, site.line), []string{site.target}, targets)
+	require.Equal(t, expectedFiles, found, "%s publication file inventory", arm)
+	if arm == "full" || arm == "selected" {
+		for _, site := range ac78NativeSites {
+			targets := ac78CallTargets(edges, site.line)
+			checks.equal(t, fmt.Sprintf("%s/publication-call-line-%d", arm, site.line), []string{site.target}, targets)
+		}
 	}
 	stream, err := ac78GraphNDJSON(nodes, edges)
 	require.NoError(t, err)
@@ -248,6 +296,8 @@ type ac78ParseCut struct {
 	idx      *indexer.Indexer
 	manifest map[string]ac78Source
 	hits     int
+	all      bool
+	graph    []byte
 	rows     [][]byte
 	files    map[string]string
 	err      error
@@ -258,7 +308,12 @@ func (c *ac78ParseCut) Report(stage string, current, total int) {
 		return
 	}
 	c.hits++
-	c.rows, c.files, c.err = ac78RawRows(c.idx.Graph(), c.manifest)
+	g := c.idx.Graph()
+	if c.all {
+		c.graph, c.err = ac78GraphNDJSON(g.AllNodes(), g.AllEdges())
+		return
+	}
+	c.rows, c.files, c.err = ac78RawRows(g, c.manifest)
 }
 
 func ac78RawRows(g graph.Store, manifest map[string]ac78Source) ([][]byte, map[string]string, error) {

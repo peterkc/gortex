@@ -34,6 +34,7 @@ type ac78Reply struct {
 	Request json.RawMessage        `json:"request"`
 	Reply   *mcplib.CallToolResult `json:"reply"`
 	ETag    *string                `json:"etag"`
+	Panic   string                 `json:"panic,omitempty"`
 }
 
 var ac78MixedRequests = []ac78Request{
@@ -75,12 +76,12 @@ func ac78Replies(t *testing.T, full, selected ac78Capture, evidence map[string][
 		name     string
 		capture  ac78Capture
 		graph    string
-		requests []ac78Request
 	}{
-		{name: "selected", capture: selected, requests: ac78MixedRequests},
-		{name: "full", capture: full, requests: ac78MixedRequests},
-		{name: "control", graph: "control-graph.ndjson", requests: ac78MixedRequests},
+		{name: "selected", capture: selected},
+		{name: "full", capture: full},
+		{name: "control", graph: "control-graph.ndjson"},
 	}
+	requests := append(slices.Clone(ac78MixedRequests), ac78ExtraRequests...)
 	for _, c := range cases {
 		capture := c.capture
 		if c.graph != "" {
@@ -98,7 +99,7 @@ func ac78Replies(t *testing.T, full, selected ac78Capture, evidence map[string][
 			}
 			capture = ac78LoadGraph(t, data, full.idx.RootPath())
 		}
-		evidence["replies/"+c.name+"/replies.ndjson"] = ac78RunRequests(t, c.name, capture, c.requests, checks)
+		evidence["replies/"+c.name+"/replies.ndjson"] = ac78RunRequests(t, c.name, capture, requests, checks)
 	}
 }
 
@@ -126,10 +127,12 @@ func ac78RunRequests(t *testing.T, arm string, capture ac78Capture, requests []a
 		req.Params.Arguments = args
 		request, err := json.Marshal(req)
 		require.NoError(t, err, probe.label)
+		var panicCause string
 		res, err := func() (res *mcplib.CallToolResult, err error) {
 			defer func() {
 				if r := recover(); r != nil {
-					res, err = nil, fmt.Errorf("panic: %v", r)
+					panicCause = fmt.Sprint(r)
+					res, err = nil, fmt.Errorf("panic: %s", panicCause)
 				}
 			}()
 			return probe.handle(srv, t.Context(), req)
@@ -176,7 +179,7 @@ func ac78RunRequests(t *testing.T, arm string, capture ac78Capture, requests []a
 			}
 			checks.record(t, label+"/etag", "nonempty", tag, tag != "")
 		}
-		require.NoError(t, enc.Encode(ac78Reply{probe.label, request, res, etag}))
+		require.NoError(t, enc.Encode(ac78Reply{probe.label, request, res, etag, panicCause}))
 	}
 	return out.Bytes()
 }

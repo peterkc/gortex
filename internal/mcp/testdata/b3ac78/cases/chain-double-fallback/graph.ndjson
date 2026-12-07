@@ -1,0 +1,7 @@
+["E",["dep/box.ts::Box.push","calls","builtin::go::len","dep/box.ts",5],{"from":"dep/box.ts::Box.push","to":"builtin::go::len","kind":"calls","file_path":"dep/box.ts","line":5,"meta":{"return_usage":"discarded"},"confidence_bits":"0000000000000000"}]
+["E",["src/f.ts::FuncRoot","calls","builtin::go::println","src/f.ts",4],{"from":"src/f.ts::FuncRoot","to":"builtin::go::println","kind":"calls","file_path":"src/f.ts","line":4,"meta":{"return_usage":"discarded"},"confidence_bits":"0000000000000000"}]
+["N","builtin::go::len",{"id":"builtin::go::len","kind":"builtin","name":"len","file_path":"","start_line":0,"language":"go","fetched_at":"0001-01-01T00:00:00Z","meta":{"builtin":true,"builtin_kind":"func"}}]
+["N","builtin::go::println",{"id":"builtin::go::println","kind":"builtin","name":"println","file_path":"","start_line":0,"language":"go","fetched_at":"0001-01-01T00:00:00Z","meta":{"builtin":true,"builtin_kind":"func"}}]
+["N","dep/box.ts::Box.push",{"id":"dep/box.ts::Box.push","kind":"function","name":"push","file_path":"dep/box.ts","start_line":0,"language":"typescript","fetched_at":"0001-01-01T00:00:00Z","meta":null}]
+["N","sink/s.ts::Sink.pop",{"id":"sink/s.ts::Sink.pop","kind":"function","name":"pop","file_path":"sink/s.ts","start_line":0,"language":"typescript","fetched_at":"0001-01-01T00:00:00Z","meta":null}]
+["N","src/f.ts::FuncRoot",{"id":"src/f.ts::FuncRoot","kind":"function","name":"FuncRoot","file_path":"src/f.ts","start_line":0,"language":"typescript","fetched_at":"0001-01-01T00:00:00Z","meta":null}]

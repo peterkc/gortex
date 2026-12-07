@@ -1,0 +1,20 @@
+{
+  "dep/box.ts": {
+    "sha256": "5d6ab8204b50d1ed787935bf628f8c794c622b3b4713608e717fa1e535e96680",
+    "size": 75,
+    "language": "typescript",
+    "selection": "supported"
+  },
+  "src/f.ts": {
+    "sha256": "b22ce5b4b150d611f7d4a4c986cbc36dd9e0c4374a9d29418891ead25833d7a6",
+    "size": 115,
+    "language": "typescript",
+    "selection": "supported"
+  },
+  "src/start.ts": {
+    "sha256": "3a7373e7d626ff3a2224670922d4a32cdd42f98aafd29239b7e8cbb77ad52fd2",
+    "size": 191,
+    "language": "typescript",
+    "selection": "supported"
+  }
+}

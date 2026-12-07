@@ -1,0 +1,6 @@
+["E",["dep/box.ts::Box.push","calls","dep/box.ts::SinkStep","dep/box.ts",4],{"from":"dep/box.ts::Box.push","to":"dep/box.ts::SinkStep","kind":"calls","file_path":"dep/box.ts","line":4,"meta":null,"confidence_bits":"0000000000000000"}]
+["E",["src/f.ts::FuncRoot","calls","builtin::go::println","src/f.ts",4],{"from":"src/f.ts::FuncRoot","to":"builtin::go::println","kind":"calls","file_path":"src/f.ts","line":4,"meta":{"return_usage":"discarded"},"confidence_bits":"0000000000000000"}]
+["N","builtin::go::println",{"id":"builtin::go::println","kind":"builtin","name":"println","file_path":"","start_line":0,"language":"go","fetched_at":"0001-01-01T00:00:00Z","meta":{"builtin":true,"builtin_kind":"func"}}]
+["N","dep/box.ts::Box.push",{"id":"dep/box.ts::Box.push","kind":"function","name":"push","file_path":"dep/box.ts","start_line":0,"language":"typescript","fetched_at":"0001-01-01T00:00:00Z","meta":null}]
+["N","dep/box.ts::SinkStep",{"id":"dep/box.ts::SinkStep","kind":"function","name":"SinkStep","file_path":"dep/box.ts","start_line":0,"language":"typescript","fetched_at":"0001-01-01T00:00:00Z","meta":null}]
+["N","src/f.ts::FuncRoot",{"id":"src/f.ts::FuncRoot","kind":"function","name":"FuncRoot","file_path":"src/f.ts","start_line":0,"language":"typescript","fetched_at":"0001-01-01T00:00:00Z","meta":null}]

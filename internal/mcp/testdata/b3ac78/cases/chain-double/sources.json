@@ -1,0 +1,7 @@
+{
+  "dep/box.ts": "import { next } from \"./next.js\";\nexport const pop = 0;\nexport class Box {\n  push() {\n    next().finish().pop();\n  }\n}\n",
+  "dep/next.ts": "import { Sink } from \"../sink/s.js\";\nclass Step {\n  finish(): Sink { return new Sink(); }\n}\nclass Factory2 {\n  static next(): Step { return new Step(); }\n}\nexport const next = Factory2.next;\n",
+  "sink/s.ts": "export class Sink {\n  pop() {}\n}\n",
+  "src/f.ts": "import { start } from \"./start.js\";\nexport const push = 0;\nexport function FuncRoot() {\n  start().open().push();\n}\n",
+  "src/start.ts": "import { Box } from \"../dep/box.js\";\nclass Maker {\n  open(): Box { return new Box(); }\n}\nclass Factory {\n  static start(): Maker { return new Maker(); }\n}\nexport const start = Factory.start;\n"
+}

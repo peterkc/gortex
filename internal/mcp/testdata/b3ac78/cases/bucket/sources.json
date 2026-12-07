@@ -1,0 +1,3 @@
+{
+  "bucket.go": "package p\n\nfunc FocusAnchor() {}\n\nfunc RootAlpha() { FocusAnchor() }\nfunc RootBravo() { FocusAnchor() }\nfunc RootCharlie() { FocusAnchor() }\nfunc RootDelta() { FocusAnchor() }\n\nfunc SentinelProbe() { _ = len(\"a\") }\n"
+}
