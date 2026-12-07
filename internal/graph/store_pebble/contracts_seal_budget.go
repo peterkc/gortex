@@ -35,6 +35,9 @@ type contractsSealBudget struct {
 	report                func(ContractsSealCut)
 	receipt               *ContractsSealReceipt
 	writers, iters        uint64
+	decode                ContractsSealDecode
+	decodePath            string
+	decodePeaks           [12]sealDecodePeak
 	tableBytes, tableRows uint64 // Tighter diff limits for focused tests only.
 }
 
@@ -47,10 +50,37 @@ func (b *contractsSealBudget) sample(cut string) {
 	}
 	if b.report != nil {
 		sample := ContractsSealCut{Name: cut, UsedBytes: b.used, PeakBytes: b.peak, CapBytes: b.limit, Writers: b.writers, Iterators: b.iters}
+		if b.decode.Scopes != 0 {
+			shape := b.decode
+			sample.Decode = &shape
+		}
 		if cut == "exit" {
 			sample.Receipt = b.receipt
 		}
 		b.report(sample)
+	}
+}
+
+type sealDecodePeak struct {
+	used, decoded uint64
+}
+
+func (b *contractsSealBudget) sampleDecode() {
+	if b.report == nil || b.decodePath == "" {
+		return
+	}
+	paths := [...]string{"batch-node", "batch-edge", "match-node", "endpoint-edge", "endpoint-node", "collect-node", "collect-edge", "shape-owner", "gold-node", "gold-edge", "gold-shape", "diff-edge"}
+	for i, path := range paths {
+		if path != b.decodePath {
+			continue
+		}
+		p := &b.decodePeaks[i]
+		if b.used > p.used || b.decode.ChargedBytes > p.decoded {
+			p.used = max(p.used, b.used)
+			p.decoded = max(p.decoded, b.decode.ChargedBytes)
+			b.sample("decode-overlap-" + path)
+		}
+		return
 	}
 }
 
@@ -74,6 +104,9 @@ func (b *contractsSealBudget) reserve(what string, n uint64) error {
 func (b *contractsSealBudget) release(n uint64) {
 	if n > b.used {
 		panic("Contracts seal workspace underflow")
+	}
+	if n != 0 {
+		b.sampleDecode()
 	}
 	b.used -= n
 }

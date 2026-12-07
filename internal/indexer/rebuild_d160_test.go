@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"runtime/metrics"
 	"testing"
 
@@ -137,13 +138,14 @@ func TestRebuildD160ContractsJSON(t *testing.T) {
 			var cuts []string
 			for {
 				var event struct {
-					Message string                       `json:"msg"`
-					Cut     string                       `json:"cut"`
-					Seq     uint64                       `json:"seq"`
-					PID     int                          `json:"worker_pid"`
-					Stages  map[string]charge            `json:"stages"`
-					SSTLive json.RawMessage              `json:"sst_live"`
-					SST     map[string]map[string]uint64 `json:"contracts_sst"`
+					Message string                            `json:"msg"`
+					Cut     string                            `json:"cut"`
+					Seq     uint64                            `json:"seq"`
+					PID     int                               `json:"worker_pid"`
+					Stages  map[string]charge                 `json:"stages"`
+					SSTLive json.RawMessage                   `json:"sst_live"`
+					Decode  *store_pebble.ContractsSealDecode `json:"decode_live"`
+					SST     map[string]map[string]uint64      `json:"contracts_sst"`
 				}
 				err := dec.Decode(&event)
 				if err == io.EOF {
@@ -156,6 +158,7 @@ func TestRebuildD160ContractsJSON(t *testing.T) {
 				cuts = append(cuts, event.Cut)
 				if event.Cut == rebuildD160Part2Overlap || event.Cut == rebuildD160Part3Overlap {
 					require.Nil(t, event.SSTLive)
+					require.Nil(t, event.Decode)
 					continue
 				}
 				require.NotEmpty(t, event.SSTLive, event.Cut)
@@ -166,10 +169,18 @@ func TestRebuildD160ContractsJSON(t *testing.T) {
 				require.True(t, ok, event.Cut)
 				require.Positive(t, c.Cap)
 				require.LessOrEqual(t, c.Used, c.Peak)
+				if strings.HasPrefix(event.Cut, "part4-decode-overlap-") {
+					require.NotNil(t, event.Decode, event.Cut)
+					require.Positive(t, event.Decode.ChargedBytes)
+					require.Positive(t, event.Decode.EncodedBytes)
+					require.Positive(t, event.Decode.Scopes)
+					require.LessOrEqual(t, event.Decode.ChargedBytes, c.Used)
+				}
 				switch event.Cut {
 				case "part4-contracts-merge":
 					require.Equal(t, uint64(2), live.Iterators, "retained streams before admitting the Gold iterators")
 				case "part4-exit":
+					require.Nil(t, event.Decode)
 					require.Zero(t, c.Used)
 					require.Zero(t, live.Writers)
 					require.Zero(t, live.Iterators)
@@ -179,6 +190,8 @@ func TestRebuildD160ContractsJSON(t *testing.T) {
 			}
 			require.GreaterOrEqual(t, len(cuts), 4)
 			require.Equal(t, []string{rebuildD160Part2Overlap, rebuildD160Part3Overlap, "part4-entry"}, cuts[:3])
+			require.Contains(t, cuts, "part4-decode-overlap-collect-node")
+			require.Contains(t, cuts, "part4-decode-overlap-gold-node")
 			require.Contains(t, cuts, "part4-contracts-merge")
 			require.Contains(t, cuts, "part4-contracts-refs-merge")
 			require.Equal(t, "part4-exit", cuts[len(cuts)-1])

@@ -44,10 +44,11 @@ func (s *goldSeal) visit(r row) error {
 	}
 	switch r.key[0] {
 	case familyNode:
-		n, err := decodeNode(r.value)
+		n, releaseDecode, err := borrowSealValue(s.refs.budget, "gold-node", r, decodeNode)
 		if err != nil {
 			return err
 		}
+		defer releaseDecode()
 		if s.refs.budget != nil {
 			release, err := reserveSealScratch(s.refs.budget, "derived node identity keys", 4*sealSliceCapacity(sealKeySize(1, n.ID))+uint64(len(n.ID)))
 			if err != nil {
@@ -72,10 +73,11 @@ func (s *goldSeal) visit(r row) error {
 		if r.key[1] != edgeOut {
 			return s.relation(r.key, r.value, true)
 		}
-		e, err := decodeEdge(r.value)
+		e, releaseDecode, err := borrowSealValue(s.refs.budget, "gold-edge", r, decodeEdge)
 		if err != nil {
 			return err
 		}
+		defer releaseDecode()
 		if s.refs.budget != nil {
 			release, err := reserveSealScratch(s.refs.budget, "derived edge seal keys", sealEdgeScratch(e, ""))
 			if err != nil {

@@ -90,6 +90,9 @@ func (e *rebuildD160Emitter) sample(cut string, contracts *store_pebble.Contract
 	}
 	if contracts != nil {
 		fields = append(fields, zap.Dict("sst_live", zap.Uint64("writers", contracts.Writers), zap.Uint64("iterators", contracts.Iterators)))
+		if contracts.Decode != nil {
+			fields = append(fields, zap.Any("decode_live", contracts.Decode))
+		}
 		if contracts.Receipt != nil {
 			fields = append(fields, zap.Any("contracts_sst", contracts.Receipt))
 		}

@@ -293,10 +293,11 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		return nil
 	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyNode}, func(r row) error {
-		n, err := decodeNode(r.value)
+		n, releaseDecode, err := borrowSealValue(gold.budget, "collect-node", r, decodeNode)
 		if err != nil {
 			return err
 		}
+		defer releaseDecode()
 		if n.Kind == graph.KindBuiltin {
 			return invalid("builtin node cannot be published")
 		}
@@ -337,10 +338,11 @@ func (b *BuildStore) writeRows(ctx context.Context, gold *sortedRuns, stage Stag
 		})
 	}
 	if err := pendingVisit(ctx, b.pending, []byte{familyEdge, edgeOut}, func(r row) error {
-		e, err := decodeEdge(r.value)
+		e, releaseDecode, err := borrowSealValue(gold.budget, "collect-edge", r, decodeEdge)
 		if err != nil {
 			return err
 		}
+		defer releaseDecode()
 		if gold.budget != nil {
 			release, err := reserveSealScratch(gold.budget, "derived edge keys", sealEdgeScratch(e, ""))
 			if err != nil {

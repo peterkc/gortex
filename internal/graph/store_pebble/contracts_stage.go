@@ -227,22 +227,6 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 			}
 		}
 	}()
-	for batch, err := range batches {
-		if err != nil {
-			return StageTables{}, err
-		}
-		if err := b.withWrites(func() error { return b.writeContractBatch(ctx, batch, checkedSizeSkip) }); err != nil {
-			return StageTables{}, err
-		}
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.first != nil {
-		return StageTables{}, b.first
-	}
-	if err := b.checkContractEndpoints(ctx, base.witness.PlatformCatalogRevision); err != nil {
-		return StageTables{}, err
-	}
 	limits := b.contractsSeal
 	if limits.workspaceBytes == 0 {
 		limits.workspaceBytes = contractsSealWorkspaceBytes
@@ -260,6 +244,22 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 	}
 	budget.sample("entry")
 	defer budget.sample("exit")
+	for batch, err := range batches {
+		if err != nil {
+			return StageTables{}, err
+		}
+		if err := b.withWrites(func() error { return b.writeContractBatch(ctx, budget, batch, checkedSizeSkip) }); err != nil {
+			return StageTables{}, err
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.first != nil {
+		return StageTables{}, b.first
+	}
+	if err := b.checkContractEndpoints(ctx, budget, base.witness.PlatformCatalogRevision); err != nil {
+		return StageTables{}, err
+	}
 	baseBytes, err := base.reserveSealReaders(ctx, budget)
 	if err != nil {
 		return StageTables{}, err
@@ -300,9 +300,11 @@ func (b *BuildStore) PrepareContractsWithCheckedSizeSkips(ctx context.Context, d
 	paths, err := writeCheckedGoldDiff(ctx, old, &gold, goldFileCap-1, func(r row) error {
 		switch r.key[0] {
 		case familyShape:
-			if _, err := decodeContractShape(r.value); err != nil {
+			_, releaseDecode, err := borrowSealValue(budget, "gold-shape", r, decodeContractShape)
+			if err != nil {
 				return err
 			}
+			releaseDecode()
 		case familyOmission:
 			if _, err := decodeContractOmission(r.key, r.value); err != nil {
 				return err
@@ -407,10 +409,11 @@ func (b *BuildStore) checkContractChange(budget *contractsSealBudget, r row) err
 		if len(r.key) < 2 || r.key[1] != edgeOut {
 			return nil
 		}
-		e, err := decodeEdge(r.value)
+		e, releaseDecode, err := borrowSealValue(budget, "diff-edge", r, decodeEdge)
 		if err != nil {
 			return err
 		}
+		defer releaseDecode()
 		release, err := reserveSealScratch(budget, "derived edge claim keys", sealEdgeScratch(e, ""))
 		if err != nil {
 			return err
@@ -447,7 +450,7 @@ func (b *BuildStore) claimContractRow(tag byte, key []byte) error {
 	return b.pending.Set(marker, nil, pebble.NoSync)
 }
 
-func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContractBatch, checkedSizeSkip func(repo, file string) bool) error {
+func (b *BuildStore) writeContractBatch(ctx context.Context, budget *contractsSealBudget, batch RebuildContractBatch, checkedSizeSkip func(repo, file string) bool) error {
 	for _, n := range batch.Nodes {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -465,18 +468,7 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContra
 		if err := b.claimContractRow('n', pendingNodeKey(n.ID)); err != nil {
 			return err
 		}
-		prev, err := b.pendingNode(n.ID)
-		if err != nil {
-			return err
-		}
-		if prev != nil && (n.Kind != graph.KindContract || n.Meta["type"] != string(contracts.ContractDependency) || !rebuildDependencySeed(prev)) {
-			return &ContractIDCollisionError{ID: n.ID, Count: 1}
-		}
-		value, err := encodeNodeRecord(n, appendContractRowMetadata)
-		if err != nil {
-			return err
-		}
-		if err := b.writeNodeRecord(n, prev, value); err != nil {
+		if err := b.writeContractNode(budget, n); err != nil {
 			return err
 		}
 	}
@@ -490,7 +482,7 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContra
 		switch e.Kind {
 		case graph.EdgeProvides, graph.EdgeConsumes, graph.EdgeHandlesRoute, graph.EdgeReadsConfig:
 		case graph.EdgeMatches:
-			if err := b.checkMatchEndpoints(e); err != nil {
+			if err := b.checkMatchEndpoints(budget, e); err != nil {
 				return err
 			}
 		case graph.EdgeCalls:
@@ -504,11 +496,13 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContra
 		if err := b.claimContractRow('c', key); err != nil {
 			return err
 		}
-		old, err := b.pendingEdge(key)
+		old, releaseDecode, err := pendingSealValue(b, budget, "batch-edge", key, decodeEdge)
 		if err != nil {
 			return err
 		}
-		if old != nil {
+		incumbent := old != nil
+		releaseDecode()
+		if incumbent {
 			continue // native INSERT OR IGNORE keeps the incumbent payload
 		}
 		val, err := encodeEdgeRecord(e, appendContractRowMetadata)
@@ -577,18 +571,35 @@ func (b *BuildStore) writeContractBatch(ctx context.Context, batch RebuildContra
 	return nil
 }
 
+func (b *BuildStore) writeContractNode(budget *contractsSealBudget, n *graph.Node) error {
+	prev, releaseDecode, err := pendingSealValue(b, budget, "batch-node", pendingNodeKey(n.ID), decodeNode)
+	if err != nil {
+		return err
+	}
+	defer releaseDecode()
+	if prev != nil && (n.Kind != graph.KindContract || n.Meta["type"] != string(contracts.ContractDependency) || !rebuildDependencySeed(prev)) {
+		return &ContractIDCollisionError{ID: n.ID, Count: 1}
+	}
+	value, err := encodeNodeRecord(n, appendContractRowMetadata)
+	if err != nil {
+		return err
+	}
+	return b.writeNodeRecord(n, prev, value)
+}
+
 func rebuildDependencySeed(n *graph.Node) bool {
 	return n.Kind == graph.KindContract && strings.HasPrefix(n.ID, "dep::") && n.Name == n.ID && n.FilePath == "go.mod" &&
 		n.Language == "contract" && len(n.Meta) == 2 && n.Meta["type"] == string(contracts.ContractDependency) && n.Meta["role"] == string(contracts.RoleConsumer)
 }
 
-func (b *BuildStore) checkContractEndpoints(ctx context.Context, revision uint32) error {
+func (b *BuildStore) checkContractEndpoints(ctx context.Context, budget *contractsSealBudget, revision uint32) error {
 	prefix := contractBatchKey('e', nil)
 	return pendingVisit(ctx, b.pending, prefix, func(r row) error {
-		e, err := b.pendingEdge(r.key[len(prefix):])
+		e, releaseDecode, err := pendingSealValue(b, budget, "endpoint-edge", r.key[len(prefix):], decodeEdge)
 		if err != nil {
 			return err
 		}
+		defer releaseDecode()
 		if e == nil || !bytes.Equal(pendingEdgeKey(e), r.key[len(prefix):]) {
 			return invalid("missing contract edge")
 		}
@@ -596,11 +607,13 @@ func (b *BuildStore) checkContractEndpoints(ctx context.Context, revision uint32
 			return err
 		}
 		for _, id := range []string{e.From, e.To} {
-			n, err := b.pendingNode(id)
+			n, releaseNode, err := pendingSealValue(b, budget, "endpoint-node", pendingNodeKey(id), decodeNode)
 			if err != nil {
 				return err
 			}
-			if n == nil || n.ID != id || n.Kind == graph.KindBuiltin || graph.IsProxyNode(n) || graph.IsProxyID(id) {
+			valid := n != nil && n.ID == id && n.Kind != graph.KindBuiltin && !graph.IsProxyNode(n) && !graph.IsProxyID(id)
+			releaseNode()
+			if !valid {
 				return fmt.Errorf("%w: invalid contract stage endpoint %q", errInvalidRecord, id)
 			}
 		}
@@ -619,10 +632,11 @@ func (b *BuildStore) writeContractShapes(ctx context.Context, gold *sortedRuns) 
 		if err != nil || id == "" || len(rest) != 0 {
 			return invalid("contract shape key")
 		}
-		n, err := b.pendingNode(id)
+		n, releaseDecode, err := pendingSealValue(b, gold.budget, "shape-owner", pendingNodeKey(id), decodeNode)
 		if err != nil {
 			return err
 		}
+		defer releaseDecode()
 		if n == nil || n.ID != id || (n.Kind != graph.KindType && n.Kind != graph.KindInterface) || graph.IsProxyNode(n) {
 			return invalid("contract shape needs its declared type")
 		}

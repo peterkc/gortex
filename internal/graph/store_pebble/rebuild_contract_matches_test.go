@@ -155,7 +155,7 @@ func TestRebuildContractMatchEndpointProof(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, present, "absence before selection is unresolved")
 		b.AddNode(provider)
-		require.ErrorContains(t, b.checkMatchEndpoints(e), "missing selected endpoint proof")
+		require.ErrorContains(t, b.checkMatchEndpoints(nil, e), "missing selected endpoint proof")
 		t.Run("rejects-bad-payload", func(t *testing.T) {
 			wrong := *e
 			wrong.Confidence = 0.5
@@ -176,11 +176,18 @@ func TestRebuildContractMatchEndpointProof(t *testing.T) {
 		present, err = r.RememberMatchEndpoints(e, "")
 		require.NoError(t, err)
 		require.True(t, present)
-		require.NoError(t, b.checkMatchEndpoints(e))
+		seenDecode := false
+		budget := &contractsSealBudget{limit: contractsSealWorkspaceBytes, rowLimit: contractsSealRowBytes, report: func(c ContractsSealCut) {
+			seenDecode = c.Name == "decode-overlap-match-node" && c.Decode != nil && c.Decode.ChargedBytes > 0
+		}}
+		require.NoError(t, b.checkMatchEndpoints(budget, e))
+		require.True(t, seenDecode, "selected Match proof must use a charged decode")
+		require.Zero(t, budget.used)
 		moved := *provider
 		moved.StartLine++
 		b.AddNode(&moved)
-		require.ErrorContains(t, b.checkMatchEndpoints(e), "endpoint or payload changed")
+		require.ErrorContains(t, b.checkMatchEndpoints(budget, e), "endpoint or payload changed")
+		require.Zero(t, budget.used)
 		return nil
 	}))
 }

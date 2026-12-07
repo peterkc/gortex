@@ -51,6 +51,12 @@ func TestContractsStagePublishesExactDiff(t *testing.T) {
 			owner.Kind, owner.Name = graph.KindFunction, "Handler"
 			worker.AddNode(&owner)
 			shapeNode := &graph.Node{ID: "old.go::T", Kind: graph.KindType, Name: "T", FilePath: "old.go", RepoPrefix: "old", Language: "go", Meta: map[string]any{"ordinary": true}}
+			var deep any = "leaf"
+			for range metaMaxNativeDepth + 4 {
+				deep = []any{deep}
+			}
+			shapeNode.Meta["extension"] = deep // Forces a format-1 JSON leaf past the native depth.
+			shapeNode.Meta["legacy_shape"] = &contracts.Shape{Kind: "struct", Fields: []contracts.ShapeField{{Name: "X", Type: "int"}}}
 			local := &graph.Node{ID: "old.go::local", Kind: graph.KindLocal, Name: "local", FilePath: "old.go", RepoPrefix: "old"}
 			seed := &graph.Node{ID: "dep::example.org/pkg", Kind: graph.KindContract, Name: "dep::example.org/pkg", FilePath: "go.mod", Language: "contract",
 				Meta: map[string]any{"type": "dependency", "role": "consumer"}}
@@ -79,11 +85,37 @@ func TestContractsStagePublishesExactDiff(t *testing.T) {
 			route := &graph.Edge{From: owner.ID, To: contract.ID, Kind: graph.EdgeHandlesRoute, FilePath: owner.FilePath, Line: 3}
 			omitted := &graph.Edge{From: local.ID, To: contract.ID, Kind: graph.EdgeConsumes, FilePath: owner.FilePath, Line: 4}
 			omission := testContractOmission()
+			decodeCuts := make(map[string]ContractsSealCut)
+			ctx = WithContractsSealObserver(ctx, func(c ContractsSealCut) {
+				if c.Decode != nil {
+					decodeCuts[c.Name] = c
+				}
+			})
 			tables, err := worker.PrepareContracts(ctx, t.TempDir(), base, contractBatches(
 				RebuildContractBatch{Edges: []*graph.Edge{provided, route, omitted}, Omitted: []RebuildContractOmission{omission}},
 				RebuildContractBatch{Nodes: []*graph.Node{contract, &completedSeed}, Shapes: map[string]*contracts.Shape{shapeNode.ID: shape}},
 			), ContractCoverage{OmittedRecords: 1})
 			require.NoError(t, err)
+			require.Contains(t, decodeCuts, "decode-overlap-batch-node")
+			require.Contains(t, decodeCuts, "decode-overlap-endpoint-edge")
+			require.Contains(t, decodeCuts, "decode-overlap-endpoint-node")
+			require.Contains(t, decodeCuts, "decode-overlap-collect-node")
+			require.Contains(t, decodeCuts, "decode-overlap-collect-edge")
+			require.Contains(t, decodeCuts, "decode-overlap-shape-owner")
+			require.Contains(t, decodeCuts, "decode-overlap-gold-node")
+			require.Contains(t, decodeCuts, "decode-overlap-gold-edge")
+			require.Contains(t, decodeCuts, "decode-overlap-gold-shape")
+			require.Contains(t, decodeCuts, "decode-overlap-diff-edge")
+			for _, name := range []string{"decode-overlap-endpoint-node", "decode-overlap-gold-node"} {
+				cut := decodeCuts[name]
+				require.Positive(t, cut.Decode.ChargedBytes)
+				require.GreaterOrEqual(t, cut.UsedBytes, cut.Decode.ChargedBytes)
+			}
+			require.Equal(t, uint64(2), decodeCuts["decode-overlap-endpoint-node"].Decode.Scopes)
+			ownerCut := decodeCuts["decode-overlap-shape-owner"].Decode
+			require.Equal(t, uint64(2), ownerCut.JSONLeaves)
+			require.Equal(t, uint64(1), ownerCut.DecoderBorrowerBound)
+			require.NotContains(t, decodeCuts, "exit", "no decoded scopes remain on exit")
 			require.Equal(t, relationDigest, tables.Base)
 			require.Equal(t, StageContracts, tables.Witness.Stage)
 			var ids []string
@@ -415,7 +447,7 @@ func TestContractStageRejectsInvalidBatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBuild(t, FullProfile)
-			err := b.writeContractBatch(t.Context(), tc.batch, nil)
+			err := b.writeContractBatch(t.Context(), nil, tc.batch, nil)
 			require.ErrorIs(t, err, errInvalidRecord)
 			require.ErrorContains(t, err, tc.want)
 		})
@@ -491,10 +523,17 @@ func TestContractsStageRetainsIncumbentEdge(t *testing.T) {
 	loser.Meta = map[string]any{"owner": "second"}
 	inserted := *incumbent
 	inserted.Line++
+	seenIncumbentDecode := false
+	ctx = WithContractsSealObserver(ctx, func(c ContractsSealCut) {
+		if c.Name == "decode-overlap-batch-edge" && c.Decode != nil {
+			seenIncumbentDecode = c.Decode.ChargedBytes > 0
+		}
+	})
 	stage, err := worker.PrepareContracts(ctx, t.TempDir(), base, contractBatches(RebuildContractBatch{
 		Edges: []*graph.Edge{&loser, &inserted},
 	}), ContractCoverage{})
 	require.NoError(t, err)
+	require.True(t, seenIncumbentDecode, "incumbent lookup must use a charged decode")
 	require.NotEmpty(t, stage.Files)
 	for edge, want := range map[*graph.Edge]bool{incumbent: false, &inserted: true} {
 		marked, err := pendingGet(worker.pending, contractBatchKey('e', pendingEdgeKey(edge)), func([]byte) (bool, error) { return true, nil })

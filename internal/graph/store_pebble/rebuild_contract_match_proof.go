@@ -16,7 +16,7 @@ func (r *RebuildContractRecords) RememberMatchEndpoints(e *graph.Edge, repo stri
 	if err := r.ready(); err != nil {
 		return false, err
 	}
-	proof, present, err := r.build.matchEndpointProof(e, &repo)
+	proof, present, err := r.build.matchEndpointProof(nil, e, &repo)
 	if err != nil || !present {
 		return false, err
 	}
@@ -24,7 +24,7 @@ func (r *RebuildContractRecords) RememberMatchEndpoints(e *graph.Edge, repo stri
 	return true, r.build.putRebuildScratch(key, proof[:], goldBufferBytes, "contract match endpoint proof")
 }
 
-func (b *BuildStore) checkMatchEndpoints(e *graph.Edge) error {
+func (b *BuildStore) checkMatchEndpoints(budget *contractsSealBudget, e *graph.Edge) error {
 	key := append(rebuildMatchScratch('z'), pendingEdgeKey(e)...)
 	want, err := pendingGet(b.pending, key, copyValue)
 	if err != nil {
@@ -33,7 +33,7 @@ func (b *BuildStore) checkMatchEndpoints(e *graph.Edge) error {
 	if len(want) != len(HeadDigest{}) {
 		return invalid("contract match missing selected endpoint proof")
 	}
-	got, present, err := b.matchEndpointProof(e, nil)
+	got, present, err := b.matchEndpointProof(budget, e, nil)
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func checkMatchDeclaration(n *graph.Node, id string, expectedRepo *string) error
 
 // A missing node is a valid no-edge result at collection. At seal the same
 // result invalidates the proof for a row that was already selected.
-func (b *BuildStore) matchEndpointProof(e *graph.Edge, expectedRepo *string) (HeadDigest, bool, error) {
+func (b *BuildStore) matchEndpointProof(budget *contractsSealBudget, e *graph.Edge, expectedRepo *string) (HeadDigest, bool, error) {
 	if err := checkColdMatchPayload(e); err != nil {
 		return HeadDigest{}, false, err
 	}
@@ -73,21 +73,24 @@ func (b *BuildStore) matchEndpointProof(e *graph.Edge, expectedRepo *string) (He
 	}
 	present := true
 	for _, id := range []string{e.From, e.To} {
-		n, err := b.pendingNode(id)
+		n, releaseDecode, err := pendingSealValue(b, budget, "match-node", pendingNodeKey(id), decodeNode)
 		if err != nil {
 			return HeadDigest{}, false, err
 		}
 		if n == nil {
+			releaseDecode()
 			present = false
 			continue
 		}
 		if err := checkMatchDeclaration(n, id, expectedRepo); err != nil {
+			releaseDecode()
 			return HeadDigest{}, false, err
 		}
 		raw = keyStrings(raw, n.ID, string(n.Kind), n.RepoPrefix, n.WorkspaceID, n.ProjectID, n.FilePath, n.Language)
 		for _, site := range []int{n.StartLine, n.EndLine, n.StartColumn, n.EndColumn} {
 			raw = appendKeyLine(raw, site)
 		}
+		releaseDecode()
 	}
 	if !present {
 		return HeadDigest{}, false, nil
