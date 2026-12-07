@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -317,6 +318,21 @@ func TestRebuildMCPProfileSearch(t *testing.T) {
 				if text == "ctx ctx" && profile == store_pebble.FullProfile {
 					require.Contains(t, []string{"local", "param", "generic", "closure"}, ids[0])
 				}
+
+				ordered := slices.Clone(hits)
+				sort.SliceStable(ordered, func(i, j int) bool {
+					if ordered[i].Score != ordered[j].Score {
+						return ordered[i].Score > ordered[j].Score
+					}
+					return ordered[i].NodeID < ordered[j].NodeID
+				})
+				expected := make([]string, len(ordered))
+				for i, hit := range ordered {
+					expected[i] = hit.NodeID
+				}
+				pinnedAll := rebuildWireJSON(t, srv, "search_symbols", args, false)
+				require.Equal(t, expected, rebuildResultIDs(t, pinnedAll, "results"), text)
+				require.Equal(t, nativeAll["total"], pinnedAll["total"], text)
 			}
 			alias := rebuildWireJSON(t, srv, "search", map[string]any{"operation": "symbols", "query": "path", "options": map[string]any{"limit": 1, "assist": "off"}}, false)
 			requireRebuildProfile(t, alias, profile)
