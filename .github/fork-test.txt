@@ -1,0 +1,7 @@
+# b3 stack head e5907053 (2D.3 fix1 + trace_path fix2) pre-handoff GREEN (impl selectors); information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPTracePathStagesAndLease|TestRebuildMCPTracePathMixedAndCapabilities|TestHandleTracePath_FoundChain|TestHandleTracePath_NotFoundDiagnosis|TestHandleTracePath_MissingSource|TestHandleTracePath_GCXFormat|TestSmartContextCallPaths|TestGCXSmartContext_CallPaths|TestRebuildMCPExportCypherFacade|TestRebuildMCPExportCypherWire|TestRebuildMCPExportCypherProof)$
+pkg ./internal/callpath ^(TestShortestPath_EdgeMatchesCrossService|TestShortestPath_IncludeReferencesFalse|TestPathsToAnchor|TestPathsToAnchor_EmptyAnchor)$
