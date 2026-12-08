@@ -137,6 +137,7 @@ func newGoFlowScope() *goFlowScope {
 // visited through more than one walk path doesn't produce
 // duplicate node rows.
 type goFlowWalker struct {
+	bareArgs       *[]goDeferredArg
 	ownerID        string
 	ownerStartLine int
 	filePath       string
@@ -472,6 +473,9 @@ func (w *goFlowWalker) handleCall(n *sitter.Node, lhsLocals []string) {
 				}
 				if !strings.ContainsAny(graph.UnresolvedName(calleeText), ".:") {
 					edge.Meta[graph.MetaGoBareLookup] = true
+					if w.bareArgs != nil {
+						*w.bareArgs = append(*w.bareArgs, goDeferredArg{n.StartByte(), edge})
+					}
 				}
 				w.result.Edges = append(w.result.Edges, edge)
 			}

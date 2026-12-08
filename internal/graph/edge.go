@@ -1203,3 +1203,6 @@ func ConfidenceLabelFor(kind EdgeKind, confidence float64) string {
 // an edge only to a declaration that really is generic, which is the one
 // property a true instantiation guarantees and the impostors never have.
 const MetaGenericInstantiation = "generic_instantiation"
+
+// MetaGoLocalCallAlias marks a Go call through a parameter or local variable.
+const MetaGoLocalCallAlias = "go_local_call_alias"

@@ -425,6 +425,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	seenTypeName := map[string]bool{} // dedup when alias + typedef match same name
 
 	var calls []goDeferredCall
+	var bareArgs []goDeferredArg
 	// grpcStubVars maps a local variable name to the gRPC service it is
 	// a client stub for, seeded from `v := pkg.New<Service>Client(conn)`
 	// short-var declarations. Lets `v.Method(...)` call sites resolve as
@@ -459,12 +460,12 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 
 		case m.Captures["func.def"] != nil:
 			root.WithScratch(func() {
-				e.emitFunction(m, filePath, fileID, src, result, paramsByFunc, paramNamesByFunc, imports, seenIDs)
+				e.emitFunction(m, filePath, fileID, src, result, paramsByFunc, paramNamesByFunc, imports, seenIDs, &bareArgs)
 			})
 
 		case m.Captures["method.def"] != nil:
 			root.WithScratch(func() {
-				e.emitMethod(m, filePath, fileID, src, result, paramsByFunc, paramNamesByFunc, imports, seenIDs)
+				e.emitMethod(m, filePath, fileID, src, result, paramsByFunc, paramNamesByFunc, imports, seenIDs, &bareArgs)
 			})
 
 		case m.Captures["typedef.def"] != nil:
@@ -905,6 +906,12 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 	}
 
 	// --- Calls ---
+	localCalls := goLocalCallSites(src, calls)
+	for _, arg := range bareArgs {
+		if localCalls[arg.start] {
+			stampGoLocalCall(arg.edge)
+		}
+	}
 	for _, c := range calls {
 		callerID := findEnclosingFunc(funcRanges, c.line)
 		if callerID == "" {
@@ -931,7 +938,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
-				emitGoSpawnEdge(c, callerID, target, filePath, result)
+				emitGoSpawnEdge(c, edge, result)
 				continue
 			}
 			// Temporal workflow → activity / child-workflow dispatch:
@@ -1028,7 +1035,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				}
 				stampReturnUsage(edge, c.returnUsage)
 				result.Edges = append(result.Edges, edge)
-				emitGoSpawnEdge(c, callerID, target, filePath, result)
+				emitGoSpawnEdge(c, edge, result)
 				continue
 			}
 		}
@@ -1040,6 +1047,9 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 				From: callerID, To: target,
 				Kind: graph.EdgeCalls, FilePath: filePath, Line: c.line,
 			}
+			if c.callNode != nil && localCalls[c.callNode.StartByte()] {
+				stampGoLocalCall(edge)
+			}
 			stampGoGenericInstantiation(edge, c)
 			applyGoGRPCRegisterMeta(edge, c, src, tenv)
 			applyGoTemporalRegisterMeta(edge, c)
@@ -1049,7 +1059,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			stampReturnUsage(edge, c.returnUsage)
 			attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
 			result.Edges = append(result.Edges, edge)
-			emitGoSpawnEdge(c, callerID, target, filePath, result)
+			emitGoSpawnEdge(c, edge, result)
 			continue
 		}
 		if importPath, ok := imports[c.receiver]; ok {
@@ -1067,7 +1077,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 			stampReturnUsage(edge, c.returnUsage)
 			attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
 			result.Edges = append(result.Edges, edge)
-			emitGoSpawnEdge(c, callerID, target, filePath, result)
+			emitGoSpawnEdge(c, edge, result)
 			continue
 		}
 		target = "unresolved::*." + c.method
@@ -1116,7 +1126,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 		stampReturnUsage(edge, c.returnUsage)
 		attachGoTemporalCallArgNames(edge, c, c.callNode, src, paramNamesByFunc[callerID])
 		result.Edges = append(result.Edges, edge)
-		emitGoSpawnEdge(c, callerID, target, filePath, result)
+		emitGoSpawnEdge(c, edge, result)
 	}
 
 	// --- Observability events ---
@@ -1331,7 +1341,7 @@ func (e *GoExtractor) ExtractWithOptions(filePath string, src []byte, opts parse
 
 // --- Per-match emit helpers -----------------------------------------
 
-func (e *GoExtractor) emitFunction(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, paramsByFunc map[string]typeEnv, paramNamesByFunc map[string]map[string]bool, imports map[string]string, seenIDs map[string]bool) {
+func (e *GoExtractor) emitFunction(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, paramsByFunc map[string]typeEnv, paramNamesByFunc map[string]map[string]bool, imports map[string]string, seenIDs map[string]bool, bareArgs *[]goDeferredArg) {
 	name := m.Captures["func.name"].Text
 	def := m.Captures["func.def"]
 	id, ok := disambiguateID(seenIDs, filePath+"::"+name, def.StartLine+1)
@@ -1375,6 +1385,7 @@ func (e *GoExtractor) emitFunction(m parser.QueryResult, filePath, fileID string
 	var bodyPlan *goBodyCapturePlan
 	if body := goFuncBody(def.Node); body != nil {
 		bodyPlan = collectGoBodyCapturePlan(node, body, src)
+		bodyPlan.bareArgs = bareArgs
 	}
 	scanGoPragmasAboveByte(src, declStartByte, node)
 	result.Nodes = append(result.Nodes, node)
@@ -1428,7 +1439,7 @@ func ownReceiverField(receiver, recvName string) (string, bool) {
 	return rest, true
 }
 
-func (e *GoExtractor) emitMethod(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, paramsByFunc map[string]typeEnv, paramNamesByFunc map[string]map[string]bool, imports map[string]string, seenIDs map[string]bool) {
+func (e *GoExtractor) emitMethod(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, paramsByFunc map[string]typeEnv, paramNamesByFunc map[string]map[string]bool, imports map[string]string, seenIDs map[string]bool, bareArgs *[]goDeferredArg) {
 	name := m.Captures["method.name"].Text
 	def := m.Captures["method.def"]
 	receiverText := m.Captures["method.receiver"].Text
@@ -1493,6 +1504,7 @@ func (e *GoExtractor) emitMethod(m parser.QueryResult, filePath, fileID string, 
 	var bodyPlan *goBodyCapturePlan
 	if body := goFuncBody(def.Node); body != nil {
 		bodyPlan = collectGoBodyCapturePlan(node, body, src)
+		bodyPlan.bareArgs = bareArgs
 	}
 	scanGoPragmasAboveByte(src, declStartByte, node)
 	result.Nodes = append(result.Nodes, node)
