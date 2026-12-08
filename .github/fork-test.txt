@@ -1,0 +1,10 @@
+# checkpoint-1 joined head 623370d0 (fence fix folded, ruling A) WHOLE rerun (race): graph whole, mcp 2 name groups, store_pebble whole, pebbletest compile-only (no test files)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/graph .
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/graph/store_pebble .
+pkg ./internal/graph/store_pebble/pebbletest ^$
