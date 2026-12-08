@@ -85,6 +85,7 @@ func TestRebuildJSTSOffFileCallableNeedsBinding(t *testing.T) {
 	}
 }
 
+// Known limit: extensionless "a/b/index" can bind to the directory even when a sibling index.ts provides the name; distinguishing them requires module evidence.
 func TestRebuildJSTSExternNeedsFullPath(t *testing.T) {
 	const caller, module = "src/use.ts", "example.test/sdk/pkg"
 	const looseFile, fullFile = "a/wrong/pkg/api.ts", "z/example.test/sdk/pkg/api.ts"
@@ -118,6 +119,33 @@ func TestRebuildJSTSExternNeedsFullPath(t *testing.T) {
 			checkRebuildWithhold(t, facts, []rebuildWithholdSite{{caller, 2, want, graph.EdgeCalls}}, tc.targetFile == "")
 		})
 	}
+}
+
+func TestRebuildJSTSExternEscapedSpecifierStaysPending(t *testing.T) {
+	const caller, module = "src/use.ts", `a/b/\x69ndex`
+	const decoded, decoy, foreignFile = "a/b/index.ts", "r/" + module + "/index.ts", module + "/more.ts"
+	const pending = "unresolved::extern::" + module + "::Send"
+	source := rebuildWithholdTSFacts(t, caller, `import * as api from "a/b/\x69ndex";
+api.Send();`)
+	for _, n := range source.Nodes {
+		n.RepoPrefix, n.WorkspaceID = "repo", "workspace"
+	}
+	for _, e := range source.Edges {
+		if e.Kind == graph.EdgeCalls {
+			require.Equal(t, pending, e.To)
+			require.Equal(t, []string{"ordinary", "", "", ""}, e.Meta[graph.RebuildJSTSCallMeta])
+		}
+	}
+	foreign := rebuildExternTestNode("a-other:"+foreignFile+"::Send", "Send", foreignFile, "a-other", "other-workspace", "typescript", graph.KindFunction)
+	facts := []store_pebble.ParseFacts{
+		source,
+		rebuildWithholdFile(decoded, "typescript", []*graph.Node{rebuildWithholdNode(decoded+"::Send", "Send", decoded, "typescript", graph.KindFunction)}),
+		rebuildWithholdFile(decoy, "typescript", []*graph.Node{rebuildWithholdNode("repo:"+decoy+"::Send", "Send", decoy, "typescript", graph.KindFunction)}),
+		rebuildEventFacts(foreignFile, "typescript", []*graph.Node{
+			rebuildExternTestNode(foreignFile, foreignFile, foreignFile, "a-other", "other-workspace", "typescript", graph.KindFile), foreign,
+		}),
+	}
+	checkRebuildWithhold(t, facts, []rebuildWithholdSite{{caller, 2, pending, graph.EdgeCalls}}, true)
 }
 
 func TestRebuildJSTSExternCountsOnlyEligibleEndpoints(t *testing.T) {

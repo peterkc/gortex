@@ -36,6 +36,11 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		return rebuildMainQuery{}, nil
 	}
 	importPath, symbol := spec[:sep], spec[sep+2:]
+	jsts := rebuildJSTSSource(edge.FilePath)
+	if jsts && strings.ContainsRune(importPath, '\\') {
+		// Module capture skips escaped strings. The raw spelling cannot prove a directory match.
+		return rebuildMainQuery{}, nil
+	}
 	goPath := strings.HasSuffix(edge.FilePath, ".go")
 	if goPath {
 		if check := f.imports.checkGoExtern; check != nil {
@@ -84,7 +89,6 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	if caller != nil {
 		caller = &graph.Node{ID: caller.ID, RepoPrefix: caller.RepoPrefix, Language: caller.Language, FilePath: caller.FilePath, WorkspaceID: caller.WorkspaceID}
 	}
-	jsts := rebuildJSTSSource(edge.FilePath)
 	preferLocal := repo != "" && language == "go"
 	var precise, match, foreignFallback *graph.Node
 	var ambiguous, crossWorkspaceMatch bool
