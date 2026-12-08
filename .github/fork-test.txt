@@ -1,0 +1,20 @@
+# b3 checkpoint-1 stack WHOLE on exact head 1a9f59d2 (race): the fe74c08f WHOLE set (6ca review trim) + analysis, search/rerank, respbudget whole (2C.3 and budget fitting shared code)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/callpath .
+pkg ./internal/graph/store_pebble .
+pkg ./internal/mcp/streamable .
+pkg ./internal/server .
+pkg ./internal/serverstack .
+pkg ./internal/agents/codex .
+pkg ./cmd/gortex .
+pkg ./internal/indexer ^$
+pkg ./internal/resolver ^$
+pkg ./internal/storage/backend ^$
+pkg ./internal/analysis .
+pkg ./internal/search/rerank .
+pkg ./internal/respbudget .
