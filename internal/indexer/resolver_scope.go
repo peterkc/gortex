@@ -165,7 +165,7 @@ func (idx *Indexer) logResolvePass(stats *resolver.ResolveStats, elapsed time.Du
 			zap.Int("external", stats.External),
 			zap.Int("pending_scanned", stats.PendingBefore),
 			zap.Int("pending_admitted", stats.PendingAfter))
-		logJSTSMemberCallsWithheld(idx.logger, stats.JSTSMemberCallsWithheld)
+		logJSTSMemberCallsWithheld(idx.logger, len(stats.JSTSMemberCallsWithheld))
 	}
 	idx.logger.Info("indexer: resolve pass", fields...)
 }

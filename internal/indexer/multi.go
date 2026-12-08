@@ -1334,11 +1334,7 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 			if err != nil {
 				return err
 			}
-			if masterStats.JSTSMemberBuiltinCollisions == nil {
-				masterStats.JSTSMemberBuiltinCollisions = fullStats.JSTSMemberBuiltinCollisions
-			} else {
-				maps.Copy(masterStats.JSTSMemberBuiltinCollisions, fullStats.JSTSMemberBuiltinCollisions)
-			}
+			masterStats.JSTSMemberCallsWithheld.Merge(fullStats.JSTSMemberCallsWithheld)
 		}
 	}
 	if err := context.Cause(ctx); err != nil {
@@ -1366,17 +1362,17 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 		return context.Cause(ctx)
 	}
 	if cr := mi.newCrossRepoResolver(); cr != nil {
-		cr.SetLocalBuiltinCollisions(masterStats.JSTSMemberBuiltinCollisions)
 		stats, admission := cr.ResolveMutationFrontiersBounded(files, files, files)
 		mi.finishGoModuleCalls(cr)
 		mi.reconcileRetargetedTestCalls(cr.TakeRetargetedTestCallFiles())
 		if stats.MaterializationError != nil {
 			return stats.MaterializationError
 		}
+		masterStats.JSTSMemberCallsWithheld.Merge(stats.JSTSMemberCallsWithheld)
 		if admission.Refusal != nil {
 			return mi.resolveCrossRepoContext(ctx, false, masterStats)
 		}
-		logJSTSMemberCallsWithheld(mi.logger, len(masterStats.JSTSMemberBuiltinCollisions)+stats.JSTSMemberCallsWithheld)
+		logJSTSMemberCallsWithheld(mi.logger, len(masterStats.JSTSMemberCallsWithheld))
 	}
 	return context.Cause(ctx)
 }

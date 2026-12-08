@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -136,12 +135,8 @@ type ResolveStats struct {
 	Resolved   int `json:"resolved"`
 	Unresolved int `json:"unresolved"`
 	External   int `json:"external"`
-	// JSTSMemberCallsWithheld counts call sites denied a free-function name guess.
-	JSTSMemberCallsWithheld int `json:"-"`
-	// JSTSMemberBuiltinCollisions records withheld sites that would have
-	// fallen through to a builtin. The workspace retry's candidate set may
-	// omit them, so the workspace counts these sites from the local pass.
-	JSTSMemberBuiltinCollisions map[graph.EdgeIdentity]struct{} `json:"-"`
+
+	JSTSMemberCallsWithheld JSTSMemberCallRefusals `json:"-"`
 	// LSP* exposes the deferred whole-pass circuit-breaker outcome. These are
 	// diagnostic counters: skipped edges keep the heuristic result produced by
 	// the normal resolve cascade and remain eligible for a later full pass.
@@ -1346,14 +1341,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 				total.Resolved += perWorkerStats[i].Resolved
 				total.Unresolved += perWorkerStats[i].Unresolved
 				total.External += perWorkerStats[i].External
-				total.JSTSMemberCallsWithheld += perWorkerStats[i].JSTSMemberCallsWithheld
-				if collisions := perWorkerStats[i].JSTSMemberBuiltinCollisions; len(collisions) > 0 {
-					if total.JSTSMemberBuiltinCollisions == nil {
-						total.JSTSMemberBuiltinCollisions = collisions
-					} else {
-						maps.Copy(total.JSTSMemberBuiltinCollisions, collisions)
-					}
-				}
+				total.JSTSMemberCallsWithheld.Merge(perWorkerStats[i].JSTSMemberCallsWithheld)
 			}
 			for i := range perWorkerDeferred {
 				pageDeferredLSP = append(pageDeferredLSP, perWorkerDeferred[i]...)
@@ -5572,13 +5560,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// A builtin name guess is no stronger than the free-function guess we
 	// withheld. Leave the selector pending for the workspace retry, if any.
 	if withheld {
-		stats.JSTSMemberCallsWithheld++
-		if _, builtin := classifyBuiltin(methodName, langFromFilePath(e.FilePath)); builtin {
-			if stats.JSTSMemberBuiltinCollisions == nil {
-				stats.JSTSMemberBuiltinCollisions = make(map[graph.EdgeIdentity]struct{})
-			}
-			stats.JSTSMemberBuiltinCollisions[graph.EdgeIdentityFor(e)] = struct{}{}
-		}
+		stats.JSTSMemberCallsWithheld.add(e)
 	} else if r.applyBuiltinIfKnown(e, methodName, stats) {
 		return
 	}

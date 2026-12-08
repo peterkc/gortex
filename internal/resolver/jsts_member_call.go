@@ -1,12 +1,33 @@
 package resolver
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
 )
 
 const jsMemberCall = "js_member_call"
+
+// JSTSMemberCallRefusals tracks withheld name-only matches by stored edge key.
+type JSTSMemberCallRefusals map[graph.EdgeIdentity]struct{}
+
+func (s *JSTSMemberCallRefusals) add(e *graph.Edge) {
+	if *s == nil {
+		*s = make(JSTSMemberCallRefusals)
+	}
+	(*s)[graph.EdgeIdentityFor(e)] = struct{}{}
+}
+
+// Merge unions another pass or worker's refusals into s. It takes ownership
+// of other when s is nil; callers must not reuse other after merging.
+func (s *JSTSMemberCallRefusals) Merge(other JSTSMemberCallRefusals) {
+	if *s == nil {
+		*s = other
+	} else {
+		maps.Copy(*s, other)
+	}
+}
 
 // IsJSTSMemberCall reports whether a call carries selector evidence, not
 // evidence of which declaration it calls. A selector cannot name a free
