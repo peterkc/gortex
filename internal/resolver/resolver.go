@@ -135,6 +135,8 @@ type ResolveStats struct {
 	Resolved   int `json:"resolved"`
 	Unresolved int `json:"unresolved"`
 	External   int `json:"external"`
+	// JSTSMemberCallsWithheld counts call sites denied a free-function name guess.
+	JSTSMemberCallsWithheld int `json:"-"`
 	// LSP* exposes the deferred whole-pass circuit-breaker outcome. These are
 	// diagnostic counters: skipped edges keep the heuristic result produced by
 	// the normal resolve cascade and remain eligible for a later full pass.
@@ -1339,6 +1341,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 				total.Resolved += perWorkerStats[i].Resolved
 				total.Unresolved += perWorkerStats[i].Unresolved
 				total.External += perWorkerStats[i].External
+				total.JSTSMemberCallsWithheld += perWorkerStats[i].JSTSMemberCallsWithheld
 			}
 			for i := range perWorkerDeferred {
 				pageDeferredLSP = append(pageDeferredLSP, perWorkerDeferred[i]...)
@@ -5433,6 +5436,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// whole graph but a choice within the caller's import closure.
 	var sameDirMethod, sameDirFunc, anyMethod, anyFunc *graph.Node
 	refuseFreeFunction := IsJSTSMemberCall(e)
+	withheld := false
 	methodCount := 0
 	for _, c := range candidates {
 		// Extension methods are bound only by the type-directed extension
@@ -5459,6 +5463,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 			}
 		case graph.KindFunction:
 			if refuseFreeFunction {
+				withheld = true
 				continue
 			}
 			if r.dirFor(c.FilePath) == callerDir && sameDirFunc == nil {
@@ -5559,6 +5564,9 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// built-in than silently misresolve.
 	if r.applyBuiltinIfKnown(e, methodName, stats) {
 		return
+	}
+	if withheld {
+		stats.JSTSMemberCallsWithheld++
 	}
 	stats.Unresolved++
 }

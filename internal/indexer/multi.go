@@ -1287,7 +1287,7 @@ func (mi *MultiIndexer) RunPreEnrichResolve(ctx context.Context, scope map[strin
 	// Cross-repo references resolve here so a multi-repo workspace is fully
 	// resolved, not just within each repo. Whole-graph so inbound references
 	// from unchanged repos into the changed repos bind too.
-	return mi.runCrossRepoResolveContext(ctx, false)
+	return mi.resolveCrossRepoContext(ctx, false, true)
 }
 
 // RunPreEnrichResolveFiles preserves an exact warm-reconcile frontier through
@@ -1345,7 +1345,7 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 		return err
 	}
 	if masterRefused || resolutionAffected > 0 {
-		return mi.runCrossRepoResolveContext(ctx, false)
+		return mi.resolveCrossRepoContext(ctx, false, true)
 	}
 	if len(files) == 0 {
 		return context.Cause(ctx)
@@ -1358,8 +1358,9 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 			return stats.MaterializationError
 		}
 		if admission.Refusal != nil {
-			return mi.runCrossRepoResolveContext(ctx, false)
+			return mi.resolveCrossRepoContext(ctx, false, true)
 		}
+		logJSTSMemberCallsWithheld(mi.logger, stats.JSTSMemberCallsWithheld)
 	}
 	return context.Cause(ctx)
 }

@@ -516,6 +516,10 @@ func (mi *MultiIndexer) runCrossRepoResolve(reconcileContracts bool) {
 }
 
 func (mi *MultiIndexer) runCrossRepoResolveContext(ctx context.Context, reconcileContracts bool) error {
+	return mi.resolveCrossRepoContext(ctx, reconcileContracts, false)
+}
+
+func (mi *MultiIndexer) resolveCrossRepoContext(ctx context.Context, reconcileContracts, reportWithheld bool) error {
 	cr := mi.newCrossRepoResolver()
 	if cr == nil {
 		return nil
@@ -536,8 +540,14 @@ func (mi *MultiIndexer) runCrossRepoResolveContext(ctx context.Context, reconcil
 			return err
 		}
 	}
-	if _, err := cr.ResolveAllContext(ctx); err != nil {
+	stats, err := cr.ResolveAllContext(ctx)
+	if err != nil {
 		return err
+	}
+	// Report from the workspace's last name retry, not also the master pass.
+	// Post-enrichment catch-up may retry the same selectors; keep it quiet.
+	if reportWithheld {
+		logJSTSMemberCallsWithheld(mi.logger, stats.JSTSMemberCallsWithheld)
 	}
 	if reconcileContracts {
 		mi.ReconcileContractEdges()
