@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_export.go b/internal/mcp/rebuild_export.go
+index 81399b69bd8fb3828943d1599e6354d016e2d234..9869b77bc06882220a040028e192324bbffa92fc 100644
+--- a/internal/mcp/rebuild_export.go
++++ b/internal/mcp/rebuild_export.go
+@@ -119,7 +119,7 @@
+ 	}
+ 	for _, n := range graph.BuiltinStubNodes(rows.edges) {
+ 		if source := boundary[n.ID]; source != nil {
+-			n.WorkspaceID, n.ProjectID = source.WorkspaceID, source.ProjectID
++			continue
+ 		}
+ 		rows.nodes = append(rows.nodes, n)
+ 	}

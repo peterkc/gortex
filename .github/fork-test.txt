@@ -1,0 +1,5 @@
+# b3 MVP reads close-ac88-fix1 MATRIX on 42ee3e9c: impl OVERLAYS.txt (2); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-ac88-drops-checked-builtin b3c789242383502aad43e59d1024eb76e2d2b715a5742c51fea75becee356a94 TestRebuildMCPExportCypherRetargetedBuiltin ./internal/mcp rebuild_export_test.go:226
+overlay mutant-ac88-prefixes-surviving-call ecd809b9ef41e4106ca862961ab19c9041a8e6814e4a25f9cfac73c0e3d3e35a TestRebuildMCPExportCypherRetargetedBuiltin ./internal/mcp rebuild_export_test.go:227
