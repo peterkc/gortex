@@ -4067,7 +4067,11 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 		}
 	case strings.HasPrefix(target, "*."):
 		// Method call or method-value reference (e.g. h.handleHealth)
+		member := IsJSTSMemberCall(e)
 		r.resolveMethodCall(e, strings.TrimPrefix(target, "*."), stats)
+		if member && e.To != oldTo {
+			keepJSTSMemberCall(e)
+		}
 	case e.Kind == graph.EdgeProvides || e.Kind == graph.EdgeConsumes:
 		// DI-token reference — the target is a named value (injection
 		// token), usually an `export const`, that the resolver's
@@ -5428,6 +5432,7 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// this is no longer an arbitrary alphabetical choice across the
 	// whole graph but a choice within the caller's import closure.
 	var sameDirMethod, sameDirFunc, anyMethod, anyFunc *graph.Node
+	refuseFreeFunction := IsJSTSMemberCall(e)
 	methodCount := 0
 	for _, c := range candidates {
 		// Extension methods are bound only by the type-directed extension
@@ -5453,6 +5458,9 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 				anyMethod = c
 			}
 		case graph.KindFunction:
+			if refuseFreeFunction {
+				continue
+			}
 			if r.dirFor(c.FilePath) == callerDir && sameDirFunc == nil {
 				sameDirFunc = c
 			}

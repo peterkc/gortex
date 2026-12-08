@@ -56,7 +56,7 @@ import (
 // JSX renders_child binds the exact relative import and withholds a missed binding.
 // Bare Go names no longer bind methods or cross-directory functions.
 // Calls through Go parameters and locals keep go-local stubs instead of binding package functions.
-const ResolutionSemanticsVersion = 17
+const ResolutionSemanticsVersion = 18
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
