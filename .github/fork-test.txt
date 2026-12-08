@@ -1,0 +1,8 @@
+# b3 MVP reads patch1 fix1 head e24cd98e pre-handoff GREEN (race): impl mvp-reads/patch1/SELECTORS.txt (mcp 19 + the two graph fences, joined in one graph line) + store_pebble whole
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMVPPilotSymbolModesRefuse|TestRebuildMVPPilotHeadFollowsLease|TestRebuildMVPScopesIntersectExactLease|TestRebuildMVPPilotHeadFormats|TestRebuildMCPCountToolsLease|TestRebuildMCPCountToolsRefuseDeferredLinks|TestRebuildMCPCountToolsStageAndContracts|TestRebuildMCPExportCypherCheckpointOneBytes|TestRebuildMCPExportCypherWire|TestRebuildMCPExportCypherProof|TestRebuildMCPEdgeAuditWire|TestRebuildMCPEdgeAuditProof|TestRebuildMCPRepoOutlineStages|TestRebuildMCPTracePathStagesAndLease|TestRebuildMCPTracePathMixedAndCapabilities|TestRebuildMCPExploreDeclarations|TestRebuildMCPExploreRelations|TestRebuildMCPExploreRankedProof|TestRebuildMCPExploreRankedParity)$
+pkg ./internal/graph ^(TestPebbleKeyBytesStayInStore|TestPebbleTestImportsAreTestOnly)$
+pkg ./internal/graph/store_pebble .
