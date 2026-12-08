@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers_render.go b/internal/mcp/rebuild_callers_render.go
+--- a/internal/mcp/rebuild_callers_render.go
++++ b/internal/mcp/rebuild_callers_render.go
+@@ -90,7 +90,7 @@
+ 		e, _ := row.(map[string]any)
+ 		from, _ := e["from"].(string)
+ 		to, _ := e["to"].(string)
+-		return from != "" && !ids[from] || to != "" && !ids[to] && !graph.IsBuiltinStub(to)
++		return from == to && (from != "" && !ids[from] || to != "" && !ids[to] && !graph.IsBuiltinStub(to))
+ 	})
+ 	if edges != nil {
+ 		obj["edges"] = keptEdges
