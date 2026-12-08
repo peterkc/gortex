@@ -506,7 +506,7 @@ func p1PhysicalVersion(input, recipe store_pebble.HeadDigest) store_pebble.HeadD
 // declaration of the root module and the explicit go.work miss follow the
 // namespace. These are inputs to the request hash, not rows read from W.
 func p1PhysicalFrozen(v1 bool, mod []byte) store_pebble.HeadDigest {
-	b := []byte("gortex/build-inputs/v2\n")
+	b := []byte("gortex/build-inputs/v3\n")
 	modHash := blake3.Sum256(mod)
 	add := func(s string, args ...any) { b = fmt.Appendf(b, s+"\n", args...) }
 	// Go encodes []byte path as padded base64, and [32]byte as decimal JSON array.

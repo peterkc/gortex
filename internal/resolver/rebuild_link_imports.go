@@ -14,6 +14,7 @@ import (
 type rebuildMainImportInputs struct {
 	requireRelativeCallEndpoint bool
 	jstsReceiverScopeClear      func(file string) (bool, error)
+	jstsCallAlias               func(file, module string) (string, error)
 
 	jsts                     rebuildJSTSImportInputs
 	markImportIsolation      func(caller, event, targetFile, deferred, cause string) error
