@@ -193,8 +193,8 @@ func (g *rebuildRankGraph) owns(id string) (bool, error) {
 	if g.work != nil {
 		g.work.probes++
 	}
-	n, err := g.snapshot.GetNodeLightContext(g.ctx, id)
-	return n != nil && n.RepoPrefix == g.owner && (g.owner != "" || graph.IsAuditableRepoSourcePath(n.FilePath)), err
+	nodes := g.GetNodesByIDs([]string{id})
+	return nodes[id] != nil, g.err
 }
 
 func (g *rebuildRankGraph) visit(id string, dir graph.Direction, wantMeta func(*graph.Edge) bool, yield func(*graph.Edge, [16]byte) error) error {
