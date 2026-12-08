@@ -524,9 +524,6 @@ func (mi *MultiIndexer) resolveCrossRepoContext(ctx context.Context, reconcileCo
 	if cr == nil {
 		return nil
 	}
-	if masterStats != nil {
-		cr.SetLocalBuiltinCollisions(masterStats.JSTSMemberBuiltinCollisions)
-	}
 	mi.mu.RLock()
 	indexers := make([]*Indexer, 0, len(mi.indexers))
 	for _, idx := range mi.indexers {
@@ -547,11 +544,11 @@ func (mi *MultiIndexer) resolveCrossRepoContext(ctx context.Context, reconcileCo
 	if err != nil {
 		return err
 	}
-	// Report once after the workspace retry. Master stats also cover builtin
-	// collisions absent from the retry's narrower candidate set. Post-enrichment
-	// catch-up (nil master stats) may retry these selectors; keep it quiet.
+	// Either pass may refuse a call that the other misses. Report their union
+	// once, and keep post-enrichment catch-up (nil master stats) quiet.
 	if masterStats != nil {
-		logJSTSMemberCallsWithheld(mi.logger, len(masterStats.JSTSMemberBuiltinCollisions)+stats.JSTSMemberCallsWithheld)
+		masterStats.JSTSMemberCallsWithheld.Merge(stats.JSTSMemberCallsWithheld)
+		logJSTSMemberCallsWithheld(mi.logger, len(masterStats.JSTSMemberCallsWithheld))
 	}
 	if reconcileContracts {
 		mi.ReconcileContractEdges()

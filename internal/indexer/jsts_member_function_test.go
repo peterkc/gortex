@@ -392,6 +392,51 @@ function missing(receiver) { return receiver.absent(); }`+"\n"+tc.source)
 	}
 }
 
+func TestJSTSMemberFunctionNoticeAcrossResolvePasses(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		for _, route := range []string{"standalone", "full", "scoped"} {
+			for _, ext := range []string{"js", "ts"} {
+				t.Run(backend+"/"+route+"/decoy_"+ext, func(t *testing.T) {
+					root := t.TempDir()
+					writeFile(t, filepath.Join(root, "caller.js"), `function run(receiver) { return receiver.work(); }`)
+					writeFile(t, filepath.Join(root, "decoy."+ext), jsMemberDecoy)
+					var g graph.Store = graph.New()
+					if backend == "sqlite" {
+						g = newFTSStore(t)
+					}
+					core, logs := observer.New(zap.InfoLevel)
+					log := zap.New(core)
+					reg := newTestRegistry()
+					reg.Register(languages.NewJavaScriptExtractor())
+					reg.Register(languages.NewTypeScriptExtractor())
+					idx := New(g, reg, config.Default().Index, log)
+					t.Cleanup(idx.Close)
+					idx.SetRepoPrefix("repo")
+					idx.SetDeferResolve(route != "standalone")
+					_, err := idx.Index(root)
+					require.NoError(t, err)
+					if route != "standalone" {
+						cm := newTestConfigManager(t)
+						cm.Global().Repos = []config.RepoEntry{{Name: "repo", Path: root}}
+						mi := NewMultiIndexer(g, reg, search.NewNull(), cm, log)
+						t.Cleanup(func() { require.NoError(t, mi.Close(context.Background())) })
+						if route == "scoped" {
+							require.NoError(t, mi.RunPreEnrichResolveFiles(t.Context(), []string{"repo/caller.js"}, nil))
+							assert.Zero(t, logs.FilterMessage("cross-repo resolve: pass start").Len(), "scoped resolve fell back to a full pass")
+						} else {
+							require.NoError(t, mi.RunPreEnrichResolve(t.Context(), nil, nil))
+						}
+					}
+					assertJSCallTarget(t, g, "repo/caller.js::run", "unresolved::*.work")
+					notices := logs.FilterMessage("JS/TS member-call rule withheld name-only matches").All()
+					require.Len(t, notices, 1)
+					assert.EqualValues(t, 1, notices[0].ContextMap()["count"])
+				})
+			}
+		}
+	}
+}
+
 func TestJSTSMemberFunctionCrossRepoBuiltinCollision(t *testing.T) {
 	builderIsolateGit(t)
 	root := t.TempDir()
