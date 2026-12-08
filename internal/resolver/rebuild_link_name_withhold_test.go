@@ -94,6 +94,7 @@ func TestRebuildJSTSExternNeedsFullPath(t *testing.T) {
 		files                    []string
 	}{
 		{"loose_only", module, "", []string{looseFile}},
+		{"loose_only_stdlib_like", "sdk/pkg", "", []string{looseFile}},
 		{"later_full_path", module, fullFile, []string{looseFile, fullFile}},
 		{"full_path", module, fullFile, []string{fullFile}},
 		{"true_miss", module, "", nil},
