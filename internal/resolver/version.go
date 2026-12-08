@@ -55,7 +55,8 @@ import (
 // bare same-file methods, off-file callable guesses and loose extern matches.
 // Bare calls also stay pending when a TS parameter list names the callee
 // and the parameter belongs to the line-attributed caller.
-const ResolutionSemanticsVersion = 13
+// Frozen exact file proof binds narrow JS/TS path-alias calls in the rebuild.
+const ResolutionSemanticsVersion = 14
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be
