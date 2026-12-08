@@ -62,13 +62,14 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		return rebuildMainQuery{}, true, fmt.Errorf("%w: unknown JS/TS call capture in %q", errRebuildMainRule, edge.FilePath)
 	}
 	key := rebuildJSTSCallKey{edge.FilePath, fact[1], fact[2], fact[3], fact[3] == "" && graph.UnresolvedName(edge.To) == fact[2]}
+	relative := strings.HasPrefix(key.module, "./") || strings.HasPrefix(key.module, "../")
 	var prepared *rebuildJSTSCallAnswer
 	if key.member != "" {
 		answer, err := f.rebuildJSTSCallAnswer(ctx, edge, key)
 		if err != nil {
 			return rebuildMainQuery{}, true, err
 		}
-		if !answer.rootSelected && len(answer.held) == 0 {
+		if !relative && !answer.rootSelected && len(answer.held) == 0 {
 			return rebuildMainQuery{}, false, nil // ordinary external receiver
 		}
 		prepared = &answer
@@ -97,8 +98,7 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			edge.To = answer.target
 			edge.Origin, edge.Confidence = graph.OriginASTResolved, 0.9
 			edge.Meta["resolution"] = "import_closure"
-		} else if answer.rootSelected && len(answer.held) == 0 && key.member != "" &&
-			(strings.HasPrefix(key.module, "./") || strings.HasPrefix(key.module, "../")) {
+		} else if relative && len(answer.held) == 0 && key.member != "" {
 			spec := key.module + "::" + key.member
 			if graph.UnresolvedName(edge.To) == "extern::"+spec {
 				// Do not reconsider same-name candidates after the closure.

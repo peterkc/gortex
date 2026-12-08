@@ -49,6 +49,29 @@ func TestRebuildJSTSCheckoutRelativeMiss(t *testing.T) {
 	}
 }
 
+func TestRebuildJSTSCheckoutRelativeRootMiss(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		decoy bool
+	}{
+		{"withDecoy", true},
+		{"withoutDecoy", false},
+	} {
+		for _, synth := range []bool{false, true} {
+			t.Run(tc.name+"/synthesis="+strconv.FormatBool(synth), func(t *testing.T) {
+				files := map[string]string{
+					"app/use.ts": "import * as ns from '../lib/u';\nexport function Caller() { return ns.F(); }\n",
+				}
+				if tc.decoy {
+					files["decoys/u/rogue.ts"] = "export function F() {}"
+				}
+				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, files)
+				require.Equal(t, []string{"unresolved::extern::../lib/u::F"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+			})
+		}
+	}
+}
+
 func rebuildJSTSCheckoutTargets(edges []*graph.Edge, kind graph.EdgeKind) []string {
 	var targets []string
 	for _, edge := range edges {

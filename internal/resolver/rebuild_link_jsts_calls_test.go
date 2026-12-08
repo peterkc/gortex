@@ -53,6 +53,8 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"nestedSameLine", "app/use.ts", "import { F } from '../lib/f';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "function outer() { function F() {} } export function F() {}"}},
 		{"jsAndTsSibling", "app/use.ts", "import { F } from '../lib/f.js';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 1; }", "lib/f.js": "export function F() { return 2; }"}},
 		{"relativeExternMiss", "app/use.ts", "import * as ns from '../lib/u';\nns.F();", "unresolved::extern::../lib/u::F", map[string]string{"lib/u.ts": "export * from 'outside';", "decoys/u/rogue.ts": "export function F() {}"}},
+		{"relativeRootMissDecoy", "app/use.ts", "import * as ns from '../lib/u';\nns.F();", "unresolved::extern::../lib/u::F", map[string]string{"decoys/u/rogue.ts": "export function F() {}"}},
+		{"relativeRootMissNoDecoy", "app/use.ts", "import * as ns from '../lib/u';\nns.F();", "unresolved::extern::../lib/u::F", map[string]string{}},
 		{"externNamespace", "app/use.ts", "import * as io from 'fs';\nio.readFile();", "stdlib::fs::readFile", map[string]string{"fs.d.ts": "declare module 'fs' { export function readFile(): void; }"}},
 		{"externDefault", "app/use.ts", "import fs from 'fs';\nfs.readFile();", "stdlib::fs::readFile", map[string]string{"fs.d.ts": "declare module 'fs' { const fs: { readFile(): void }; export default fs; }"}},
 		{"parseErrorNoImport", "app/use.ts", "export {};\nfunction local() {}\nlocal();\nconst bad = ;", "app/use.ts::local", map[string]string{"lib/f.ts": "export function local() {}"}},
