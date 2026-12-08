@@ -87,7 +87,12 @@ func (s *Snapshot) VisitProfileAdjacencyContext(ctx context.Context, id string, 
 	} else if dir != graph.DirectionForward {
 		return invalid("adjacency direction")
 	}
-	return scan(ctx, s, keyStrings([]byte{familyEdge, tag}, id), func(key, raw []byte) (bool, error) {
+	type queuedRow struct {
+		edge *graph.Edge
+		id   [16]byte
+	}
+	var queued []queuedRow
+	err := scan(ctx, s, keyStrings([]byte{familyEdge, tag}, id), func(key, raw []byte) (bool, error) {
 		if work != nil {
 			work.Rows++
 		}
@@ -118,10 +123,25 @@ func (s *Snapshot) VisitProfileAdjacencyContext(ctx context.Context, id string, 
 		if work != nil {
 			work.pending++
 			work.PeakRows = max(work.PeakRows, work.pending)
-			defer func() { work.pending-- }()
 		}
-		return true, visit(e, identity)
+		queued = append(queued, queuedRow{e, identity})
+		return true, nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, row := range queued {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := visit(row.edge, row.id); err != nil {
+			return err
+		}
+		if work != nil {
+			work.pending--
+		}
+	}
+	return nil
 }
 
 func (s *Snapshot) visitKindEdges(ctx context.Context, id string, direction graph.Direction, kinds []graph.EdgeKind, visit func(*graph.Edge) (bool, error)) (err error) {
