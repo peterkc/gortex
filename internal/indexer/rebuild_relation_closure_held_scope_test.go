@@ -128,9 +128,8 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 			t.Run("nested_controls", func(t *testing.T) {
 				writeRebuildTSAliasFixtureFile(t, root, "app/caller.ts", "import value from '@source';\nexport const selected = value;\n")
 				writeRebuildTSAliasFixtureFile(t, root, "app/unrelated.ts", "import value from '@source-other';\nimport {neutral} from '../neutral';\nexport const result = neutral();\n")
-				// A script call has no lexical import proof and can take the weak fallback.
-				writeRebuildTSAliasFixtureFile(t, root, "app/weak.ts", "function run() { directoryCall(); }\n")
-				writeRebuildTSAliasFixtureFile(t, root, "lib/helper.ts", "export class Helper { directoryCall() {} }\n")
+				// A script's bare call to a variable can still take the weak value-callee fallback.
+				writeRebuildTSAliasFixtureFile(t, root, "app/weak.ts", "const valueCall = function () {};\nfunction run() { valueCall(); }\n")
 				run(t, func(t *testing.T, s *store_pebble.Snapshot) {
 					checkMixed(t, s)
 					checkRebuildHeldScope(t, s, "app/caller.ts", "ts-alias")
@@ -138,8 +137,8 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 					checkRebuildHeldScopeExactCall(t, s, "app/unrelated.ts", "neutral.ts::neutral")
 					checkRebuildHeldScope(t, s, "app/weak.ts", "held-scope")
 					weak := rebuildHeldScopeFileCall(t, s, "app/weak.ts")
-					assert.True(t, weak.To == "lib/helper.ts::Helper.directoryCall" && weak.Origin == graph.OriginTextMatched ||
-						weak.To == "unresolved::directoryCall" && weak.Meta["guard_reverted"] == true,
+					assert.True(t, weak.To == "app/weak.ts::valueCall" && weak.Origin == graph.OriginASTInferred && weak.Meta["resolution"] == "value_callee" ||
+						weak.To == "unresolved::valueCall" && weak.Meta["guard_reverted"] == true,
 						"expected weak fallback or guard revert, got %s (%s): %v", weak.To, weak.Origin, weak.Meta)
 				})
 			})
@@ -184,11 +183,8 @@ func checkRebuildHeldScope(t *testing.T, s *store_pebble.Snapshot, file, cause s
 	var partial *store_pebble.ErrLinksNotAvailable
 	err := s.RequireRelationCoverageContext(t.Context(), []string{"typescript"}, []string{file})
 	if cause == "" {
-		if assert.NoError(t, err, file) {
-			return
-		}
-		if assert.ErrorAs(t, err, &partial, file) {
-			t.Logf("%s published affected scopes: %+v", file, partial.Affected)
+		if !assert.NoError(t, err, file) {
+			assert.ErrorAs(t, err, &partial, file)
 		}
 		return
 	}
