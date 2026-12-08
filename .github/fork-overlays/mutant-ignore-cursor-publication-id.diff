@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/symbol_pagination.go b/internal/mcp/symbol_pagination.go
+index add47006ecd78ae2ac1fa3885e6e6e4c6a0a9720..1506d1a7ed82b5c8e5d1e76b6e3966349f8de4af 100644
+--- a/internal/mcp/symbol_pagination.go
++++ b/internal/mcp/symbol_pagination.go
+@@ -243,7 +243,7 @@
+ 		identity["checkout_repo"] = read.checkout.RepoPrefix
+ 		if read.checkout.pilot {
+ 			// Cached pages already carry this checked publication's rider.
+-			identity["pilot_publication_id"] = read.headID
++			identity["pilot_publication_id"] = "pilot"
+ 		}
+ 		known = true
+ 	} else if revision, ok := s.readerFor(ctx).(interface{ SearchMutationRevision() (uint64, bool) }); ok {
