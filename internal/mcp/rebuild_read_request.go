@@ -42,6 +42,7 @@ type rebuildRead struct {
 	nameOnly     bool
 	manifestOnly bool
 
+	exploreRankRequired      bool
 	exploreRelationsRequired bool
 	counts                   *rebuildCountGraph
 
@@ -94,16 +95,17 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		// Contract reads are not part of this pinned reader slice.
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned contract reads: %w", errors.ErrUnsupported))
 	}
-	if leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapSearchSymbols) {
+	read.exploreRankRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapSearchSymbols)
+	if read.exploreRankRequired {
 		if err := snap.RequireStage(store_pebble.StageSearch); err != nil {
 			return finishRebuildRead(ctx, leaf, read, nil, err)
 		}
-		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned Explore ranked retrieval: %w", errors.ErrUnsupported))
 	}
 	read.exploreRelationsRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapIncomingEdges)
 	read.architectureContractsRequired = leaf.Params.Name == "get_architecture" && slices.Contains(capabilities.required, graphview.CapContracts)
 	otherRequired := slices.ContainsFunc(capabilities.required, func(id graphview.CapabilityID) bool {
 		return (!read.exploreRelationsRequired || id != graphview.CapIncomingEdges) &&
+			(!read.exploreRankRequired || id != graphview.CapSearchSymbols) &&
 			(!read.architectureContractsRequired || id != graphview.CapContracts)
 	})
 	if unsupported || capabilities.requireComplete || len(capabilities.optional) != 0 || otherRequired || OverlayViewFromContext(ctx) != nil {

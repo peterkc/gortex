@@ -70,6 +70,44 @@ func (s *Snapshot) ReadKindAdjacencyBatch(ctx context.Context, ids []string, dir
 	return out, false, ctx.Err()
 }
 
+// ReadProfileAdjacencyContext reads stored adjacency in its canonical order,
+// without using whole-graph counts. It verifies each retained edge row's key.
+// The caller checks stage/coverage and ownership of both endpoints.
+func (s *Snapshot) ReadProfileAdjacencyContext(ctx context.Context, ids []string, direction graph.Direction) (map[string][]*graph.Edge, error) {
+	if direction != graph.DirectionForward && direction != graph.DirectionBackward {
+		return nil, invalid("adjacency direction")
+	}
+	out := make(map[string][]*graph.Edge, len(ids))
+	for id := range uniqueNonempty(ids) {
+		tag := edgeOut
+		if direction == graph.DirectionBackward {
+			tag = edgeIn
+		}
+		err := scan(ctx, s, keyStrings([]byte{familyEdge, tag}, id), func(key, raw []byte) (bool, error) {
+			e, err := decodeEdge(raw)
+			if err != nil {
+				return false, err
+			}
+			identity := edgeIdentity(e)
+			want := outEdgeKey(e, identity)
+			if direction == graph.DirectionBackward {
+				want = append(keyStrings([]byte{familyEdge, edgeIn}, e.To, string(e.Kind)), identity[:]...)
+			}
+			if !bytes.Equal(key, want) {
+				return false, invalid("adjacency edge differs from its key")
+			}
+			if s.profile.keepsEdge(e.Kind) {
+				out[id] = append(out[id], e)
+			}
+			return true, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, ctx.Err()
+}
+
 func (s *Snapshot) visitKindEdges(ctx context.Context, id string, direction graph.Direction, kinds []graph.EdgeKind, visit func(*graph.Edge) (bool, error)) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
