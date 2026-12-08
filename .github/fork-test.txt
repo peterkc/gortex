@@ -1,0 +1,5 @@
+# b3 2C.3 fix2c MATRIX on 179ad759: impl patch2C3/fix2c/OVERLAYS.txt (SHA256SUMS verified), name field = diff file name without .diff
+race true
+timeout 40
+overlay red 896d91ad3b47f616c274101228f153e84b94a4587259d3c2a0d0ec692d3ed244 TestRebuildMCPExploreRankedStreaming ./internal/mcp rebuild_explore_rank_test.go:344
+overlay mutant-collect-before-reduce 3dfece583cb0c6e3b05a38cd0776e43b17b95bca21f6415c4174987d83baeace TestRebuildMCPExploreRankedStreaming ./internal/mcp rebuild_explore_rank_test.go:346
