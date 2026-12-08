@@ -1,0 +1,11 @@
+# b3 MVP reads patch1 MATRIX on 2c1290c4: impl mvp-reads/patch1/OVERLAYS.txt (SHA256SUMS verified), name field = diff file name without .diff
+race true
+timeout 40
+overlay red 01fa62c42bd68ca94a444b3c548d6aefab7a55bd66241edde5e2da3388155ced TestRebuildMVPPilotSymbolModesRefuse ./internal/mcp rebuild_pilot_test.go:55
+overlay mutant-ignore-session-scope a155ac7660dbbb2eb8220fdfeddd6458a5d754c3c055c4e2f9b53fe2a601ccf8 TestRebuildMVPScopesIntersectExactLease ./internal/mcp rebuild_pilot_test.go:126
+overlay mutant-lose-head-rider 20b44e4bcd10ed6ec459f6faaa11e47b16d3db90f48709d6618c81bb8204772c TestRebuildMVPPilotHeadFollowsLease ./internal/mcp rebuild_pilot_test.go:110
+overlay mutant-lose-text-head-rider da4531b12f4f324ae71109bdfbee9fe6d3cb66b21aece6cfad4c0cb939cbf46d TestRebuildMVPPilotHeadFormats ./internal/mcp rebuild_pilot_test.go:145
+overlay mutant-ignore-pilot-marker 4a59cc00ebc666c9a897ccd754d4173013d85e03619b68f0bfd5de05158810a4 TestRebuildMVPPilotSymbolModesRefuse ./internal/mcp rebuild_pilot_test.go:55
+overlay mutant-ignore-failed-pin-marker a8ce54f69a7e3c0a71859f549bee1db12b50e8aaa93b7d0f09b8de10917bfa38 TestRebuildMVPPilotSymbolModesRefuse ./internal/mcp rebuild_pilot_test.go:74
+overlay mutant-allow-full-native-fallback fae89609a10693e367d92cef2e671cbdb9d7d7f7a44f8e11fc237b7cd848f798 TestRebuildMVPPilotSymbolModesRefuse ./internal/mcp rebuild_pilot_test.go:55
+overlay mutant-allow-compat-metadata e681e5739b9de1bd3530acd41c9483d7a602f3ca07ae918b5daa87f3f460bc8c TestRebuildMVPPilotSymbolModesRefuse ./internal/mcp rebuild_pilot_test.go:55

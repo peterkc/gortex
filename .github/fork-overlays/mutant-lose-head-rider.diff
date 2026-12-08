@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -329,9 +329,6 @@
+ 
+ func (r *rebuildRead) freshnessFields(incomplete bool, coverage string) map[string]any {
+ 	fields := map[string]any{"stage": r.witness.Stage.String(), "pending": r.pendingStages()}
+-	if r.headID != "" {
+-		fields["head_id"] = r.headID
+-	}
+ 	// TODO(b2M build_failed): render the failure marker from this same checkout lease.
+ 	if incomplete {
+ 		fields["complete"] = false
