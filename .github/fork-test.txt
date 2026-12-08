@@ -1,0 +1,5 @@
+# matrix summary-fix check (2 overlays) on 7ca138e2: workflow 5beeebfa (summary finds result.json recursively); overlays from patch1 fix2 (PASS in 48067520672)
+race true
+timeout 40
+overlay mutant-skip-digest-binding 874b2a33a06b02aae4cd203d596ff9c026830e50a3328c0ca148daf42257d7ed TestRebuildMVPPilotHeadFollowsLease ./internal/mcp rebuild_pilot_test.go:181
+overlay mutant-keep-old-token 08d28cba797eeb6b4d75aac84c71d75700ad641103569e995eebc479a226e4d8 TestHeadIdenticalDeltaPublicationIDCrash ./internal/graph/store_pebble head_crash_test.go:122

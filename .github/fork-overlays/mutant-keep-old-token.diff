@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/head.go b/internal/graph/store_pebble/head.go
+--- a/internal/graph/store_pebble/head.go
++++ b/internal/graph/store_pebble/head.go
+@@ -230,7 +230,7 @@
+ 	defer h.publicationMu.Unlock()
+ 	// Never ingest while an old sidecar might survive a crash. This matters
+ 	// even when the witness bytes of the two publications are identical.
+-	if err := invalidatePublicationID(h.options.FS, h.directory); err != nil {
++	if err := syncPublicationDir(h.options.FS, h.directory); err != nil {
+ 		return zero, fmt.Errorf("invalidate publication ID: %w", err)
+ 	}
+ 	// The build directory's owner removes the unpublished stage's files after
