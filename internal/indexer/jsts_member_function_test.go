@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -388,4 +389,112 @@ function missing(receiver) { return receiver.absent(); }`+"\n"+tc.source)
 			}
 		}
 	}
+}
+
+func TestJSTSMemberFunctionCrossRepoBuiltinCollision(t *testing.T) {
+	builderIsolateGit(t)
+	root := t.TempDir()
+	repos := []config.RepoEntry{
+		{Name: "dependency", Path: filepath.Join(root, "dependency"), Workspace: "shared"},
+		{Name: "app", Path: filepath.Join(root, "app"), Workspace: "shared"},
+	}
+	for _, repo := range repos {
+		require.NoError(t, os.Mkdir(repo.Path, 0o755))
+		builderGit(t, repo.Path, "init", "--initial-branch=main")
+	}
+	const dependency = "dependency/index.js"
+	const caller = "app/caller.js"
+	writeFile(t, filepath.Join(root, dependency), `export const ignored = 1;
+export class Remote { map() {} }
+export class Semantic { work() {} }`)
+	writeFile(t, filepath.Join(root, caller), `import { ignored } from '../dependency/index.js';
+function map() { return 1; }
+function alias() { const api = { map }; return api.map(); }
+function semantic(receiver) { return receiver.work(); }`)
+	const typedCaller = "app/control.ts"
+	writeFile(t, filepath.Join(root, typedCaller), `import { Remote } from '../dependency/control.ts';
+function typed() { const r: Remote = new Remote(); return r.run(); }`)
+	writeFile(t, filepath.Join(root, "dependency/control.ts"), `export class Remote { run() {} }`)
+	for _, repo := range repos {
+		builderGit(t, repo.Path, "add", "-A")
+		builderGit(t, repo.Path, "commit", "-q", "-m", "fixture")
+	}
+	for _, backend := range []string{"memory", "sqlite"} {
+		for _, route := range []string{"full", "scoped", "catch_up"} {
+			t.Run(backend+"/"+route, func(t *testing.T) {
+				var g graph.Store = graph.New()
+				if backend == "sqlite" {
+					g = newFTSStore(t)
+				}
+				core, logs := observer.New(zap.InfoLevel)
+				reg := newTestRegistry()
+				reg.Register(languages.NewJavaScriptExtractor())
+				reg.Register(languages.NewTypeScriptExtractor())
+				mi := NewMultiIndexer(g, reg, search.NewNull(), newTestConfigManager(t), zap.New(core))
+				t.Cleanup(func() { require.NoError(t, mi.Close(context.Background())) })
+				mi.SetResolverLSPHelper(crossRepoMemberDefinition{})
+				mi.BeginParallelBatch()
+				for _, repo := range repos {
+					result, err := mi.TrackRepoCtx(t.Context(), repo)
+					require.NoError(t, err)
+					require.NotNil(t, result)
+				}
+				require.Equal(t, "shared", g.GetNode(caller+"::alias").WorkspaceID)
+				require.Equal(t, "shared", g.GetNode(dependency+"::Remote.map").WorkspaceID)
+				switch route {
+				case "full":
+					require.NoError(t, mi.RunPreEnrichResolve(t.Context(), nil, nil))
+				case "scoped":
+					require.NoError(t, mi.RunPreEnrichResolveFiles(t.Context(), []string{caller, typedCaller}, nil))
+					assert.Equal(t, 0, logs.FilterMessage("cross-repo resolve: pass start").Len(), "scoped resolve fell back to a full pass")
+				case "catch_up":
+					_, err := mi.runMasterResolveWithStats(t.Context(), nil, true, nil)
+					require.NoError(t, err)
+					assertJSCallTarget(t, g, caller+"::alias", "unresolved::*.map")
+					require.NoError(t, mi.RunGlobalResolveContext(t.Context()))
+				}
+				var imports []string
+				for _, e := range g.GetOutEdges(caller) {
+					if e.Kind == graph.EdgeImports {
+						imports = append(imports, e.To)
+					}
+				}
+				assert.ElementsMatch(t, []string{dependency, dependency + "::ignored"}, imports)
+				assertJSCallTarget(t, g, caller+"::alias", "unresolved::*.map")
+				for _, control := range []struct {
+					from, to, origin string
+				}{
+					{typedCaller + "::typed", "dependency/control.ts::Remote.run", graph.OriginASTResolved},
+					{caller + "::semantic", dependency + "::Semantic.work", graph.OriginLSPResolved},
+				} {
+					var calls []*graph.Edge
+					for _, e := range g.GetOutEdges(control.from) {
+						if e.Kind == graph.EdgeCalls && !strings.HasSuffix(e.To, "::Remote") {
+							calls = append(calls, e)
+						}
+					}
+					if assert.Len(t, calls, 1, control.from) {
+						assert.Equal(t, control.to, calls[0].To, control.from)
+						assert.Equal(t, control.origin, calls[0].Origin, control.from)
+					}
+				}
+				notices := logs.FilterMessage("JS/TS member-call rule withheld free-function name matches").All()
+				if route == "catch_up" {
+					require.Empty(t, notices)
+				} else {
+					require.Len(t, notices, 1)
+					assert.EqualValues(t, 1, notices[0].ContextMap()["count"])
+				}
+			})
+		}
+	}
+}
+
+// crossRepoMemberDefinition resolves only the selector in the semantic control.
+type crossRepoMemberDefinition struct{}
+
+func (crossRepoMemberDefinition) SupportsPath(path string) bool { return path == "app/caller.js" }
+
+func (crossRepoMemberDefinition) Definition(_ string, line int, name string) (string, int, bool) {
+	return "dependency/index.js", 3, line == 4 && name == "work"
 }
