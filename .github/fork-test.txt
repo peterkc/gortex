@@ -1,0 +1,8 @@
+# b3 budget fitting fix4 head 0b5fc104 pre-handoff GREEN: ./internal/mcp WHOLE in its two name groups (as b13bdc5a) + ./internal/respbudget whole, race, per review
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/respbudget .
