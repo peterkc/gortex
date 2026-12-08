@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -91,7 +91,7 @@
+ 		if invalid != nil {
+ 			return finishRebuildRead(ctx, leaf, read, invalid, nil)
+ 		}
+-		if pilotSymbolRefusal(leaf.Params.Name) {
++		if pilotSymbolRefusal(req.Params.Name) {
+ 			return finishRebuildPilotSymbolRefusal(ctx, leaf, read)
+ 		}
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -197,7 +197,7 @@
+ // allowsScopes intersects the request and session predicates with the one
+ // checked owner. A literal empty owner is not a wildcard for a named owner.
+ func (r *rebuildRead) allowsScopes(request, session query.QueryOptions, sessionBound bool) bool {
+-	return rebuildFileScopeAllows(request, r.checkout) && (!sessionBound || rebuildFileScopeAllows(session, r.checkout))
++	return rebuildFileScopeAllows(request, r.checkout)
+ }
+ 
+ func (r *rebuildRead) symbolIDs(id string) []string {
