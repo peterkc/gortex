@@ -26,6 +26,7 @@ import (
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 	"github.com/zzet/gortex/internal/parser/tsalias"
+	"github.com/zzet/gortex/internal/resolver"
 	"github.com/zzet/gortex/internal/search"
 	"go.uber.org/zap"
 )
@@ -578,6 +579,9 @@ func TestRebuildProjectRecipeIsolationVersion(t *testing.T) {
 }
 
 func TestRebuildJSTSRecipeIdentity(t *testing.T) {
+	// Pin the resolver semantics alongside the v15 recipe below. Update
+	// the pair together when this linker contract changes.
+	require.Equal(t, 13, resolver.ResolutionSemanticsVersion, "review the rebuild recipe when resolver semantics change")
 	t.Setenv("GORTEX_RESOLVE_FROM_RECONCILE", "")
 	const raw = `{"compilerOptions":{"paths":{"@f":["lib/f.ts"]}}}`
 	for _, tc := range []struct {
@@ -636,7 +640,7 @@ func TestRebuildJSTSRecipeIdentity(t *testing.T) {
 			want := model("gortex/rebuild/project-name/v15", "gortex/build-inputs/v2\n")
 			require.Equal(t, want.Input, bound.Witness.Input)
 			require.Equal(t, want.FrozenInputs, bound.Witness.FrozenInputs)
-			require.Equal(t, want.Recipe, bound.Witness.Recipe)
+			require.Equal(t, want.Recipe, bound.Witness.Recipe, "review resolver semantics when the rebuild recipe changes")
 			for _, domain := range []string{"gortex/rebuild/project-name/v12", "gortex/rebuild/project-name/v13"} {
 				old := model(domain, "gortex/build-inputs/v1\n")
 				require.NotEqual(t, old.Recipe, bound.Witness.Recipe)
