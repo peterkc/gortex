@@ -1,0 +1,10 @@
+# b3 MVP reads patch2 (fix5+fix6 folded) head ce2de2ff pre-handoff GREEN (race): mcp WHOLE in its two name groups, graph, query, store_pebble WHOLE (lines as 3fdf731f GREEN)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/graph .
+pkg ./internal/query .
+pkg ./internal/graph/store_pebble .
