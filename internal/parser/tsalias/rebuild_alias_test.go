@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/zzet/gortex/internal/pathkey"
 )
 
 func TestFrozenAliasNearestConfig(t *testing.T) {
@@ -70,7 +72,7 @@ func TestFrozenAliasNearestConfig(t *testing.T) {
 }
 
 func TestFrozenAliasProbeOrder(t *testing.T) {
-	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@lib/*":["one/*.js","two/*"]}}}`))
+	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@lib/*":["one/*.js","two/*"],"root":["."]}}}`))
 	if err != nil || cfg == nil {
 		t.Fatalf("parse = %v, %v", cfg, err)
 	}
@@ -85,22 +87,84 @@ func TestFrozenAliasProbeOrder(t *testing.T) {
 	on, two := wantRaw("one/thing.js"), wantRaw("two/thing")
 	for _, tt := range []struct {
 		name    string
+		spec    string
 		present []string
 		want    FrozenAliasStem
 		probes  []string
 	}{
-		{"all negatives keep first target", nil, "one/thing", append(slices.Clone(on), two...)},
-		{"later target wins", []string{"two/thing/index.ts", "two/thing.tsx"}, "two/thing", append(slices.Clone(on), two[:3]...)},
-		{"first true stops all later probes", []string{"one/thing.js.ts", "two/thing"}, "one/thing", on[:2]},
+		{"all negatives keep first target", "@lib/thing", nil, "one/thing", append(slices.Clone(on), two...)},
+		{"later target wins", "@lib/thing", []string{"two/thing/index.ts", "two/thing.tsx"}, "two/thing", append(slices.Clone(on), two[:3]...)},
+		{"first true stops all later probes", "@lib/thing", []string{"one/thing.js.ts", "two/thing"}, "one/thing", on[:2]},
+		{"root directory reaches the probe", "root", []string{"index.ts"}, ".", []string{".", "..ts", "index.ts"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var probes []string
-			got, err := ResolveFrozenAlias("main.ts", "@lib/thing", lookup, func(rel string) (bool, error) {
+			got, err := ResolveFrozenAlias("main.ts", tt.spec, lookup, func(rel string) (bool, error) {
 				probes = append(probes, rel)
 				return slices.Contains(tt.present, rel), nil
 			})
 			if got != tt.want || err != nil || !slices.Equal(probes, tt.probes) {
 				t.Fatalf("stem = %q, %v, probes = %q; want %q, %q", got, err, probes, tt.want, tt.probes)
+			}
+		})
+	}
+}
+
+func TestFrozenAliasProbeSpecifiers(t *testing.T) {
+	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"*":["./*"],"@x/*":["./src/*"]}}}`))
+	if err != nil || cfg == nil {
+		t.Fatalf("parse = %v, %v", cfg, err)
+	}
+	lookup := func(string) (*FrozenAliasConfig, error) { return cfg, nil }
+	for _, specifier := range []string{"node:fs", "bun:test", "npm:pkg", "data:text/javascript,export{}", "git+ssh://host/pkg"} {
+		t.Run(specifier, func(t *testing.T) {
+			got, err := ResolveFrozenAlias("main.ts", specifier, lookup, func(rel string) (bool, error) {
+				t.Fatalf("scheme reached the file probe with %q", rel)
+				return false, nil
+			})
+			if got != "" || err != nil {
+				t.Fatalf("stem = %q, %v; want no alias", got, err)
+			}
+		})
+	}
+	for _, specifier := range []string{"C:/x", `C:\src\x`, "C:x"} {
+		got, err := ResolveFrozenAlias("main.ts", specifier, lookup, func(rel string) (bool, error) {
+			t.Fatalf("drive path reached the file probe with %q", rel)
+			return false, nil
+		})
+		if got != "" || !errors.Is(err, ErrFrozenAliasPath) {
+			t.Fatalf("stem for %q = %q, %v; want path refusal", specifier, got, err)
+		}
+	}
+	var probes []string
+	got, err := ResolveFrozenAlias("main.ts", "@x/real", lookup, func(rel string) (bool, error) {
+		probes = append(probes, rel)
+		return rel == "src/real.ts", nil
+	})
+	if got != "src/real" || err != nil || !slices.Equal(probes, []string{"src/real", "src/real.ts"}) {
+		t.Fatalf("stem = %q, %v, probes = %q; want normal relative probing", got, err, probes)
+	}
+}
+
+func TestFrozenAliasUnrepresentableCandidate(t *testing.T) {
+	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"*":["./*"],"node:fs":["./shim.ts"]}}}`))
+	if err != nil || cfg == nil {
+		t.Fatalf("parse = %v, %v", cfg, err)
+	}
+	lookup := func(string) (*FrozenAliasConfig, error) { return cfg, nil }
+	for _, tc := range []struct{ name, specifier string }{
+		{"scoped colon", "@scope/pkg:sub"},
+		{"subpath colon", "a/b:sub"},
+		{"overlong candidate", strings.Repeat("x", pathkey.FrozenNamespaceKeyLimit+1)},
+		{"scheme mapped to portable file", "node:fs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveFrozenAlias("main.ts", tc.specifier, lookup, func(rel string) (bool, error) {
+				t.Fatalf("unexpected file probe (length %d)", len(rel))
+				return false, nil
+			})
+			if got != "" || err != nil {
+				t.Fatalf("stem = %q, %v; want no alias", got, err)
 			}
 		})
 	}

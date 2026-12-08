@@ -357,11 +357,24 @@ export function caller() { componentCall(); }`,
 			exe, err := os.Executable()
 			require.NoError(t, err)
 			var stages []store_pebble.Stage
+			weakBinds := make(map[edgeOutcome][]store_pebble.Stage)
+			checkWeakBinds := slices.ContainsFunc(tc.outcomes, func(want edgeOutcome) bool { return want.kind == graph.EdgeCalls })
 			err = idx.runRebuildCheckout(ctx, src, req, nil, false,
 				exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, t.TempDir(), headDir,
 				func(ctx context.Context, offer store_pebble.StageTables) error {
 					stages = append(stages, offer.Witness.Stage)
 					_, err := h.PublishStage(ctx, offer)
+					if err == nil && checkWeakBinds {
+						cut := h.OpenSnapshot()
+						for _, want := range tc.outcomes {
+							if want.kind == graph.EdgeCalls && slices.ContainsFunc(cut.GetOutEdges(want.from), func(e *graph.Edge) bool {
+								return e.Kind == graph.EdgeCalls && e.To == want.native
+							}) {
+								weakBinds[want] = append(weakBinds[want], offer.Witness.Stage)
+							}
+						}
+						err = cut.Close()
+					}
 					return err
 				})
 			if runtime.GOOS == "windows" {
@@ -404,9 +417,16 @@ export function caller() { componentCall(); }`,
 						require.True(t, slices.ContainsFunc(native.GetOutEdges(want.from), func(e *graph.Edge) bool {
 							return e.Kind == graph.EdgeCalls && e.To == want.native && e.Origin == graph.OriginTextMatched
 						}), "native did not keep the weak bind: %s", want.from)
-						require.True(t, slices.ContainsFunc(s.GetOutEdges(want.from), func(e *graph.Edge) bool {
-							return e.Kind == graph.EdgeCalls && e.To == want.frozen && e.Meta["guard_reverted"] == true
-						}), "frozen guard did not revert the bind: %s", want.from)
+						// The closure (ec4daf0a0) withholds the bare method guess. No
+						// published cut may show the candidate, even transiently.
+						require.Empty(t, weakBinds[want], "published weak bind: %s", want.from)
+						// The closure never bound it, so the guard had nothing to revert.
+						// The flag's only consumer is Go-only (cross_repo.go:949-953).
+						for _, e := range s.GetOutEdges(want.from) {
+							if e.Kind == graph.EdgeCalls && e.To == want.frozen {
+								require.NotContains(t, e.Meta, "guard_reverted", "unexpected guard revert: %s", want.from)
+							}
+						}
 					}
 				}
 			}

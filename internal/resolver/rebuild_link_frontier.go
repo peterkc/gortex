@@ -21,6 +21,9 @@ type rebuildLinkFrontier struct {
 	closeImportDirs               func() error
 	pageReach                     map[string]map[string]struct{} // borrowed for one precommit page
 	pageReachDirs, pageReachBytes int
+	jstsAnswers                   map[rebuildJSTSCallKey]rebuildJSTSCallAnswer
+	jstsAnswerBytes               int
+	jstsWorkRows, jstsWorkBytes   int
 }
 
 // reachableDirectories returns the precommit direct-import set for one file.
@@ -132,6 +135,9 @@ func runRebuildLinkFrontier(ctx context.Context, build *store_pebble.BuildStore,
 		// Release precommit import facts before scanning the next original page.
 		f.pageReach = nil
 		f.pageReachDirs, f.pageReachBytes = 0, 0
+		f.jstsAnswers = nil
+		f.jstsAnswerBytes = 0
+		f.jstsWorkRows, f.jstsWorkBytes = 0, 0
 		f.link.ResetCandidatePage()
 		return f.view.ResetCallerPage()
 	})

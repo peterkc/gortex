@@ -180,12 +180,27 @@ func possibleRebuildLanguageRefinements(path string) []string {
 // copies hinted edges, so the raw receipt retains the original evidence.
 func stampRebuildExtractionGraphFingerprint(result *parser.ExtractionResult) {
 	projection := parser.ExtractionResult{Nodes: result.Nodes, Edges: result.Edges}
+	copiedNodes := false
+	for i, node := range result.Nodes {
+		if node == nil || node.Meta[graph.RebuildJSTSModuleMeta] == nil {
+			continue
+		}
+		if !copiedNodes {
+			projection.Nodes = slices.Clone(result.Nodes)
+			copiedNodes = true
+		}
+		copy := *node
+		copy.Meta = maps.Clone(node.Meta)
+		delete(copy.Meta, graph.RebuildJSTSModuleMeta)
+		projection.Nodes[i] = &copy
+	}
 	copied := false
 	for i, edge := range result.Edges {
 		if edge == nil {
 			continue
 		}
-		if _, ok := edge.BuiltinReceiverHint(); !ok {
+		_, receiver := edge.BuiltinReceiverHint()
+		if !receiver && edge.Meta[graph.RebuildJSTSCallMeta] == nil {
 			continue
 		}
 		if !copied {
@@ -195,11 +210,15 @@ func stampRebuildExtractionGraphFingerprint(result *parser.ExtractionResult) {
 		copy := *edge
 		copy.Meta = maps.Clone(edge.Meta)
 		maps.DeleteFunc(copy.Meta, func(key string, _ any) bool {
-			return strings.HasPrefix(key, "platform_receiver_")
+			return strings.HasPrefix(key, "platform_receiver_") || key == graph.RebuildJSTSCallMeta
 		})
 		projection.Edges[i] = &copy
 	}
-	stampExtractionGraphFingerprint(&projection)
+	fingerprints, derived, ok := extractionFingerprints(&projection)
+	if ok {
+		stampExtractionGraphFingerprints(result, fingerprints)
+		stampDerivedFingerprints(result, derived)
+	}
 }
 
 // extractPreparedRebuildFileWithContractFacts captures portable answers on the
@@ -500,5 +519,6 @@ func (e rebuildBuiltinReceiverExtractor) AssetClass() parser.AssetClass {
 
 func (e rebuildBuiltinReceiverExtractor) ExtractWithOptions(path string, src []byte, opts parser.ExtractionOptions) (*parser.ExtractionResult, error) {
 	opts.CaptureBuiltinReceiverFacts = true
+	opts.CaptureJSTSImportFacts = capturesRebuildJSTSModuleFacts(e.Language())
 	return e.capture.ExtractWithOptions(path, src, opts)
 }

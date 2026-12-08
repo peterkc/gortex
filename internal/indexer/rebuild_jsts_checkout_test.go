@@ -1,0 +1,197 @@
+package indexer
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser"
+	"github.com/zzet/gortex/internal/parser/languages"
+	"go.uber.org/zap"
+)
+
+func TestRebuildJSTSCheckoutCoScope(t *testing.T) {
+	snapshot := rebuildJSTSCheckoutSnapshot(t, false, map[string]string{
+		"app/use.ts":    "import { F } from '@lib/exact';\nexport function Caller(): number { return F(); }\n",
+		"lib/real.ts":   "export function F() { return 123; }",
+		"lib/decoy.ts":  "export function F() { return 'wrong'; }",
+		"other.js":      "export {};",
+		"tsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@lib/exact":["./lib/real.ts"]}},"files":["app/use.ts"]}`,
+		"jsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@lib/exact":["./lib/decoy.ts"]}},"files":["other.js"]}`,
+	})
+	require.Contains(t, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports), "lib/decoy.ts::F")
+	require.Equal(t, []string{"unresolved::F"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+}
+
+func TestRebuildJSTSCheckoutRelativeMiss(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		externalCalls bool
+	}{
+		{"synthesisOff", false},
+		{"synthesisOn", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := rebuildJSTSCheckoutSnapshot(t, tc.externalCalls, map[string]string{
+				"app/use.ts":        "import * as ns from '../lib/u';\nexport function Caller() { return ns.F(); }\n",
+				"lib/u.ts":          "export * from 'outside';",
+				"decoys/u/rogue.ts": "export function F() {}",
+			})
+			require.Equal(t, []string{"unresolved::extern::../lib/u::F"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+		})
+	}
+}
+
+func TestRebuildJSTSCheckoutRelativeRootMiss(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		decoy bool
+	}{
+		{"withDecoy", true},
+		{"withoutDecoy", false},
+	} {
+		for _, synth := range []bool{false, true} {
+			t.Run(tc.name+"/synthesis="+strconv.FormatBool(synth), func(t *testing.T) {
+				files := map[string]string{
+					"app/use.ts": "import * as ns from '../lib/u';\nexport function Caller() { return ns.F(); }\n",
+				}
+				if tc.decoy {
+					files["decoys/u/rogue.ts"] = "export function F() {}"
+				}
+				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, files)
+				require.Equal(t, []string{"unresolved::extern::../lib/u::F"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+			})
+		}
+	}
+}
+
+func TestRebuildJSTSCheckoutBuiltinReceiverScope(t *testing.T) {
+	const caller = "import * as fs from 'fs';\nexport function Caller() { return fs.readFile(); }\n"
+	for _, tc := range []struct {
+		name, want string
+		files      map[string]string
+	}{
+		{"baseURLBuiltin", "unresolved::extern::fs::readFile", map[string]string{
+			"app/use.ts":    caller,
+			"lib/fs.ts":     "export function readFile() { return 123; }",
+			"tsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","baseUrl":"./lib","ignoreDeprecations":"6.0","noEmit":true,"types":[]},"files":["app/use.ts"]}`,
+		}},
+		{"coScopeBuiltin", "unresolved::extern::fs::readFile", map[string]string{
+			"app/use.ts":    caller,
+			"lib/fs.ts":     "export function readFile() { return 123; }",
+			"tsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"fs":["./lib/fs.ts"]},"noEmit":true,"types":[]},"files":["app/use.ts"]}`,
+			"jsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@other":["./other.js"]}},"files":["other.js"]}`,
+			"other.js":      "export {};",
+		}},
+		{"builtinWithoutLiveEndpoint", "unresolved::extern::fs::readFile", map[string]string{
+			"app/use.ts": caller,
+			"fs.d.ts":    "declare module 'fs' { export function readFile(): void; }",
+		}},
+	} {
+		for _, synth := range []bool{false, true} {
+			t.Run(tc.name+"/synthesis="+strconv.FormatBool(synth), func(t *testing.T) {
+				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, tc.files)
+				require.Equal(t, []string{tc.want}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+			})
+		}
+	}
+}
+
+func TestRebuildJSTSCheckoutWildcardAlias(t *testing.T) {
+	const config = `{"compilerOptions":{"module":"Node16","moduleResolution":"Node16","paths":{"*":["./*"],"@x/*":["./src/*"]},"noEmit":true,"types":[]}}`
+	for _, synth := range []bool{false, true} {
+		t.Run("synthesis="+strconv.FormatBool(synth), func(t *testing.T) {
+			for _, tc := range []struct{ specifier, member string }{
+				{"node:fs", "readFile"},
+				{"node:path", "join"},
+				{"bun:test", "test"},
+				{"@scope/pkg:sub", "F"},
+				{"a/b:sub", "F"},
+			} {
+				t.Run(tc.specifier, func(t *testing.T) {
+					snapshot := rebuildJSTSCheckoutSnapshot(t, synth, map[string]string{
+						"app/use.ts":    "import * as ns from '" + tc.specifier + "';\nexport function Caller() { return ns." + tc.member + "(); }\n",
+						"tsconfig.json": config,
+					})
+					require.Equal(t, []string{"unresolved::extern::" + tc.specifier + "::" + tc.member}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+					require.Equal(t, []string{"external::" + tc.specifier}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports))
+				})
+			}
+			t.Run("exactColonAlias", func(t *testing.T) {
+				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, map[string]string{
+					"app/use.ts":    "import * as ns from '@scope/pkg:sub';\nexport function Caller() { return ns.F(); }\n",
+					"tsconfig.json": `{"compilerOptions":{"module":"Node16","moduleResolution":"Node16","paths":{"*":["./*"],"@scope/pkg:sub":["./src/real.ts"]},"noEmit":true,"types":[]}}`,
+					"src/real.ts":   "export function F() { return 123; }",
+				})
+				require.Equal(t, []string{"src/real.ts"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports))
+			})
+			t.Run("fileAlias", func(t *testing.T) {
+				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, map[string]string{
+					"app/use.ts":    "import { F } from '@x/real';\nexport function Caller() { return F(); }\n",
+					"tsconfig.json": config,
+					"src/real.ts":   "export function F() { return 123; }",
+				})
+				require.Equal(t, []string{"src/real.ts::F", "src/real.ts"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports))
+			})
+		})
+	}
+}
+
+func rebuildJSTSCheckoutTargets(edges []*graph.Edge, kind graph.EdgeKind) []string {
+	var targets []string
+	for _, edge := range edges {
+		if edge.Kind == kind {
+			targets = append(targets, edge.To)
+		}
+	}
+	return targets
+}
+
+func rebuildJSTSCheckoutSnapshot(t *testing.T, externalCalls bool, files map[string]string) *store_pebble.Snapshot {
+	t.Helper()
+	root, src := rebuildInputFixture(t)
+	for file, data := range files {
+		writeRebuildTSAliasFixtureFile(t, root, file, data)
+	}
+	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
+	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", strconv.FormatBool(externalCalls))
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cfg := config.Default().Index
+	reg := parser.NewRegistry()
+	languages.RegisterAll(reg)
+	idx := New(graph.New(), reg, cfg, zap.NewNop())
+	t.Cleanup(idx.Close)
+	req := rebuildBuildRequest{
+		Root: root, ParseDir: t.TempDir(), ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
+		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"typescript": {1}, "javascript": {2}, "json": {3}},
+		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
+		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
+	}
+	headDir := filepath.Join(t.TempDir(), "head")
+	head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, head.Close()) })
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	var stages []store_pebble.Stage
+	err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, t.TempDir(), headDir,
+		func(ctx context.Context, offer store_pebble.StageTables) error {
+			stages = append(stages, offer.Witness.Stage)
+			_, err := head.PublishStage(ctx, offer)
+			return err
+		})
+	require.NoError(t, err, "published stages: %v", stages)
+	require.Equal(t, []store_pebble.Stage{store_pebble.StageManifest, store_pebble.StageFileGraph, store_pebble.StageRelations, store_pebble.StageContracts, store_pebble.StageDerived, store_pebble.StageSearch}, stages)
+	snapshot := head.OpenSnapshot()
+	t.Cleanup(func() { require.NoError(t, snapshot.Close()) })
+	require.NoError(t, snapshot.RequireStage(store_pebble.StageSearch))
+	return snapshot
+}

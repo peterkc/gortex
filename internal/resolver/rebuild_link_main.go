@@ -27,6 +27,9 @@ type RebuildMainInputs struct {
 	// result with no error means a proved miss. The second result is the
 	// first suppressed held extractor, attribution only. Both are required at use.
 	PathAlias, RewriteNpm func(string, string) (selected, held string, err error)
+	// JSTSReceiverScopeClear proves frozen config ancestry cannot redirect a
+	// bare receiver. A nil callback preserves direct native-parity behavior.
+	JSTSReceiverScopeClear func(file string) (bool, error)
 	// HeldImportPoint and MarkImportIsolation observe missed graph points
 	// without adding them to candidate election.
 	HeldImportPoint     func(id string, file bool) (string, error)
@@ -45,6 +48,10 @@ type RebuildMainInputs struct {
 	// DependencyContractsReady certifies that all dependency contracts from
 	// the frozen root go.mod input were seeded before the frontier opened.
 	DependencyContractsReady bool
+	// RequireRelativeCallEndpoint keeps a relative external miss unresolved
+	// unless its terminal already has an owner in the private graph. Checkout
+	// workers require this; direct native-parity callers can retain raw terminals.
+	RequireRelativeCallEndpoint bool
 	// SkipPlaceholderSources carries the frozen native reconciliation setting.
 	SkipPlaceholderSources bool
 }
@@ -70,6 +77,9 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 	reconcileSources bool, in RebuildMainInputs,
 ) (err error) {
 	imports := rebuildMainImportInputs{
+		requireRelativeCallEndpoint: in.RequireRelativeCallEndpoint,
+		jstsReceiverScopeClear:      in.JSTSReceiverScopeClear,
+
 		jsts:                     rebuildJSTSImportInputs{pathAlias: in.PathAlias, rewriteNpm: in.RewriteNpm, heldPoint: in.HeldImportPoint},
 		markImportIsolation:      in.MarkImportIsolation,
 		goOwnership:              in.GoOwnership,

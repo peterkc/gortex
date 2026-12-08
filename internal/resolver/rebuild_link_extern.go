@@ -21,6 +21,9 @@ func resolveRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 }
 
 func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *graph.Edge, spec string) (rebuildMainQuery, error) {
+	if q, handled, err := rebuildJSTSCallQuery(ctx, f, edge); handled || err != nil {
+		return q, err
+	}
 	if err := ctx.Err(); err != nil {
 		return rebuildMainQuery{}, err
 	}

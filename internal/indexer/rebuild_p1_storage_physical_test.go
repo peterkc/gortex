@@ -485,7 +485,7 @@ func p1PhysicalInputRoot(files []p1PhysicalSource) store_pebble.HeadDigest {
 }
 
 func p1PhysicalRecipe(frozen store_pebble.HeadDigest) store_pebble.HeadDigest {
-	blob := []byte("gortex/rebuild/project-name/v12\x00tracked-set:0\x00dependency-exports:ABSENT\x00")
+	blob := []byte("gortex/rebuild/project-name/v14\x00tracked-set:0\x00dependency-exports:ABSENT\x00")
 	blob = append(blob, 0, 0) // placeholder sources kept; external calls off
 	blob = append(blob, "semantic:off\x00resolver-lsp:off\x00"...)
 	blob = binary.BigEndian.AppendUint64(blob, math.Float64bits(0.95))
@@ -506,7 +506,7 @@ func p1PhysicalVersion(input, recipe store_pebble.HeadDigest) store_pebble.HeadD
 // declaration of the root module and the explicit go.work miss follow the
 // namespace. These are inputs to the request hash, not rows read from W.
 func p1PhysicalFrozen(v1 bool, mod []byte) store_pebble.HeadDigest {
-	b := []byte("gortex/build-inputs/v1\n")
+	b := []byte("gortex/build-inputs/v2\n")
 	modHash := blake3.Sum256(mod)
 	add := func(s string, args ...any) { b = fmt.Appendf(b, s+"\n", args...) }
 	// Go encodes []byte path as padded base64, and [32]byte as decimal JSON array.
@@ -929,7 +929,7 @@ func p1PhysicalExtractor(language string) [32]byte {
 		prefix = append(prefix, base[:]...)
 		prefix = append(prefix, 0, 0) // no owners or Temporal aliases
 	case "typescript":
-		base[0], domain = 3, "gortex/rebuild/contract-parse-receiver\x00"
+		base[0], domain = 3, "gortex/rebuild/contract-parse-jsts-module\x00"
 		prefix = append(prefix, base[:]...)
 		prefix = append(prefix, 0) // no owners
 	case "python":
@@ -944,6 +944,9 @@ func p1PhysicalExtractor(language string) [32]byte {
 	b = append(b, store_pebble.ContractParseFactsFormat)
 	if language == "go" || language == "typescript" {
 		b = binary.AppendUvarint(b, rebuildBuiltinReceiverCaptureVersion)
+	}
+	if language == "typescript" {
+		b = binary.AppendUvarint(b, 2) // JS/TS module capture
 	}
 	b = binary.AppendUvarint(b, rebuildContractCaptureVersion)
 	b = binary.AppendUvarint(b, postExtractionPolicyVersion)
