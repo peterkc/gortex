@@ -498,3 +498,53 @@ func TestRebuildJSTSValueCacheOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildJSTSCallAliasModulePoint(t *testing.T) {
+	const caller, file, module = "app/use.ts", "lib/f.ts", "@lib/exact"
+	readErr := errors.New("unreadable alias proof")
+	for _, tc := range []struct {
+		name, answer, filepath, repo, want string
+		kind                               graph.NodeKind
+		native, install                    bool
+		proofErr                           error
+	}{
+		{"exact", file, file, "repo", file, graph.KindFile, true, true, nil},
+		{"nonAliasDecoy", file, file, "repo", "", graph.KindFile, false, true, nil},
+		{"missingNode", "lib/missing.ts", "lib/missing.ts", "repo", "", graph.KindFile, true, false, nil},
+		{"wrongKind", file, file, "repo", "", graph.KindVariable, true, true, nil},
+		{"wrongFilePath", file, "lib/other.ts", "repo", "", graph.KindFile, true, true, nil},
+		{"nonJSTS", "lib/f.go", "lib/f.go", "repo", "", graph.KindFile, true, true, nil},
+		{"foreignRepo", file, file, "foreign", "", graph.KindFile, true, true, nil},
+		{"callbackError", "", "", "", "", graph.KindFile, true, false, readErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, build, _ := frontierFixture(t, 0)
+			nodes := []*graph.Node{{ID: caller, FilePath: caller, Kind: graph.KindFile, Language: "typescript", RepoPrefix: "repo"},
+				{ID: file + "::F", FilePath: file, Name: "F", Kind: graph.KindFunction, RepoPrefix: "repo"}}
+			if tc.install {
+				nodes = append(nodes, &graph.Node{ID: tc.answer, FilePath: tc.filepath, Kind: tc.kind, RepoPrefix: tc.repo})
+			}
+			build.AddBatch(nodes, nil)
+			called := false
+			c := rebuildJSTSClosure{edge: &graph.Edge{FilePath: caller}, frontier: &rebuildLinkFrontier{
+				view: build.RebuildView(),
+				imports: rebuildMainImportInputs{
+					jsts: rebuildJSTSImportInputs{rewriteNpm: func(string, string) (string, string, error) { return "", "", nil }, pathAlias: func(string, string) (string, string, error) {
+						if tc.native {
+							return "lib/f", "", nil
+						}
+						return "", "", nil
+					}},
+					jstsCallAlias: func(string, string) (string, error) {
+						called = true
+						return tc.answer, tc.proofErr
+					},
+				},
+			}}
+			got, err := c.modulePoint(ctx, caller, module, "F")
+			require.ErrorIs(t, err, tc.proofErr)
+			require.Equal(t, tc.native, called)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

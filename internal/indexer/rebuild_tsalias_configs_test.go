@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/excludes"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/indexer/source"
 	"github.com/zzet/gortex/internal/parser/tsalias"
 )
 
@@ -284,6 +285,32 @@ func TestRebuildTSAliasConfigsNormalizedCap(t *testing.T) {
 	require.ErrorIs(t, err, errRebuildTSAliasCaptureLimit)
 	require.ErrorContains(t, err, `retained normalized config "tsconfig.json"`)
 	require.Zero(t, raw) // each checked body fit the separate raw allowance
+}
+
+func TestRebuildTSAliasConfigsCaptureCallProof(t *testing.T) {
+	const valid = `{"compilerOptions":{"paths":{"x":["./lib/f.ts"]}}}`
+	for _, tc := range []struct {
+		name, key, data string
+		want            bool
+	}{
+		{"root", "tsconfig.json", valid, true},
+		{"nested", "app/tsconfig.json", valid, false},
+		{"jsconfig", "jsconfig.json", valid, false},
+		{"noNativeEntries", "tsconfig.json", `{"compilerOptions":{"paths":{"x":["./lib/*.ts"]}}}`, false},
+		{"noScope", "tsconfig.json", `{"compilerOptions":{}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			src, identities := newRebuildTSAliasFixture(t, t.TempDir(), map[string]string{tc.key: tc.data})
+			in := identities[tc.key]
+			row := rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: tc.key}
+			var obs source.FrozenRootPath
+			raw := int64(rebuildCppRawLimit)
+			require.NoError(t, readRebuildTSAliasConfig(ctx, src.FrozenRoot(), &in, obs, &raw, &row))
+			require.True(t, row.Present)
+			require.Equal(t, tc.want, row.CallAliases != nil)
+		})
+	}
 }
 
 func TestRebuildTSAliasConfigsOptionalProofDoesNotRefuseCapture(t *testing.T) {
