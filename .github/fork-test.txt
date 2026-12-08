@@ -1,0 +1,6 @@
+# b3 MVP reads patch2 fix2 head c0d3a098 pre-handoff GREEN (race): the new D61 test (patch2/fix2)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^TestRebuildMVPCallersD61IncomingOrder$
