@@ -1,0 +1,9 @@
+# b3 2C.3 fix2d head ec18f79b pre-handoff GREEN (impl patch2C3/fix2/SELECTORS.txt, four packages); information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPExploreRankedParity|TestRebuildMCPExploreRankedProof|TestRebuildMCPExploreRankedContractOmission|TestRebuildMCPExploreRankedDegree|TestRebuildMCPExploreRankedStreaming|TestRebuildMCPExploreStageRequirements|TestNonTestAllEdgesCallsAreDocumented)$
+pkg ./internal/graph/store_pebble ^(TestRebuildRankCheckedAdjacency|TestRebuildRankAdjacencyVisitsCanonicalIdentityAndStopsOnCancel|TestRebuildSearchStrictCheckout)$
+pkg ./internal/analysis ^(TestBuildBoundedAdjacencySnapshotParityOnCoveredFixture|TestBuildBoundedAdjacencySnapshotReportsHardCaps|TestBuildBoundedAdjacencySnapshotUsesBatchRounds|TestStreamedAdjacencyD61Cutoff|TestStreamedAdjacencyD61EqualLineReversal|TestStreamedAdjacencyD61BelowCap|TestStreamedAdjacencyD61FirstHopNodeCap)$
+pkg ./internal/search/rerank ^(TestEdgeSummariesMatchNativeLists|TestEdgeSummariesSkipReadsForEmptyMap|TestEdgeSummarySignalsWithoutGraph)$
