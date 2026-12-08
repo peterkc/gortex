@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_explore_rank.go b/internal/mcp/rebuild_explore_rank.go
+--- a/internal/mcp/rebuild_explore_rank.go
++++ b/internal/mcp/rebuild_explore_rank.go
+@@ -204,7 +204,7 @@
+ 	}
+ 	return g.snapshot.VisitProfileAdjacencyContext(g.ctx, id, dir, work, wantMeta, func(e *graph.Edge, key [16]byte) error {
+ 		_, cross := graph.BaseKindForCrossRepo(e.Kind)
+-		if !cross && !e.CrossRepo && (g.matches || e.Kind != graph.EdgeMatches) {
++		if !cross && !e.CrossRepo {
+ 			return yield(e, key)
+ 		}
+ 		return nil

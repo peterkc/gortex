@@ -1,0 +1,11 @@
+# b3 2C.3 fix2 MATRIX on e5ac3d94: impl patch2C3/fix2/OVERLAYS.txt + fix2b/OVERLAYS.txt (SHA256SUMS verified), name field = diff file name without .diff
+race true
+timeout 40
+overlay red 896d91ad3b47f616c274101228f153e84b94a4587259d3c2a0d0ec692d3ed244 TestRebuildMCPExploreRankedStreaming ./internal/mcp rebuild_explore_rank_test.go:345
+overlay mutant-collect-before-reduce 3dfece583cb0c6e3b05a38cd0776e43b17b95bca21f6415c4174987d83baeace TestRebuildMCPExploreRankedStreaming ./internal/mcp rebuild_explore_rank_test.go:347
+overlay mutant-include-unproved-matches 40b103c06a9c13b38688dec014a80f4ff238da0bb8e563d337732d899c23e249 TestRebuildMCPExploreRankedContractOmission ./internal/mcp rebuild_explore_rank_test.go:224
+overlay mutant-flatten-weight c927f4645532891fac4ffbaec96639239d69beb4b6723f7b828727e315a7b54e TestStreamedAdjacencyD61BelowCap ./internal/analysis adjacency_streamed_test.go:100
+overlay mutant-count-foreign 18912234c762b88820572faa332c3ab7d0e4a062f4abc246ad90f90a2276d3de TestRebuildMCPExploreRankedDegree ./internal/mcp rebuild_explore_rank_test.go:258
+overlay mutant-count-unproven 08a9fa48f6450b6f63e0cd3fe12ccf2e78626afe8b225f1267c1de49fcc33895 TestRebuildMCPExploreRankedDegree ./internal/mcp rebuild_explore_rank_test.go:259
+overlay mutant-ignore-kept-profile 13417e6bf6493136fab8da31d7bae1b869fe95098af14393b5cbe2bef6079891 TestRebuildRankCheckedAdjacency ./internal/graph/store_pebble rebuild_rank_edges_test.go:42
+overlay mutant-include-feedback 197dbdac208eaf668afc69795003e714a11de76ff387c5791dded89e311184f5 TestRebuildMCPExploreRankedParity ./internal/mcp rebuild_explore_rank_test.go:92

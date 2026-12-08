@@ -1,0 +1,22 @@
+diff --git a/internal/mcp/rebuild_explore_rank.go b/internal/mcp/rebuild_explore_rank.go
+--- a/internal/mcp/rebuild_explore_rank.go
++++ b/internal/mcp/rebuild_explore_rank.go
+@@ -52,6 +52,9 @@
+ 		return nil, err
+ 	}
+ 	rctx := &rerank.Context{Graph: g, EdgeSummaries: summaries, RepoPrefix: repo, ProjectID: project}
++	if s.feedback != nil {
++		rctx.FeedbackOf = func(id string) float64 { return s.feedback.GetSymbolScoreForQuery(id, query) }
++	}
+ 	rctx.BatchedCentrality = func(seeds, candidateIDs []string) rerank.CentralityResult {
+ 		// Keep the Native walk, without consulting or filling the shared memo.
+ 		snap, err := g.proximity(candidateIDs)
+@@ -70,7 +73,7 @@
+ 	pipeline := rerank.New([]rerank.Signal{
+ 		rerank.BM25Signal{}, rerank.FanInSignal{}, rerank.FanOutSignal{}, rerank.CommunitySignal{},
+ 		rerank.MinHashSignal{}, rerank.APISignatureSignal{}, rerank.TypeSignatureSignal{},
+-		rerank.FileCoherenceSignal{}, rerank.PathPenaltySignal{}, rerank.DefinitionBiasSignal{},
++		rerank.FeedbackSignal{}, rerank.FileCoherenceSignal{}, rerank.PathPenaltySignal{}, rerank.DefinitionBiasSignal{},
+ 		rerank.SourceBiasSignal{}, rerank.ProvenanceSignal{}, rerank.ProximitySignal{}, rerank.OverloadProminenceSignal{},
+ 	}, weights)
+ 	ranked = pipeline.Rerank(query, ranked, rctx)
