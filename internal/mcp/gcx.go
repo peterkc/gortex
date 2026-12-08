@@ -659,15 +659,20 @@ func encodeSubGraph(tool string, sg *query.SubGraph, g graph.NodeGetter) ([]byte
 	if sg.TextMatchedSuppressed > 0 {
 		edgeMeta = append(edgeMeta, "text_matched_suppressed", fmt.Sprintf("%d", sg.TextMatchedSuppressed))
 	}
-	edgeEnc := newGCX(&buf, tool+".edges",
-		// line + file_path on the edge let the caller distinguish two
-		// call sites with the same (from, to, kind). Without them
-		// walk_graph / get_callers / get_call_chain etc. surfaced
-		// duplicate-looking rows that an agent couldn't tell apart and
-		// couldn't jump to.
-		[]string{"from", "to", "kind", "origin", "tier", "via", "confidence", "label", "line", "file_path"},
-		edgeMeta...,
-	)
+	// Preserve call-site locations and add a status column only when this
+	// pinned projection contains node-free Calls.
+	edgeFields := []string{"from", "to", "kind", "origin", "tier", "via", "confidence", "label", "line", "file_path"}
+	withStatus := false
+	for _, e := range sg.Edges {
+		if e.PlatformLinkStatus != "" {
+			withStatus = true
+			break
+		}
+	}
+	if withStatus {
+		edgeFields = append(edgeFields, "link_status")
+	}
+	edgeEnc := newGCX(&buf, tool+".edges", edgeFields, edgeMeta...)
 	for _, e := range sg.Edges {
 		label := e.ConfidenceLabel
 		if label == "" {
@@ -683,7 +688,11 @@ func encodeSubGraph(tool string, sg *query.SubGraph, g graph.NodeGetter) ([]byte
 				via = graph.ViaLabelFor(v)
 			}
 		}
-		if err := edgeEnc.WriteRow(e.From, e.To, string(e.Kind), e.Origin, tier, via, e.Confidence, label, e.Line, e.FilePath); err != nil {
+		row := []any{e.From, e.To, string(e.Kind), e.Origin, tier, via, e.Confidence, label, e.Line, e.FilePath}
+		if withStatus {
+			row = append(row, string(e.PlatformLinkStatus))
+		}
+		if err := edgeEnc.WriteRow(row...); err != nil {
 			return nil, err
 		}
 	}

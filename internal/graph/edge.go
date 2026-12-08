@@ -621,6 +621,9 @@ type Edge struct {
 	// only on the in-memory projection under min_tier:"text_matched";
 	// never persisted, never part of the edge identity / dedup key.
 	NameOnly bool `json:"name_only,omitempty"`
+	// PlatformLinkStatus is populated only on checked node-free Calls in
+	// the public projection. The stored source of truth is MetaLinkStatus.
+	PlatformLinkStatus LinkStatus `json:"link_status,omitempty"`
 	// Provisional marks a stored relation carried onto an overlay that
 	// re-parsed its file before relations were rebuilt: the new content
 	// still references the same target from the same source, so the edge
