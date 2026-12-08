@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -57,7 +57,7 @@
+ 
+ // Decide before invoking the direct handler or any facade target lookup.
+ func rebuildPilotLeafError(leaf string, profile store_pebble.Profile) error {
+-	if pilotSymbolRefusal(leaf) {
++	if pilotSymbolRefusal(leaf) && profile != store_pebble.FullProfile {
+ 		return fmt.Errorf("%s on the pilot pin: %w", leaf, errors.ErrUnsupported)
+ 	}
+ 	if (leaf == "find_usages" || leaf == "get_file_summary") && profile != store_pebble.FullProfile {

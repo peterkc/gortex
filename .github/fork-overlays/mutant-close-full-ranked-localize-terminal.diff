@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_explore.go b/internal/mcp/rebuild_explore.go
+index 0906af40b7d0f0cdd177bbd7e5d3499f67d08fff..2d37112759e06978fd0168afc3694e305bbd9534 100644
+--- a/internal/mcp/rebuild_explore.go
++++ b/internal/mcp/rebuild_explore.go
+@@ -156,6 +156,7 @@
+ 	completion.Instruction = instruction
+ 	envelope := localizationExploreEnvelope{
+ 		Completion: completion,
++		Terminal:   true,
+ 		Files:      make([]string, 0, len(nodes)),
+ 		Symbols:    make([]string, 0, len(nodes)),
+ 		Evidence:   make([]localizationEvidence, 0, len(nodes)),

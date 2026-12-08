@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_file_summary.go b/internal/mcp/rebuild_file_summary.go
+--- a/internal/mcp/rebuild_file_summary.go
++++ b/internal/mcp/rebuild_file_summary.go
+@@ -103,6 +103,9 @@
+ 				}
+ 				rows.importers[e.From] = n
+ 			}
++			if e.Kind == graph.EdgeReturns {
++				return nil
++			}
+ 			batch[id] = append(batch[id], e)
+ 			return nil
+ 		})

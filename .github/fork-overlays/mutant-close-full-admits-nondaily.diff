@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -70,6 +70,8 @@
+ // the facade name, and refuse unknown tools and modes by default.
+ func rebuildPilotAllowsRequest(req, leaf mcp.CallToolRequest, read *rebuildRead, capabilities capabilityRequest) bool {
+ 	switch leaf.Params.Name {
++	case "find_files":
++		return read.witness.Profile == store_pebble.FullProfile
+ 	case "search_symbols", "get_callers", "find_usages", "get_file_summary", "trace_path":
+ 		return true
+ 	case "explore":

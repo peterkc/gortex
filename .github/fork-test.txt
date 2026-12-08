@@ -1,0 +1,8 @@
+# b3 MVP reads close-fix1 MATRIX on e9c8872c: impl OVERLAYS.txt (5); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-close-full-summary-drops-returns 51b3a1e2255cb3cb127f10d74d8499fb767526099ad9f84dfffa84f792a95138 TestRebuildMVPFileSummaryFullProfileFacts ./internal/mcp rebuild_file_summary_wire_test.go:137
+overlay mutant-close-full-admits-nondaily 1e5c9ed4ddf86d35b2e4bcaedee6fc6f65365ac5238d154b0b736d37386a870c TestRebuildMVPPilotRegistryAllowlist ./internal/mcp rebuild_pilot_allowlist_test.go:141
+overlay mutant-close-full-pending-before-nondaily a06229864ee8579c282c3629d574b8db06fb9db8aebc3554804019b4a348c9ff TestRebuildMVPPilotRefusalPrecedence ./internal/mcp rebuild_pilot_allowlist_test.go:229
+overlay mutant-close-full-skips-symbol-refusal 502e55f3df73391c3ae71861fd9815f5d08cd8a560fed55905705c6c97939d5f TestRebuildMVPPilotSymbolModesRefuse ./internal/mcp rebuild_pilot_test.go:78
+overlay mutant-close-full-ranked-localize-terminal acd60a7e3d0ef7ed9e46da7ba38f0fddcd15214efce11094464b52cf88a945be TestRebuildMVPPilotFullRankedExplore ./internal/mcp rebuild_pilot_full_controls_test.go:85
