@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -104,7 +104,7 @@
+ }
+ 
+ func (r rebuildCallerRows) owns(n *graph.Node) bool {
+-	return n != nil && n.RepoPrefix == r.read.checkout.RepoPrefix && r.opts.ScopeAllows(n) && (!r.bound || r.session.ScopeAllows(n))
++	return n != nil && r.opts.ScopeAllows(n) && (!r.bound || r.session.ScopeAllows(n))
+ }
+ 
+ func (r rebuildCallerRows) allowsSite(n *graph.Node) bool {

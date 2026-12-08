@@ -1,0 +1,36 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -159,6 +159,9 @@
+ func (r rebuildCallerRows) scan(ctx context.Context, id string, yield func(*graph.Edge, *graph.Node) error) (int, error) {
+ 	snap := r.read.snapshot
+ 	total := snap.InDegreeForNodes([]string{id})[id]
++	// Diagnostic mutant: reverse the fixture's same-kind rows, without
++	// changing admission counts, payloads, or either replay's input set.
++	var reversed []func() error
+ 	err := snap.VisitProfileAdjacencyContext(ctx, id, graph.DirectionBackward, nil, nil, func(e *graph.Edge, _ [16]byte) error {
+ 		switch e.Kind {
+ 		case graph.EdgeCalls, graph.EdgeMatches, graph.EdgeReferences:
+@@ -181,9 +184,21 @@
+ 		if e.Kind == graph.EdgeCalls && graph.IsBuiltinStub(id) && !checkedRebuildCallerBuiltin(e, r.read.witness.PlatformCatalogRevision) {
+ 			return fmt.Errorf("builtin call lacks checked link status: %w", errors.ErrUnsupported)
+ 		}
++		if id == "d61.ts::seed" && e.Kind == graph.EdgeCalls {
++			reversed = append(reversed, func() error { return yield(e, n) })
++			return nil
++		}
+ 		return yield(e, n)
+ 	})
+-	return total, err
++	if err != nil {
++		return total, err
++	}
++	for _, consume := range slices.Backward(reversed) {
++		if err := consume(); err != nil {
++			return total, err
++		}
++	}
++	return total, nil
+ }
+ 
+ // Relations accepts both an exact web member and a legacy probable candidate.

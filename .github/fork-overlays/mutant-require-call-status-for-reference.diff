@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -186,7 +186,7 @@
+ 		}
+ 		// Relations already checked the canonical builtin target for a
+ 		// References row. Only a Call carries checked link status.
+-		if e.Kind == graph.EdgeCalls && graph.IsBuiltinStub(id) && !checkedRebuildCallerBuiltin(e, r.read.witness.PlatformCatalogRevision) {
++		if graph.IsBuiltinStub(id) && !checkedRebuildCallerBuiltin(e, r.read.witness.PlatformCatalogRevision) {
+ 			return fmt.Errorf("builtin call lacks checked link status: %w", errors.ErrUnsupported)
+ 		}
+ 		return yield(e, n)
