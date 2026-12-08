@@ -1,0 +1,7 @@
+# b3 budget fitting fix5 MATRIX on 1a9f59d2: impl patchBudgetFit/fix5/OVERLAYS.txt (SHA256SUMS verified), name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-allow-empty-tier-drop bf209f1451290fd8e8c2f98ef2268a4f62ccd6714b0bdf19be9e3f766979cf01 TestRebuildMCPBudgetCursorProgress ./internal/mcp rebuild_budget_pagination_test.go:46
+overlay mutant-drop-gcx-token-tail 09b5aa7997836a3c289e0a4c168ff57c8c601174fefb4e9fd515a7e5a0f462f6 TestRebuildBudgetGCXRetainsFirstOriginalCount ./internal/mcp rebuild_budget_boundaries_test.go:51
+overlay mutant-skip-doc-strip 39f73ae91ef710bcab00ff3e537d5a3fba9223655ecbb54c066e524ec432710b TestRebuildMCPBudgetStripsDocsBeforeRows ./internal/mcp rebuild_budget_pagination_test.go:190
+overlay mutant-drop-gcx-toon-negotiation 5eed035ccad397350b70969f38cf2fc4b615f4f2620687cc4d36e2ec77dfabf8 TestRebuildMCPBudgetGCXNegotiatesTOON ./internal/mcp rebuild_budget_toon_negotiation_test.go:39

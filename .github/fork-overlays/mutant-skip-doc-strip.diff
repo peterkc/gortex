@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_symbol_page_budget.go b/internal/mcp/rebuild_symbol_page_budget.go
+--- a/internal/mcp/rebuild_symbol_page_budget.go
++++ b/internal/mcp/rebuild_symbol_page_budget.go
+@@ -80,7 +80,7 @@
+ 	for _, raw := range rows {
+ 		row := raw.(map[string]any)
+ 		for _, key := range shape.MetaStrip {
+-			if _, ok := row[key]; ok {
++			if _, ok := row[key]; ok && key != "doc" {
+ 				delete(row, key)
+ 				stripped = shape.MetaStrip
+ 			}

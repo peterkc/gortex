@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_symbol_page_budget.go b/internal/mcp/rebuild_symbol_page_budget.go
+--- a/internal/mcp/rebuild_symbol_page_budget.go
++++ b/internal/mcp/rebuild_symbol_page_budget.go
+@@ -97,7 +97,7 @@
+ 		next := slices.DeleteFunc(slices.Clone(kept), func(pos int) bool {
+ 			return shape.TierFunc(rows[pos].(map[string]any)) >= tier
+ 		})
+-		if len(next) == 0 || len(next) == len(kept) {
++		if len(next) == len(kept) {
+ 			continue
+ 		}
+ 		dropped[tier] = len(kept) - len(next)

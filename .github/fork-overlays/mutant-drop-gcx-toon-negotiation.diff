@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -125,7 +125,7 @@
+ 	// Generic renderers can negotiate TOON when a GCX encoder is absent.
+ 	// The fixed Explore and Cypher renderers do not negotiate either format.
+ 	read.budgetTOON = leaf.Params.Name != "explore" && leaf.Params.Name != "export_graph" &&
+-		!isCompact(leaf) && (s.isTOON(ctx, leaf) || s.isGCX(ctx, leaf))
++		!isCompact(leaf) && (s.isTOON(ctx, leaf))
+ 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
+ 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
+ 	return finishRebuildRead(ctx, leaf, read, res, err)
