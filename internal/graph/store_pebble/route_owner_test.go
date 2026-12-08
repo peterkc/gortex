@@ -482,6 +482,43 @@ func TestRouteOwnerRecoversAcrossCatalogSwitch(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("retained-LastGood-publication-ID", func(t *testing.T) {
+		ctx := t.Context()
+		o := ownerTestInit(t)
+		stages := ownerTestStages(t, routeTestSource, StageSearch, nil)
+		var originalID PublicationID
+		func() {
+			b, err := o.begin(ctx, routeTestOldLease, nil, stages[0].Witness)
+			require.NoError(t, err)
+			require.NotNil(t, b)
+			defer func() { require.NoError(t, b.head.Close()) }()
+			ownerTestPublish(t, b, stages)
+			snap := b.head.OpenSnapshotWithPublicationID()
+			defer func() { require.NoError(t, snap.Close()) }()
+			_, id, err := snap.PublicationWithID()
+			require.NoError(t, err)
+			require.NotZero(t, id)
+			originalID = id
+			require.NoError(t, o.retainCheckpoint(ctx, b.head, ownerThirdLease))
+		}()
+		row := ownerTestRow(t, o)
+		require.NoError(t, os.RemoveAll(row.Serving.Directory))
+
+		r, err := o.recover(ctx, ownerTestValidator(t))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, r.Head.Close()) })
+		require.True(t, r.LastGood)
+		require.True(t, r.Requeue)
+		require.ErrorIs(t, r.Failure, os.ErrNotExist)
+		require.Equal(t, row.Retained.Locator, ownerTestRow(t, o).Serving)
+		snap := r.Head.OpenSnapshotWithPublicationID()
+		defer func() { require.NoError(t, snap.Close()) }()
+		w, id, err := snap.PublicationWithID()
+		require.NoError(t, err)
+		require.Equal(t, stages[len(stages)-1].Witness, w)
+		require.Equal(t, originalID, id)
+	})
 }
 
 func TestRouteOwnerDiscardsUnexposedManifest(t *testing.T) {

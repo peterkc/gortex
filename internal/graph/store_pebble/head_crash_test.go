@@ -30,14 +30,16 @@ const headCrashEditDuring = "edit-during"
 const headCrashEditAfter = "edit-after"
 
 // Given a committed manifest and a sealed file graph, kill the head owner
-// before the second version edit reaches the MANIFEST, or immediately after
-// PublishStage returns. Restart with the same stale local record in both cases.
+// before the second version edit reaches the MANIFEST, after ingest but before
+// sidecar creation, before renaming the synced temp file, or after publish.
 func TestHeadPublicationCrash(t *testing.T) {
-	for _, phase := range []string{"during", "after"} {
+	for _, phase := range []string{"during", "id-create", "id-rename", "after"} {
 		t.Run(phase, func(t *testing.T) {
 			lease := t.TempDir()
 			headDir := filepath.Join(lease, "head")
 			old, next := prepareHeadCrashFixture(t, headDir, lease)
+			oldBinding := readPublicationBinding(vfs.Default, headDir)
+			require.NotZero(t, oldBinding.id)
 			digest := func(w Witness) HeadDigest {
 				raw, err := encodeWitness(w)
 				require.NoError(t, err)
@@ -52,7 +54,19 @@ func TestHeadPublicationCrash(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, h.Close()) })
 			w, record, err := h.ReconcilePublication(&saved)
 			require.NoError(t, err)
-			view := stageRead(t, h)
+			view := h.OpenSnapshotWithPublicationID()
+			t.Cleanup(func() { require.NoError(t, view.Close()) })
+			pinned, id, err := view.PublicationWithID()
+			require.NoError(t, err)
+			require.Equal(t, w, pinned)
+			if phase == "after" {
+				require.NotZero(t, id)
+				require.NotEqual(t, oldBinding.id, id)
+				require.Equal(t, readPublicationBinding(vfs.Default, headDir).id, id)
+			} else {
+				require.NoFileExists(t, filepath.Join(headDir, publicationIDFile))
+				require.Zero(t, id)
+			}
 			manifest, err := view.ManifestFile("a.go")
 			require.NoError(t, err)
 			require.Equal(t, HeadDigest{3}, manifest.Content)
@@ -75,6 +89,38 @@ func TestHeadPublicationCrash(t *testing.T) {
 			require.NoError(t, view.ReadError())
 		})
 	}
+}
+
+// The old ID would pass the digest check for an identical-witness delta. A
+// crash after the durable ingest but before sidecar creation must not reuse it.
+func TestHeadIdenticalDeltaPublicationIDCrash(t *testing.T) {
+	lease := t.TempDir()
+	dir := filepath.Join(lease, routeTestOldLease)
+	o := ownerTestCatalog(t, lease)
+	require.NoError(t, o.catalog.initCheckout(t.Context(), o.checkout, o.incarnation))
+	stages := ownerTestStages(t, routeTestSource, StageSearch, nil)
+	b, err := o.begin(t.Context(), routeTestOldLease, nil, stages[0].Witness)
+	require.NoError(t, err)
+	ownerTestPublish(t, b, stages)
+	w, r, err := b.head.ReconcilePublication(nil)
+	require.NoError(t, err)
+	require.NoError(t, b.head.Close())
+	require.NotZero(t, readPublicationBinding(vfs.Default, dir).id)
+	writeOwnerCrashRequest(t, lease, StageTables{
+		Dir: t.TempDir(), Incarnation: r.Incarnation, Base: r.WitnessDigest, Witness: w,
+	})
+	killHeadCrashChild(t, lease, "id-edit-create")
+
+	h, err := OpenHead(dir, r.Incarnation, w.Profile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, h.Close()) })
+	snap := h.OpenSnapshotWithPublicationID()
+	t.Cleanup(func() { require.NoError(t, snap.Close()) })
+	pinned, id, err := snap.PublicationWithID()
+	require.NoError(t, err)
+	require.Equal(t, w, pinned)
+	require.NoFileExists(t, filepath.Join(dir, publicationIDFile))
+	require.Zero(t, id)
 }
 
 // Candidate ingest and route selection are separate durable commits. A kill
@@ -259,7 +305,8 @@ func TestHeadPublicationCrashChild(t *testing.T) {
 	phase := os.Getenv(headCrashPhaseEnv)
 	lease := os.Args[len(os.Args)-1]
 	switch phase {
-	case "during", "after", "before-switch", "after-switch", headCrashAfterSelectedIngest, headCrashBeforeFirstRoute, headCrashEditDuring, headCrashEditAfter:
+	case "during", "after", "id-create", "id-rename", "id-edit-create",
+		"before-switch", "after-switch", headCrashAfterSelectedIngest, headCrashBeforeFirstRoute, headCrashEditDuring, headCrashEditAfter:
 	default:
 		t.Skip("isolated crash fixture child")
 	}
@@ -274,15 +321,21 @@ func TestHeadPublicationCrashChild(t *testing.T) {
 	}
 	options := headOptions()
 	fs := &headCrashFS{FS: options.FS, beforeManifestWrite: func() { waitForHeadCrash(t, phase) }}
+	switch phase {
+	case "id-create", "id-edit-create":
+		fs.beforeIDCreate = func() { waitForHeadCrash(t, phase) }
+	case "id-rename":
+		fs.beforeIDRename = func() { waitForHeadCrash(t, phase) }
+	}
 	options.FS = fs
 	dir := filepath.Join(lease, "head")
-	edit := phase == headCrashEditDuring || phase == headCrashEditAfter
+	edit := phase == headCrashEditDuring || phase == headCrashEditAfter || phase == "id-edit-create"
 	if edit {
 		dir = filepath.Join(lease, routeTestOldLease)
 	}
 	db, err := pebble.Open(dir, options)
 	require.NoError(t, err)
-	h := &Head{db: db, options: options, incarnation: stage.Incarnation, profile: stage.Witness.Profile}
+	h := &Head{db: db, options: options, incarnation: stage.Incarnation, profile: stage.Witness.Profile, directory: dir}
 	defer func() { require.NoError(t, h.Close()) }()
 	fs.armed.Store(phase == "during" || phase == headCrashEditDuring)
 	if edit {
@@ -294,7 +347,7 @@ func TestHeadPublicationCrashChild(t *testing.T) {
 	if phase == "after" || phase == headCrashEditAfter {
 		waitForHeadCrash(t, phase)
 	}
-	t.Fatal("ingest returned without reaching the armed MANIFEST write")
+	t.Fatal("publish returned without reaching the armed crash point")
 }
 
 func crashRouteCatalogChild(t *testing.T, lease, phase string, stage StageTables) {
@@ -347,14 +400,26 @@ type headCrashFS struct {
 	vfs.FS
 	armed               atomic.Bool
 	beforeManifestWrite func()
+	beforeIDCreate      func()
+	beforeIDRename      func()
 }
 
 func (fs *headCrashFS) Create(name string, category vfs.DiskWriteCategory) (vfs.File, error) {
+	if fs.beforeIDCreate != nil && filepath.Base(name) == publicationIDTemp {
+		fs.beforeIDCreate()
+	}
 	f, err := fs.FS.Create(name, category)
 	if err == nil && strings.HasPrefix(filepath.Base(name), "MANIFEST-") {
 		return &headCrashFile{File: f, fs: fs}, nil
 	}
 	return f, err
+}
+
+func (fs *headCrashFS) Rename(oldname, newname string) error {
+	if fs.beforeIDRename != nil && filepath.Base(newname) == publicationIDFile {
+		fs.beforeIDRename()
+	}
+	return fs.FS.Rename(oldname, newname)
 }
 
 type headCrashFile struct {
