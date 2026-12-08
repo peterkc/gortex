@@ -1,0 +1,149 @@
+package resolver
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+)
+
+func TestRebuildJSTSDirectoryFieldWithhold(t *testing.T) {
+	for _, kind := range []graph.EdgeKind{graph.EdgeReads, graph.EdgeWrites} {
+		t.Run(string(kind), func(t *testing.T) {
+			const caller, library = "src/use.ts", "src/lib.ts"
+			const pending = "unresolved::*.size"
+			candidate := rebuildWithholdNode(library+"::Foreign.size", "size", library, "typescript", graph.KindField)
+			candidate.Meta = map[string]any{"receiver": "Foreign"}
+			method := rebuildWithholdNode(library+"::Foreign.sizeMethod", "size", library, "typescript", graph.KindMethod)
+			method.Meta = candidate.Meta
+			wrong := &graph.Edge{From: caller, To: pending, Kind: kind, FilePath: caller, Line: 2, Meta: map[string]any{"receiver_type": "Missing"}}
+			owned := &graph.Edge{From: caller, To: pending, Kind: kind, FilePath: caller, Line: 3, Meta: map[string]any{"receiver_type": "Foreign"}}
+			facts := []store_pebble.ParseFacts{
+				rebuildWithholdFile(caller, "typescript", nil, wrong, owned),
+				rebuildWithholdFile(library, "typescript", []*graph.Node{candidate, method}),
+			}
+			checkRebuildWithhold(t, facts, []rebuildWithholdSite{{caller, 2, pending, kind}, {caller, 3, candidate.ID, kind}}, kind == graph.EdgeWrites)
+		})
+	}
+}
+
+func TestRebuildJSTSOffFileCallableWithhold(t *testing.T) {
+	for _, tc := range []struct {
+		name, lang, caller, candidateFile, id, want string
+		decl                                        graph.NodeKind
+		kind                                        graph.EdgeKind
+	}{
+		{"sibling", "typescript", "src/use.ts", "src/lib.ts", "src/lib.ts::Other.work", "unresolved::work", graph.KindMethod, graph.EdgeCalls},
+		{"sibling_arg", "javascript", "src/use.js", "src/lib.js", "src/lib.js::Other.work", "unresolved::work", graph.KindMethod, graph.EdgeArgOf},
+		{"remote_singleton", "typescript", "src/use.ts", "remote/lib.ts", "remote/lib.ts::work@3", "unresolved::work", graph.KindFunction, graph.EdgeCalls},
+		{"go_sibling", "go", "src/use.go", "src/lib.go", "src/lib.go::work", "src/lib.go::work", graph.KindFunction, graph.EdgeCalls},
+		{"go_remote", "go", "src/use.go", "remote/lib.go", "remote/lib.go::work", "remote/lib.go::work", graph.KindFunction, graph.EdgeCalls},
+		{"host_template", "vue", "src/use.vue", "src/lib.ts", "src/lib.ts::Other.work", "src/lib.ts::Other.work", graph.KindMethod, graph.EdgeCalls},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			language := tc.lang
+			if tc.name == "host_template" {
+				require.True(t, isJSTSPath(tc.caller), "import classification admits Vue hosts")
+				// The host path does not tell us whether this occurrence is script or template.
+				language = "typescript"
+			}
+			n := rebuildWithholdNode(tc.id, "work", tc.candidateFile, language, tc.decl)
+			nodes := []*graph.Node{n}
+			if tc.name == "sibling" {
+				nodes = append(nodes, rebuildWithholdNode("src/lib.ts::Second.work", "work", tc.candidateFile, tc.lang, tc.decl))
+			}
+			e := &graph.Edge{From: tc.caller, To: "unresolved::work", Kind: tc.kind, FilePath: tc.caller, Line: 2}
+			facts := []store_pebble.ParseFacts{
+				rebuildWithholdFile(tc.caller, tc.lang, nil, e),
+				rebuildWithholdFile(tc.candidateFile, language, nodes),
+			}
+			checkRebuildWithhold(t, facts, []rebuildWithholdSite{{tc.caller, 2, tc.want, tc.kind}}, false)
+		})
+	}
+}
+
+func TestRebuildJSTSOffFileCallableNeedsBinding(t *testing.T) {
+	const caller = "src/use.ts"
+	for _, tc := range []struct{ name, source, want string }{
+		{"script", "work();", "unresolved::work"},
+		{"unbound_module", "export {};\nwork();", "unresolved::work"},
+		{"named_import", "import { work } from './lib';\nwork();", "src/lib.ts::work"},
+		{"aliased_barrel", "import { publicWork as work } from './barrel';\nwork();", "src/lib.ts::work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := []store_pebble.ParseFacts{
+				rebuildWithholdTSFacts(t, caller, tc.source),
+				rebuildWithholdTSFacts(t, "src/lib.ts", `export function work() {}`),
+			}
+			if tc.name == "aliased_barrel" {
+				facts = append(facts, rebuildWithholdTSFacts(t, "src/barrel.ts", `export { work as publicWork } from './lib';`))
+			}
+			checkRebuildWithhold(t, facts, []rebuildWithholdSite{{caller, strings.Count(tc.source, "\n") + 1, tc.want, graph.EdgeCalls}}, false)
+		})
+	}
+}
+
+func TestRebuildJSTSExternNeedsFullPath(t *testing.T) {
+	const caller, spec = "src/use.ts", "example.test/sdk/pkg::Send"
+	const looseFile, fullFile = "a/wrong/pkg/api.ts", "z/example.test/sdk/pkg/api.ts"
+	for _, tc := range []struct {
+		name, want  string
+		loose, full bool
+	}{
+		{"loose_only", "unresolved::extern::" + spec, true, false},
+		{"later_full_path", fullFile + "::Send", true, true},
+		{"full_path", fullFile + "::Send", false, true},
+		{"true_miss", "unresolved::extern::" + spec, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := rebuildExternTestEdge(caller, caller, spec, 2)
+			facts := []store_pebble.ParseFacts{rebuildWithholdFile(caller, "typescript", nil, e)}
+			for _, f := range []struct {
+				file    string
+				include bool
+			}{{looseFile, tc.loose}, {fullFile, tc.full}} {
+				if f.include {
+					facts = append(facts, rebuildWithholdFile(f.file, "typescript", []*graph.Node{
+						rebuildWithholdNode(f.file+"::Send", "Send", f.file, "typescript", graph.KindFunction),
+					}))
+				}
+			}
+			// Own the terminal so the old miss can also be observed at both cuts.
+			facts[0].Nodes = append(facts[0].Nodes, rebuildWithholdNode("dep::"+spec, "sdk.Send", caller, "typescript", graph.KindFunction))
+			facts[0].File.NodeCount++
+			checkRebuildWithhold(t, facts, []rebuildWithholdSite{{caller, 2, tc.want, graph.EdgeCalls}}, false)
+		})
+	}
+}
+
+func TestRebuildJSTSExternStillRefusesCrossWorkspace(t *testing.T) {
+	const caller, spec = "src/use.ts", "other/pkg::Send"
+	ctx, b, opts := frontierFixture(t, 0)
+	src := rebuildWithholdNode(caller, caller, caller, "typescript", graph.KindFile)
+	foreign := rebuildExternTestNode("other/pkg/api.ts::Send", "Send", "other/pkg/api.ts", "other", "other-workspace", "typescript", graph.KindFunction)
+	e := rebuildExternTestEdge(caller, caller, spec, 2)
+	b.AddBatch([]*graph.Node{src, foreign}, []*graph.Edge{e})
+	want := rebuildFnPointerSaved(t, b)
+	require.NoError(t, runRebuildLinkFrontier(ctx, b, opts, nil, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
+		require.Len(t, page, 1)
+		direct := cloneFrameworkEdge(page[0])
+		require.ErrorContains(t, resolveRebuildExtern(ctx, f, direct, spec), "cross-workspace dependency eligibility")
+		require.Equal(t, page[0], direct)
+		moves, err := reduceRebuildMainPage(ctx, f, page)
+		require.ErrorIs(t, err, errRebuildMainRule)
+		require.ErrorContains(t, err, "cross-workspace dependency eligibility")
+		require.Empty(t, moves)
+		return nil
+	}))
+	require.Equal(t, want, rebuildFnPointerSaved(t, b))
+}
+
+func rebuildWithholdNode(id, name, file, language string, kind graph.NodeKind) *graph.Node {
+	return rebuildExternTestNode(id, name, file, "repo", "workspace", language, kind)
+}
+
+func rebuildWithholdFile(file, language string, nodes []*graph.Node, edges ...*graph.Edge) store_pebble.ParseFacts {
+	return rebuildEventFacts(file, language, append([]*graph.Node{rebuildWithholdNode(file, file, file, language, graph.KindFile)}, nodes...), edges...)
+}

@@ -129,6 +129,10 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	query.finish = func() error {
 		for i, id := range fields {
 			if id != "" {
+				// Directory locality is not JS/TS receiver ownership.
+				if i == sameDirField && rebuildJSTSSource(edge.FilePath) {
+					return nil
+				}
 				// A directory match alone cannot choose a Go field owner.
 				if i == sameDirField && ambiguousLocalField && lang == "go" {
 					return nil

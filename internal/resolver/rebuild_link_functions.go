@@ -193,11 +193,17 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 				}
 				return fmt.Errorf("%w: JS/TS import closure for %q in %q", errRebuildMainRule, target, e.FilePath)
 			case choices.dir.id != "":
+				if rebuildJSTSSource(e.FilePath) {
+					break // an off-file callable needs a binding, not a name match
+				}
 				pick = choices.dir
 				if choices.dirCount == 1 && e.Kind == graph.EdgeCalls && e.Origin == "" {
 					e.Origin, e.Confidence = graph.OriginASTResolved, 0.9
 				}
 			case choices.first.id != "":
+				if rebuildJSTSSource(e.FilePath) {
+					break // an off-file callable needs a binding, not a name match
+				}
 				pick = choices.first
 				if e.Origin == "" {
 					e.Origin = graph.OriginTextMatched

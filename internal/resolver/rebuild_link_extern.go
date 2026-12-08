@@ -84,6 +84,7 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	if caller != nil {
 		caller = &graph.Node{ID: caller.ID, RepoPrefix: caller.RepoPrefix, Language: caller.Language, FilePath: caller.FilePath, WorkspaceID: caller.WorkspaceID}
 	}
+	jsts := rebuildJSTSSource(edge.FilePath)
 	preferLocal := repo != "" && language == "go"
 	var precise, match, foreignFallback *graph.Node
 	return rebuildMainQuery{request: store_pebble.LinkRequest{Kind: store_pebble.LinkName, Key: symbol, Languages: languages, AllRepos: true}, charge: rebuildMainCallerCharge(caller), consider: func(n *graph.Node) error {
@@ -111,6 +112,9 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			dir := filePathDir(n.FilePath)
 			if cross {
 				dirHit = dirMatchesImport(dir, importPath)
+			} else if jsts {
+				// A last-component hit must not stop the scan before a full match.
+				dirHit = dir == importPath || strings.HasSuffix(dir, "/"+importPath)
 			} else {
 				dirHit = strings.HasSuffix(dir, "/"+lastPathComponent(importPath)) || dir == importPath || strings.HasSuffix(dir, importPath)
 			}
@@ -171,6 +175,9 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			return nil
 		}
 
+		if jsts {
+			return nil // no binding and no independently proved terminal
+		}
 		if isStdlibLike(importPath) {
 			if caller == nil {
 				repo = sourceSpellingRepoPrefix(edge.From)
