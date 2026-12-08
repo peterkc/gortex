@@ -1,0 +1,8 @@
+# b3 MVP reads patch4 (get_file_summary) head a9b413c4 PRE-HANDOFF GREEN (race): patch4/full/SELECTORS.txt (mcp) + store_pebble whole + graph whole
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMVPFileSummary(PinnedProfile|TaggedFormats|MomentumRiderMiss|TightBudgetAndUntaggedReplies)|TestRebuildFileSummary(Validator.*|ReducerCounts|ReducerD61FirstWinner|CollectorRefusesWrongOwnerAndCancellation|TagSlotIgnoresNestedFields))$
+pkg ./internal/graph/store_pebble .
+pkg ./internal/graph .
