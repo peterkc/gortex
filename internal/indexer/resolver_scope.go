@@ -172,6 +172,6 @@ func (idx *Indexer) logResolvePass(stats *resolver.ResolveStats, elapsed time.Du
 
 func logJSTSMemberCallsWithheld(logger *zap.Logger, count int) {
 	if count > 0 {
-		logger.Warn("JS/TS member-call rule withheld free-function name matches", zap.Int("count", count))
+		logger.Warn("JS/TS member-call rule withheld name-only matches", zap.Int("count", count))
 	}
 }

@@ -1814,7 +1814,7 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 	// can bind it to a method in that repository.
 	withhold := IsJSTSMemberCall(e)
 	for _, c := range candidates {
-		if withhold || c.Kind != graph.KindMethod {
+		if c.Kind != graph.KindMethod {
 			continue
 		}
 		if !reachable(c.RepoPrefix) {
@@ -1822,6 +1822,10 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		}
 		if !cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), "") {
 			continue
+		}
+		if withhold {
+			cr.recordWithheldMemberCall(e, stats)
+			return
 		}
 		e.To = c.ID
 		stats.Resolved++

@@ -379,7 +379,7 @@ function missing(receiver) { return receiver.absent(); }`+"\n"+tc.source)
 						}
 						assertJSCallTarget(t, g, prefix+"caller.js::alias", want)
 					}
-					notices := logs.FilterMessage("JS/TS member-call rule withheld free-function name matches").All()
+					notices := logs.FilterMessage("JS/TS member-call rule withheld name-only matches").All()
 					if tc.count == 0 {
 						require.Empty(t, notices)
 					} else {
@@ -416,6 +416,16 @@ function semantic(receiver) { return receiver.work(); }`)
 	writeFile(t, filepath.Join(root, typedCaller), `import { Remote } from '../dependency/control.ts';
 function typed() { const r: Remote = new Remote(); return r.run(); }`)
 	writeFile(t, filepath.Join(root, "dependency/control.ts"), `export class Remote { run() {} }`)
+	files := []string{caller, typedCaller}
+	for _, ext := range []string{".js", ".ts"} {
+		singleton := "dependency/singleton" + ext
+		consumer := "app/consumer" + ext
+		writeFile(t, filepath.Join(root, singleton), `export class Remote { transmit() {} }
+export const service = new Remote()`)
+		writeFile(t, filepath.Join(root, consumer), `import { service as svc } from '../`+singleton+`';
+export function send() { return svc.transmit(); }`)
+		files = append(files, consumer)
+	}
 	for _, repo := range repos {
 		builderGit(t, repo.Path, "add", "-A")
 		builderGit(t, repo.Path, "commit", "-q", "-m", "fixture")
@@ -446,7 +456,7 @@ function typed() { const r: Remote = new Remote(); return r.run(); }`)
 				case "full":
 					require.NoError(t, mi.RunPreEnrichResolve(t.Context(), nil, nil))
 				case "scoped":
-					require.NoError(t, mi.RunPreEnrichResolveFiles(t.Context(), []string{caller, typedCaller}, nil))
+					require.NoError(t, mi.RunPreEnrichResolveFiles(t.Context(), files, nil))
 					assert.Equal(t, 0, logs.FilterMessage("cross-repo resolve: pass start").Len(), "scoped resolve fell back to a full pass")
 				case "catch_up":
 					_, err := mi.runMasterResolveWithStats(t.Context(), nil, true, nil)
@@ -461,6 +471,18 @@ function typed() { const r: Remote = new Remote(); return r.run(); }`)
 					}
 				}
 				assert.ElementsMatch(t, []string{dependency, dependency + "::ignored"}, imports)
+				// gtx-xblb.38 tracks using module evidence to resolve these receivers.
+				for _, ext := range []string{".js", ".ts"} {
+					consumer := "app/consumer" + ext
+					var targets []string
+					for _, e := range g.GetOutEdges(consumer) {
+						if e.Kind == graph.EdgeImports {
+							targets = append(targets, e.To)
+						}
+					}
+					assert.Contains(t, targets, "dependency/singleton"+ext+"::service")
+					assertJSCallTarget(t, g, consumer+"::send", "unresolved::*.transmit")
+				}
 				assertJSCallTarget(t, g, caller+"::alias", "unresolved::*.map")
 				for _, control := range []struct {
 					from, to, origin string
@@ -479,12 +501,13 @@ function typed() { const r: Remote = new Remote(); return r.run(); }`)
 						assert.Equal(t, control.origin, calls[0].Origin, control.from)
 					}
 				}
-				notices := logs.FilterMessage("JS/TS member-call rule withheld free-function name matches").All()
+				notices := logs.FilterMessage("JS/TS member-call rule withheld name-only matches").All()
 				if route == "catch_up" {
 					require.Empty(t, notices)
 				} else {
 					require.Len(t, notices, 1)
-					assert.EqualValues(t, 1, notices[0].ContextMap()["count"])
+					// Count map once (local and cross-repo), plus one transmit per language.
+					assert.EqualValues(t, 3, notices[0].ContextMap()["count"])
 				}
 			})
 		}
@@ -520,7 +543,7 @@ func TestJSTSMemberFunctionNoticeMergesResolveWorkers(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, mi.Close(context.Background())) })
 	require.NoError(t, mi.RunPreEnrichResolve(t.Context(), nil, nil))
 
-	notices := logs.FilterMessage("JS/TS member-call rule withheld free-function name matches").All()
+	notices := logs.FilterMessage("JS/TS member-call rule withheld name-only matches").All()
 	require.Len(t, notices, 1)
 	assert.EqualValues(t, 2, notices[0].ContextMap()["count"])
 }
