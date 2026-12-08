@@ -225,6 +225,10 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 							return err
 						}
 						if isInterface {
+							// An interface name does not identify the implementation.
+							if rebuildJSTSSource(edge.FilePath) {
+								return nil
+							}
 							e.Meta = maps.Clone(e.Meta)
 							if e.Meta == nil {
 								e.Meta = make(map[string]any, 1)

@@ -344,6 +344,12 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	return path, nil
 }
 
+// Host templates can carry JS/TS imports, but their recording path alone
+// does not identify a JS/TS source occurrence.
+func rebuildJSTSSource(file string) bool {
+	return isJSTSPath(file) && !rebuildJSTSUncapturedHost(file)
+}
+
 func rebuildJSTSUncapturedHost(file string) bool {
 	switch jsTSExt(file) {
 	case ".vue", ".svelte", ".astro":
