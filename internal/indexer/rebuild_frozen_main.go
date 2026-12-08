@@ -153,6 +153,7 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 	}); err != nil {
 		return err
 	}
+	var aliasProbe func(string) (bool, error)
 	return resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
 		RequireRelativeCallEndpoint: true,
 
@@ -183,7 +184,10 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 			if err := loadNamespace(); err != nil {
 				return "", err
 			}
-			file, err = rebuildCallAliasFile(point, ns.probeFile)
+			if aliasProbe == nil {
+				aliasProbe = ns.callAliasProbe()
+			}
+			file, err = rebuildCallAliasFile(point, aliasProbe)
 			if err != nil || file == "" {
 				return "", err
 			}
