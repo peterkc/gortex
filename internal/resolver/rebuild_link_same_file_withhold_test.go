@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -50,13 +51,26 @@ func TestRebuildJSTSBareNamesKeepSameFileFunctions(t *testing.T) {
 		{"arrow_callable", "export {};\nconst work = () => {};\nwork();", file, 3},
 		{"script_function", "function work() {}\nwork();", file, 2},
 		{"method_and_function", "export class Other { work() {} }\nfunction work() {}\nwork();", file, 3},
-		// Known limit: the local capture does not record which declaration the
-		// spelling names. This parameter shadows the function, not the method.
-		{"parameter_shadowing_function_residual", "export function work() {}\nexport function Caller(work: () => void) {\n  work();\n}", file + "::Caller", 3},
+		{"parameter_in_other_function", "export function work() {}\nexport function Other(work: () => void) {}\nexport function Caller() {\n  work();\n}", file + "::Caller", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			facts := rebuildWithholdTSFacts(t, file, tc.source)
 			checkRebuildWithhold(t, []store_pebble.ParseFacts{facts}, []rebuildWithholdSite{{tc.from, tc.line, file + "::work", graph.EdgeCalls}}, false)
+		})
+	}
+}
+
+func TestRebuildJSTSBareNamesWithholdParameterCalls(t *testing.T) {
+	const file = "src/use.ts"
+	for _, tc := range []struct{ name, prefix string }{
+		{"parameter_shadows_function", "export function work() {}\n"},
+		{"parameter_shadows_function_with_method", "export class Other { work() {} }\nexport function work() {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := rebuildWithholdTSFacts(t, file, tc.prefix+`export function Caller(work: () => void) {
+  work();
+}`)
+			checkRebuildWithhold(t, []store_pebble.ParseFacts{facts}, []rebuildWithholdSite{{file + "::Caller", strings.Count(tc.prefix, "\n") + 2, "unresolved::work", graph.EdgeCalls}}, true)
 		})
 	}
 }

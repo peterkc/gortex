@@ -92,7 +92,8 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 	web := isJSTSPath(e.FilePath)
 	dir := filePathDir(e.FilePath)
 	var all, typed, arity, typedArity rebuildFunctionChoices
-	var extension bool
+	var extension, parameterShadow bool
+	checkParameter := e.Kind == graph.EdgeCalls && !member && rebuildJSTSSource(e.FilePath)
 	scope := newRebuildFunctionScope(&e, caller, target)
 	if scope.lang == "cpp" {
 		scope.rankedCpp = &rebuildCppOverload{argHints: scope.cppArgs}
@@ -107,6 +108,11 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 	return rebuildMainQuery{request: req, charge: charge, consider: func(n *graph.Node) error {
 		if !rebuildFunctionCandidateEligible(&e, n) {
 			return nil
+		}
+		// The call capture only says "local". The extracted parameter ID
+		// carries its owner, so a same-file function cannot claim this call.
+		if checkParameter && n.Kind == graph.KindParam && n.FilePath == e.FilePath && strings.HasPrefix(n.ID, e.From+"#param:") {
+			parameterShadow = true
 		}
 		scope.consider(n)
 		extension = extension || isCSharpExtension(n)
@@ -124,6 +130,9 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 		}
 		return nil
 	}, finish: func() error {
+		if parameterShadow {
+			return nil // keep the original call pending without trying a lower rank
+		}
 		if all.count == 0 {
 			*edge = e
 			return nil
