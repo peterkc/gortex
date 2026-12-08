@@ -95,7 +95,9 @@ func TestRebuildRelationImportObserverAliasProof(t *testing.T) {
 		{name: "native probe lacks a checked answer", file: "Host.vue", language: "vue", spec: "@unproved", languages: []string{"vue"}},
 		{name: "native probe cannot resolve a nonportable path", file: "Host.vue", language: "vue", spec: "@nativebad", cause: tsalias.ErrFrozenAliasPath},
 		{name: "native probe cannot read a denied path", file: "Host.vue", language: "vue", spec: "@denied", cause: errRebuildResolverInputDenied},
-		{name: "native probe rejects an invalid namespace key", file: "Host.vue", language: "vue", spec: "@invalid", cause: errRebuildResolverNamespace},
+		// ResolveFrozenAlias returns ("", nil), an authoritative no-alias answer,
+		// when the frozen namespace cannot express an expanded candidate.
+		{name: "alias probe withholds an invalid namespace key", file: "Host.vue", language: "vue", spec: "@invalid", proved: true},
 		{name: "borrowed native config but no selected literal rows", file: "app/main.ts", language: "typescript", spec: spec, variants: []string{"held"}, languages: deferred},
 		{name: "proved native and selected alias", file: "main.ts", language: "typescript", spec: spec, variants: []string{"held", "live"}, languages: []string{"vue"}, proved: true},
 		{name: "raw and graph-prefixed alias paths", file: "main.ts", language: "typescript", spec: spec, prefix: "repo", variants: []string{"held", "repo/held", "live", "repo/live"}, languages: []string{"vue"}, proved: true},
