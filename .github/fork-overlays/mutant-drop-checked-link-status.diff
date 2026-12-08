@@ -1,0 +1,14 @@
+diff --git a/internal/mcp/rebuild_callers_render.go b/internal/mcp/rebuild_callers_render.go
+--- a/internal/mcp/rebuild_callers_render.go
++++ b/internal/mcp/rebuild_callers_render.go
+@@ -14,10 +14,6 @@
+ // rebuildCallerLinkStatus projects checked node-free calls at render time.
+ // The scan already rejected invalid status or an unrecognized platform target.
+ func rebuildCallerLinkStatus(e *graph.Edge) string {
+-	if graph.IsBuiltinStub(e.To) {
+-		status, _ := e.LinkStatus()
+-		return string(status)
+-	}
+ 	return ""
+ }
+ 
