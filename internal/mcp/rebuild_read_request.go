@@ -47,6 +47,7 @@ type rebuildRead struct {
 	manifestOnly       bool
 	budgetTOON         bool
 	symbolPageRendered bool
+	callersRendered    bool
 
 	exploreRankRequired      bool
 	exploreRelationsRequired bool
@@ -317,7 +318,7 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 	}
 	// Pinned symbol pages have already fitted the rider against the rows
 	// committed to the cursor. Errors still go through normal decoration.
-	if profile && !res.IsError && req.Params.Name == "search_symbols" && read.symbolPageRendered {
+	if profile && !res.IsError && (req.Params.Name == "search_symbols" && read.symbolPageRendered || req.Params.Name == "get_callers" && read.callersRendered) {
 		return res, nil
 	}
 	return read.decorate(req, res, profile, incomplete || read.nameOnly || read.manifestOnly, coverage), nil

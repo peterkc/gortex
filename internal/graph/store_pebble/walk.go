@@ -81,6 +81,13 @@ type ProfileAdjacencyWork struct {
 // VisitProfileAdjacencyContext reads one incident row at a time, verifying
 // its key before visiting it. The caller checks stage, coverage and endpoints.
 func (s *Snapshot) VisitProfileAdjacencyContext(ctx context.Context, id string, dir graph.Direction, work *ProfileAdjacencyWork, wantMeta func(*graph.Edge) bool, visit func(*graph.Edge, [16]byte) error) error {
+	return s.ScanProfileAdjacencyContext(ctx, id, dir, work, wantMeta, func(e *graph.Edge, identity [16]byte) (bool, error) {
+		return true, visit(e, identity)
+	})
+}
+
+// ScanProfileAdjacencyContext is the stoppable form of VisitProfileAdjacencyContext.
+func (s *Snapshot) ScanProfileAdjacencyContext(ctx context.Context, id string, dir graph.Direction, work *ProfileAdjacencyWork, wantMeta func(*graph.Edge) bool, visit func(*graph.Edge, [16]byte) (bool, error)) error {
 	tag := byte(edgeOut)
 	if dir == graph.DirectionBackward {
 		tag = edgeIn
@@ -120,7 +127,7 @@ func (s *Snapshot) VisitProfileAdjacencyContext(ctx context.Context, id string, 
 			work.PeakRows = max(work.PeakRows, work.pending)
 			defer func() { work.pending-- }()
 		}
-		return true, visit(e, identity)
+		return visit(e, identity)
 	})
 }
 

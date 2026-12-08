@@ -42,6 +42,10 @@ func (s *Server) rebuildPilotLeaf(req, leaf mcp.CallToolRequest) (mcp.CallToolRe
 	return leaf, nil
 }
 
+func pilotReadLeaf(leaf string) bool {
+	return leaf == "get_callers" || pilotSymbolRefusal(leaf)
+}
+
 func pilotSymbolRefusal(leaf string) bool {
 	return leaf == "get_symbol" || leaf == "get_symbol_source"
 }
