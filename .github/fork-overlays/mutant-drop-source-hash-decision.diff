@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_callers_dynamic.go b/internal/mcp/rebuild_callers_dynamic.go
+--- a/internal/mcp/rebuild_callers_dynamic.go
++++ b/internal/mcp/rebuild_callers_dynamic.go
+@@ -89,7 +89,8 @@
+ 	}
+ 	// Content in the manifest is BLAKE3 of the whole file, not of the
+ 	// symbol body. Only scan the buffer we just verified.
+-	if int64(len(raw)) != manifest.Size || blake3.Sum256(raw) != manifest.Content {
++	_ = blake3.Sum256(raw)
++	if int64(len(raw)) != manifest.Size {
+ 		return nil, rebuildBoundarySourceRefusal("source changed since pin")
+ 	}
+ 	return raw, nil

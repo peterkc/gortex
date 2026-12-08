@@ -1,0 +1,26 @@
+--- a/internal/query/name_only_owned.go
++++ b/internal/query/name_only_owned.go
+@@ -24,6 +24,7 @@
+ 		edge *graph.Edge
+ 		from *graph.Node
+ 	}
++	const mutantCandidateCap = NameOnlyCandidateCap + 1
+ 	var selected []candidate
+ 	total := 0
+ 	err := reader.VisitOwnedPlaceholderSites(ctx, owner, graph.UnresolvedNameCandidateIDs(seed), func(edge *graph.Edge, from *graph.Node, maybeBound bool) error {
+@@ -53,12 +54,12 @@
+ 			other := selected[i].edge
+ 			return cmp.Or(cmp.Compare(other.FilePath, edge.FilePath), cmp.Compare(other.Line, edge.Line), cmp.Compare(other.From, edge.From)) > 0
+ 		})
+-		if i == NameOnlyCandidateCap {
++		if i == mutantCandidateCap {
+ 			return nil
+ 		}
+-		if len(selected) < NameOnlyCandidateCap {
++		if len(selected) < mutantCandidateCap {
+ 			if selected == nil {
+-				selected = make([]candidate, 0, NameOnlyCandidateCap)
++				selected = make([]candidate, 0, mutantCandidateCap)
+ 			}
+ 			selected = append(selected, candidate{})
+ 		}

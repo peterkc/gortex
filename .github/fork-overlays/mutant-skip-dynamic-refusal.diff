@@ -1,0 +1,15 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -89,10 +89,7 @@
+ 		return nil, err
+ 	}
+ 	if seed != nil {
+-		boundaries, dynamic, err := walk.callerBoundaries(ctx, seed)
+-		if err != nil {
+-			return nil, err
+-		}
++		boundaries, dynamic, _ := walk.callerBoundaries(ctx, seed)
+ 		if len(boundaries) != 0 {
+ 			sg.Boundaries = boundaries
+ 			sg.LowerBound = graph.LowerBoundCaveat(boundaries)
