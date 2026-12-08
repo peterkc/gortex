@@ -47,6 +47,43 @@ func (s *goModuleSaveReadCounter) countRows(ids []string, rows map[string][]*gra
 	}
 }
 
+func TestGoModuleSaveIncomingReadRefusesMissingCapability(t *testing.T) {
+	for _, backend := range []string{"wrapped_memory", "delta_writer"} {
+		t.Run(backend, func(t *testing.T) {
+			base := graph.New()
+			provider := &graph.Node{ID: "repo/p/a.go::F", Name: "F", FilePath: "repo/p/a.go", Kind: graph.KindFunction, Language: "go", RepoPrefix: "repo"}
+			caller := &graph.Node{ID: "repo/q/use.go::Use", Name: "Use", FilePath: "repo/q/use.go", Kind: graph.KindFunction, Language: "go", RepoPrefix: "repo"}
+			const member = "dep::example.test/m/p::F"
+			base.AddBatch([]*graph.Node{provider, caller}, []*graph.Edge{{
+				From: caller.ID, To: parkedGoPackage, Kind: graph.EdgeCalls, FilePath: caller.FilePath, Line: 1,
+				Meta: map[string]any{"go_extern_target": member},
+			}})
+			counter := &goModuleSaveReadCounter{Store: base}
+			// Hide the optional method but keep the ordinary read available to detect a fallback.
+			var g graph.Store = struct{ graph.Store }{counter}
+			if backend == "delta_writer" {
+				g = graph.NewDeltaWriter(counter, nil)
+			}
+			r := New(g)
+			core, logs := observer.New(zap.WarnLevel)
+			r.SetLogger(zap.New(core))
+			r.SetGoModules(map[string]string{"repo": "example.test/m"})
+
+			require.Empty(t, r.ResolveGoModuleIncomingForFiles([]string{provider.FilePath}))
+			require.Zero(t, counter.rows, "the probe must not fall back to an unbounded read")
+			warnings := logs.FilterMessage("resolver: incoming stub admission refused").All()
+			require.Len(t, warnings, 1)
+			fields := warnings[0].ContextMap()
+			require.Equal(t, "go_module_incoming", fields["leg"])
+			require.Equal(t, "graph does not support bounded incoming edges with metadata", fields["error"])
+			outgoing := g.GetOutEdges(caller.ID)
+			require.Len(t, outgoing, 1)
+			require.Equal(t, parkedGoPackage, outgoing[0].To)
+			require.Equal(t, member, outgoing[0].Meta["go_extern_target"])
+		})
+	}
+}
+
 func TestGoModuleSaveIncomingReadBound(t *testing.T) {
 	const limit = graph.MaxIncomingSourceCandidateRows
 	const member = "dep::example.test/m/p::F"
