@@ -10,29 +10,44 @@ import (
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
-// callAliasSubstitution requires coverage of both names at every directory on
-// the caller's ancestry. A present no-scope config is still a competing file.
-func (rows rebuildTSAliasConfigs) callAliasSubstitution(caller, spec string) string {
+// callAliasSubstitution requires both the config facts and the spelling-aware
+// namespace to prove one exact root tsconfig.json and no competing config.
+func (rows rebuildTSAliasConfigs) callAliasSubstitution(caller, spec string, probe func(string) (bool, error)) (string, error) {
 	root := rows["tsconfig.json"]
 	if !root.Present || root.Config == nil {
-		return ""
+		return "", nil
+	}
+	point := root.CallAliases.Substitution(spec)
+	if point == "" {
+		return "", nil
 	}
 	for dir := path.Dir(caller); ; dir = path.Dir(dir) {
 		if tsalias.SkipDirName(path.Base(dir)) {
-			return ""
+			return "", nil
 		}
 		for _, name := range [...]string{"jsconfig.json", "tsconfig.json"} {
 			key := path.Join(dir, name)
-			if key != "tsconfig.json" {
-				if row, ok := rows[key]; !ok || row.Present {
-					return ""
-				}
+			wantPresent := key == "tsconfig.json"
+			if row, ok := rows[key]; !ok || row.Present != wantPresent {
+				return "", nil
+			}
+			present, err := probe(key)
+			if rebuildCallAliasUnproved(err) {
+				return "", nil
+			}
+			if err != nil || present != wantPresent {
+				return "", err
 			}
 		}
 		if dir == "." {
-			return root.CallAliases.Substitution(spec)
+			return point, nil
 		}
 	}
+}
+
+func rebuildCallAliasUnproved(err error) bool {
+	var unproved rebuildNamespaceNoAnswer
+	return errors.As(err, &unproved) || errors.Is(err, errRebuildResolverInputDenied)
 }
 
 // rebuildCallAliasFile proves an exact file point from the checked namespace.
@@ -58,8 +73,7 @@ func rebuildCallAliasFile(point string, probe func(string) (bool, error)) (strin
 		}
 		present, err := probe(key)
 		if err != nil {
-			var unproved rebuildNamespaceNoAnswer
-			if errors.As(err, &unproved) || errors.Is(err, errRebuildResolverInputDenied) {
+			if rebuildCallAliasUnproved(err) {
 				return "", nil
 			}
 			return "", err

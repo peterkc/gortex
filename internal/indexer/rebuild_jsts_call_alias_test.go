@@ -43,7 +43,10 @@ func TestRebuildJSTSCallAliasReplay(t *testing.T) {
 			_, aliases, err := openRebuildResolverConfigFacts(t.Context(), lease, digest)
 			require.NoError(t, err)
 			require.Equal(t, f, aliases["tsconfig.json"])
-			require.Equal(t, tc.want, aliases.callAliasSubstitution("app/use.ts", "@lib/exact"))
+			probe := func(key string) (bool, error) { return key == "tsconfig.json", nil }
+			point, err := aliases.callAliasSubstitution("app/use.ts", "@lib/exact", probe)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, point)
 			if tc.name != "missingFact" {
 				return
 			}
@@ -57,7 +60,9 @@ func TestRebuildJSTSCallAliasReplay(t *testing.T) {
 			_, aliases, err = openRebuildResolverConfigFacts(t.Context(), lease, blake3.Sum256(old))
 			require.ErrorContains(t, err, "sidecar format")
 			require.Nil(t, aliases)
-			require.Empty(t, aliases.callAliasSubstitution("app/use.ts", "@lib/exact"))
+			point, err = aliases.callAliasSubstitution("app/use.ts", "@lib/exact", probe)
+			require.NoError(t, err)
+			require.Empty(t, point)
 		})
 	}
 }
@@ -188,7 +193,54 @@ func TestRebuildJSTSCallAliasAncestry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := rebuildTSAliasConfigs{"tsconfig.json": root, "jsconfig.json": {}, tc.dir + "/tsconfig.json": {}, tc.dir + "/jsconfig.json": {}}
 			tc.mutate(rows)
-			require.Equal(t, tc.want, rows.callAliasSubstitution(tc.dir+"/use.ts", "@lib/exact"))
+			point, err := rows.callAliasSubstitution(tc.dir+"/use.ts", "@lib/exact", func(key string) (bool, error) {
+				return key == "tsconfig.json", nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, point)
+		})
+	}
+}
+
+func TestRebuildJSTSCallAliasConfigSpelling(t *testing.T) {
+	const raw = `{"compilerOptions":{"paths":{"@lib/exact":["./lib/f.ts"]}}}`
+	native, err := tsalias.ParseFrozenAliasConfig([]byte(raw))
+	require.NoError(t, err)
+	rows := rebuildTSAliasConfigs{
+		"tsconfig.json": {Present: true, Config: native, CallAliases: tsalias.ParseFrozenCallAliases([]byte(raw))},
+		"jsconfig.json": {}, "app/tsconfig.json": {}, "app/jsconfig.json": {},
+		"app/sub/tsconfig.json": {}, "app/sub/jsconfig.json": {},
+	}
+	for _, tc := range []struct {
+		name, root, rival, want string
+		closeApp                bool
+	}{
+		{"clear", "tsconfig.json", "", "lib/f.ts", true},
+		{"foldedTSConfig", "tsconfig.json", "app/TSCONFIG.json", "", true},
+		{"foldedJSConfig", "tsconfig.json", "app/JsConfig.json", "", true},
+		{"rootCollision", "tsconfig.json", "TSConfig.json", "", true},
+		{"rootWrongSpelling", "TSConfig.json", "", "", true},
+		{"rootMissing", "", "", "", true},
+		{"unclosedAncestor", "tsconfig.json", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var ns rebuildResolverNamespace
+			require.NoError(t, ns.add(rebuildNamespaceRow{"app", rebuildNamespaceDirectory}))
+			require.NoError(t, ns.add(rebuildNamespaceRow{"app/sub", rebuildNamespaceDirectory}))
+			for _, file := range []string{tc.root, tc.rival} {
+				if file != "" {
+					require.NoError(t, ns.add(rebuildNamespaceRow{file, rebuildNamespaceRegular}))
+				}
+			}
+			require.NoError(t, ns.add(rebuildNamespaceRow{"app/sub", rebuildNamespaceCloseExact}))
+			if tc.closeApp {
+				require.NoError(t, ns.add(rebuildNamespaceRow{"app", rebuildNamespaceCloseExact}))
+			}
+			require.NoError(t, ns.add(rebuildNamespaceRow{".", rebuildNamespaceCloseExact}))
+			require.NoError(t, ns.freeze())
+			point, err := rows.callAliasSubstitution("app/sub/use.ts", "@lib/exact", ns.callAliasProbe())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, point)
 		})
 	}
 }
