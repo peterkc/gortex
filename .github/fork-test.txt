@@ -1,0 +1,6 @@
+# b3 budget fitting fix3 head 0d52b9f7 pre-handoff GREEN (impl budget selectors); information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPBudgetFallback|TestRebuildMCPBudgetRowsAndCapture|TestRebuildBudgetPrefixReservation|TestRebuildMCPBudgetFormats|TestResponseBudgetContractMatrix|TestRebuildMCPSessionMomentum|TestRebuildMCPPinnedResponseRecut|TestRebuildMCPExploreRankedParity|TestRebuildMCPExportCypherWire)$
