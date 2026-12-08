@@ -24,16 +24,26 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	for _, variant := range []string{"mixed-held", "mixed-clear"} {
+	for _, variant := range []string{"mixed-held", "mixed-clear", "relative-held"} {
 		t.Run(variant, func(t *testing.T) {
 			root, src := rebuildInputFixture(t)
-			fixture := filepath.Join("testdata/p2-link-truth/roster/fixtures", variant)
-			require.NoError(t, os.CopyFS(root, os.DirFS(fixture)))
 			cfg := config.Default().Index
 			cfg.Workers = 2
 			cfg.SkipUntrackedAssets = false
 			reg := parser.NewRegistry()
 			languages.RegisterAll(reg)
+			if variant == "relative-held" {
+				// The exact basename makes './held' select a deferred input.
+				reg.Register(rebuildDeferredIndexExtractor{languages.NewJSONExtractor()})
+				writeRebuildTSAliasFixtureFile(t, root, "held/index.ts", `{"f":1}`)
+				writeRebuildTSAliasFixtureFile(t, root, "direct.ts", "import { f } from './held';\nexport function direct() { return f(); }\n")
+				writeRebuildTSAliasFixtureFile(t, root, "via_barrel.ts", "import { f } from './barrel';\nexport function viaBarrel() { return f(); }\n")
+				writeRebuildTSAliasFixtureFile(t, root, "barrel.ts", `export { f } from './component.vue';`)
+				writeRebuildTSAliasFixtureFile(t, root, "component.vue", `<script lang="ts">export function f() { return 1; }</script>`)
+			} else {
+				fixture := filepath.Join("testdata/p2-link-truth/roster/fixtures", variant)
+				require.NoError(t, os.CopyFS(root, os.DirFS(fixture)))
+			}
 			idx := New(graph.New(), reg, cfg, zap.NewNop())
 			t.Cleanup(idx.Close)
 			req := rebuildBuildRequest{
@@ -85,6 +95,11 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 					check(t, s)
 				})
 			}
+			if variant == "relative-held" {
+				req.Recipes["vue"] = rebuildDigest{3}
+				run(t, checkRebuildRelativeHeldCalls)
+				return
+			}
 			callerCause := ""
 			if variant == "mixed-held" {
 				callerCause = "ts-alias"
@@ -128,6 +143,37 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 						"expected weak fallback or guard revert, got %s (%s): %v", weak.To, weak.Origin, weak.Meta)
 				})
 			})
+		})
+	}
+}
+
+func checkRebuildRelativeHeldCalls(t *testing.T, s *store_pebble.Snapshot) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, file, module, heldFile, deferred string
+	}{
+		{"direct_held_target", "direct.ts", "./held", "held/index.ts", "json"},
+		{"unresolved_behind_barrel", "via_barrel.ts", "./barrel", "component.vue", "vue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotNil(t, s.GetNode(tc.file))
+			held := s.GetNode(tc.heldFile)
+			require.NotNil(t, held)
+			require.Equal(t, tc.deferred, held.Language)
+			call := rebuildHeldScopeFileCall(t, s, tc.file)
+			assert.Equal(t, "unresolved::f", call.To)
+			assert.Equal(t, []string{"import", tc.module, "f", ""}, call.Meta[graph.RebuildJSTSCallMeta])
+			// A specific held-endpoint receipt subsumes the coarse held-scope row.
+			// Only walking the re-export sees the held endpoint for via_barrel.ts.
+			var partial *store_pebble.ErrLinksNotAvailable
+			require.ErrorAs(t, s.RequireRelationCoverageContext(t.Context(), []string{"typescript"}, []string{tc.file}), &partial)
+			assert.Equal(t, []string{tc.deferred}, partial.Languages)
+			require.Len(t, partial.Affected, 1)
+			scope := partial.Affected[0]
+			assert.Positive(t, scope.Count)
+			assert.Equal(t, store_pebble.RebuildIsolationAffectedScope{
+				FilePath: tc.file, SupportedLanguage: "typescript", DeferredLanguage: tc.deferred, Cause: "held-endpoint", Count: scope.Count,
+			}, scope)
 		})
 	}
 }
