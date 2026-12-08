@@ -1,0 +1,7 @@
+# b3 MVP main stack (patch4 fix2 + allowlist fix1 + Full controls) head 452617fb PRE-HANDOFF GREEN (race): pilot-allowlist/fix1 SELECTORS (12) + 3 Full controls tests in one mcp line, + ./internal/graph whole (fence)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMVPPilotRegistryAllowlist|TestRebuildMVPPilotRankedExploreAllowlist|TestRebuildMVPPilotRefusalPrecedence|TestRebuildMVPPilotHeadFollowsLease|TestRebuildMVPPilotSymbolModesRefuse|TestRebuildMVPPilotCursorReplaySameWitness|TestRebuildMVPFileSummaryPinnedProfile|TestRebuildMVPUsagePinnedProfile|TestRebuildMCPExploreDeclarations|TestRebuildMCPExploreRankedProof|TestRebuildMCPExportCypherCheckpointOneBytes|TestRebuildMCPFindFilesManifest|TestRebuildMVPPilotFullRankedExplore|TestRebuildMVPPilotFullGetCallers|TestRebuildMVPPilotFullTracePath)$
+pkg ./internal/graph .
