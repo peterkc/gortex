@@ -135,6 +135,8 @@ type ResolveStats struct {
 	Resolved   int `json:"resolved"`
 	Unresolved int `json:"unresolved"`
 	External   int `json:"external"`
+
+	JSTSMemberCallsWithheld JSTSMemberCallRefusals `json:"-"`
 	// LSP* exposes the deferred whole-pass circuit-breaker outcome. These are
 	// diagnostic counters: skipped edges keep the heuristic result produced by
 	// the normal resolve cascade and remain eligible for a later full pass.
@@ -1339,6 +1341,7 @@ func (r *Resolver) ResolveAllContext(ctx context.Context) (*ResolveStats, error)
 				total.Resolved += perWorkerStats[i].Resolved
 				total.Unresolved += perWorkerStats[i].Unresolved
 				total.External += perWorkerStats[i].External
+				total.JSTSMemberCallsWithheld.Merge(perWorkerStats[i].JSTSMemberCallsWithheld)
 			}
 			for i := range perWorkerDeferred {
 				pageDeferredLSP = append(pageDeferredLSP, perWorkerDeferred[i]...)
@@ -4067,7 +4070,11 @@ func (r *Resolver) resolveEdge(e *graph.Edge, stats *ResolveStats) (oldTo string
 		}
 	case strings.HasPrefix(target, "*."):
 		// Method call or method-value reference (e.g. h.handleHealth)
+		member := IsJSTSMemberCall(e)
 		r.resolveMethodCall(e, strings.TrimPrefix(target, "*."), stats)
+		if member && e.To != oldTo {
+			keepJSTSMemberCall(e)
+		}
 	case e.Kind == graph.EdgeProvides || e.Kind == graph.EdgeConsumes:
 		// DI-token reference — the target is a named value (injection
 		// token), usually an `export const`, that the resolver's
@@ -5428,6 +5435,8 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 	// this is no longer an arbitrary alphabetical choice across the
 	// whole graph but a choice within the caller's import closure.
 	var sameDirMethod, sameDirFunc, anyMethod, anyFunc *graph.Node
+	refuseFreeFunction := IsJSTSMemberCall(e)
+	withheld := false
 	methodCount := 0
 	for _, c := range candidates {
 		// Extension methods are bound only by the type-directed extension
@@ -5453,6 +5462,10 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 				anyMethod = c
 			}
 		case graph.KindFunction:
+			if refuseFreeFunction {
+				withheld = true
+				continue
+			}
 			if r.dirFor(c.FilePath) == callerDir && sameDirFunc == nil {
 				sameDirFunc = c
 			}
@@ -5544,12 +5557,11 @@ func (r *Resolver) resolveMethodCall(e *graph.Edge, methodName string, stats *Re
 		return
 	}
 
-	// Name matched something, but not in a way we accepted. Give the
-	// built-in classifier a chance before declaring the edge dead —
-	// `arr.push` on an Array may also match an unrelated `push` method
-	// elsewhere in the graph, in which case we'd rather label it as a
-	// built-in than silently misresolve.
-	if r.applyBuiltinIfKnown(e, methodName, stats) {
+	// A builtin name guess is no stronger than the free-function guess we
+	// withheld. Leave the selector pending for the workspace retry, if any.
+	if withheld {
+		stats.JSTSMemberCallsWithheld.add(e)
+	} else if r.applyBuiltinIfKnown(e, methodName, stats) {
 		return
 	}
 	stats.Unresolved++

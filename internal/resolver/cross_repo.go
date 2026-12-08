@@ -28,6 +28,8 @@ type CrossRepoStats struct {
 	ByRepo          map[string]int `json:"by_repo"`
 	peakPendingPage int
 	peakLookupKeys  int
+
+	JSTSMemberCallsWithheld JSTSMemberCallRefusals `json:"-"`
 }
 
 func (cr *CrossRepoResolver) recordMaterializationRefusal(stats *CrossRepoStats, err error) {
@@ -586,6 +588,7 @@ func (cr *CrossRepoResolver) ResolveAllContext(ctx context.Context) (*CrossRepoS
 				stats.Resolved += ws.Resolved
 				stats.Unresolved += ws.Unresolved
 				stats.CrossRepoEdges += ws.CrossRepoEdges
+				stats.JSTSMemberCallsWithheld.Merge(ws.JSTSMemberCallsWithheld)
 				for repo, n := range ws.ByRepo {
 					stats.ByRepo[repo] += n
 				}
@@ -1270,7 +1273,11 @@ func (cr *CrossRepoResolver) resolveEdge(e *graph.Edge, stats *CrossRepoStats, b
 	case strings.HasPrefix(target, "import::"):
 		cr.resolveImport(e, strings.TrimPrefix(target, "import::"), stats)
 	case strings.HasPrefix(target, "*."):
+		member := IsJSTSMemberCall(e)
 		cr.resolveMethodCall(e, strings.TrimPrefix(target, "*."), stats)
+		if member && e.To != oldTo {
+			keepJSTSMemberCall(e)
+		}
 	case e.Kind == graph.EdgeExtends || e.Kind == graph.EdgeImplements || e.Kind == graph.EdgeComposes:
 		// Type-hierarchy edges never resolve to a function/method.
 		// CrossRepoResolver has no type-only resolution path, and a
@@ -1700,6 +1707,11 @@ func (cr *CrossRepoResolver) resolveImport(e *graph.Edge, importPath string, sta
 	stats.Unresolved++
 }
 
+func (stats *CrossRepoStats) recordWithheldMemberCall(e *graph.Edge) {
+	stats.JSTSMemberCallsWithheld.add(e)
+	stats.Unresolved++
+}
+
 func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string, stats *CrossRepoStats) {
 	candidates := cr.scopedCandidates(e, methodName)
 	if len(candidates) == 0 {
@@ -1786,6 +1798,10 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 			return
 		}
 	}
+	// An import makes another repository reachable, but does not identify
+	// the receiver of a pending JS/TS selector. Only the exact tiers above
+	// can bind it to a method in that repository.
+	withhold := IsJSTSMemberCall(e)
 	for _, c := range candidates {
 		if c.Kind != graph.KindMethod {
 			continue
@@ -1795,6 +1811,10 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		}
 		if !cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), "") {
 			continue
+		}
+		if withhold {
+			stats.recordWithheldMemberCall(e)
+			return
 		}
 		e.To = c.ID
 		stats.Resolved++
@@ -1807,6 +1827,10 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 	}
 	for _, c := range candidates {
 		if c.Kind == graph.KindFunction && c.RepoPrefix == callerRepo {
+			if withhold {
+				stats.recordWithheldMemberCall(e)
+				return
+			}
 			e.To = c.ID
 			stats.Resolved++
 			return
@@ -1821,6 +1845,10 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		}
 		if !cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), "") {
 			continue
+		}
+		if withhold {
+			stats.recordWithheldMemberCall(e)
+			return
 		}
 		e.To = c.ID
 		stats.Resolved++

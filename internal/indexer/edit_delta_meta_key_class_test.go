@@ -50,6 +50,8 @@ var metaKeysRestatedOutsideTheFingerprint = map[string]string{
 	"is_test_file": "test pass (test_edges.go)",
 	"test_role":    "test pass (test_edges.go)",
 	"test_runner":  "test pass (test_edges.go)",
+	// Bound JS/TS member calls: the resolver preserves the selector for restubs.
+	"js_member_call": "resolver (keepJSTSMemberCall)",
 	// Synthesized edges: the resolver's synthesizers.
 	"provenance":     "resolver synthesizers (value-ref, framework)",
 	"synthesized_by": "resolver synthesizers (value-ref, framework)",
@@ -74,7 +76,14 @@ func TestCommentEditInAShortBodyMatchesACleanIndex(t *testing.T) {
 // fingerprint at extraction or named, with its restater, in
 // metaKeysRestatedOutsideTheFingerprint.
 func TestEveryMetadataKeyIsFingerprintedOrRestated(t *testing.T) {
-	for name, tree := range map[string]map[string]string{"treeA": builderTreeA(), "restate": kindParityRestateTree()} {
+	for name, tree := range map[string]map[string]string{
+		"treeA":   builderTreeA(),
+		"restate": kindParityRestateTree(),
+		"js_member_call": {
+			"caller.js":   `function run(receiver) { return receiver.work(); }`,
+			"provider.js": `class Provider { work() {} }`,
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			dir := builderTempDir(t, "meta-keys")
 			builderWriteTree(t, dir, tree)
@@ -123,6 +132,9 @@ func TestEveryMetadataKeyIsFingerprintedOrRestated(t *testing.T) {
 				for key := range e.Meta {
 					present[key] = "edge " + string(e.Kind)
 				}
+			}
+			if name == "js_member_call" && present["js_member_call"] != "edge calls" {
+				t.Fatal("fixture did not produce a bound JS member call with its selector marker")
 			}
 			var missing []string
 			for key, where := range present {
