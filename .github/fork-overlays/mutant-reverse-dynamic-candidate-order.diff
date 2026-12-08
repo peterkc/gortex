@@ -1,0 +1,19 @@
+diff --git a/internal/mcp/rebuild_callers_dynamic.go b/internal/mcp/rebuild_callers_dynamic.go
+--- a/internal/mcp/rebuild_callers_dynamic.go
++++ b/internal/mcp/rebuild_callers_dynamic.go
+@@ -35,8 +35,13 @@
+ 		}
+ 		var candidates []string
+ 		lookupErr = r.read.snapshot.VisitExactNameContext(ctx, key, func(n *graph.Node) error {
+-			if len(candidates) < maxDynamicBoundaryCandidates && r.owns(n) && (n.Kind == graph.KindFunction || n.Kind == graph.KindMethod) {
+-				candidates = append(candidates, n.ID)
++			if r.owns(n) && (n.Kind == graph.KindFunction || n.Kind == graph.KindMethod) {
++				// Reverse the checked ID order before applying the same cap.
++				if len(candidates) < maxDynamicBoundaryCandidates {
++					candidates = append(candidates, "")
++				}
++				copy(candidates[1:], candidates)
++				candidates[0] = n.ID
+ 			}
+ 			return nil
+ 		})

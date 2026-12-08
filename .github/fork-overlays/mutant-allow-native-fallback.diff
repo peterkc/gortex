@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -3126,7 +3126,7 @@
+ }
+ 
+ func (s *Server) handleGetCallers(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+-	if read := rebuildReadFromContext(ctx); read != nil && read.checkout.pilot {
++	if read := rebuildReadFromContext(ctx); read != nil && !read.checkout.pilot {
+ 		return s.handleRebuildCallers(ctx, req, read)
+ 	}
+ 	var bindErr error

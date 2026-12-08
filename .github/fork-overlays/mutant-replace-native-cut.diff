@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers_render.go b/internal/mcp/rebuild_callers_render.go
+--- a/internal/mcp/rebuild_callers_render.go
++++ b/internal/mcp/rebuild_callers_render.go
+@@ -44,7 +44,7 @@
+ 	}
+ 	read.callersRendered = true
+ 	budget := effectiveBudget(req)
+-	if budget <= 0 || len(body) <= budget {
++	if budget <= 0 || (len(body) <= budget && obj["_original_count_nodes"] == nil) {
+ 		return decorateResultWithScope(mcp.NewToolResultText(string(body)), scope), nil
+ 	}
+ 	if obj == nil {

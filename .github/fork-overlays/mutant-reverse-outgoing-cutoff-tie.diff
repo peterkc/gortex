@@ -1,0 +1,14 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -235,6 +235,10 @@
+ 		truncated := false
+ 		err := r.snapshot.ScanProfileAdjacencyContext(ctx, id, graph.DirectionForward, nil, func(*graph.Edge) bool { return false }, func(e *graph.Edge, _ [16]byte) (bool, error) {
+ 			if remaining == 0 {
++				// Reverse the final adjacent pair if the cutoff splits a tie.
++				if tail := rows[id]; len(tail) > 0 && tail[len(tail)-1].Line == e.Line {
++					tail[len(tail)-1] = e
++				}
+ 				truncated = true
+ 				return false, nil
+ 			}

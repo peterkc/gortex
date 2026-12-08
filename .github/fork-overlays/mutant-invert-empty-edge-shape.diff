@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers_render.go b/internal/mcp/rebuild_callers_render.go
+--- a/internal/mcp/rebuild_callers_render.go
++++ b/internal/mcp/rebuild_callers_render.go
+@@ -58,7 +58,7 @@
+ 		opts.ExcludeTests = req.GetBool("exclude_tests", false)
+ 		// Scope filtering and the Native hop-set walk initialize their
+ 		// edge lists. Use the base engine's predicate without walking it.
+-		if resolvedScopeHasFilter(scope) || s.engine.CallerUsesHopSet(opts) {
++		if !(resolvedScopeHasFilter(scope) || s.engine.CallerUsesHopSet(opts)) {
+ 			sg.Edges = []*graph.Edge{}
+ 		}
+ 	}
