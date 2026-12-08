@@ -231,7 +231,7 @@ func (s *Server) returnSubGraph(ctx context.Context, req mcp.CallToolRequest, sg
 	// or TOON table fails downstream parsers while looking successful.
 	switch req.GetString("format", "") {
 	case "mermaid":
-		return mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, func(t *query.SubGraph) string {
+		return mcp.NewToolResultText(renderDiagramWithinBudget(ctx, req, sg, func(t *query.SubGraph) string {
 			text := t.ToMermaid()
 			if note := subGraphBudgetNote(t, sg); note != "" {
 				text += "%% " + note + "\n"
@@ -239,7 +239,7 @@ func (s *Server) returnSubGraph(ctx context.Context, req mcp.CallToolRequest, sg
 			return text
 		})), nil
 	case "dot":
-		return mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, func(t *query.SubGraph) string {
+		return mcp.NewToolResultText(renderDiagramWithinBudget(ctx, req, sg, func(t *query.SubGraph) string {
 			text := t.ToDot()
 			if note := subGraphBudgetNote(t, sg); note != "" {
 				text += "// " + note + "\n"
@@ -311,7 +311,27 @@ func textWithinBudget(req mcp.CallToolRequest, text string) string {
 	return text
 }
 
-// renderSubGraphWithinBudget renders sg through render and, when the
+func renderDiagramWithinBudget(ctx context.Context, req mcp.CallToolRequest, sg *query.SubGraph, render func(*query.SubGraph) string) string {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		if budget := effectiveBudget(req); budget > 0 {
+			prefix := read.textPrefix(req, true, read.partial || read.nameOnly || read.manifestOnly, read.coverage)
+			// Leave the rider and any no-fit fallback to the final decorator.
+			return fitSubGraphRender(budget-len(prefix), sg, render)
+		}
+	}
+	return renderSubGraphWithinBudget(req, sg, render)
+}
+
+func renderSubGraphWithinBudget(req mcp.CallToolRequest, sg *query.SubGraph, render func(*query.SubGraph) string) string {
+	budget := effectiveBudget(req)
+	text := fitSubGraphRender(budget, sg, render)
+	if budget > 0 && len(text) > budget {
+		return trimTextToBudget(text, budget)
+	}
+	return text
+}
+
+// fitSubGraphRender renders sg through render and, when the
 // full rendering overflows the caller's budget, re-renders over the
 // largest structural subset that fits, so the output stays
 // syntactically valid in grammars a byte-level cut would corrupt.
@@ -320,11 +340,10 @@ func textWithinBudget(req mcp.CallToolRequest, text string) string {
 // the surviving rows), then — when no edge prefix fits, the shape a
 // node-heavy result with few or zero edges produces — the largest
 // node prefix over the rowless base. The page order each prefix
-// consumes is whatever the handler already established. Only the
-// degenerate case where even an empty rendering overflows falls back
-// to the plain-text trim.
-func renderSubGraphWithinBudget(req mcp.CallToolRequest, sg *query.SubGraph, render func(*query.SubGraph) string) string {
-	budget := effectiveBudget(req)
+// consumes is whatever the handler already established. When no
+// budget is available or even an empty rendering overflows, return
+// the full rendering so the caller can apply its own fallback.
+func fitSubGraphRender(budget int, sg *query.SubGraph, render func(*query.SubGraph) string) string {
 	full := render(sg)
 	if budget <= 0 || len(full) <= budget {
 		return full
@@ -371,7 +390,7 @@ func renderSubGraphWithinBudget(req mcp.CallToolRequest, sg *query.SubGraph, ren
 	if text := render(&trial); len(text) <= budget {
 		return text
 	}
-	return trimTextToBudget(full, budget)
+	return full
 }
 
 // edgeIncidentFirst orders the subgraph's nodes with the ones its

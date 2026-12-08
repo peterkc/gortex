@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,12 +36,14 @@ type RebuildSnapshotPin struct {
 type rebuildReadKey struct{}
 
 type rebuildRead struct {
-	snapshot     *store_pebble.Snapshot
-	engine       *query.Engine
-	witness      store_pebble.Witness
-	checkout     RebuildSnapshotPin
-	nameOnly     bool
-	manifestOnly bool
+	snapshot           *store_pebble.Snapshot
+	engine             *query.Engine
+	witness            store_pebble.Witness
+	checkout           RebuildSnapshotPin
+	nameOnly           bool
+	manifestOnly       bool
+	budgetTOON         bool
+	symbolPageRendered bool
 
 	exploreRankRequired      bool
 	exploreRelationsRequired bool
@@ -119,6 +122,10 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("buffer overlay: %w", errors.ErrUnsupported))
 	}
 	read.engine = s.engine.WithSnapshotSearch(ctx, snap)
+	// Generic renderers can negotiate TOON when a GCX encoder is absent.
+	// The fixed Explore and Cypher renderers do not negotiate either format.
+	read.budgetTOON = leaf.Params.Name != "explore" && leaf.Params.Name != "export_graph" &&
+		!isCompact(leaf) && (s.isTOON(ctx, leaf) || s.isGCX(ctx, leaf))
 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 	return finishRebuildRead(ctx, leaf, read, res, err)
@@ -285,11 +292,15 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 	if read == nil || res == nil {
 		return res, nil
 	}
+	// Pinned symbol pages have already fitted the rider against the rows
+	// committed to the cursor. Errors still go through normal decoration.
+	if profile && !res.IsError && req.Params.Name == "search_symbols" && read.symbolPageRendered {
+		return res, nil
+	}
 	return read.decorate(req, res, profile, incomplete || read.nameOnly || read.manifestOnly, coverage), nil
 }
 
-func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult, profile, incomplete bool, coverage string) *mcp.CallToolResult {
-	stage := r.witness.Stage.String()
+func (r *rebuildRead) pendingStages() []string {
 	pending := []string{}
 	later := false
 	for _, next := range store_pebble.CoreStages() {
@@ -298,7 +309,11 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 		}
 		later = later || next == r.witness.Stage
 	}
-	fields := map[string]any{"stage": stage, "pending": pending}
+	return pending
+}
+
+func (r *rebuildRead) freshnessFields(incomplete bool, coverage string) map[string]any {
+	fields := map[string]any{"stage": r.witness.Stage.String(), "pending": r.pendingStages()}
 	// TODO(b2M build_failed): render the failure marker from this same checkout lease.
 	if incomplete {
 		fields["complete"] = false
@@ -306,6 +321,12 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 	if coverage != "" {
 		fields["coverage"] = coverage
 	}
+	return fields
+}
+
+func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult, profile, incomplete bool, coverage string) *mcp.CallToolResult {
+	fields := r.freshnessFields(incomplete, coverage)
+	pending := fields["pending"]
 	index := map[string]any{}
 	if profile {
 		index["profile"] = string(r.witness.Profile)
@@ -320,46 +341,54 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 		return rebuildTextResult(res, "// freshness: "+string(header)+"\n"+text)
 	}
 	var obj map[string]any
-	jsonObject := json.Unmarshal([]byte(text), &obj) == nil && obj != nil
+	jsonObject := strings.HasPrefix(strings.TrimSpace(text), "{") && json.Unmarshal([]byte(text), &obj) == nil && obj != nil
 	if res.IsError && !jsonObject {
 		// The legacy handler may reject arguments with plain text. A
 		// pinned refusal uses JSON regardless of the requested format.
-		res = rebuildTextResult(res, toolResultText(NewStructuredErrorResult(StructuredError{
-			ErrorCode: ErrCodeInvalidArgument,
-			Message:   text,
-		})))
+		obj = map[string]any{"error_code": string(ErrCodeInvalidArgument), "message": text}
 		jsonObject = true
 	}
 	if jsonObject {
-		res = decorateResultWithFreshness(res, fields)
-		if !profile {
+		if existing, ok := obj["freshness"].(map[string]any); ok {
+			maps.Copy(existing, fields)
+		} else {
+			obj["freshness"] = fields
+		}
+		if profile {
+			if existing, ok := obj["index"].(map[string]any); ok {
+				existing["profile"] = index["profile"]
+			} else {
+				obj["index"] = index
+			}
+		}
+		body, err := json.Marshal(obj)
+		if err != nil {
 			return res
 		}
-		text, _ = singleTextContent(res)
-		_ = json.Unmarshal([]byte(text), &obj)
-		if existing, ok := obj["index"].(map[string]any); ok {
-			existing["profile"] = index["profile"]
-		} else {
-			obj["index"] = index
+		if !profile {
+			return rebuildTextResult(res, string(body))
 		}
-		body, _ := json.Marshal(obj)
-		return rebuildTextResult(res, string(body))
+		return fitRebuildJSONBudget(req, res, body, obj, index)
 	}
 	pendingJSON, _ := json.Marshal(pending)
 	if strings.HasPrefix(text, wire.Tag) {
-		fields["pending"] = string(pendingJSON)
-		delete(fields, "coverage")
+		gcxFields := maps.Clone(fields)
+		gcxFields["pending"] = string(pendingJSON)
+		delete(gcxFields, "coverage")
 		if profile {
-			fields["index.profile"] = index["profile"]
+			gcxFields["index.profile"] = index["profile"]
 		}
-		body, _ := injectGCXHeaderMeta(text, fields)
-		if coverage != "" {
-			header, rows, _ := strings.Cut(body, wire.RowSep)
-			body = header + wire.RowSep + wire.CommentPrefix + " " + coverage + wire.RowSep + rows
-		}
-		return rebuildTextResult(res, body)
+		body, _ := injectGCXHeaderMeta(text, gcxFields)
+		return fitRebuildGCXBudget(req, res, body, coverage, fields, index)
 	}
-	line := "stage=" + stage + " pending=" + string(pendingJSON)
+	return fitRebuildPrefixedBudget(req, res, r.textPrefix(req, profile, incomplete, coverage), text, r.budgetTOON, fields, index)
+}
+
+// textPrefix is shared with the diagram renderer so its row fit reserves the
+// same bytes that decoration will publish.
+func (r *rebuildRead) textPrefix(req mcp.CallToolRequest, profile, incomplete bool, coverage string) string {
+	pendingJSON, _ := json.Marshal(r.pendingStages())
+	line := "stage=" + r.witness.Stage.String() + " pending=" + string(pendingJSON)
 	if incomplete {
 		line += " complete=false"
 	}
@@ -375,5 +404,5 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 	case "dot":
 		line = "// " + line
 	}
-	return rebuildTextResult(res, line+"\n"+text)
+	return line + "\n"
 }

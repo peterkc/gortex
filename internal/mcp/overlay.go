@@ -250,7 +250,6 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		if s.pinRebuildSnapshot != nil && (countRead || inlineCypher || legacyName == "trace_path" || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief") {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
 			res, hErr := s.serveRebuildRead(ctx, req, unsupported, capabilities, h)
-			// TODO(b3, TAIL.md step 2): fit pinned replies with the native budget policy.
 			if hErr == nil {
 				res = s.finishSessionResponse(ctx, req.Params.Name, res)
 			}
