@@ -471,7 +471,7 @@ export function send() { return svc.transmit(); }`)
 					}
 				}
 				assert.ElementsMatch(t, []string{dependency, dependency + "::ignored"}, imports)
-				// gtx-xblb.38 tracks using module evidence to resolve these receivers.
+				// A follow-up will resolve these receivers through module-export evidence.
 				for _, ext := range []string{".js", ".ts"} {
 					consumer := "app/consumer" + ext
 					var targets []string
