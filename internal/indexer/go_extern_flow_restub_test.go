@@ -34,7 +34,7 @@ func TestGoExternRestubFlowSources(t *testing.T) {
 				{From: target, To: b, Kind: graph.EdgeValueFlow, FilePath: file, Line: tc.secondLine},
 			})
 			stages := []*incrementalBatchStage{{graphPath: providerFile, priorNodes: []*graph.Node{provider}}}
-			carried, _ := restubIncomingRefsFromView(g, stages, loadIncrementalPriorView(g, stages))
+			carried, _ := restubIncomingRefsFromView(g, stages, loadIncrementalPriorView(g, stages), nil)
 			require.Len(t, carried, 2)
 			got := map[string]string{}
 			for _, flow := range carried {

@@ -459,12 +459,12 @@ func reuseBindDiffers(cur *reuseVal, e *graph.Edge) bool {
 	return cur.to != e.To || cur.confidence != e.Confidence || cur.origin != e.Origin || cur.confLabel != e.ConfidenceLabel
 }
 
-// referenceRestubTarget keeps the selector when an edit evicts the callee.
-func referenceRestubTarget(e *graph.Edge, stub string) string {
+// referenceRestubTarget keeps the selector when the incoming probe can find it.
+func referenceRestubTarget(e *graph.Edge, stub string, qualifyLocalGo func() bool) string {
 	if member := resolver.JSTSMemberRestubTarget(e, graph.UnresolvedName(stub)); member != "" {
 		return member
 	}
-	return goModuleRestubTarget(e, stub)
+	return goModuleRestubTarget(e, stub, qualifyLocalGo)
 }
 
 func reusableResolvedEdge(e *graph.Edge) bool {

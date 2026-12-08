@@ -2,16 +2,26 @@ package indexer
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/zzet/gortex/internal/graph"
 )
 
-func goModuleRestubTarget(e *graph.Edge, fallback string) string {
+// qualifyLocalGoRestubs checks for the root identity the save probe needs to
+// find them. Read the repository root once per restub pass, and only if
+// a surviving edge carries a local Go selector. Without a known root,
+// keep the qualifier rather than assuming the repository has no module.
+func (idx *Indexer) qualifyLocalGoRestubs() func() bool {
+	return sync.OnceValue(func() bool { return idx.rootPath == "" || len(idx.ownGoModules()) != 0 })
+}
+
+func goModuleRestubTarget(e *graph.Edge, fallback string, qualifyLocalGo func() bool) string {
 	if spec, ok := e.Meta["go_import"].(string); ok && spec != "" && e.CrossRepo && strings.HasSuffix(e.FilePath, ".go") {
 		return graph.UnresolvedMarker + "extern::" + spec
 	}
 	if !e.CrossRepo && strings.HasSuffix(e.FilePath, ".go") {
-		if target, _ := e.Meta["go_extern_target"].(string); strings.HasPrefix(target, graph.UnresolvedMarker+"extern::") {
+		target, _ := e.Meta["go_extern_target"].(string)
+		if strings.HasPrefix(target, graph.UnresolvedMarker+"extern::") && (qualifyLocalGo == nil || qualifyLocalGo()) {
 			return target
 		}
 	}
@@ -33,7 +43,7 @@ func restubGoModuleRepoIncoming(g graph.Store, repo string) []graph.EdgeIdentity
 				if !graph.IsResolvableRefEdge(e.Kind) || graph.RepoPrefixOfID(e.From) == repo {
 					continue
 				}
-				stub := goModuleRestubTarget(e, "")
+				stub := goModuleRestubTarget(e, "", nil)
 				if stub == "" {
 					continue
 				}
