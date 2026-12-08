@@ -244,6 +244,10 @@ func (o *routeOwner) retainCheckpoint(ctx context.Context, head *Head, lease str
 		!headMatchesLocator(head, o.incarnation, row.Serving) {
 		return ErrStaleBase
 	}
+	// Keep reconciliation, the Pebble checkpoint, and its local ID on the
+	// same publication, including when an edit keeps the witness unchanged.
+	head.publicationMu.RLock()
+	defer head.publicationMu.RUnlock()
 	w, record, err := head.ReconcilePublication(&row.Publication)
 	if err != nil {
 		return err
@@ -254,7 +258,7 @@ func (o *routeOwner) retainCheckpoint(ctx context.Context, head *Head, lease str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := head.Checkpoint(loc.Directory); err != nil {
+	if err := head.checkpointPublication(loc.Directory, record.WitnessDigest); err != nil {
 		return err
 	}
 	row.Retained = routeCheckpoint{Locator: loc, Publication: record}

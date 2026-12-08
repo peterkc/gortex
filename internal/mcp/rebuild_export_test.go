@@ -123,6 +123,22 @@ func TestRebuildMCPExportCypherWire(t *testing.T) {
 	require.Contains(t, native, "native-only")
 }
 
+func TestRebuildMCPExportCypherCheckpointOneBytes(t *testing.T) {
+	f := stageRebuildArchitecture(t, false, false, "")
+	f.publish(t, f.outlineRelations)
+	f.publish(t, f.outlineContracts)
+	srv := rebuildFixtureServer(t, f, nil)
+	bindRebuildCountFixture(srv, f, "")
+
+	// Checkpoint 1 (623370d08467): the two functions and their checked call.
+	const want = exportRiderSingle + "\n" + `CREATE (:Function:GortexNode {id: 'repo/main.go::helper', name: 'helper', file_path: 'repo/main.go', start_line: 3, language: 'go', repo_prefix: 'repo'});
+CREATE (:Function:GortexNode {id: 'repo/main.go::main', name: 'main', file_path: 'repo/main.go', start_line: 1, language: 'go', repo_prefix: 'repo'});
+MATCH (a:GortexNode {id: 'repo/main.go::main'}), (b:GortexNode {id: 'repo/main.go::helper'}) CREATE (a)-[:CALLS {origin: 'ast_inferred', file_path: 'repo/main.go', line: 2}]->(b);
+`
+	args := map[string]any{"kinds": "function"}
+	require.Equal(t, want, rebuildWireText(t, callToolFrame(t, srv, t.Context(), "export_graph", args), false))
+}
+
 func TestRebuildMCPExportCypherProof(t *testing.T) {
 	for _, tc := range []struct {
 		name, omission string

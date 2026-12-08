@@ -31,6 +31,10 @@ type Head struct {
 	incarnation string
 	profile     Profile
 	directory   string
+
+	// A pin must capture its sidecar and Pebble sequence together. A witness
+	// digest alone cannot distinguish two commits of identical content.
+	publicationMu sync.RWMutex
 }
 
 // The bound is across all heads owned by one daemon, not per checkout.
@@ -69,7 +73,32 @@ func (h *Head) OpenSnapshot() *Snapshot {
 	return &Snapshot{snap: pebbleSnapshotReader{h.db.NewSnapshot()}, profile: h.profile}
 }
 
+// OpenSnapshotWithPublicationID pins both the Pebble sequence and the one
+// local sidecar observation. PublicationWithID checks it against this snapshot.
+func (h *Head) OpenSnapshotWithPublicationID() *Snapshot {
+	h.publicationMu.RLock()
+	defer h.publicationMu.RUnlock()
+	s := h.OpenSnapshot()
+	s.publicationBinding = readPublicationBinding(h.options.FS, h.directory)
+	return s
+}
+
 func (h *Head) Checkpoint(dir string) error { return h.db.Checkpoint(dir) }
+
+// checkpointPublication retains a serving publication for same-ID recovery.
+// The route owner supplies the digest it checked under publicationMu.
+func (h *Head) checkpointPublication(dir string, digest HeadDigest) error {
+	if err := h.Checkpoint(dir); err != nil {
+		return err
+	}
+	b := readPublicationBinding(h.options.FS, h.directory)
+	if b.id != (PublicationID{}) && b.digest == digest {
+		if err := writePublicationBinding(h.options.FS, dir, b); err != nil {
+			return errors.Join(err, h.options.FS.RemoveAll(dir))
+		}
+	}
+	return nil
+}
 
 // StageTables is an owned, sealed set of non-overlapping SST files in Dir.
 // Files are simple names: only the daemon supplies the leased directory.
@@ -197,12 +226,21 @@ func (h *Head) publish(ctx context.Context, tables StageTables, delta bool) (Hea
 	if err != nil {
 		return zero, err
 	}
+	h.publicationMu.Lock()
+	defer h.publicationMu.Unlock()
+	// Never ingest while an old sidecar might survive a crash. This matters
+	// even when the witness bytes of the two publications are identical.
+	if err := invalidatePublicationID(h.options.FS, h.directory); err != nil {
+		return zero, fmt.Errorf("invalidate publication ID: %w", err)
+	}
 	// The build directory's owner removes the unpublished stage's files after
 	// refusal. Ingest consumes its inputs on success, including the witness.
 	if err := h.db.Ingest(ctx, append(paths, witnessPath)); err != nil {
 		return zero, err
 	}
-	return blake3.Sum256(raw), nil
+	digest := blake3.Sum256(raw)
+	h.installPublicationID(digest)
+	return digest, nil
 }
 
 func followsStage(next, prior Stage) bool {
