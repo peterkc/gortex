@@ -1,0 +1,8 @@
+# b3 MVP reads patch3 (find_usages, Full pilot admission) head 0f5f2ff0 PRE-HANDOFF GREEN (race): impl's selectors + ./internal/graph whole (fence)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMVPUsage|TestRebuildUsage(Nodes|Page))
+pkg ./internal/query ^TestFindOwnedUsageNameOnlyCandidates
+pkg ./internal/graph .
