@@ -56,7 +56,8 @@ import (
 // Bare calls also stay pending when a TS parameter list names the callee
 // and the parameter belongs to the line-attributed caller.
 // Frozen exact file proof binds narrow JS/TS path-alias calls in the rebuild.
-const ResolutionSemanticsVersion = 14
+// JS/TS selectors no longer bind locality-only free functions or fall through to builtin guesses after a refusal.
+const ResolutionSemanticsVersion = 15
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

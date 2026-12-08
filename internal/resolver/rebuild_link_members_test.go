@@ -270,8 +270,14 @@ func TestRebuildWebMemberCallSettlement(t *testing.T) {
 				want := cloneFrameworkEdge(control)
 				want.To = tc.rebuild
 				maps.Copy(want.Meta, hinted[i].Meta)
+				if graph.IsBuiltinStub(control.To) {
+					require.Equal(t, true, control.Meta["js_member_call"])
+				}
 				if graph.IsBuiltinStub(want.To) {
 					want.Meta[graph.MetaLinkStatus] = string(tc.status)
+				} else if graph.IsUnresolvedTarget(want.To) {
+					// Unlike the unhinted Native control, Product never retargeted these sites.
+					delete(want.Meta, "js_member_call")
 				}
 				got := rebuildFnPointerSavedAt(t, rows, graph.EdgeCalls, caller.ID, i+1)
 				require.Equal(t, want, got, "line %d", i+1)

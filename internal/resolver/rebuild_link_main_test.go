@@ -240,10 +240,10 @@ func TestRebuildMainCrossPackageGuard(t *testing.T) {
 		typeTestNode(file, "main.ts", graph.KindFile, "typescript", file),
 		typeTestNode(caller, "Caller", graph.KindFunction, "typescript", file),
 		typeTestNode(barrel, "index.ts", graph.KindFile, "typescript", barrel),
-		// Use wildcard member calls; JS/TS bare off-file callable guesses
-		// no longer reach the downstream guard.
-		typeTestNode(keep, "Keep", graph.KindFunction, "typescript", "lib/impl.ts"),
-		typeTestNode(drop, "Drop", graph.KindFunction, "typescript", "other/impl.ts"),
+		// Use method locality to reach the downstream guard. Wildcard
+		// JS/TS calls no longer bind to free functions by name.
+		typeTestNode(keep, "Keep", graph.KindMethod, "typescript", "lib/impl.ts"),
+		typeTestNode(drop, "Drop", graph.KindMethod, "typescript", "other/impl.ts"),
 	}
 	imp := rebuildImportTestEdge(file, file, "../entry/index", 1)
 	reexport := &graph.Edge{From: barrel, To: keep, Kind: graph.EdgeReExports, FilePath: barrel, Line: 1}
@@ -313,7 +313,7 @@ func TestRebuildMainCrossPackageGuard(t *testing.T) {
 	require.Equal(t, keep, rebuildFnPointerSavedAt(t, got, graph.EdgeCalls, caller, 2).To)
 	reverted := rebuildFnPointerSavedAt(t, got, graph.EdgeCalls, caller, 3)
 	require.Equal(t, droppedCall.To, reverted.To)
-	require.Equal(t, map[string]any{"payload": "Drop", "guard_reverted": true}, reverted.Meta)
+	require.Equal(t, map[string]any{"payload": "Drop", "guard_reverted": true, "js_member_call": true}, reverted.Meta)
 	require.Equal(t, caller, rebuildFnPointerSavedAt(t, got, graph.EdgeArgOf, keep, 2).To)
 	// The native guard restores the caller's repository namespace even
 	// when main accepted a bare source placeholder in the input.
