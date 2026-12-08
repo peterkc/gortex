@@ -1,0 +1,6 @@
+# b3 2C.3 fix2c head 179ad759 pre-handoff GREEN (2C.3 mcp selectors); information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPExploreRankedParity|TestRebuildMCPExploreRankedProof|TestRebuildMCPExploreRankedContractOmission|TestRebuildMCPExploreRankedDegree|TestRebuildMCPExploreRankedStreaming|TestRebuildMCPExploreStageRequirements|TestNonTestAllEdgesCallsAreDocumented)$
