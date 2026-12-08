@@ -1,0 +1,80 @@
+# fork-bench: fork-only, information only. Runs one Go benchmark command on two
+# disposable checkouts on one runner: HEAD (the wrapper's sole parent) and BASE
+# with only the benchmark test file overlaid from HEAD. Raw outputs are uploaded.
+# Triggered only by a push to bench/**; never runs on main, PRs or ci/** refs.
+# Sides alternate (base, head) ten times with -count=1, so runner drift spreads over both.
+name: fork-bench
+on:
+  push:
+    branches: ['bench/**']
+permissions:
+  contents: read
+concurrency:
+  group: fork-bench-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  bench:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BASE_SHA: 90db520c1857627839e8c790702be31595487fa9
+      BENCH_FILE: internal/indexer/jsts_member_paths_bench_test.go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve head under test
+        run: |
+          set -euo pipefail
+          test "$(git rev-list --parents -1 HEAD | wc -w)" -eq 2
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/fork-bench.yml"
+          H=$(git rev-parse HEAD^)
+          echo "HEAD_UNDER_TEST=$H" >> "$GITHUB_ENV"
+          echo "Head under test (H): $H; base: $BASE_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$H"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare checkouts
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/head" "$HEAD_UNDER_TEST"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          git show "$HEAD_UNDER_TEST:$BENCH_FILE" > "$RUNNER_TEMP/base/$BENCH_FILE"
+          test "$(git -C "$RUNNER_TEMP/base" status --porcelain --untracked-files=all)" = "?? $BENCH_FILE" \
+            || test "$(git -C "$RUNNER_TEMP/base" status --porcelain --untracked-files=all)" = " M $BENCH_FILE"
+          cmp <(git show "$BASE_SHA:go.mod") <(git show "$HEAD_UNDER_TEST:go.mod")
+          cd "$RUNNER_TEMP/head" && go mod download
+      - name: Benchmark
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          for i in $(seq 1 10); do
+            for side in base head; do
+              cd "$RUNNER_TEMP/$side"
+              echo "== round $i side $side"
+              env GOFLAGS=-mod=readonly GOTOOLCHAIN=local GOMAXPROCS=2 GOWORK=off nice -n 10 \
+                go test -p=1 -timeout=20m -run '^$' -bench '^BenchmarkMemberCallPaths$' -benchmem -benchtime=1x -count=1 ./internal/indexer \
+                | tee -a "$RUNNER_TEMP/out/$side.txt"
+            done
+          done
+          {
+            echo "head_under_test $HEAD_UNDER_TEST"
+            echo "base $BASE_SHA"
+            echo "bench_file_blob $(git rev-parse "$HEAD_UNDER_TEST:$BENCH_FILE")"
+            echo "base_bench_file_blob $(git hash-object "$RUNNER_TEMP/base/$BENCH_FILE")"
+            echo "go $(go version)"
+            echo "runner_image ${ImageOS:-} ${ImageVersion:-}"
+            echo "nproc $(nproc)"
+          } > "$RUNNER_TEMP/out/MANIFEST"
+          cat "$RUNNER_TEMP/out/MANIFEST"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: fork-bench-${{ env.HEAD_UNDER_TEST }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 14
