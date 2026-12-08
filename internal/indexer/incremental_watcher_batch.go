@@ -411,7 +411,11 @@ func (idx *Indexer) incrementalWatcherPaths(root string, paths []string, mode in
 		idx.resolveReceiptNamePendings(receipt)
 		var goCallers []string
 		if idx.repositoryMutationOwner == nil {
-			goCallers = idx.resolver.ResolveGoModuleIncomingForFiles(files)
+			definitions := files
+			if receipt != nil && receipt.Complete {
+				definitions = receipt.DefinitionFiles
+			}
+			goCallers = idx.resolver.ResolveGoModuleIncomingForFiles(definitions, idx.goSavePackagePaths)
 		}
 		names.end()
 		if len(goCallers) > 0 {

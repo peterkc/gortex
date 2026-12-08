@@ -11,19 +11,21 @@ import (
 )
 
 func TestGoExternRestoreModulelessBind(t *testing.T) {
-	const callerFile = "use.go"
-	const providerFile = "store/store.go"
 	const provider = "package store\nfunc Open() {}\n"
 	for _, tc := range []struct {
-		name, manifest, module, importPath, parked string
+		name, dir, manifest, module, importPath, parked string
 	}{
-		{"moduleless", "", "", "example.test/outer/store", "unresolved::Open"},
-		{"nested_module_only", "store/go.mod", "example.test/outer/store", "example.test/outer/store", "unresolved::Open"},
-		{"root_module", "go.mod", "example.test/app", "example.test/app/store", "external-call::dep::example.test/app/store"},
+		{"moduleless", "", "", "", "example.test/outer/store", "unresolved::Open"},
+		{"nested_module_only", "", "store/go.mod", "example.test/outer/store", "example.test/outer/store", "unresolved::Open"},
+		{"root_module", "", "go.mod", "example.test/app", "example.test/app/store", "external-call::dep::example.test/app/store"},
+		{"nested_in_root", "tools/", "tools/go.mod", "example.test/tool", "example.test/tool/store", "external-call::dep::example.test/tool/store"},
+		{"nested_two_levels", "tools/inner/", "tools/inner/go.mod", "example.test/inner", "example.test/inner/store", "external-call::dep::example.test/inner/store"},
 	} {
 		for _, backend := range []string{"memory", "sqlite_reopen"} {
 			t.Run(tc.name+"/"+backend, func(t *testing.T) {
 				root := t.TempDir()
+				callerFile := tc.dir + "use.go"
+				providerFile := tc.dir + "store/store.go"
 				tree := map[string]string{
 					callerFile:   "package app\nimport store \"" + tc.importPath + "\"\nfunc Use() { store.Open() }\n",
 					providerFile: provider,
@@ -34,6 +36,11 @@ func TestGoExternRestoreModulelessBind(t *testing.T) {
 				if tc.manifest == "go.mod" {
 					tree["other/other.go"] = "package other\nfunc Open() {}\n"
 					tree["decoy/store/store.go"] = provider
+				}
+				if tc.dir != "" {
+					tree["go.mod"] = "module example.test/root\n"
+					tree["store/store.go"] = provider
+					tree["tools/go.mod"] = "module example.test/tool\n"
 				}
 				builderWriteTree(t, root, tree)
 				builderGit(t, root, "init", "-q")
@@ -67,6 +74,10 @@ func TestGoExternRestoreModulelessBind(t *testing.T) {
 					require.NotNil(t, g.GetNode("repo/decoy/store/store.go::Open"))
 				}
 
+				if tc.dir != "" {
+					require.NotNil(t, g.GetNode("repo/store/store.go::Open"), "root module has a same-package-name decoy")
+				}
+
 				path := filepath.Join(root, providerFile)
 				for cycle := range 2 {
 					bumpMtime(t, path, "package store\n")
@@ -87,7 +98,7 @@ func TestGoExternRestoreModulelessBind(t *testing.T) {
 					require.NoError(t, idx.IndexFile(path))
 					require.Equalf(t, target, callTargetFrom(t, g, caller), "restore must rebind from %s", parkedTo)
 					require.Equal(t, tc.parked, parkedTo, "the park key depends on the root manifest")
-					if tc.manifest == "go.mod" {
+					if tc.manifest == "go.mod" || tc.dir != "" {
 						require.Equal(t, "dep::"+tc.importPath+"::Open", parkedMarker)
 					}
 					bumpMtime(t, path, provider+"\n// Follow-up save.\n")

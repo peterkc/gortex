@@ -69,7 +69,7 @@ func TestGoModuleSaveIncomingReadRefusesMissingCapability(t *testing.T) {
 			r.SetLogger(zap.New(core))
 			r.SetGoModules(map[string]string{"repo": "example.test/m"})
 
-			require.Empty(t, r.ResolveGoModuleIncomingForFiles([]string{provider.FilePath}))
+			require.Empty(t, r.ResolveGoModuleIncomingForFiles([]string{provider.FilePath}, nil))
 			require.Zero(t, counter.rows, "the probe must not fall back to an unbounded read")
 			warnings := logs.FilterMessage("resolver: incoming stub admission refused").All()
 			require.Len(t, warnings, 1)
@@ -132,7 +132,7 @@ func TestGoModuleSaveIncomingReadBound(t *testing.T) {
 				r.SetLogger(zap.New(core))
 				r.SetGoModules(map[string]string{"repo": "example.test/m"})
 
-				files := r.ResolveGoModuleIncomingForFiles([]string{provider.FilePath})
+				files := r.ResolveGoModuleIncomingForFiles([]string{provider.FilePath}, nil)
 				warnings := logs.FilterMessage("resolver: incoming stub admission refused").All()
 				if tc.refused {
 					require.Equal(t, limit+1, g.rows, "the probe may read only the cap and one proof row")
@@ -177,7 +177,7 @@ func TestGoModuleSaveDroppedBatchDoesNotNotifyTestProjection(t *testing.T) {
 	r := New(g)
 	r.SetGoModules(map[string]string{"repo": "example.test/m"})
 
-	require.Empty(t, r.ResolveGoModuleIncomingForFiles([]string{provider.FilePath}))
+	require.Empty(t, r.ResolveGoModuleIncomingForFiles([]string{provider.FilePath}, nil))
 	require.Len(t, g.rejected, 1, "fixture must reject an actual retarget attempt")
 	require.Equal(t, provider.ID, g.rejected[0].Edge.To)
 	require.Empty(t, r.TakeRetargetedTestCallFiles())

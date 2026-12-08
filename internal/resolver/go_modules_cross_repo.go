@@ -229,7 +229,7 @@ func (cr *CrossRepoResolver) retryGoModuleDeps(ctx context.Context, stats *Cross
 
 // ResolveGoModuleIncomingForFiles retries package-qualified calls into the
 // edited definitions. Standalone saves have no workspace Go module tail.
-func (r *Resolver) ResolveGoModuleIncomingForFiles(files []string) []string {
+func (r *Resolver) ResolveGoModuleIncomingForFiles(files []string, loadPackagePaths func([]string) (map[string]string, error)) []string {
 	var goFiles []string
 	for _, file := range files {
 		if strings.HasSuffix(file, ".go") {
@@ -245,10 +245,19 @@ func (r *Resolver) ResolveGoModuleIncomingForFiles(files []string) []string {
 	if len(r.goModules) == 0 {
 		return nil
 	}
+	var packages map[string]string
+	if loadPackagePaths != nil {
+		var err error
+		packages, err = loadPackagePaths(goFiles)
+		if err != nil {
+			r.logger.Warn("resolver: Go save package preparation failed", zap.Error(err))
+			return nil
+		}
+	}
 	cr := NewCrossRepo(r.graph)
 	cr.SetLogger(r.logger)
 	cr.SetGoModules(r.goModules)
-	edges, fact, err := cr.goModuleIncomingEdgesForDefinitions(r.graph.GetFileNodesByPaths(goFiles), goFiles, nil, true)
+	edges, fact, err := cr.goModuleIncomingEdgesForDefinitions(r.graph.GetFileNodesByPaths(goFiles), goFiles, nil, true, packages)
 	logIncomingAdmissionRefusal(r.logger, "go_module_incoming", fact.Keys, fact, err)
 	if len(edges) == 0 {
 		return nil
@@ -308,10 +317,10 @@ func (cr *CrossRepoResolver) goModuleIncomingEdges(nodesByFile map[string][]*gra
 }
 
 func (cr *CrossRepoResolver) goModuleIncomingEdgesBounded(nodesByFile map[string][]*graph.Node, definitionFiles []string, budget *graph.IncomingSourceBudget) ([]*graph.Edge, graph.IncomingSourceAdmission, error) {
-	return cr.goModuleIncomingEdgesForDefinitions(nodesByFile, definitionFiles, budget, false)
+	return cr.goModuleIncomingEdgesForDefinitions(nodesByFile, definitionFiles, budget, false, nil)
 }
 
-func (cr *CrossRepoResolver) goModuleIncomingEdgesForDefinitions(nodesByFile map[string][]*graph.Node, definitionFiles []string, budget *graph.IncomingSourceBudget, saveProbe bool) ([]*graph.Edge, graph.IncomingSourceAdmission, error) {
+func (cr *CrossRepoResolver) goModuleIncomingEdgesForDefinitions(nodesByFile map[string][]*graph.Node, definitionFiles []string, budget *graph.IncomingSourceBudget, saveProbe bool, packages map[string]string) ([]*graph.Edge, graph.IncomingSourceAdmission, error) {
 	if len(cr.goModules) == 0 {
 		return nil, graph.IncomingSourceAdmission{}, nil
 	}
@@ -328,11 +337,17 @@ func (cr *CrossRepoResolver) goModuleIncomingEdgesForDefinitions(nodesByFile map
 			if module == "" || (dir != n.RepoPrefix && !strings.HasPrefix(dir, n.RepoPrefix+"/")) {
 				continue
 			}
-			spec := module + strings.TrimPrefix(dir, n.RepoPrefix) + "::" + n.Name
+			importPath := packages[file]
+			if importPath == "" {
+				// Keep root-based evidence for the workspace path and for
+				// saves where exact ownership cannot be certified.
+				importPath = module + strings.TrimPrefix(dir, n.RepoPrefix)
+			}
+			spec := importPath + "::" + n.Name
 			providers[spec] = append(providers[spec], n)
 			keys[graph.UnresolvedMarker+"extern::"+spec] = struct{}{}
 			keys["dep::"+spec] = struct{}{}
-			terminal := externalCallPrefix + "dep::" + module + strings.TrimPrefix(dir, n.RepoPrefix)
+			terminal := externalCallPrefix + "dep::" + importPath
 			synthetic[terminal] = append(synthetic[terminal], n)
 		}
 	}
