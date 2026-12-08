@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -197,4 +198,50 @@ function added() {}`)
 	builderIndex(t, cold, root)
 	assertJSCallTarget(t, cold, caller, "unresolved::*.work")
 	assertJSCallTarget(t, dirtyChainComposed(t, store, chain), caller, "unresolved::*.work")
+}
+
+type jsMemberDefinition struct{ removed atomic.Bool }
+
+func (*jsMemberDefinition) SupportsPath(path string) bool { return path == "caller.js" }
+
+func (h *jsMemberDefinition) Definition(_ string, _ int, name string) (string, int, bool) {
+	return "provider.js", 1, name == "work" && !h.removed.Load()
+}
+
+func TestJSTSMemberFunctionLSPRestub(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		for _, route := range []string{"single", "batch"} {
+			t.Run(backend+"/"+route, func(t *testing.T) {
+				root := t.TempDir()
+				provider := filepath.Join(root, "provider.js")
+				writeFile(t, provider, jsMemberDecoy)
+				writeFile(t, filepath.Join(root, "decoy.js"), jsMemberDecoy)
+				writeFile(t, filepath.Join(root, "caller.js"), `function dynamic(receiver) { return receiver.work(); }`)
+				var g graph.Store = graph.New()
+				if backend == "sqlite" {
+					g = newFTSStore(t)
+				}
+				reg := newTestRegistry()
+				reg.Register(languages.NewJavaScriptExtractor())
+				idx := New(g, reg, config.Default().Index, zap.NewNop())
+				t.Cleanup(idx.Close)
+				helper := &jsMemberDefinition{}
+				idx.SetResolverLSPHelper(helper)
+				_, err := idx.Index(root)
+				require.NoError(t, err)
+				idx.ResolveAll()
+				assertJSCallTarget(t, g, "caller.js::dynamic", "provider.js::work")
+
+				helper.removed.Store(true)
+				bumpMtime(t, provider, jsMemberDecoyRenamed)
+				if route == "single" {
+					require.NoError(t, idx.indexFile(provider, true))
+				} else {
+					_, err := idx.IncrementalReindexPaths(root, []string{"provider.js"})
+					require.NoError(t, err)
+				}
+				assertJSCallTarget(t, g, "caller.js::dynamic", "unresolved::*.work")
+			})
+		}
+	}
 }
