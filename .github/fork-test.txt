@@ -1,0 +1,15 @@
+# b2l advance1 stack (29d242c1 + xblb.5 port + route-A P2 fix, cherry-picked) PR TEST on af04eaee: same package lines as 29d242c1's fe18dcfc (resolver, parser, parser/languages, parser/tsalias, pathkey, graph whole + indexer 4 groups), race
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver .
+pkg ./internal/parser .
+pkg ./internal/parser/languages .
+pkg ./internal/parser/tsalias .
+pkg ./internal/pathkey .
+pkg ./internal/graph .
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
