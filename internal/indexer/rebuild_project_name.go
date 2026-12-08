@@ -301,8 +301,8 @@ func (req rebuildBuildRequest) projectRecipe(cloneThreshold float64) store_pebbl
 	// bare-name scope, and receipt-only workspace checks for Redux Thunk,
 	// RTK Query, and Sidekiq.
 	// v14 separates heads built with the relative-only JS/TS call linker.
-	// A head saved with an older linker requires a rebuild.
-	_, _ = h.Write([]byte("gortex/rebuild/project-name/v14\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
+	// v18 separates heads that projected weak guard scope onto exact relative calls.
+	_, _ = h.Write([]byte("gortex/rebuild/project-name/v18\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
 	if req.SkipPlaceholderSources {
 		_, _ = h.Write([]byte{1})
 	} else {
