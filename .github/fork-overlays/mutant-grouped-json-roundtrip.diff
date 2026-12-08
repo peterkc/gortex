@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_usage_render.go b/internal/mcp/rebuild_usage_render.go
+index 4e978cf68..6ced45ccd 100644
+--- a/internal/mcp/rebuild_usage_render.go
++++ b/internal/mcp/rebuild_usage_render.go
+@@ -70,7 +70,6 @@
+ 		body, err := json.Marshal(withRider)
+ 		budget := effectiveBudget(req)
+ 		if err == nil && (budget <= 0 || len(body) <= budget) {
+-			read.graphReplyRendered = true
+ 			return mcp.NewToolResultText(string(body)), nil
+ 		}
+ 	}

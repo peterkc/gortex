@@ -1,0 +1,18 @@
+diff --git a/internal/mcp/rebuild_usages.go b/internal/mcp/rebuild_usages.go
+--- a/internal/mcp/rebuild_usages.go
++++ b/internal/mcp/rebuild_usages.go
+@@ -133,7 +133,13 @@
+ 	if len(splitFlavors(req.GetString("flavor", ""))) > 0 {
+ 		nodes = pruneUsageNodes(ctx, nodes, final, id)
+ 	}
+-	sg, weak, err := rebuildUsagePage(ctx, id, req.GetInt("limit", 50), totalNodes, totalEdges, false, w, final, nodes)
++	collectTwice := func(yield func(*graph.Node) error) error {
++		if err := nodes(yield); err != nil {
++			return err
++		}
++		return nodes(yield)
++	}
++	sg, weak, err := rebuildUsagePage(ctx, id, req.GetInt("limit", 50), totalNodes, totalEdges, false, w, final, collectTwice)
+ 	if err != nil {
+ 		return nil, err
+ 	}
