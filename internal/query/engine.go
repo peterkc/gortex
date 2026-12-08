@@ -1599,8 +1599,7 @@ func (e *Engine) bfs(nodeID string, opts QueryOptions, forward bool, edgeKinds [
 	// implements the same capability, so both backends take this path and
 	// agree by construction; a backend without it (or a capability error)
 	// falls through to the Go walk, which stays the correctness oracle.
-	if capStore, ok := e.g.(graph.BFSCapable); ok && !selectedAdmission && !bidir && len(edgeKinds) > 0 &&
-		!opts.hasScopeFilter() && !opts.ExcludeTests && !opts.IncludeDispatch {
+	if capStore := e.hopSetReader(opts, len(edgeKinds) > 0); capStore != nil {
 		if sg, ok := e.bfsViaCapability(capStore, nodeID, opts, forward, edgeKinds, kindSet); ok {
 			return sg
 		}
@@ -1931,6 +1930,23 @@ func stripMeta(sg *SubGraph) {
 // expanded frontier, reused for the callee-boundary scan on forward call
 // walks). Node / edge selection mirrors the layer walk's admit(): the
 // seed always enters, unresolved / external-prefixed targets never do.
+// CallerUsesHopSet reports whether a Native caller walk would try the
+// canonical hop-set reader. It does not probe the store or run the walk.
+func (e *Engine) CallerUsesHopSet(opts QueryOptions) bool {
+	return e.hopSetReader(opts, true) != nil // GetCallers always supplies edge kinds.
+}
+
+func (e *Engine) hopSetReader(opts QueryOptions, hasKinds bool) graph.BFSCapable {
+	if !hasKinds || opts.hasScopeFilter() || opts.ExcludeTests || opts.IncludeDispatch {
+		return nil
+	}
+	if _, selected := e.g.(graph.BFSAdmissionReader); selected {
+		return nil
+	}
+	reader, _ := e.g.(graph.BFSCapable)
+	return reader
+}
+
 func (e *Engine) bfsViaCapability(
 	capStore graph.BFSCapable,
 	nodeID string,

@@ -103,6 +103,7 @@ type toonEdgeRow struct {
 	Tier       string  `toon:"tier,omitempty"`
 	Confidence float64 `toon:"confidence"`
 	Label      string  `toon:"label"`
+	LinkStatus string  `toon:"link_status,omitempty"`
 }
 
 // toonCallerNoteRow is a TOON-optimized flat representation of one
@@ -254,18 +255,29 @@ func (s *Server) returnSubGraph(ctx context.Context, req mcp.CallToolRequest, sg
 		// effectiveBudget cap every other format path enforces.
 		return mcp.NewToolResultText(textWithinBudget(req, compactSubGraph(sg))), nil
 	}
+	read := rebuildReadFromContext(ctx)
+	pinnedCallers := read != nil && read.checkout.pilot && req.Params.Name == "get_callers"
 	if s.isGCX(ctx, req) {
 		tool := requestToolName(req)
 		if tool == "" {
 			tool = "subgraph"
 		}
-		return s.gcxResponseWithBudget(req)(encodeSubGraph(tool, sg, s.nodeGetterFor(ctx)))
+		getter := s.nodeGetterFor(ctx)
+		if pinnedCallers {
+			return s.gcxResponseWithBudget(req)(encodeSubGraphWithLinkStatus(tool, sg, getter, rebuildCallerLinkStatus))
+		}
+		return s.gcxResponseWithBudget(req)(encodeSubGraph(tool, sg, getter))
 	}
 	if s.isTOON(ctx, req) {
 		getter := s.nodeGetterFor(ctx)
-		return mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, func(t *query.SubGraph) string {
-			return subGraphToTOON(t, getter)
-		})), nil
+		if pinnedCallers {
+			render := func(t *query.SubGraph) string {
+				return subGraphToTOONWithLinkStatus(t, getter, rebuildCallerLinkStatus)
+			}
+			return returnRebuildCallersTOON(req, read, sg, render), nil
+		}
+		render := func(t *query.SubGraph) string { return subGraphToTOON(t, getter) }
+		return mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, render)), nil
 	}
 	return s.respondJSONOrTOON(ctx, req, sg)
 }
@@ -535,6 +547,29 @@ func returnTOON(payload any) (*mcp.CallToolResult, error) {
 // not specify; pass `max_bytes: 0` to opt out of budgeting and get
 // the full result in one shot (transport spill if oversized).
 func (s *Server) respondJSONOrTOON(ctx context.Context, req mcp.CallToolRequest, payload any) (*mcp.CallToolResult, error) {
+	payload = fitNativeJSON(ctx, req, payload)
+	// TOON is the right fallback whenever the caller (or the
+	// per-session default) asked for a compact format. That covers
+	// two cases:
+	//
+	//  1. Explicit `format=toon` — return TOON.
+	//  2. Session default is gcx but this tool does not have a
+	//     hand-tuned GCX encoder (status-shape tools like graph_stats
+	//     / index_health / list_repos go through this path). Falling
+	//     back to TOON instead of JSON keeps the response compact —
+	//     ~10–15% smaller than JSON for typical payloads — without
+	//     forcing every status tool to ship a bespoke GCX encoder.
+	//
+	// Plain JSON is still the answer when neither toon nor gcx was
+	// requested (unknown clients, explicit `format=json`).
+	if s.isTOON(ctx, req) || s.isGCX(ctx, req) {
+		return returnTOON(payload)
+	}
+	return mcp.NewToolResultJSON(payload)
+}
+
+// fitNativeJSON preserves Native's shaping order before a result adds its pin rider.
+func fitNativeJSON(ctx context.Context, req mcp.CallToolRequest, payload any) any {
 	payload = applyFieldsFilter(payload, parseFields(req.GetString("fields", "")))
 	if budget := effectiveBudget(req); budget > 0 {
 		// The token-budget decoration lands after the fit; reserve its
@@ -556,30 +591,17 @@ func (s *Server) respondJSONOrTOON(ctx context.Context, req mcp.CallToolRequest,
 			payload = decorateTokenBudgetJSON(payload, req)
 		}
 	}
-	// TOON is the right fallback whenever the caller (or the
-	// per-session default) asked for a compact format. That covers
-	// two cases:
-	//
-	//  1. Explicit `format=toon` — return TOON.
-	//  2. Session default is gcx but this tool does not have a
-	//     hand-tuned GCX encoder (status-shape tools like graph_stats
-	//     / index_health / list_repos go through this path). Falling
-	//     back to TOON instead of JSON keeps the response compact —
-	//     ~10–15% smaller than JSON for typical payloads — without
-	//     forcing every status tool to ship a bespoke GCX encoder.
-	//
-	// Plain JSON is still the answer when neither toon nor gcx was
-	// requested (unknown clients, explicit `format=json`).
-	if s.isTOON(ctx, req) || s.isGCX(ctx, req) {
-		return returnTOON(payload)
-	}
-	return mcp.NewToolResultJSON(payload)
+	return payload
 }
 
 // subGraphToTOON renders a SubGraph as TOON text; a marshal failure
 // falls back to the JSON rendering so the caller always holds one
 // parseable document.
 func subGraphToTOON(sg *query.SubGraph, g graph.NodeGetter) string {
+	return subGraphToTOONWithLinkStatus(sg, g, nil)
+}
+
+func subGraphToTOONWithLinkStatus(sg *query.SubGraph, g graph.NodeGetter, status func(*graph.Edge) string) string {
 	var edgeRows []toonEdgeRow
 	for _, e := range sg.Edges {
 		label := e.ConfidenceLabel
@@ -590,6 +612,10 @@ func subGraphToTOON(sg *query.SubGraph, g graph.NodeGetter) string {
 		if tier == "" {
 			tier = graph.ResolvedBy(e.Origin)
 		}
+		var linkStatus string
+		if status != nil {
+			linkStatus = status(e)
+		}
 		edgeRows = append(edgeRows, toonEdgeRow{
 			From:       e.From,
 			To:         e.To,
@@ -598,6 +624,7 @@ func subGraphToTOON(sg *query.SubGraph, g graph.NodeGetter) string {
 			Tier:       tier,
 			Confidence: e.Confidence,
 			Label:      label,
+			LinkStatus: linkStatus,
 		})
 	}
 	nodeRows := nodesToTOONRows(sg.Nodes)
@@ -3116,6 +3143,9 @@ func (s *Server) handleGetCallChain(ctx context.Context, req mcp.CallToolRequest
 }
 
 func (s *Server) handleGetCallers(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if read := rebuildReadFromContext(ctx); read != nil && read.checkout.pilot {
+		return s.handleRebuildCallers(ctx, req, read)
+	}
 	var bindErr error
 	ctx, bindErr = s.bindPendingRelationReads(ctx)
 	if bindErr != nil {
