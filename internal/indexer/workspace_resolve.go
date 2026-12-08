@@ -516,6 +516,10 @@ func (mi *MultiIndexer) runCrossRepoResolve(reconcileContracts bool) {
 }
 
 func (mi *MultiIndexer) runCrossRepoResolveContext(ctx context.Context, reconcileContracts bool) error {
+	return mi.resolveCrossRepoContext(ctx, reconcileContracts, nil)
+}
+
+func (mi *MultiIndexer) resolveCrossRepoContext(ctx context.Context, reconcileContracts bool, masterStats *resolver.ResolveStats) error {
 	cr := mi.newCrossRepoResolver()
 	if cr == nil {
 		return nil
@@ -536,8 +540,15 @@ func (mi *MultiIndexer) runCrossRepoResolveContext(ctx context.Context, reconcil
 			return err
 		}
 	}
-	if _, err := cr.ResolveAllContext(ctx); err != nil {
+	stats, err := cr.ResolveAllContext(ctx)
+	if err != nil {
 		return err
+	}
+	// Either pass may refuse a call that the other misses. Report their union
+	// once, and keep post-enrichment catch-up (nil master stats) quiet.
+	if masterStats != nil {
+		masterStats.JSTSMemberCallsWithheld.Merge(stats.JSTSMemberCallsWithheld)
+		logJSTSMemberCallsWithheld(mi.logger, len(masterStats.JSTSMemberCallsWithheld))
 	}
 	if reconcileContracts {
 		mi.ReconcileContractEdges()

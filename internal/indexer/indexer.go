@@ -6177,7 +6177,7 @@ func (idx *Indexer) restubIncomingRefs(graphPath string) []string {
 			// rebinds to the same target (idempotent re-parse); a deleted or
 			// moved target leaves the stub honestly unresolved.
 			graph.StashRestubProvenance(e)
-			e.To = goModuleRestubTarget(e, stub)
+			e.To = referenceRestubTarget(e, stub)
 			batch = append(batch, graph.EdgeReindex{Edge: e, OldTo: oldTo})
 		}
 	}
