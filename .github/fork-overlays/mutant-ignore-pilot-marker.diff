@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -13,7 +13,7 @@
+ // marker even when opening that selected pin fails, so the request cannot fall
+ // through to Native. No request option or path spelling confers admission.
+ func (p RebuildSnapshotPin) WithPilotAdmission() RebuildSnapshotPin {
+-	p.pilot = true
++	p.pilot = false
+ 	return p
+ }
+ 

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -73,7 +73,7 @@
+ 	if pin.Snapshot != nil {
+ 		defer pin.Snapshot.Close()
+ 	}
+-	if !fixture && !pin.pilot {
++	if !fixture && (!pin.pilot || err != nil) {
+ 		return nil, nil, false
+ 	}
+ 	res, serveErr := s.serveRebuildRead(ctx, req, pin, err, unsupported, capabilities, h)
