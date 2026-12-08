@@ -363,6 +363,9 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 		if err := ctx.Err(); err != nil {
 			return nil, err, true
 		}
+		if read := rebuildReadFromContext(ctx); read != nil && len(replay.nodes) > 0 {
+			read.symbolPageRendered = true
+		}
 		recordLastSearchFromNodes(entry.owner, entry.query, replay.nodes)
 		captureLocalizationSearchSymbols(ctx, replay.nodes)
 		return cloneSymbolResult(replay.result), nil, true
@@ -584,6 +587,7 @@ func (s *Server) renderSymbolSequence(ctx context.Context, req mcplib.CallToolRe
 		return nil, err
 	}
 	count := len(selected)
+	read := rebuildReadFromContext(ctx)
 	rows := make([]any, 0, count)
 	rankRows := make([]any, 0, count)
 	for _, candidate := range selected {
@@ -596,6 +600,8 @@ func (s *Server) renderSymbolSequence(ctx context.Context, req mcplib.CallToolRe
 			var rank any
 			_ = json.Unmarshal(candidate.rank, &rank)
 			rankRows = append(rankRows, rank)
+		} else if read != nil {
+			rankRows = append(rankRows, nil)
 		}
 	}
 	payload := make(map[string]any, len(template)+3)
@@ -615,14 +621,21 @@ func (s *Server) renderSymbolSequence(ctx context.Context, req mcplib.CallToolRe
 	for index := range observer.positions {
 		observer.positions[index] = index
 	}
-	result, err := s.respondScopedJSONOrTOON(context.WithValue(ctx, symbolBudgetObservationKey{}, observer), req, payload, entry.scope)
+	var result *mcplib.CallToolResult
+	pinnedPage := read != nil && count > 0
+	if pinnedPage {
+		result, observer.positions, err = renderPinnedSymbolPage(req, read, payload, stage.pending, more, observer.positions)
+		result = decorateResultWithScope(result, entry.scope)
+	} else {
+		result, err = s.respondScopedJSONOrTOON(context.WithValue(ctx, symbolBudgetObservationKey{}, observer), req, payload, entry.scope)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(observer.positions) == 0 && count > 0 {
+	if len(observer.positions) == 0 && (count > 0 || read != nil && more) {
 		return symbolPageError("budget cannot fit a row; increase max_bytes or max_tokens"), nil
 	}
 	returned := make([]symbolPageCandidate, 0, len(observer.positions))
@@ -639,7 +652,7 @@ func (s *Server) renderSymbolSequence(ctx context.Context, req mcplib.CallToolRe
 	if entry.nextPage > 0 && (remaining > 0 || more) && rebuildReadFromContext(ctx) == nil && !symbolPageRevisionKnown(s.readerFor(ctx)) {
 		return symbolPageError("view has no authoritative mutation revision"), nil
 	}
-	if remaining == 0 && !more {
+	if !pinnedPage && remaining == 0 && !more {
 		// Removal reduces size only; it cannot cause another budget drop.
 		object, _ := result.StructuredContent.(map[string]any)
 		if object != nil {
@@ -663,7 +676,11 @@ func (s *Server) renderSymbolSequence(ctx context.Context, req mcplib.CallToolRe
 	// The template was JSON-copied before publication. Reapply its warning
 	// after shaping so every stored page keeps both body and metadata fields.
 	if warning, ok := template["search_warning"].(map[string]any); ok {
-		result = decorateSearchFailureResult(result, symbolTemplateFailureChannels(warning))
+		if pinnedPage {
+			result = mergeResultMeta(result, map[string]any{"search_complete": false, "search_warning": warning})
+		} else {
+			result = decorateSearchFailureResult(result, symbolTemplateFailureChannels(warning))
+		}
 	}
 	// Cache publication is the handler's commit boundary, not client delivery:
 	// a lost transport reply can replay this exact committed page via its cursor.
@@ -679,6 +696,9 @@ func (s *Server) renderSymbolSequence(ctx context.Context, req mcplib.CallToolRe
 	}
 	entry.pending = remaining
 	entry.nextPage++
+	if pinnedPage {
+		read.symbolPageRendered = true
+	}
 	afterFreshSymbolAcceptance(ctx, func() {
 		session := entry.owner
 		if previousQuery, skipped := session.drainSkippedNegatives(); previousQuery != "" && len(skipped) > 0 {

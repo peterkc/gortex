@@ -157,7 +157,13 @@ func parseFields(raw string) []string {
 // least one droppable row) and a flag indicating whether trimming
 // occurred. Unchanged when payload was already under the cap.
 func trimGCXBytes(payload []byte, maxBytes int) ([]byte, bool) {
-	if maxBytes <= 0 || len(payload) <= maxBytes {
+	return trimGCXBytesFromCount(payload, maxBytes, 0)
+}
+
+// trimGCXBytesFromCount carries the first cut's denominator when the input
+// has had its old truncation comment removed before a second cut.
+func trimGCXBytesFromCount(payload []byte, maxBytes, originalRows int) ([]byte, bool) {
+	if maxBytes <= 0 || (originalRows == 0 && len(payload) <= maxBytes) {
 		return payload, false
 	}
 
@@ -216,10 +222,11 @@ func trimGCXBytes(payload []byte, maxBytes int) ([]byte, bool) {
 			originalRowCount++
 		}
 	}
-	if len(rowEnds) == 0 {
+	if len(rowEnds) == 0 && originalRows == 0 {
 		return payload, false
 	}
 
+	originalRowCount = max(originalRowCount, originalRows)
 	// Build the truncation comment first so we can subtract its
 	// length from the budget when deciding how many rows to keep.
 	commentTemplate := "# truncated_by_budget=true original_rows=%d kept_rows=%d\n"

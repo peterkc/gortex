@@ -208,6 +208,17 @@ func Apply(payload any, maxBytes int) (any, bool) {
 		return payload, false
 	}
 
+	if !TrimObject(generic, maxBytes) {
+		// No slice was trimmed. Retain the original payload type.
+		return payload, false
+	}
+	return generic, true
+}
+
+// TrimObject fits an already-decoded, over-budget JSON object in place.
+// It keeps Apply's row policy without another decode. It may return the
+// scalar floor above maxBytes; the caller owns any strict-cap fallback.
+func TrimObject(generic map[string]any, maxBytes int) bool {
 	trimmed := false
 	// Each non-fitting pass empties the then-longest list, so the
 	// number of top-level keys bounds the loop: a payload whose
@@ -246,17 +257,10 @@ func Apply(payload any, maxBytes int) (any, bool) {
 
 		final, _ := json.Marshal(generic)
 		if len(final) <= maxBytes {
-			return generic, true
+			break
 		}
 	}
-	if !trimmed {
-		// No slice candidate was actually trimmed — return the
-		// original payload type intact so callers comparing against
-		// concrete Go types (int vs json's float64, etc.) keep
-		// working unchanged.
-		return payload, false
-	}
-	return generic, trimmed
+	return trimmed
 }
 
 // Trimmed reports whether raw marshaled JSON carries Apply's
