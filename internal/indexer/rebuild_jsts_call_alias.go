@@ -124,3 +124,15 @@ func (n *rebuildResolverNamespace) callAliasProbe() func(string) (bool, error) {
 		return n.probeFile(key)
 	}
 }
+
+// Only explicitly written source files can continue an alias-entered closure.
+// In particular, we do not interpret package manifests or rootDirs fallback.
+func rebuildCallAliasRelativePoint(caller, spec string) string {
+	switch path.Ext(spec) {
+	case ".ts", ".tsx", ".mts", ".cts":
+		if point := path.Join(path.Dir(caller), spec); validRebuildNamespaceKey(point) {
+			return point
+		}
+	}
+	return ""
+}

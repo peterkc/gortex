@@ -215,6 +215,7 @@ type rebuildJSTSClosure struct {
 	rows, bytes, heldHits int
 	ambiguous, incomplete bool
 	checkingCompetitors   bool
+	aliasClosure          bool
 }
 
 func (c *rebuildJSTSClosure) charge(ctx context.Context, bytes int) error {
@@ -294,6 +295,7 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 			}
 			if n != nil && n.Kind == graph.KindFile && n.ID == file && n.FilePath == file &&
 				isJSTSPath(file) && n.RepoPrefix == source.RepoPrefix {
+				c.aliasClosure = c.aliasClosure || !c.checkingCompetitors
 				return file, nil
 			}
 		}
@@ -304,6 +306,7 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 		return "", nil
 	}
 	if target == nil {
+		c.incomplete = c.incomplete || c.aliasClosure
 		return "", nil
 	}
 	path := target.FilePath
@@ -316,6 +319,16 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	}
 	if n.Kind != graph.KindFile || n.ID != path || n.FilePath != path || !isJSTSPath(path) || n.RepoPrefix != source.RepoPrefix {
 		return "", nil
+	}
+	if c.aliasClosure {
+		proved, err := c.frontier.imports.jstsCallAlias(file, module)
+		if err != nil {
+			return "", err
+		}
+		if proved != path {
+			c.incomplete = true
+			return "", nil
+		}
 	}
 	if !c.checkingCompetitors && !rebuildJSTSUncapturedHost(path) {
 		// The native import row keeps its first hit. The call closure

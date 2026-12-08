@@ -31,7 +31,8 @@ type RebuildMainInputs struct {
 	// bare receiver. A nil callback preserves direct native-parity behavior.
 	JSTSReceiverScopeClear func(file string) (bool, error)
 	// JSTSCallAlias returns a separately proved exact source file or no proof.
-	// Unlike PathAlias, it cannot return an extension-stripped stem.
+	// It handles bare aliases and explicit relative hops in an alias-entered
+	// call closure. Unlike PathAlias, it cannot return an extension-stripped stem.
 	JSTSCallAlias func(file, module string) (string, error)
 	// HeldImportPoint and MarkImportIsolation observe missed graph points
 	// without adding them to candidate election.
