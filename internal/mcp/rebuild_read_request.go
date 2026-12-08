@@ -147,6 +147,11 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 	// The fixed Explore and Cypher renderers do not negotiate either format.
 	read.budgetTOON = leaf.Params.Name != "explore" && leaf.Params.Name != "export_graph" &&
 		!isCompact(leaf) && (s.isTOON(ctx, leaf) || s.isGCX(ctx, leaf))
+	if pin.pilot && leaf.Params.Name == "get_file_summary" {
+		if summary, _ := ctx.Value(rebuildSummaryResultKey{}).(*rebuildSummaryResult); summary != nil {
+			summary.leaf, summary.read = leaf, read
+		}
+	}
 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 	return finishRebuildRead(ctx, leaf, read, res, err)

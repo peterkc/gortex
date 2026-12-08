@@ -227,19 +227,35 @@ func fileSummaryContext(ctx context.Context, reader graph.Reader, path string, c
 
 func fileSummaryRows(rows graph.FileEditingContextRows, path string, countsOnly, includeDependents bool) (*query.SubGraph, []string) {
 	nodes := rows.GetFileNodes(path)
+	ids := fileSummaryIDs(nodes)
+	outgoing := rows.GetOutEdgesByNodeIDs(ids)
+	incoming := rows.GetInEdgesByNodeIDs(ids)
+	result := reduceFileSummary(nodes, ids, outgoing, incoming, countsOnly)
+	if !includeDependents {
+		return result, nil
+	}
+	fileIncoming, loaded := incoming[path]
+	if !loaded {
+		fileIncoming = rows.GetInEdgesByNodeIDs([]string{path})[path]
+	}
+	sources := fileSummaryImporterIDs(fileIncoming)
+	return result, fileSummaryDependents(path, sources, rows.GetNodesByIDs(sources))
+}
+
+func fileSummaryIDs(nodes []*graph.Node) []string {
 	ids := make([]string, 0, len(nodes))
 	for _, node := range nodes {
 		if node != nil && node.ID != "" {
 			ids = append(ids, node.ID)
 		}
 	}
-	outgoing := rows.GetOutEdgesByNodeIDs(ids)
-	incoming := rows.GetInEdgesByNodeIDs(ids)
-	type edgeKey struct {
-		from, to string
-		kind     graph.EdgeKind
-	}
-	seen := make(map[edgeKey]bool)
+	return ids
+}
+
+// Preserve the first row for each directed typed endpoint in the supplied
+// order. Native passes its selected reader order; the pin passes D61 order.
+func reduceFileSummary(nodes []*graph.Node, ids []string, outgoing, incoming map[string][]*graph.Edge, countsOnly bool) *query.SubGraph {
+	seen := make(map[graph.TypedEdgeEndpoint]bool)
 	var edges []*graph.Edge
 	for _, id := range ids {
 		for _, batch := range [][]*graph.Edge{outgoing[id], incoming[id]} {
@@ -247,49 +263,48 @@ func fileSummaryRows(rows graph.FileEditingContextRows, path string, countsOnly,
 				if edge == nil {
 					continue
 				}
-				key := edgeKey{edge.From, edge.To, edge.Kind}
+				key := graph.TypedEdgeEndpoint{From: edge.From, To: edge.To, Kind: edge.Kind}
 				if !seen[key] {
 					seen[key] = true
-					edges = append(edges, edge)
+					if !countsOnly {
+						edges = append(edges, edge)
+					}
 				}
 			}
 		}
 	}
-	result := &query.SubGraph{Nodes: nodes, Edges: edges, TotalNodes: len(nodes), TotalEdges: len(edges)}
-	if countsOnly {
-		result.Edges = nil
+	return &query.SubGraph{Nodes: nodes, Edges: edges, TotalNodes: len(nodes), TotalEdges: len(seen)}
+}
+
+func fileSummaryImporterIDs(fileIncoming []*graph.Edge) []string {
+	var sources []string
+	for _, edge := range fileIncoming {
+		if edge != nil && edge.Kind == graph.EdgeImports {
+			sources = append(sources, edge.From)
+		}
 	}
+	return sources
+}
+
+func fileSummaryDependents(path string, sources []string, sourceNodes map[string]*graph.Node) []string {
 	var dependents []string
-	if includeDependents {
-		fileIncoming, loaded := incoming[path]
-		if !loaded {
-			fileIncoming = rows.GetInEdgesByNodeIDs([]string{path})[path]
-		}
-		var sources []string
-		for _, edge := range fileIncoming {
-			if edge != nil && edge.Kind == graph.EdgeImports {
-				sources = append(sources, edge.From)
+	known := make(map[string]bool)
+	for _, id := range sources {
+		file := id
+		if node := sourceNodes[id]; node != nil {
+			if node.Kind == graph.KindFile {
+				file = node.ID
+			} else if node.FilePath != "" {
+				file = node.FilePath
 			}
 		}
-		sourceNodes := rows.GetNodesByIDs(sources)
-		known := make(map[string]bool)
-		for _, id := range sources {
-			file := id
-			if node := sourceNodes[id]; node != nil {
-				if node.Kind == graph.KindFile {
-					file = node.ID
-				} else if node.FilePath != "" {
-					file = node.FilePath
-				}
-			}
-			if file != "" && file != path && !known[file] {
-				known[file] = true
-				dependents = append(dependents, file)
-			}
+		if file != "" && file != path && !known[file] {
+			known[file] = true
+			dependents = append(dependents, file)
 		}
-		sort.Strings(dependents)
 	}
-	return result, dependents
+	sort.Strings(dependents)
+	return dependents
 }
 
 func requestLocalFileSummary(ctx context.Context, path string, countsOnly bool) *query.SubGraph {

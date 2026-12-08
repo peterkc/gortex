@@ -250,8 +250,17 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		fixtureRead := countRead || inlineCypher || legacyName == "trace_path" || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief"
 		if s.pinRebuildSnapshot != nil && (fixtureRead || pilotReadLeaf(legacyName) || pilotMetadataCompat(req)) {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
-			if res, hErr, handled := s.tryRebuildRead(ctx, req, fixtureRead, unsupported, capabilities, h); handled {
+			var summary *rebuildSummaryResult
+			readCtx := ctx
+			if legacyName == "get_file_summary" && rebuildReadFromContext(ctx) == nil {
+				summary = &rebuildSummaryResult{}
+				readCtx = context.WithValue(ctx, rebuildSummaryResultKey{}, summary)
+			}
+			if res, hErr, handled := s.tryRebuildRead(readCtx, req, fixtureRead, unsupported, capabilities, h); handled {
 				if hErr == nil {
+					if summary != nil && summary.read != nil {
+						return s.finishRebuildSummaryResponse(ctx, req.Params.Name, res, summary)
+					}
 					res = s.finishSessionResponse(ctx, req.Params.Name, res)
 				}
 				return res, hErr
