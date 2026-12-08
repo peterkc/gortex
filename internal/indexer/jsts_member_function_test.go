@@ -245,3 +245,45 @@ func TestJSTSMemberFunctionLSPRestub(t *testing.T) {
 		}
 	}
 }
+
+func TestJSTSMemberFunctionInlineHTML(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		for _, first := range []string{"decoy", "provider"} {
+			t.Run(backend+"/"+first+"_first", func(t *testing.T) {
+				root := t.TempDir()
+				decoy, provider := "a.js", "z.js"
+				if first == "provider" {
+					decoy, provider = provider, decoy
+				}
+				writeFile(t, filepath.Join(root, decoy), jsMemberDecoy)
+				writeFile(t, filepath.Join(root, provider), `export function work() { return 2; }`)
+				for _, path := range []string{"caller.html", "caller.htm"} {
+					writeFile(t, filepath.Join(root, path), `<script>function run(receiver) { return receiver.work(); }</script>`)
+				}
+				var g graph.Store = graph.New()
+				if backend == "sqlite" {
+					g = newFTSStore(t)
+				}
+				cm := newTestConfigManager(t)
+				cm.Global().Repos = []config.RepoEntry{{Name: "repo", Path: root}}
+				reg := newTestRegistry()
+				reg.Register(languages.NewJavaScriptExtractor())
+				reg.Register(languages.NewHTMLExtractor())
+				mi := NewMultiIndexer(g, reg, search.NewNull(), cm, zap.NewNop())
+				t.Cleanup(func() { require.NoError(t, mi.Close(context.Background())) })
+				_, err := mi.IndexAll()
+				require.NoError(t, err)
+				check := func(t *testing.T) {
+					t.Helper()
+					assertJSCallTarget(t, g, "repo/caller.html#script:1::run", "unresolved::*.work")
+					assertJSCallTarget(t, g, "repo/caller.htm#script:1::run", "unresolved::*.work")
+				}
+				t.Run("full", check)
+				t.Run("scoped", func(t *testing.T) {
+					require.NoError(t, mi.RunPreEnrichResolveFiles(t.Context(), []string{"repo/caller.html", "repo/caller.htm", "repo/" + decoy, "repo/" + provider}, nil))
+					check(t)
+				})
+			})
+		}
+	}
+}
