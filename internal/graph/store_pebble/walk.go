@@ -70,6 +70,60 @@ func (s *Snapshot) ReadKindAdjacencyBatch(ctx context.Context, ids []string, dir
 	return out, false, ctx.Err()
 }
 
+// ProfileAdjacencyWork measures physical rows visited and the peak number of
+// decoded rows awaiting delivery. It does not include caller-owned retention.
+type ProfileAdjacencyWork struct {
+	Rows     int
+	PeakRows int
+	pending  int
+}
+
+// VisitProfileAdjacencyContext reads one incident row at a time, verifying
+// its key before visiting it. The caller checks stage, coverage and endpoints.
+func (s *Snapshot) VisitProfileAdjacencyContext(ctx context.Context, id string, dir graph.Direction, work *ProfileAdjacencyWork, wantMeta func(*graph.Edge) bool, visit func(*graph.Edge, [16]byte) error) error {
+	tag := byte(edgeOut)
+	if dir == graph.DirectionBackward {
+		tag = edgeIn
+	} else if dir != graph.DirectionForward {
+		return invalid("adjacency direction")
+	}
+	return scan(ctx, s, keyStrings([]byte{familyEdge, tag}, id), func(key, raw []byte) (bool, error) {
+		if work != nil {
+			work.Rows++
+		}
+		var e *graph.Edge
+		var err error
+		if wantMeta == nil {
+			e, err = decodeEdge(raw)
+		} else {
+			e, err = decodeEdgeLight(raw)
+			if err == nil && wantMeta(e) {
+				e, err = decodeEdge(raw)
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+		identity := edgeIdentity(e)
+		want := outEdgeKey(e, identity)
+		if dir == graph.DirectionBackward {
+			want = append(keyStrings([]byte{familyEdge, edgeIn}, e.To, string(e.Kind)), identity[:]...)
+		}
+		if !bytes.Equal(key, want) {
+			return false, invalid("adjacency edge differs from its key")
+		}
+		if !s.profile.keepsEdge(e.Kind) {
+			return true, nil
+		}
+		if work != nil {
+			work.pending++
+			work.PeakRows = max(work.PeakRows, work.pending)
+			defer func() { work.pending-- }()
+		}
+		return true, visit(e, identity)
+	})
+}
+
 func (s *Snapshot) visitKindEdges(ctx context.Context, id string, direction graph.Direction, kinds []graph.EdgeKind, visit func(*graph.Edge) (bool, error)) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err

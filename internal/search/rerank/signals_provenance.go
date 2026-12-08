@@ -29,23 +29,32 @@ func (ProvenanceSignal) Contribute(_ string, c *Candidate, ctx *Context) float64
 	if c == nil || c.Node == nil || ctx == nil {
 		return 0
 	}
-	edges := ctx.inEdges(c.Node.ID)
-	if len(edges) == 0 {
-		return 0
-	}
-	var sum float64
-	var count int
-	for _, e := range edges {
-		if e == nil || (e.Kind != graph.EdgeCalls && e.Kind != graph.EdgeReferences) {
-			continue
+	if ctx.EdgeSummaries != nil {
+		if ctx.Graph == nil {
+			return 0
 		}
-		sum += graph.ProvenanceWeight(e)
-		count++
+		return ctx.EdgeSummaries[c.Node.ID].provenance()
 	}
-	if count == 0 {
+	var summary EdgeSummary
+	for _, e := range ctx.inEdges(c.Node.ID) {
+		summary.addProvenance(e)
+	}
+	return summary.provenance()
+}
+
+func (s *EdgeSummary) addProvenance(e *graph.Edge) {
+	if e == nil || (e.Kind != graph.EdgeCalls && e.Kind != graph.EdgeReferences) {
+		return
+	}
+	s.provenanceTotal += graph.ProvenanceWeight(e)
+	s.provenanceCount++
+}
+
+func (s EdgeSummary) provenance() float64 {
+	if s.provenanceCount == 0 {
 		return 0
 	}
-	avg := sum / float64(count)
+	avg := s.provenanceTotal / float64(s.provenanceCount)
 	// Map the provenance-weight band onto [0,1]: an ast_resolved-only
 	// in-neighbourhood scores 1, an LSP- or text-saturated one scores low.
 	v := (avg - graph.ProvenanceWeightMin) / (graph.ProvenanceWeightMax - graph.ProvenanceWeightMin)

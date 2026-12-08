@@ -70,7 +70,7 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	kinds := []graph.NodeKind{graph.KindFunction, graph.KindFunction, graph.KindFunction, graph.KindLocal, graph.KindParam, graph.KindGenericParam, graph.KindClosure}
 	for i, id := range ids {
 		n := &graph.Node{ID: id, Name: id, FilePath: file, RepoPrefix: "repo", Kind: kinds[i], Language: "go", StartLine: i + 1}
-		if marker == 4 && i == 1 {
+		if (marker == 4 || marker == 11) && i == 1 {
 			n.Name = "seed" // A second declaration for cursor continuation.
 		}
 		if marker == 6 && i == 0 {
@@ -87,6 +87,14 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		return &graph.Edge{From: from, To: to, Kind: kind, FilePath: file, Line: line, Origin: graph.OriginASTInferred}
 	}
 	f.edges = []*graph.Edge{edge(ids[0], "middle", graph.EdgeCalls, 2), edge("middle", ids[2], graph.EdgeCalls, 3), edge(ids[0], "middle", graph.EdgeContains, 8)}
+	if marker == 11 {
+		// Confidence and metadata disagree on both of these saved edges.
+		similar := edge("seed", "middle", graph.EdgeSimilarTo, 27)
+		similar.Confidence, similar.Meta = 0.9, map[string]any{"similarity": 0.1}
+		legacy := edge("seed", "tail", graph.EdgeReferences, 28)
+		legacy.Origin, legacy.Confidence, legacy.Meta = "", 0.2, map[string]any{"semantic_source": "gopls"}
+		f.edges = append(f.edges, similar, legacy)
+	}
 	if marker == 8 || marker == 10 {
 		f.edges = append(f.edges, edge("tail", "seed", graph.EdgeReferences, 24))
 	}
@@ -153,6 +161,26 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 		f.edges = append(f.edges, cross)
 		manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: siblingFile, Kind: 'f', Language: "go"})
 	}
+	if marker == 11 {
+		// D162 contrast: both have real node rows, but neither belongs to repo.
+		for _, n := range []*graph.Node{
+			{ID: "sibling/decoy.go::Callback", Name: "Callback", Kind: graph.KindFunction, RepoPrefix: "sibling", FilePath: "sibling/decoy.go", Language: "go"},
+			{ID: "standalone.go::Callback", Name: "Callback", Kind: graph.KindFunction, FilePath: "standalone.go", Language: "go"},
+		} {
+			manifestFiles = append(manifestFiles, store_pebble.ManifestFile{Path: n.FilePath, Kind: 'f', Language: "go"})
+			require.NoError(t, worker.AddParsedFile(n.RepoPrefix, store_pebble.ParseFacts{
+				EffectiveLanguage: "go", File: graph.FileMetaRow{FilePath: n.FilePath, NodeCount: 1}, Nodes: []*graph.Node{n},
+			}))
+			f.nodes = append(f.nodes, n)
+			for line := 40; line < 43; line++ {
+				foreign := edge(n.ID, "seed", graph.EdgeCalls, line)
+				foreign.FilePath = n.FilePath
+				worker.AddEdge(foreign)
+			}
+			worker.AddEdge(edge("middle", n.ID, graph.EdgeCalls, 43))
+		}
+		worker.AddEdge(edge("middle", "unresolved::unknown", graph.EdgeCalls, 44))
+	}
 	manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), manifestFiles, store_pebble.Witness{
 		Input: store_pebble.HeadDigest{marker}, Recipe: store_pebble.HeadDigest{3}, Stage: store_pebble.StageManifest, Profile: profile,
 	}, rebuildTestIncarnation)
@@ -178,7 +206,9 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 	require.NoError(t, worker.ApplyLinkReindexes(ctx, moves))
 	require.NoError(t, worker.RecordRebuildExternalMoves(ctx, moves, map[*graph.Edge]string{&external: specifier}))
 	f.edges = append(f.edges, &external)
-	require.NoError(t, worker.CheckRebuildIsolationCoverage(deferred))
+	if marker != 12 { // Simulate a legacy Search head with no checked census.
+		require.NoError(t, worker.CheckRebuildIsolationCoverage(deferred))
+	}
 	relations, err := worker.PrepareRelations(ctx, t.TempDir(), base, nil)
 	require.NoError(t, err)
 	if marker == 8 || marker == 10 {
@@ -203,7 +233,11 @@ func stageRebuildProfileAtPath(t *testing.T, profile store_pebble.Profile, marke
 			}, store_pebble.ContractCoverage{OmittedRecords: uint64(len(batch.Omitted))})
 			return err
 		}))
-		return f
+		if stop != store_pebble.StageDerived && stop != store_pebble.StageSearch {
+			return f
+		}
+		f.publish(t, relations)
+		relations = f.outlineContracts
 	}
 	if marker == 5 {
 		f.outlineRelations = relations

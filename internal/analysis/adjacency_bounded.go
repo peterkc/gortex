@@ -30,6 +30,10 @@ type BoundedAdjacencyStats struct {
 // BuildAdjacencySnapshot: bounded batch reads per depth and explicit node/edge
 // caps prevent a normal search from materializing the whole graph.
 func BuildBoundedAdjacencySnapshot(g graph.Reader, roots []string, depth, maxNodes, maxEdges int) (*AdjacencySnapshot, BoundedAdjacencyStats) {
+	return buildBoundedAdjacencySnapshot(g, roots, depth, maxNodes, maxEdges, nil)
+}
+
+func buildBoundedAdjacencySnapshot(g graph.Reader, roots []string, depth, maxNodes, maxEdges int, tieLess func(a, b *graph.Edge) bool) (*AdjacencySnapshot, BoundedAdjacencyStats) {
 	snap := &AdjacencySnapshot{index: map[string]int{}}
 	stats := BoundedAdjacencyStats{}
 	if g == nil || len(roots) == 0 {
@@ -85,7 +89,10 @@ func BuildBoundedAdjacencySnapshot(g graph.Reader, roots []string, depth, maxNod
 			if candidates[i].To != candidates[j].To {
 				return candidates[i].To < candidates[j].To
 			}
-			return candidates[i].Kind < candidates[j].Kind
+			if candidates[i].Kind != candidates[j].Kind {
+				return candidates[i].Kind < candidates[j].Kind
+			}
+			return tieLess != nil && tieLess(candidates[i], candidates[j])
 		})
 		targetNodes, nodeBatches := boundedNodesByIDs(g, uniqueSortedIDs(targetIDs))
 		stats.NodeBatches += nodeBatches
@@ -118,6 +125,14 @@ func BuildBoundedAdjacencySnapshot(g graph.Reader, roots []string, depth, maxNod
 		stats.Truncated = true
 	}
 
+	return assembleBoundedAdjacency(snap, seen, func(add func(string, string, float64)) {
+		for _, edge := range edges {
+			add(edge.From, edge.To, graph.ProvenanceWeight(edge))
+		}
+	}, tieLess != nil, stats)
+}
+
+func assembleBoundedAdjacency(snap *AdjacencySnapshot, seen map[string]struct{}, visit func(func(string, string, float64)), ordered bool, stats BoundedAdjacencyStats) (*AdjacencySnapshot, BoundedAdjacencyStats) {
 	ids := make([]string, 0, len(seen))
 	for id := range seen {
 		ids = append(ids, id)
@@ -132,14 +147,13 @@ func BuildBoundedAdjacencySnapshot(g graph.Reader, roots []string, depth, maxNod
 		w  float64
 	}
 	adj := make([][]link, len(ids))
-	for _, edge := range edges {
-		from, fromOK := index[edge.From]
-		to, toOK := index[edge.To]
-		if !fromOK || !toOK {
-			continue
+	visit(func(source, target string, weight float64) {
+		from, fromOK := index[source]
+		to, toOK := index[target]
+		if fromOK && toOK {
+			adj[from] = append(adj[from], link{to: to, w: weight})
 		}
-		adj[from] = append(adj[from], link{to: to, w: graph.ProvenanceWeight(edge)})
-	}
+	})
 	offsets := make([]int32, len(ids)+1)
 	total := 0
 	for i := range adj {
@@ -152,7 +166,9 @@ func BuildBoundedAdjacencySnapshot(g graph.Reader, roots []string, depth, maxNod
 	outWeight := make([]float64, len(ids))
 	for i := range adj {
 		row := adj[i]
-		sort.Slice(row, func(a, b int) bool { return row[a].to < row[b].to })
+		if !ordered {
+			sort.Slice(row, func(a, b int) bool { return row[a].to < row[b].to })
+		}
 		for _, edge := range row {
 			neighbors = append(neighbors, int32(edge.to))
 			weights = append(weights, edge.w)

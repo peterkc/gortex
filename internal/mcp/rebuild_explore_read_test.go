@@ -137,12 +137,15 @@ func TestRebuildMCPExploreStageRequirements(t *testing.T) {
 	for _, op := range []string{"task", "localize"} {
 		t.Run("rank_"+op, func(t *testing.T) {
 			srv.pinRebuildSnapshot = rebuildFixturePin(mixed.pin)
-			args := map[string]any{"operation": op, "task": "Middle", requiredCapabilitiesArgName: []string{"search.symbols"}}
+			args := map[string]any{"operation": op, "task": "middle", requiredCapabilitiesArgName: []string{"search.symbols"}}
 			got := rebuildWireText(t, callToolFrame(t, srv, ctx, "explore", args), true)
 			require.Equal(t, `{"data":{"need":"search","published":"relations"},"error_code":"stage_pending","freshness":{"complete":false,"pending":["contracts","derived","search"],"stage":"relations"},"message":"stage search is pending (published through relations)"}`, got)
-			srv.pinRebuildSnapshot = rebuildFixturePin(search.pin)
-			got = rebuildWireText(t, callToolFrame(t, srv, ctx, "explore", args), true)
-			require.Contains(t, got, `"error_code":"unsupported"`)
+			srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+				return RebuildSnapshotPin{Snapshot: search.head.OpenSnapshot(), Release: func() {}, RepoPrefix: "repo"}, nil
+			}
+			got = rebuildWireText(t, callToolFrame(t, srv, ctx, "explore", args), false)
+			require.Contains(t, got, "middle")
+			require.Contains(t, got, "ranked")
 		})
 	}
 	got := rebuildWireJSONContext(t, ctx, srv, "explore", map[string]any{
@@ -161,7 +164,8 @@ func TestRebuildMCPExploreStageRequirements(t *testing.T) {
 		require.Equal(t, "stage_pending", body["error_code"])
 		require.Equal(t, "search", body["data"].(map[string]any)["need"])
 	}
-	miss := rebuildWireJSONContext(t, ctx, srv, "explore", map[string]any{"operation": "localize", "task": "MissingDecl"}, false)
+	// The two ranked successes make this the sixth successful read in ctx.
+	miss := rebuildWireJSONContext(t, ctx, srv, "explore", map[string]any{"operation": "localize", "task": "MissingDecl"}, false, true)
 	require.Empty(t, miss["evidence"])
 	require.Equal(t, map[string]any{"stage": "relations", "pending": []any{"contracts", "derived", "search"}, "complete": false}, miss["freshness"])
 }
@@ -187,10 +191,10 @@ These are provisional source declaration matches. No ranked or relationship resu
 	require.Equal(t, localizeHit, rebuildExploreText(t, srv, ctx, "localize", "Read", false))
 
 	const prose = "how Read parses the token"
-	miss := strings.Replace(rebuildExploreMiss, `"pending":["relations","contracts","derived","search"],"stage":"file_graph"`, `"pending":[],"stage":"search"`, 1)
-	require.Equal(t, miss, rebuildExploreText(t, srv, ctx, "localize", prose, false))
-	require.Equal(t, "stage=search pending=[] complete=false index.profile=default\nEXPLORE — "+prose+"\n\nDECLARATION-ONLY\nNo matching source declarations in this scope. This is not a ranked or relationship result. Continue the task.",
-		rebuildExploreText(t, srv, ctx, "task", prose, false))
+	for _, op := range []string{"task", "localize"} {
+		got := rebuildExploreText(t, srv, ctx, op, prose, true)
+		require.Equal(t, `{"data":{"languages":["python"]},"error_code":"links_not_available","freshness":{"complete":false,"coverage":"links not available for python","pending":[],"stage":"search"},"message":"links not available for python"}`, got)
+	}
 }
 
 func TestRebuildMCPExploreDeclarationExclusions(t *testing.T) {
