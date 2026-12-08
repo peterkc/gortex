@@ -13,8 +13,10 @@ func (FanInSignal) Contribute(_ string, c *Candidate, ctx *Context) float64 {
 	if ctx.Graph == nil {
 		return 0
 	}
-	count := len(ctx.inEdges(c.Node.ID))
-	return normLog(count, ctx.fanInMax)
+	if ctx.EdgeSummaries != nil {
+		return normLog(ctx.EdgeSummaries[c.Node.ID].InDegree, ctx.fanInMax)
+	}
+	return normLog(len(ctx.inEdges(c.Node.ID)), ctx.fanInMax)
 }
 
 // FanOutSignal scores by log-normalised out-edge count. Pure utility
@@ -29,8 +31,10 @@ func (FanOutSignal) Contribute(_ string, c *Candidate, ctx *Context) float64 {
 	if ctx.Graph == nil {
 		return 0
 	}
-	count := len(ctx.outEdges(c.Node.ID))
-	return normLog(count, ctx.fanOutMax)
+	if ctx.EdgeSummaries != nil {
+		return normLog(ctx.EdgeSummaries[c.Node.ID].OutDegree, ctx.fanOutMax)
+	}
+	return normLog(len(ctx.outEdges(c.Node.ID)), ctx.fanOutMax)
 }
 
 // MinHashSignal scores by similarity-cluster cohesion: how many other
@@ -46,7 +50,10 @@ func (MinHashSignal) Contribute(_ string, c *Candidate, ctx *Context) float64 {
 	if ctx.Graph == nil || len(ctx.candidateIDs) <= 1 {
 		return 0
 	}
-	var total, n float64
+	if ctx.EdgeSummaries != nil {
+		return ctx.EdgeSummaries[c.Node.ID].minHash()
+	}
+	var summary EdgeSummary
 	for _, e := range ctx.outEdges(c.Node.ID) {
 		if e.Kind != graph.EdgeSimilarTo {
 			continue
@@ -54,12 +61,7 @@ func (MinHashSignal) Contribute(_ string, c *Candidate, ctx *Context) float64 {
 		if _, ok := ctx.candidateIDs[e.To]; !ok {
 			continue
 		}
-		sim := similarityFromEdge(e)
-		if sim <= 0 {
-			continue
-		}
-		total += sim
-		n++
+		summary.addSimilarity(e)
 	}
 	// Symmetric edge — also walk incoming (snapshots that omit
 	// outgoing copies of similar_to don't lose recall).
@@ -70,17 +72,25 @@ func (MinHashSignal) Contribute(_ string, c *Candidate, ctx *Context) float64 {
 		if _, ok := ctx.candidateIDs[e.From]; !ok {
 			continue
 		}
-		sim := similarityFromEdge(e)
-		if sim <= 0 {
-			continue
-		}
-		total += sim
-		n++
+		summary.addSimilarity(e)
 	}
-	if n == 0 {
+	return summary.minHash()
+}
+
+func (s *EdgeSummary) addSimilarity(e *graph.Edge) {
+	sim := similarityFromEdge(e)
+	if sim <= 0 {
+		return
+	}
+	s.similarityTotal += sim
+	s.similarityCount++
+}
+
+func (s EdgeSummary) minHash() float64 {
+	if s.similarityCount == 0 {
 		return 0
 	}
-	avg := total / n
+	avg := s.similarityTotal / s.similarityCount
 	// Normalise by the cap of EdgeSimilarTo similarity (Jaccard ≤ 1).
 	if avg > 1 {
 		avg = 1

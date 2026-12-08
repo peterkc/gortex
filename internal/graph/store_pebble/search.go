@@ -176,6 +176,32 @@ func (s *Snapshot) SearchSymbolsRepoScopedContext(ctx context.Context, q string,
 	return s.search(ctx, q, repos, nil, limit)
 }
 
+// SearchSymbolsCheckoutContext searches saved symbols for exactly one checkout
+// owner. An empty owner selects the standalone partition, not all owners.
+// The caller must check the pinned Search stage before calling.
+func (s *Snapshot) SearchSymbolsCheckoutContext(ctx context.Context, q, owner string, limit int) ([]graph.SymbolHit, error) {
+	hits, err := s.searchSavedSymbols(ctx, q, nil, nil, &owner, limit)
+	if err != nil {
+		return nil, err
+	}
+	// The saved exact/posting rows establish eligibility before the cap. Check
+	// the selected payloads too: missing or damaged nodes are not misses.
+	for _, hit := range hits {
+		n, err := s.GetNodeContext(ctx, hit.NodeID)
+		if err != nil {
+			return nil, err
+		}
+		if n == nil || n.ID != hit.NodeID || n.RepoPrefix != owner ||
+			!graph.IsAuditableRepoSourcePath(searchPath(n.FilePath, owner)) {
+			return nil, invalid("checkout search symbol node identity or source path")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return hits, nil
+}
+
 func (s *Snapshot) SearchSymbolBundles(q string, limit int) ([]graph.SymbolBundle, error) {
 	return s.SearchSymbolBundlesRepoScoped(q, nil, limit)
 }
@@ -264,20 +290,39 @@ func searchMemoKey(query string, repos, paths []string, limit int) string {
 }
 
 func (s *Snapshot) search(ctx context.Context, q string, repos, paths []string, limit int) ([]graph.SymbolHit, error) {
+	return s.searchSavedSymbols(ctx, q, repos, paths, nil, limit)
+}
+
+func (s *Snapshot) searchSavedSymbols(ctx context.Context, q string, repos, paths []string, checkout *string, limit int) ([]graph.SymbolHit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if q == "" {
+	if q == "" && checkout == nil {
 		return nil, nil
 	}
 	if limit <= 0 {
 		limit = 20
 	}
-	stats, err := point(s, searchKey("stats"), searchReadStats)
+	var present bool
+	stats, err := point(s, searchKey("stats"), func(raw []byte) (searchStats, error) {
+		present = true
+		return searchReadStats(raw)
+	})
 	if err != nil {
 		return nil, err
 	}
-	owners := searchRepos(stats.Repos, repos)
+	var owners []string
+	if checkout == nil {
+		owners = searchRepos(stats.Repos, repos)
+	} else {
+		if !present {
+			return nil, invalid("missing checkout search statistics")
+		}
+		if q == "" {
+			return nil, nil
+		}
+		owners = []string{*checkout}
+	}
 	if searchIdentifier(q) {
 		var hits []graph.SymbolHit
 		for _, repo := range owners {
@@ -286,7 +331,7 @@ func (s *Snapshot) search(ctx context.Context, q string, repos, paths []string, 
 				if id == "" {
 					return false, invalid("missing exact symbol ID")
 				}
-				if len(paths) != 0 {
+				if checkout != nil || len(paths) != 0 {
 					n, err := point(s, keyStrings([]byte{familyNode}, id), decodeNodeLight)
 					if err != nil {
 						return false, err
@@ -294,7 +339,16 @@ func (s *Snapshot) search(ctx context.Context, q string, repos, paths []string, 
 					if n == nil {
 						return false, invalid("missing exact symbol node")
 					}
-					if !searchPathAllows(searchPath(n.FilePath, n.RepoPrefix), paths) {
+					path := searchPath(n.FilePath, n.RepoPrefix)
+					if checkout != nil {
+						if n.ID != id {
+							return false, invalid("exact symbol node identity")
+						}
+						if n.RepoPrefix != *checkout || !graph.IsAuditableRepoSourcePath(path) {
+							return true, nil
+						}
+					}
+					if !searchPathAllows(path, paths) {
 						return true, nil
 					}
 				}
@@ -327,9 +381,12 @@ func (s *Snapshot) search(ctx context.Context, q string, repos, paths []string, 
 	if stats.Rows == 0 || stats.Tokens == 0 {
 		return nil, nil
 	}
-	memoKey := searchMemoKey(q, repos, paths, limit)
-	if hits, ok := s.memo(memoKey); ok {
-		return hits, ctx.Err()
+	var memoKey string
+	if checkout == nil {
+		memoKey = searchMemoKey(q, repos, paths, limit)
+		if hits, ok := s.memo(memoKey); ok {
+			return hits, ctx.Err()
+		}
 	}
 	idf := make([]float64, len(phrases))
 	prefixes := make([]uint32, len(phrases))
@@ -384,6 +441,9 @@ func (s *Snapshot) search(ctx context.Context, q string, repos, paths []string, 
 							if d.Rowid != ref.Rowid || d.NodePresent != ref.NodePresent {
 								return invalid("posting document identity")
 							}
+							if checkout != nil && (d.Repo != *checkout || !graph.IsAuditableRepoSourcePath(d.Path)) {
+								return nil
+							}
 							if !searchPathAllows(d.Path, paths) {
 								return nil
 							}
@@ -414,12 +474,14 @@ func (s *Snapshot) search(ctx context.Context, q string, repos, paths []string, 
 		}
 		if v.ID != "" {
 			hits = append(hits, graph.SymbolHit{NodeID: v.ID, Score: v.Score})
+		} else if checkout != nil {
+			return nil, invalid("missing posting symbol ID")
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if limit <= searchMemoRows {
+	if checkout == nil && limit <= searchMemoRows {
 		s.saveMemo(memoKey, hits)
 	}
 	return hits, nil
