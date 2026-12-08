@@ -104,13 +104,16 @@ func TestRebuildJSTSCheckoutBuiltinReceiverScope(t *testing.T) {
 	}
 }
 
-func TestRebuildJSTSCheckoutSchemeAlias(t *testing.T) {
+func TestRebuildJSTSCheckoutWildcardAlias(t *testing.T) {
 	const config = `{"compilerOptions":{"module":"Node16","moduleResolution":"Node16","paths":{"*":["./*"],"@x/*":["./src/*"]},"noEmit":true,"types":[]}}`
 	for _, synth := range []bool{false, true} {
 		t.Run("synthesis="+strconv.FormatBool(synth), func(t *testing.T) {
 			for _, tc := range []struct{ specifier, member string }{
 				{"node:fs", "readFile"},
 				{"node:path", "join"},
+				{"bun:test", "test"},
+				{"@scope/pkg:sub", "F"},
+				{"a/b:sub", "F"},
 			} {
 				t.Run(tc.specifier, func(t *testing.T) {
 					snapshot := rebuildJSTSCheckoutSnapshot(t, synth, map[string]string{
@@ -121,6 +124,14 @@ func TestRebuildJSTSCheckoutSchemeAlias(t *testing.T) {
 					require.Equal(t, []string{"external::" + tc.specifier}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports))
 				})
 			}
+			t.Run("exactColonAlias", func(t *testing.T) {
+				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, map[string]string{
+					"app/use.ts":    "import * as ns from '@scope/pkg:sub';\nexport function Caller() { return ns.F(); }\n",
+					"tsconfig.json": `{"compilerOptions":{"module":"Node16","moduleResolution":"Node16","paths":{"*":["./*"],"@scope/pkg:sub":["./src/real.ts"]},"noEmit":true,"types":[]}}`,
+					"src/real.ts":   "export function F() { return 123; }",
+				})
+				require.Equal(t, []string{"src/real.ts"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports))
+			})
 			t.Run("fileAlias", func(t *testing.T) {
 				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, map[string]string{
 					"app/use.ts":    "import { F } from '@x/real';\nexport function Caller() { return F(); }\n",
@@ -171,12 +182,13 @@ func rebuildJSTSCheckoutSnapshot(t *testing.T, externalCalls bool, files map[str
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	var stages []store_pebble.Stage
-	require.NoError(t, idx.runRebuildCheckout(ctx, src, req, nil, false, exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, t.TempDir(), headDir,
+	err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, t.TempDir(), headDir,
 		func(ctx context.Context, offer store_pebble.StageTables) error {
 			stages = append(stages, offer.Witness.Stage)
 			_, err := head.PublishStage(ctx, offer)
 			return err
-		}))
+		})
+	require.NoError(t, err, "published stages: %v", stages)
 	require.Equal(t, []store_pebble.Stage{store_pebble.StageManifest, store_pebble.StageFileGraph, store_pebble.StageRelations, store_pebble.StageContracts, store_pebble.StageDerived, store_pebble.StageSearch}, stages)
 	snapshot := head.OpenSnapshot()
 	t.Cleanup(func() { require.NoError(t, snapshot.Close()) })

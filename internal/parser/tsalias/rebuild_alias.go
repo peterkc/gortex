@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/zzet/gortex/internal/pathkey"
 )
 
 // MaxFrozenAliasConfigBytes bounds raw bytes parsed into one config row.
@@ -82,6 +84,7 @@ func frozenAliasPattern(a Alias) string {
 // need not exist: native returns the first target when all its probes miss.
 type FrozenAliasStem string
 
+// Schemes stay external even if a paths entry would yield a portable target.
 // Keep one-letter drive prefixes on the existing path-validation route.
 var frozenAliasScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]+:`)
 
@@ -130,11 +133,17 @@ func resolveFrozenAliasInScope(dir string, cfg *FrozenAliasConfig, specifier str
 	}
 	m := Map{DirPrefix: dir, BaseURL: cfg.BaseURL, Entries: cfg.Entries}
 	var probeErr error
+	var withheld bool
 	m.exists = func(rel string) bool {
 		var found bool
 		switch {
 		case !frozenAliasPath(rel):
 			probeErr = ErrFrozenAliasPath
+			return true
+		case rel != "." && !pathkey.ValidFrozenNamespaceKey(rel):
+			// The root is a directory the namespace can probe. For other
+			// unrepresentable keys, stop without claiming a hit or miss.
+			withheld = true
 			return true
 		case probe == nil:
 			probeErr = ErrFrozenAliasUnproved
@@ -149,7 +158,7 @@ func resolveFrozenAliasInScope(dir string, cfg *FrozenAliasConfig, specifier str
 		return found || probeErr != nil
 	}
 	stem := Resolve(&m, specifier)
-	if probeErr != nil {
+	if probeErr != nil || withheld {
 		return "", probeErr
 	}
 	// Stripping an extension can expose a parent segment (e.g. ...ts).

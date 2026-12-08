@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/zzet/gortex/internal/pathkey"
 )
 
 func TestFrozenAliasNearestConfig(t *testing.T) {
@@ -123,7 +125,7 @@ func TestFrozenAliasProbeSpecifiers(t *testing.T) {
 			}
 		})
 	}
-	for _, specifier := range []string{"C:/src/x", `C:\src\x`, "C:x"} {
+	for _, specifier := range []string{"C:/x", `C:\src\x`, "C:x"} {
 		got, err := ResolveFrozenAlias("main.ts", specifier, lookup, func(rel string) (bool, error) {
 			t.Fatalf("drive path reached the file probe with %q", rel)
 			return false, nil
@@ -139,6 +141,30 @@ func TestFrozenAliasProbeSpecifiers(t *testing.T) {
 	})
 	if got != "src/real" || err != nil || !slices.Equal(probes, []string{"src/real", "src/real.ts"}) {
 		t.Fatalf("stem = %q, %v, probes = %q; want normal relative probing", got, err, probes)
+	}
+}
+
+func TestFrozenAliasUnrepresentableCandidate(t *testing.T) {
+	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"*":["./*"],"node:fs":["./shim.ts"]}}}`))
+	if err != nil || cfg == nil {
+		t.Fatalf("parse = %v, %v", cfg, err)
+	}
+	lookup := func(string) (*FrozenAliasConfig, error) { return cfg, nil }
+	for _, tc := range []struct{ name, specifier string }{
+		{"scoped colon", "@scope/pkg:sub"},
+		{"subpath colon", "a/b:sub"},
+		{"overlong candidate", strings.Repeat("x", pathkey.FrozenNamespaceKeyLimit+1)},
+		{"scheme mapped to portable file", "node:fs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveFrozenAlias("main.ts", tc.specifier, lookup, func(rel string) (bool, error) {
+				t.Fatalf("unexpected file probe (length %d)", len(rel))
+				return false, nil
+			})
+			if got != "" || err != nil {
+				t.Fatalf("stem = %q, %v; want no alias", got, err)
+			}
+		})
 	}
 }
 
