@@ -1,0 +1,6 @@
+# b3 2C.3 fix2 RED single on e5ac3d94 (patch2C3/fix2/red.diff, sha256 checked); full test output for review's location question; information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^TestRebuildMCPExploreRankedStreaming$
