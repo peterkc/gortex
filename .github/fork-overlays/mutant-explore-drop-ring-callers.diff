@@ -1,0 +1,14 @@
+diff --git a/internal/mcp/rebuild_explore.go b/internal/mcp/rebuild_explore.go
+index 0906af4..544ca69 100644
+--- a/internal/mcp/rebuild_explore.go
++++ b/internal/mcp/rebuild_explore.go
+@@ -219,6 +219,9 @@ func (read *rebuildRead) exploreMatchesAvailable(ctx context.Context) (bool, err
+ // exploreRings adds only evidence from stages and coverage this request has checked.
+ func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptions, nodes []*graph.Node, matches bool) ([]exploreTarget, error) {
+ 	incoming := []graph.EdgeKind{graph.EdgeCalls, graph.EdgeReferences}
++	if read.witness.Profile == store_pebble.FullProfile {
++		incoming = []graph.EdgeKind{graph.EdgeReferences}
++	}
+ 	outgoing := []graph.EdgeKind{graph.EdgeCalls}
+ 	if matches {
+ 		incoming = append(incoming, graph.EdgeMatches)

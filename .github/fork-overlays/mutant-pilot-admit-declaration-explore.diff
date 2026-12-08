@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -89,7 +89,7 @@
+ 		case rerank.QueryClassConcept:
+ 			return requireRank || read.witness.Stage == store_pebble.StageSearch
+ 		case rerank.QueryClassSymbol:
+-			return requireRank && sourceDeclarationQueryText(needle) && !strings.ContainsAny(needle, ".:")
++			return sourceDeclarationQueryText(needle) && !strings.ContainsAny(needle, ".:")
+ 		}
+ 	}
+ 	return false

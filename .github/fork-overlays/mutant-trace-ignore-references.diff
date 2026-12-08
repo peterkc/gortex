@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_dataflow.go b/internal/mcp/tools_dataflow.go
+index 6b270a8..b394e21 100644
+--- a/internal/mcp/tools_dataflow.go
++++ b/internal/mcp/tools_dataflow.go
+@@ -137,6 +137,7 @@ func (s *Server) handleTracePath(ctx context.Context, req mcp.CallToolRequest) (
+ 		if bound && !rebuildFileScopeAllows(session, read.checkout) {
+ 			return symbolNotFoundGuidance(source), nil
+ 		}
++		opts.IncludeReferences = false
+ 		reader = &baseGraphReader{base: read.snapshot, repoPrefix: read.checkout.RepoPrefix}
+ 		if s.rebuildWorkspaceHasOtherRepo(read.checkout) {
+ 			read.partial, read.coverage = true, rebuildCountCrossRepoCoverage
