@@ -1,0 +1,7 @@
+# b3 MVP close-ac88 fix1 (test-only) head 42ee3e9c PRE-HANDOFF GREEN (race): close-ac88/fix1/SELECTORS.txt (6 export tests) + ./internal/graph whole (fence)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPExportCypherWire|TestRebuildMCPExportCypherRetargetedBuiltin|TestRebuildMCPExportCypherCheckpointOneBytes|TestRebuildMCPExportCypherProof|TestRebuildMCPExportCypherFacade|TestRebuildExportBuiltinBoundary)$
+pkg ./internal/graph .
