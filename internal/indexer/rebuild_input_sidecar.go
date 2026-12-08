@@ -17,9 +17,8 @@ import (
 )
 
 const (
-	rebuildInputSidecarName = "build-inputs"
-
 	// Old sidecars and saved rows are incompatible: rebuild required.
+	rebuildInputSidecarName  = "build-inputs"
 	rebuildInputSidecarMagic = "gortex/build-inputs/v2\n"
 
 	rebuildInputEncodedLimit = 64 << 20

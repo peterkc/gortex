@@ -74,9 +74,9 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 	reconcileSources bool, in RebuildMainInputs,
 ) (err error) {
 	imports := rebuildMainImportInputs{
-		jsts:                        rebuildJSTSImportInputs{pathAlias: in.PathAlias, rewriteNpm: in.RewriteNpm, heldPoint: in.HeldImportPoint},
 		requireRelativeCallEndpoint: in.RequireRelativeCallEndpoint,
 
+		jsts:                     rebuildJSTSImportInputs{pathAlias: in.PathAlias, rewriteNpm: in.RewriteNpm, heldPoint: in.HeldImportPoint},
 		markImportIsolation:      in.MarkImportIsolation,
 		goOwnership:              in.GoOwnership,
 		checkGoExtern:            in.CheckGoExtern,
