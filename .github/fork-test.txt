@@ -1,0 +1,4 @@
+# b3 MVP reads patch2 RED on the BASE e24cd98e (patch1 fix1): impl patch2/red.diff + its OVERLAYS line (RED.md: a marked get_callers falls through to native on the base)
+race true
+timeout 40
+overlay red 115e08b2d136b305c9c99912c876ce4149ca605c98cbd053cbc11508bbf62c90 TestRebuildMVPCallersRefusesUnchecked ./internal/mcp rebuild_callers_red_test.go:90
