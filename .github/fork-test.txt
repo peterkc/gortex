@@ -1,0 +1,9 @@
+# b3 2C.3 fix2 head e5ac3d94 pre-handoff GREEN (fix2 SELECTORS for mcp + store_pebble; analysis and search/rerank WHOLE per review); information only
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMCPExploreRankedParity|TestRebuildMCPExploreRankedProof|TestRebuildMCPExploreRankedContractOmission|TestRebuildMCPExploreRankedDegree|TestRebuildMCPExploreRankedStreaming|TestRebuildMCPExploreStageRequirements|TestNonTestAllEdgesCallsAreDocumented)$
+pkg ./internal/graph/store_pebble ^(TestRebuildRankCheckedAdjacency|TestRebuildRankAdjacencyVisitsCanonicalIdentityAndStopsOnCancel|TestRebuildSearchStrictCheckout)$
+pkg ./internal/analysis .
+pkg ./internal/search/rerank .
