@@ -162,3 +162,36 @@ func TestGoModuleSaveIncomingReadBound(t *testing.T) {
 		}
 	}
 }
+
+// A store can drop a resolved batch. The owning resolver must not then
+// request test projection work for a call that is still parked.
+func TestGoModuleSaveDroppedBatchDoesNotNotifyTestProjection(t *testing.T) {
+	base := graph.New()
+	g := &goModuleSaveRejectingWriter{Graph: base}
+	provider := &graph.Node{ID: "repo/p/a.go::F", Name: "F", FilePath: "repo/p/a.go", Kind: graph.KindFunction, Language: "go", RepoPrefix: "repo"}
+	caller := &graph.Node{ID: "repo/q/use_test.go::TestUse", Name: "TestUse", FilePath: "repo/q/use_test.go", Kind: graph.KindFunction, Language: "go", RepoPrefix: "repo"}
+	base.AddBatch([]*graph.Node{provider, caller}, []*graph.Edge{{
+		From: caller.ID, To: parkedGoPackage, Kind: graph.EdgeCalls, FilePath: caller.FilePath, Line: 1,
+		Meta: map[string]any{"go_extern_target": "dep::example.test/m/p::F"},
+	}})
+	r := New(g)
+	r.SetGoModules(map[string]string{"repo": "example.test/m"})
+
+	require.Empty(t, r.ResolveGoModuleIncomingForFiles([]string{provider.FilePath}))
+	require.Len(t, g.rejected, 1, "fixture must reject an actual retarget attempt")
+	require.Equal(t, provider.ID, g.rejected[0].Edge.To)
+	require.Empty(t, r.TakeRetargetedTestCallFiles())
+	outgoing := base.GetOutEdges(caller.ID)
+	require.Len(t, outgoing, 1)
+	require.Equal(t, parkedGoPackage, outgoing[0].To)
+}
+
+type goModuleSaveRejectingWriter struct {
+	*graph.Graph
+	rejected []graph.EdgeReindex
+}
+
+func (g *goModuleSaveRejectingWriter) ReindexEdgesApplied(batch []graph.EdgeReindex) bool {
+	g.rejected = append(g.rejected, batch...)
+	return false
+}

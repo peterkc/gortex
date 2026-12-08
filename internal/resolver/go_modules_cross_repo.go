@@ -293,6 +293,7 @@ func (r *Resolver) ResolveGoModuleIncomingForFiles(files []string) []string {
 	}
 	rebound := make(map[string]struct{}, len(batch))
 	for _, row := range batch {
+		r.noteRetargetedCall(row.Edge)
 		rebound[row.Edge.FilePath] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(rebound))
