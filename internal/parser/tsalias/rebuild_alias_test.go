@@ -72,7 +72,7 @@ func TestFrozenAliasNearestConfig(t *testing.T) {
 }
 
 func TestFrozenAliasProbeOrder(t *testing.T) {
-	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@lib/*":["one/*.js","two/*"]}}}`))
+	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@lib/*":["one/*.js","two/*"],"root":["."]}}}`))
 	if err != nil || cfg == nil {
 		t.Fatalf("parse = %v, %v", cfg, err)
 	}
@@ -87,17 +87,19 @@ func TestFrozenAliasProbeOrder(t *testing.T) {
 	on, two := wantRaw("one/thing.js"), wantRaw("two/thing")
 	for _, tt := range []struct {
 		name    string
+		spec    string
 		present []string
 		want    FrozenAliasStem
 		probes  []string
 	}{
-		{"all negatives keep first target", nil, "one/thing", append(slices.Clone(on), two...)},
-		{"later target wins", []string{"two/thing/index.ts", "two/thing.tsx"}, "two/thing", append(slices.Clone(on), two[:3]...)},
-		{"first true stops all later probes", []string{"one/thing.js.ts", "two/thing"}, "one/thing", on[:2]},
+		{"all negatives keep first target", "@lib/thing", nil, "one/thing", append(slices.Clone(on), two...)},
+		{"later target wins", "@lib/thing", []string{"two/thing/index.ts", "two/thing.tsx"}, "two/thing", append(slices.Clone(on), two[:3]...)},
+		{"first true stops all later probes", "@lib/thing", []string{"one/thing.js.ts", "two/thing"}, "one/thing", on[:2]},
+		{"root directory reaches the probe", "root", []string{"index.ts"}, ".", []string{".", "..ts", "index.ts"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var probes []string
-			got, err := ResolveFrozenAlias("main.ts", "@lib/thing", lookup, func(rel string) (bool, error) {
+			got, err := ResolveFrozenAlias("main.ts", tt.spec, lookup, func(rel string) (bool, error) {
 				probes = append(probes, rel)
 				return slices.Contains(tt.present, rel), nil
 			})
