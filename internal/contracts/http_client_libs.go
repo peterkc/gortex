@@ -274,12 +274,12 @@ func (h *HTTPExtractor) detectClientLibConsumers(
 		seen[dedup] = true
 
 		c := Contract{
-			ID:         contractID,
-			Type:       ContractHTTP,
-			Role:       RoleConsumer,
-			SymbolID:   findEnclosingSymbol(fileNodes, line),
-			FilePath:   filePath,
-			Line:       line,
+			ID:       contractID,
+			Type:     ContractHTTP,
+			Role:     RoleConsumer,
+			SymbolID: findEnclosingSymbol(fileNodes, line),
+			FilePath: filePath,
+			Line:     line,
 			Meta: map[string]any{
 				"method":    httpMethod,
 				"path":      normPath,

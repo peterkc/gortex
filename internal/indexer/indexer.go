@@ -7984,7 +7984,6 @@ func (idx *Indexer) collectContractRecordsForFile(
 		} else {
 			found = ex.Extract(graphPath, src, fileNodes, fileEdges)
 		}
-
 		for i := range found {
 			stamp(&found[i])
 		}
@@ -8236,6 +8235,7 @@ func (idx *Indexer) routerPrefixScanFiles(reg *contracts.Registry) []string {
 	if !routerPrefixScanEnabled(reg) {
 		return nil
 	}
+
 	return graph.ReadRepoFilePaths(
 		idx.graph,
 		idx.repoPrefix,
