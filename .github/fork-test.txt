@@ -1,0 +1,6 @@
+# b3 MVP reads patch3 full MATRIX on 0f5f2ff0: impl OVERLAYS.txt (3); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-reverse-stored-order 5dac7dda6fe72cf3892a393a17254aafb631e49bc504269b771101e4f62a9a9c TestRebuildMVPUsageIncomingOrder ./internal/mcp rebuild_usage_wire_test.go:251
+overlay mutant-collect-twice 337de6ad55a496d70bfa640e8064f9d78f4673be258b3eed3d30f5fe30e25956 TestRebuildMVPUsagePrefitMatchesNative ./internal/mcp rebuild_usage_wire_test.go:313
+overlay mutant-admit-default fea160b7613356e864cf002ed4e76b0a11d722723659bb3780e35afb294f0dd2 TestRebuildMVPUsagePinnedProfile ./internal/mcp rebuild_usage_wire_test.go:409

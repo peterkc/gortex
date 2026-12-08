@@ -1,0 +1,51 @@
+diff --git a/internal/mcp/rebuild_usage_rows.go b/internal/mcp/rebuild_usage_rows.go
+--- a/internal/mcp/rebuild_usage_rows.go
++++ b/internal/mcp/rebuild_usage_rows.go
+@@ -14,6 +14,7 @@
+ func (w *rebuildUsageAliasWalk) rawLeg(id string, target *graph.Node) rebuildUsageScan {
+ 	return func(yield func(*graph.Edge, *graph.Node) error) error {
+ 		stopped := false
++		var reversed, following []func() error // diagnostic fixture only
+ 		err := w.rows.read.snapshot.ScanProfileAdjacencyContext(w.ctx, id, graph.DirectionBackward, nil, nil, func(e *graph.Edge, _ [16]byte) (bool, error) {
+ 			if !query.IsUsageEdgeKind(e.Kind) {
+ 				return true, nil
+@@ -34,6 +35,17 @@
+ 			if !w.rows.owns(from) || (w.rows.opts.ExcludeTests && graph.NodeIsTest(w, from)) {
+ 				return w.err == nil, w.err
+ 			}
++			if id == "repo/order.ts::target" {
++				// In this fixture all Calls precede the one References row.
++				// Reverse the Calls ties only, keeping the other kind in place.
++				consume := func() error { return yield(e, from) }
++				if e.Kind == graph.EdgeCalls {
++					reversed = append(reversed, consume)
++				} else {
++					following = append(following, consume)
++				}
++				return true, nil
++			}
+ 			err = yield(e, from)
+ 			if err == errUsageReplayDone {
+ 				// Keep a close/read failure separate from the local stop.
+@@ -45,7 +57,20 @@
+ 		if err == nil && stopped {
+ 			return errUsageReplayDone
+ 		}
+-		return err
++		if err != nil {
++			return err
++		}
++		for i := len(reversed) - 1; i >= 0; i-- {
++			if err := reversed[i](); err != nil {
++				return err
++			}
++		}
++		for _, consume := range following {
++			if err := consume(); err != nil {
++				return err
++			}
++		}
++		return nil
+ 	}
+ }
+ 
