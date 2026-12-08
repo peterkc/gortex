@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,6 +42,7 @@ type rebuildRead struct {
 	checkout     RebuildSnapshotPin
 	nameOnly     bool
 	manifestOnly bool
+	budgetTOON   bool
 
 	exploreRankRequired      bool
 	exploreRelationsRequired bool
@@ -119,6 +121,10 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("buffer overlay: %w", errors.ErrUnsupported))
 	}
 	read.engine = s.engine.WithSnapshotSearch(ctx, snap)
+	// Generic renderers can negotiate TOON when a GCX encoder is absent.
+	// The fixed Explore and Cypher renderers do not negotiate either format.
+	read.budgetTOON = leaf.Params.Name != "explore" && leaf.Params.Name != "export_graph" &&
+		!isCompact(leaf) && (s.isTOON(ctx, leaf) || s.isGCX(ctx, leaf))
 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 	return finishRebuildRead(ctx, leaf, read, res, err)
@@ -343,21 +349,18 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 			obj["index"] = index
 		}
 		body, _ := json.Marshal(obj)
-		return rebuildTextResult(res, string(body))
+		return fitRebuildJSONBudget(req, res, body, obj, index)
 	}
 	pendingJSON, _ := json.Marshal(pending)
 	if strings.HasPrefix(text, wire.Tag) {
-		fields["pending"] = string(pendingJSON)
-		delete(fields, "coverage")
+		gcxFields := maps.Clone(fields)
+		gcxFields["pending"] = string(pendingJSON)
+		delete(gcxFields, "coverage")
 		if profile {
-			fields["index.profile"] = index["profile"]
+			gcxFields["index.profile"] = index["profile"]
 		}
-		body, _ := injectGCXHeaderMeta(text, fields)
-		if coverage != "" {
-			header, rows, _ := strings.Cut(body, wire.RowSep)
-			body = header + wire.RowSep + wire.CommentPrefix + " " + coverage + wire.RowSep + rows
-		}
-		return rebuildTextResult(res, body)
+		body, _ := injectGCXHeaderMeta(text, gcxFields)
+		return fitRebuildGCXBudget(req, res, body, coverage, fields, index)
 	}
 	line := "stage=" + stage + " pending=" + string(pendingJSON)
 	if incomplete {
@@ -375,5 +378,5 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 	case "dot":
 		line = "// " + line
 	}
-	return rebuildTextResult(res, line+"\n"+text)
+	return fitRebuildPrefixedBudget(req, res, line+"\n", text, r.budgetTOON, fields, index)
 }
