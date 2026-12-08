@@ -390,35 +390,36 @@ func (sg *SubGraph) FilterByMinTier(minTier string) {
 // this sort would depend on which store served it and could evict an
 // lsp_resolved row in favor of an earlier weak one.
 func SortEdgesForPage(edges []*graph.Edge) {
-	sort.SliceStable(edges, func(i, j int) bool {
-		a, b := edges[i], edges[j]
-		ar, br := graph.OriginRank(effectiveOrigin(a)), graph.OriginRank(effectiveOrigin(b))
-		if ar != br {
-			return ar > br
-		}
-		if a.Confidence != b.Confidence {
-			return a.Confidence > b.Confidence
-		}
-		// Edge.Confidence is excluded from JSON, so rows that crossed a
-		// serialization boundary (federation peers) read zero and carry
-		// only the label — the sortable rank that survives the wire.
-		if ar, br := graph.ConfidenceLabelRank(a.ConfidenceLabel), graph.ConfidenceLabelRank(b.ConfidenceLabel); ar != br {
-			return ar > br
-		}
-		if a.FilePath != b.FilePath {
-			return a.FilePath < b.FilePath
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		if a.Kind != b.Kind {
-			return a.Kind < b.Kind
-		}
-		if a.From != b.From {
-			return a.From < b.From
-		}
-		return a.To < b.To
-	})
+	sort.SliceStable(edges, func(i, j int) bool { return edgePageLess(edges[i], edges[j]) })
+}
+
+func edgePageLess(a, b *graph.Edge) bool {
+	ar, br := graph.OriginRank(effectiveOrigin(a)), graph.OriginRank(effectiveOrigin(b))
+	if ar != br {
+		return ar > br
+	}
+	if a.Confidence != b.Confidence {
+		return a.Confidence > b.Confidence
+	}
+	// Edge.Confidence is excluded from JSON, so rows that crossed a
+	// serialization boundary (federation peers) read zero and carry
+	// only the label — the sortable rank that survives the wire.
+	if ar, br := graph.ConfidenceLabelRank(a.ConfidenceLabel), graph.ConfidenceLabelRank(b.ConfidenceLabel); ar != br {
+		return ar > br
+	}
+	if a.FilePath != b.FilePath {
+		return a.FilePath < b.FilePath
+	}
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	if a.From != b.From {
+		return a.From < b.From
+	}
+	return a.To < b.To
 }
 
 // UsageSummaryOf computes the completeness rollup over a usage
