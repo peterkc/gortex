@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ type RebuildSnapshotPin struct {
 
 	// CheckoutRoot is the absolute root of this lease, not the live indexer root.
 	CheckoutRoot string
+	pilot        bool
 }
 
 type rebuildReadKey struct{}
@@ -40,6 +42,7 @@ type rebuildRead struct {
 	engine             *query.Engine
 	witness            store_pebble.Witness
 	checkout           RebuildSnapshotPin
+	headID             string
 	nameOnly           bool
 	manifestOnly       bool
 	budgetTOON         bool
@@ -63,23 +66,35 @@ func rebuildReadFromContext(ctx context.Context) *rebuildRead {
 
 // Only the handler worker owns the snapshot. The deadline firewall may
 // return to the client before this worker finishes reading it.
-func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error) {
-	if rebuildReadFromContext(ctx) != nil {
-		return s.invokeAcknowledgedLeaf(ctx, req, h)
-	}
+func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, pin RebuildSnapshotPin, pinErr error, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error) {
 	leaf := s.contractConsumerRequest(req)
-	pin, err := s.pinRebuildSnapshot(ctx)
-	if err != nil {
-		return finishRebuildRead(ctx, leaf, nil, nil, err)
+	if pinErr != nil {
+		return finishRebuildRead(ctx, leaf, nil, nil, pinErr)
 	}
 	snap := pin.Snapshot
-	defer pin.Release()
-	defer snap.Close()
-	witness, err := snap.Publication()
+	var witness store_pebble.Witness
+	var head store_pebble.HeadDigest
+	var err error
+	if pin.pilot {
+		witness, head, err = snap.PublicationWithDigest()
+	} else {
+		witness, err = snap.Publication()
+	}
 	if err != nil {
 		return finishRebuildRead(ctx, leaf, nil, nil, err)
 	}
 	read := &rebuildRead{snapshot: snap, witness: witness, checkout: pin}
+	if pin.pilot {
+		read.headID = hex.EncodeToString(head[:])
+		var invalid *mcp.CallToolResult
+		leaf, invalid = s.rebuildPilotLeaf(req, leaf)
+		if invalid != nil {
+			return finishRebuildRead(ctx, leaf, read, invalid, nil)
+		}
+		if pilotSymbolRefusal(leaf.Params.Name) {
+			return finishRebuildPilotSymbolRefusal(ctx, leaf, read)
+		}
+	}
 	// Outer controls were removed. Read controls lowered from a facade
 	// envelope even if the facade and leaf share a name, as Explore does.
 	if leaf.Params.Name != req.Params.Name || isFacadeToolName(req.Params.Name) {
@@ -157,8 +172,7 @@ func (s *Server) handleRebuildSymbol(ctx context.Context, req mcp.CallToolReques
 		})
 	}
 	session, bound := s.sessionScopeOptions(ctx)
-	if !rebuildFileScopeAllows(queryOptionsForResolvedScope(resolved), read.checkout) ||
-		(bound && !rebuildFileScopeAllows(session, read.checkout)) {
+	if !read.allowsScopes(queryOptionsForResolvedScope(resolved), session, bound) {
 		return miss(), nil
 	}
 	for _, candidate := range read.symbolIDs(id) {
@@ -178,6 +192,12 @@ func (s *Server) handleRebuildSymbol(ctx context.Context, req mcp.CallToolReques
 		return s.respondScopedJSONOrTOON(ctx, req, brief, resolved)
 	}
 	return miss(), nil
+}
+
+// allowsScopes intersects the request and session predicates with the one
+// checked owner. A literal empty owner is not a wildcard for a named owner.
+func (r *rebuildRead) allowsScopes(request, session query.QueryOptions, sessionBound bool) bool {
+	return rebuildFileScopeAllows(request, r.checkout) && (!sessionBound || rebuildFileScopeAllows(session, r.checkout))
 }
 
 func (r *rebuildRead) symbolIDs(id string) []string {
@@ -314,6 +334,9 @@ func (r *rebuildRead) pendingStages() []string {
 
 func (r *rebuildRead) freshnessFields(incomplete bool, coverage string) map[string]any {
 	fields := map[string]any{"stage": r.witness.Stage.String(), "pending": r.pendingStages()}
+	if r.headID != "" {
+		fields["head_id"] = r.headID
+	}
 	// TODO(b2M build_failed): render the failure marker from this same checkout lease.
 	if incomplete {
 		fields["complete"] = false
@@ -389,6 +412,9 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 func (r *rebuildRead) textPrefix(req mcp.CallToolRequest, profile, incomplete bool, coverage string) string {
 	pendingJSON, _ := json.Marshal(r.pendingStages())
 	line := "stage=" + r.witness.Stage.String() + " pending=" + string(pendingJSON)
+	if r.headID != "" {
+		line += " head_id=" + r.headID
+	}
 	if incomplete {
 		line += " complete=false"
 	}

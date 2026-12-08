@@ -147,7 +147,7 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 	var files iter.Seq[*graph.Node]
 	ownerAllowed := false
 	if read != nil {
-		ownerAllowed = rebuildFileScopeAllows(scopeOpts, read.checkout) && (!sessionBound || rebuildFileScopeAllows(sessionOpts, read.checkout))
+		ownerAllowed = read.allowsScopes(scopeOpts, sessionOpts, sessionBound)
 	} else if projection, ok := reader.(graph.ScopedNodeProjectionSequencer); ok && len(resolved.RepoAllow) > 0 {
 		// ScopeAllows also admits unowned nodes. Keep one projection so its
 		// ID order matches the original kind traversal for equal-path ties.

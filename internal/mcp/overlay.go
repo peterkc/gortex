@@ -247,13 +247,15 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 				}
 			}
 		}
-		if s.pinRebuildSnapshot != nil && (countRead || inlineCypher || legacyName == "trace_path" || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief") {
+		fixtureRead := countRead || inlineCypher || legacyName == "trace_path" || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief"
+		if s.pinRebuildSnapshot != nil && (fixtureRead || pilotSymbolRefusal(legacyName) || pilotMetadataCompat(req)) {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
-			res, hErr := s.serveRebuildRead(ctx, req, unsupported, capabilities, h)
-			if hErr == nil {
-				res = s.finishSessionResponse(ctx, req.Params.Name, res)
+			if res, hErr, handled := s.tryRebuildRead(ctx, req, fixtureRead, unsupported, capabilities, h); handled {
+				if hErr == nil {
+					res = s.finishSessionResponse(ctx, req.Params.Name, res)
+				}
+				return res, hErr
 			}
-			return res, hErr
 		}
 		ctx = withPendingSymbolCapture(ctx, legacyName)
 		auditedProjectionRead := auditedProjectionReadRetry(legacyName, req)

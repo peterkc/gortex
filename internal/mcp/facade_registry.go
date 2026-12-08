@@ -37,6 +37,11 @@ type facadeOperationSpec struct {
 	Hidden    bool
 }
 
+var symbolMetadataCompat = facadeOperationSpec{
+	Facade: "read", Operation: "symbol_metadata_compat", Legacy: "get_symbol",
+	Effect: facadeEffectRead, Hidden: true,
+}
+
 type capturedFacadeTool struct {
 	tool    mcpgo.Tool
 	handler server.ToolHandlerFunc
@@ -297,10 +302,7 @@ func facadeOperationSpecs() []facadeOperationSpec {
 	// get_symbol returns metadata without the source body, while source already
 	// includes location and signature. Keep the legacy handler reachable only
 	// on compatibility surfaces; the public read tool has one symbol default.
-	specs = append(specs, facadeOperationSpec{
-		Facade: "read", Operation: "symbol_metadata_compat", Legacy: "get_symbol",
-		Effect: facadeEffectRead, Hidden: true,
-	})
+	specs = append(specs, symbolMetadataCompat)
 	addFacadeGroup(&specs, "relations", facadeEffectRead, map[string]string{
 		"callers": "get_callers", "cluster": "get_cluster", "declaration": "find_declaration",
 		"dependencies": "get_dependencies", "dependents": "get_dependents", "hierarchy": "get_class_hierarchy",
