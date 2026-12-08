@@ -1,0 +1,7 @@
+# b3 MVP close-fix1 (test-only) head e9c8872c PRE-HANDOFF GREEN (race): close-fix1/SELECTORS.txt + ./internal/graph whole (fence)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMVPFileSummaryFullProfileFacts|TestRebuildMVPPilotRegistryAllowlist|TestRebuildMVPPilotRefusalPrecedence|TestRebuildMVPPilotSymbolModesRefuse|TestRebuildMVPPilotFullRankedExplore)$
+pkg ./internal/graph .
