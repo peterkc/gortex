@@ -166,6 +166,10 @@ func TestRebuildJSTSCheckoutCallAlias(t *testing.T) {
 	}{
 		{"exact", "@lib/exact", exact, "", target, target, nil},
 		{"wildcard", "@lib/f", wildcard, "", target, "lib/barrel/f.ts", map[string]string{"lib/barrel/f.ts": "export { F } from '../f.ts';"}},
+		{"emptyWildcardPackageFallback", "pkg", `"pkg*":["./lib/f*.ts"]`, "", pending, target, map[string]string{
+			"node_modules/pkg/package.json": `{"exports":"./other.ts"}`,
+			"node_modules/pkg/other.ts":     "export function F() { return 2; }",
+		}},
 		{"competingStem", "@lib/exact", exact, "", pending, target, map[string]string{"lib/f.tsx": "export function F() { return 2; }"}},
 		{"twoTargets", "@lib/exact", `"@lib/exact":["./lib/f.ts","./lib/other.ts"]`, "", pending, target, nil},
 		{"discardedTarget", "@lib/exact", `"@lib/exact":["./lib/f.ts","./lib/*"]`, "", pending, target, nil},
