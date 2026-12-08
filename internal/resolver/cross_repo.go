@@ -29,7 +29,7 @@ type CrossRepoStats struct {
 	peakPendingPage int
 	peakLookupKeys  int
 
-	// JSTSMemberCallsWithheld counts call sites denied a free-function name guess.
+	// JSTSMemberCallsWithheld counts withheld sites not already reported by the local pass.
 	JSTSMemberCallsWithheld int `json:"-"`
 }
 
@@ -106,6 +106,8 @@ type CrossRepoResolver struct {
 	// sound; an interleaving writer is detected via the store mutation
 	// revision at the chunk yield and flushes it.
 	hotCache *resolveHotCache
+	// Only used to count a local builtin collision once across the two passes.
+	localBuiltinCollisions map[graph.EdgeIdentity]struct{}
 	// placeholderSrcIdx is the cross-repo mirror of the field of the same
 	// name on Resolver: the per-ResolveAll-pass set of dataflow placeholder
 	// sources consulted before any reconciliation probe (see
@@ -1708,6 +1710,19 @@ func (cr *CrossRepoResolver) resolveImport(e *graph.Edge, importPath string, sta
 	stats.Unresolved++
 }
 
+// SetLocalBuiltinCollisions excludes the local pass's builtin collisions from
+// the retry's withheld count. The caller counts them once from local stats.
+func (cr *CrossRepoResolver) SetLocalBuiltinCollisions(collisions map[graph.EdgeIdentity]struct{}) {
+	cr.localBuiltinCollisions = collisions
+}
+
+func (cr *CrossRepoResolver) recordWithheldMemberCall(e *graph.Edge, stats *CrossRepoStats) {
+	if _, counted := cr.localBuiltinCollisions[graph.EdgeIdentityFor(e)]; !counted {
+		stats.JSTSMemberCallsWithheld++
+	}
+	stats.Unresolved++
+}
+
 func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string, stats *CrossRepoStats) {
 	candidates := cr.scopedCandidates(e, methodName)
 	if len(candidates) == 0 {
@@ -1817,8 +1832,7 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 	for _, c := range candidates {
 		if c.Kind == graph.KindFunction && c.RepoPrefix == callerRepo {
 			if withhold {
-				stats.JSTSMemberCallsWithheld++
-				stats.Unresolved++
+				cr.recordWithheldMemberCall(e, stats)
 				return
 			}
 			e.To = c.ID
@@ -1837,8 +1851,7 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 			continue
 		}
 		if withhold {
-			stats.JSTSMemberCallsWithheld++
-			stats.Unresolved++
+			cr.recordWithheldMemberCall(e, stats)
 			return
 		}
 		e.To = c.ID
