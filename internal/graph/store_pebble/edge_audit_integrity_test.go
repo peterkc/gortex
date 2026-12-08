@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -75,4 +76,36 @@ func TestPebbleEdgeAuditGraphIntegrity(t *testing.T) {
 	got, err = mismatched.AuditRebuildStructuralIntegrity(ctx, "old", 2)
 	require.ErrorContains(t, err, "structural audit edge differs from its key")
 	require.Zero(t, got)
+}
+
+func TestPebbleEdgeAuditIntegritySampleCap(t *testing.T) {
+	ctx := t.Context()
+	worker, head, base, owner, _, _, _ := relationsStageFixture(t, FullProfile)
+	relations, err := worker.PrepareRelations(ctx, t.TempDir(), base, nil)
+	require.NoError(t, err)
+	_, err = head.PublishStage(ctx, relations)
+	require.NoError(t, err)
+
+	const rows = 102
+	// Insert in reverse target order. The shared file/from keys and reversed
+	// line numbers make the raw scan order differ from the native sample order.
+	want := make([]graph.StructuralIntegrityExactSample, 100)
+	for i := rows - 1; i >= 0; i-- {
+		e := graph.Edge{From: owner.ID, To: fmt.Sprintf("D%03d#local:x", i), Kind: graph.EdgeImplements,
+			FilePath: owner.FilePath, Line: rows - i, Origin: graph.OriginASTResolved}
+		raw, err := encodeEdge(&e)
+		require.NoError(t, err)
+		require.NoError(t, head.db.Set(outEdgeKey(&e, edgeIdentity(&e)), raw, pebble.Sync))
+		if i < len(want) {
+			want[i] = graph.StructuralIntegrityExactSample{Repo: "old", Kind: e.Kind, Reason: graph.StructuralReasonLocalTarget,
+				Origin: e.Origin, From: e.From, To: e.To, FilePath: e.FilePath, Line: e.Line}
+		}
+	}
+	snap := stageRead(t, head)
+	got, err := snap.AuditRebuildStructuralIntegrity(ctx, "old", rows)
+	require.NoError(t, err)
+	require.Equal(t, uint64(rows), got.TotalRows)
+	require.Len(t, got.Samples, 100) // cap-off and cap-101 mutants
+	require.Equal(t, want, got.Samples)
+	require.True(t, got.Truncated)
 }

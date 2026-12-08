@@ -1,11 +1,14 @@
 package mcp
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/graph/store_pebble/pebbletest"
 )
 
 const rebuildEdgeAuditWire = `{"call_tiers":{"ast_inferred":1},"edge_tiers":{"ast_inferred":1},"freshness":{"pending":["derived","search"],"stage":"contracts"},"graph_integrity":{"persisted":{"status":"supported","total_rows":0},"since_open":{"status":"unsupported","totals":{}}},"index":{"profile":"default"},"summary":{"high_confidence_call_pct":0,"total_call_edges":1,"total_edges":1},"test_only_targets":{"count":0},"unimplemented_interfaces":{"count":0},"weak_call_edges":{"count":0}}`
@@ -78,4 +81,33 @@ func TestRebuildMCPEdgeAuditLease(t *testing.T) {
 	require.Equal(t, map[string]any{}, obj["call_tiers"])
 	require.Equal(t, map[string]any{"status": "supported", "total_rows": float64(0)}, obj["graph_integrity"].(map[string]any)["persisted"])
 	require.Equal(t, "cross-repository links not included (deferred to b4)", obj["freshness"].(map[string]any)["coverage"])
+}
+
+func TestRebuildMCPEdgeAuditIntegrityReadError(t *testing.T) {
+	f := stageRebuildArchitecture(t, false, false, "")
+	f.publish(t, f.outlineRelations)
+	f.publish(t, f.outlineContracts)
+	path := filepath.Join(t.TempDir(), "audit-head")
+	require.NoError(t, f.head.Checkpoint(path))
+
+	head, err := pebbletest.OpenHeadWithCorruptOutgoingEdgeKey(path, rebuildTestIncarnation, f.profile)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, head.Close()) })
+	snap := head.OpenSnapshot()
+	edges := snap.AllEdges()
+	require.Len(t, edges, 1)
+	require.Equal(t, graph.EdgeCalls, edges[0].Kind)
+	require.NoError(t, snap.ReadError())
+	require.NoError(t, snap.Close())
+
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		return RebuildSnapshotPin{Snapshot: head.OpenSnapshot(), Release: func() {}, RepoPrefix: "repo"}, nil
+	}
+	args := map[string]any{"kind": "edge_audit", "format": "json"}
+	obj := rebuildWireJSON(t, srv, "analyze", args, true) // mutant: swallow integrity error
+	require.Equal(t, "read_error", obj["error_code"])
+	require.Contains(t, obj["message"], "structural audit edge differs from its key")
+	require.NotContains(t, obj, "summary")
+	require.NotContains(t, obj, "graph_integrity")
 }
