@@ -86,34 +86,36 @@ func TestRebuildJSTSOffFileCallableNeedsBinding(t *testing.T) {
 }
 
 func TestRebuildJSTSExternNeedsFullPath(t *testing.T) {
-	const caller, spec = "src/use.ts", "example.test/sdk/pkg::Send"
+	const caller, module = "src/use.ts", "example.test/sdk/pkg"
 	const looseFile, fullFile = "a/wrong/pkg/api.ts", "z/example.test/sdk/pkg/api.ts"
 	for _, tc := range []struct {
-		name, want  string
-		loose, full bool
+		name, module, targetFile string
+		files                    []string
 	}{
-		{"loose_only", "unresolved::extern::" + spec, true, false},
-		{"later_full_path", fullFile + "::Send", true, true},
-		{"full_path", fullFile + "::Send", false, true},
-		{"true_miss", "unresolved::extern::" + spec, false, false},
+		{"loose_only", module, "", []string{looseFile}},
+		{"later_full_path", module, fullFile, []string{looseFile, fullFile}},
+		{"full_path", module, fullFile, []string{fullFile}},
+		{"true_miss", module, "", nil},
+		{"file_specifier_not_directory", "a/b/index.js", "", []string{"root/a/b/index.js/api.ts"}},
+		{"tied_suffix", "a/b", "", []string{"first/a/b/api.ts", "second/a/b/api.ts"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			spec := tc.module + "::Send"
 			e := rebuildExternTestEdge(caller, caller, spec, 2)
-			facts := []store_pebble.ParseFacts{rebuildWithholdFile(caller, "typescript", nil, e)}
-			for _, f := range []struct {
-				file    string
-				include bool
-			}{{looseFile, tc.loose}, {fullFile, tc.full}} {
-				if f.include {
-					facts = append(facts, rebuildWithholdFile(f.file, "typescript", []*graph.Node{
-						rebuildWithholdNode(f.file+"::Send", "Send", f.file, "typescript", graph.KindFunction),
-					}))
-				}
+			want := e.To
+			if tc.targetFile != "" {
+				want = tc.targetFile + "::Send"
 			}
-			// Own the terminal so the old miss can also be observed at both cuts.
+			facts := []store_pebble.ParseFacts{rebuildWithholdFile(caller, "typescript", nil, e)}
+			for _, file := range tc.files {
+				facts = append(facts, rebuildWithholdFile(file, "typescript", []*graph.Node{
+					rebuildWithholdNode(file+"::Send", "Send", file, "typescript", graph.KindFunction),
+				}))
+			}
+			// Own the terminal so an incorrect miss can be observed at both cuts.
 			facts[0].Nodes = append(facts[0].Nodes, rebuildWithholdNode("dep::"+spec, "sdk.Send", caller, "typescript", graph.KindFunction))
 			facts[0].File.NodeCount++
-			checkRebuildWithhold(t, facts, []rebuildWithholdSite{{caller, 2, tc.want, graph.EdgeCalls}}, false)
+			checkRebuildWithhold(t, facts, []rebuildWithholdSite{{caller, 2, want, graph.EdgeCalls}}, tc.targetFile == "")
 		})
 	}
 }
