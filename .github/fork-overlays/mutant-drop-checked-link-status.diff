@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -184,7 +184,7 @@
+ 			if !ok || !catalogued {
+ 				return fmt.Errorf("builtin call lacks checked link status: %w", errors.ErrUnsupported)
+ 			}
+-			e.PlatformLinkStatus = status
++			_ = status
+ 		}
+ 		return yield(e, n)
+ 	})

@@ -1,0 +1,13 @@
+# b3 MVP reads patch2 MATRIX on 3fdf731f: impl mvp-reads/patch2/OVERLAYS.txt, the 10 mutant lines (red runs separately on the base), name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-allow-final-orphan dd47e070c7b6c798855e0c119fd0fd43958270a84cfb0a545800981b0ed0498f TestRebuildMVPCallersNativeBudgetAndRider ./internal/mcp rebuild_callers_test.go:209
+overlay mutant-allow-native-fallback 597ba1f7c7b7f44a0668edfb05cd42bf5370f618186700757ca7b5f292a6c369 TestRebuildMVPCallersRefusesUnchecked ./internal/mcp rebuild_callers_test.go:138
+overlay mutant-collect-rejected-fan-in 9ce14a9c031ba2a3105281022e2c30b6528a7bc8d83a10fe9d43d17f398f3838 TestGetStreamedCallersDoesNotRetainRejectedFanIn ./internal/query streamed_callers_test.go:192
+overlay mutant-drop-checked-link-status 9ea2390656b182748b4ab1e468d998b2b66080bf6bfdffb6036abcff3c509767 TestRebuildMVPCallersNodeFreeBuiltin ./internal/mcp rebuild_callers_test.go:307
+overlay mutant-ignore-owner b0b414449bcb7e16408f123db476eb4deb430671b88a33678292add85c21d9ba TestRebuildMVPCallersExactOwnerAndNameOnly ./internal/mcp rebuild_callers_test.go:271
+overlay mutant-lose-first-count 8847768aaac3f73170049d58eea3c9d005fb740ea8842e7a9210e38195f406b7 TestRebuildMVPCallersNativeBudgetAndRider ./internal/mcp rebuild_callers_test.go:200
+overlay mutant-raise-name-only-cap 1a2e9a1d4c2c21222c5ec3389db402123f7f202461cac0601c17d8d544941c20 TestAttachOwnedNameOnlyCandidatesBound ./internal/query name_only_owned_test.go:127
+overlay mutant-replace-native-cut 99ee5489c36086d33b79984c195202e8ba6260735954d6caf007c74b2857a25f TestRebuildMVPCallersNativeBudgetAndRider ./internal/mcp rebuild_callers_test.go:241
+overlay mutant-skip-coverage a6d1c9305c889344965ffb026a8fa59100ba5a52629ff61b74fa0c4647859432 TestRebuildMVPCallersRefusesUnchecked ./internal/mcp rebuild_callers_test.go:138
+overlay mutant-skip-dynamic-refusal 0742a9d5632f41553649dcadf963a2ec0fa8892804c82215dae2e5c6a3b81c42 TestRebuildMVPCallersDynamicRefusal ./internal/mcp rebuild_callers_test.go:161

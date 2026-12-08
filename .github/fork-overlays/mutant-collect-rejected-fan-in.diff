@@ -1,0 +1,36 @@
+diff --git a/internal/query/streamed_callers.go b/internal/query/streamed_callers.go
+--- a/internal/query/streamed_callers.go
++++ b/internal/query/streamed_callers.go
+@@ -102,7 +102,7 @@
+ 	}
+ 	start := len(sg.Edges)
+ 	ordinal = 0
+-	_, err = scan(ctx, cur, func(edge *graph.Edge, node *graph.Node) error {
++	accept := func(edge *graph.Edge, node *graph.Node) error {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+ 		}
+@@ -120,9 +120,23 @@
+ 			admit(node)
+ 		}
+ 		return nil
++	}
++	type rawRow struct {
++		edge *graph.Edge
++		node *graph.Node
++	}
++	var raw []rawRow
++	_, err = scan(ctx, cur, func(edge *graph.Edge, node *graph.Node) error {
++		raw = append(raw, rawRow{edge: edge, node: node})
++		return ctx.Err()
+ 	})
+ 	if err != nil {
+ 		return err
++	}
++	for _, row := range raw {
++		if err := accept(row.edge, row.node); err != nil {
++			return err
++		}
+ 	}
+ 	if err := ctx.Err(); err != nil {
+ 		return err
