@@ -147,6 +147,11 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 	// The fixed Explore and Cypher renderers do not negotiate either format.
 	read.budgetTOON = leaf.Params.Name != "explore" && leaf.Params.Name != "export_graph" &&
 		!isCompact(leaf) && (s.isTOON(ctx, leaf) || s.isGCX(ctx, leaf))
+	if pin.pilot && leaf.Params.Name == "get_file_summary" {
+		if summary, _ := ctx.Value(rebuildSummaryResultKey{}).(*rebuildSummaryResult); summary != nil {
+			summary.leaf, summary.read = leaf, read
+		}
+	}
 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 	return finishRebuildRead(ctx, leaf, read, res, err)
@@ -318,9 +323,9 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 	if read == nil || res == nil {
 		return res, nil
 	}
-	// Pinned symbol pages have already fitted the rider against the rows
-	// committed to the cursor. Errors still go through normal decoration.
-	if profile && !res.IsError && (req.Params.Name == "search_symbols" && read.symbolPageRendered || (req.Params.Name == "get_callers" || req.Params.Name == "find_usages") && read.graphReplyRendered) {
+	// Pinned symbol pages and graph replies can already include a fitted
+	// rider. Errors still go through normal decoration.
+	if profile && !res.IsError && (req.Params.Name == "search_symbols" && read.symbolPageRendered || (req.Params.Name == "get_callers" || req.Params.Name == "find_usages" || req.Params.Name == "get_file_summary") && read.graphReplyRendered) {
 		return res, nil
 	}
 	return read.decorate(req, res, profile, incomplete || read.nameOnly || read.manifestOnly, coverage), nil
