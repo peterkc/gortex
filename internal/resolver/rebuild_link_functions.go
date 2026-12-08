@@ -109,8 +109,9 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 		if !rebuildFunctionCandidateEligible(&e, n) {
 			return nil
 		}
-		// The call capture only says "local". The extracted parameter ID
-		// carries its owner, so a same-file function cannot claim this call.
+		// The call capture only says "local". TS parameter lists emit IDs
+		// that carry their owner. This check uses the line-attributed caller,
+		// not lexical ancestry or a column within that line.
 		if checkParameter && n.Kind == graph.KindParam && n.FilePath == e.FilePath && strings.HasPrefix(n.ID, e.From+"#param:") {
 			parameterShadow = true
 		}

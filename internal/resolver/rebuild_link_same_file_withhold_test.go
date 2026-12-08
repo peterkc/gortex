@@ -1,11 +1,14 @@
 package resolver
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser"
+	"github.com/zzet/gortex/internal/parser/languages"
 )
 
 func TestRebuildJSTSBareNamesWithholdSameFileMethods(t *testing.T) {
@@ -60,7 +63,7 @@ func TestRebuildJSTSBareNamesKeepSameFileFunctions(t *testing.T) {
 	}
 }
 
-func TestRebuildJSTSBareNamesWithholdParameterCalls(t *testing.T) {
+func TestRebuildTSBareNamesWithholdParameterListCalls(t *testing.T) {
 	const file = "src/use.ts"
 	for _, tc := range []struct{ name, prefix string }{
 		{"parameter_shadows_function", "export function work() {}\n"},
@@ -73,4 +76,52 @@ func TestRebuildJSTSBareNamesWithholdParameterCalls(t *testing.T) {
 			checkRebuildWithhold(t, []store_pebble.ParseFacts{facts}, []rebuildWithholdSite{{file + "::Caller", strings.Count(tc.prefix, "\n") + 2, "unresolved::work", graph.EdgeCalls}}, true)
 		})
 	}
+}
+
+func TestRebuildJSTSBareNamesKnownWrongParameterShadowing(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, source, caller string
+		line                       int
+		extractor                  parser.Extractor
+	}{
+		{"javascript_parameter", "src/use.js", `export function work() {}
+export function Caller(work) {
+  work();
+}`, "Caller", 3, languages.NewJavaScriptExtractor()},
+		{"ts_arrow_without_parentheses", "src/use.ts", `export function work() {}
+export const Caller = work => work();`, "Caller", 2, languages.NewTypeScriptExtractor()},
+		{"ts_inherited_parameter", "src/use.ts", `export function work() {}
+export function Outer(work: () => void) {
+  function Inner() {
+    work();
+  }
+}`, "Inner", 4, languages.NewTypeScriptExtractor()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := rebuildWithholdJSTSFacts(t, tc.extractor, tc.file, tc.source)
+			// Known wrong: the call is through a parameter, not the top-level function.
+			checkRebuildWithholdCall(t, facts, rebuildWithholdSite{tc.file + "::" + tc.caller, tc.line, tc.file + "::work", graph.EdgeCalls}, false)
+		})
+	}
+}
+
+func TestRebuildTSBareNamesSameLineOuterCallRecallLimit(t *testing.T) {
+	const file = "src/use.ts"
+	facts := rebuildWithholdTSFacts(t, file, `export function work() {}
+export function Outer() {
+  const inner = (work: () => void) => {}; work();
+}`)
+	// Recall limit: the call is outside inner, but its line-attributed
+	// caller is inner and the parameter veto keeps the call pending.
+	checkRebuildWithholdCall(t, facts, rebuildWithholdSite{file + "::inner", 3, "unresolved::work", graph.EdgeCalls}, true)
+}
+
+func checkRebuildWithholdCall(t *testing.T, facts store_pebble.ParseFacts, site rebuildWithholdSite, replay bool) {
+	t.Helper()
+	// Isolate the call from other edge kinds at the same site; the route
+	// fixture identifies sites by source and line.
+	facts.Edges = slices.DeleteFunc(facts.Edges, func(e *graph.Edge) bool {
+		return e.From == site.from && e.Line == site.line && e.Kind != graph.EdgeCalls
+	})
+	checkRebuildWithhold(t, []store_pebble.ParseFacts{facts}, []rebuildWithholdSite{site}, replay)
 }

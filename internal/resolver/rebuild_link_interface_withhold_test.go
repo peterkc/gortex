@@ -44,10 +44,15 @@ export function Concrete() {
 
 func rebuildWithholdTSFacts(t *testing.T, file, source string) store_pebble.ParseFacts {
 	t.Helper()
-	res, err := parser.Extract(languages.NewTypeScriptExtractor(), file, []byte(source), parser.ExtractionOptions{CaptureJSTSImportFacts: true, CaptureBuiltinReceiverFacts: true})
+	return rebuildWithholdJSTSFacts(t, languages.NewTypeScriptExtractor(), file, source)
+}
+
+func rebuildWithholdJSTSFacts(t *testing.T, extractor parser.Extractor, file, source string) store_pebble.ParseFacts {
+	t.Helper()
+	res, err := parser.Extract(extractor, file, []byte(source), parser.ExtractionOptions{CaptureJSTSImportFacts: true, CaptureBuiltinReceiverFacts: true})
 	require.NoError(t, err)
 	t.Cleanup(res.ReleaseTree)
-	return rebuildEventFacts(file, "typescript", res.Nodes, res.Edges...)
+	return rebuildEventFacts(file, extractor.Language(), res.Nodes, res.Edges...)
 }
 
 type rebuildWithholdSite struct {

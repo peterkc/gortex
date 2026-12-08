@@ -53,6 +53,8 @@ import (
 // two or more same-named fields stays unresolved.
 // The rebuild withholds JS/TS interface ties, unproved directory fields,
 // bare same-file methods, off-file callable guesses and loose extern matches.
+// Bare calls also stay pending when a TS parameter list names the callee
+// and the parameter belongs to the line-attributed caller.
 const ResolutionSemanticsVersion = 13
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
