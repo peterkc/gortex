@@ -1051,7 +1051,7 @@ func applyResolvedOutEdgesFromView(
 		value := reuse[reuseKey{
 			from: edge.From, kind: edge.Kind, recv: edgeReceiverType(edge), name: name,
 		}]
-		if value == nil {
+		if value == nil || !reuseGoImportMatches(edge, value.semanticMeta) {
 			continue
 		}
 		target := existing[value.to]

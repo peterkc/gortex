@@ -11,6 +11,8 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_sqlite"
 )
 
 func TestGoExternCallerFallbackResolvesChangedImport(t *testing.T) {
@@ -64,6 +66,83 @@ func TestGoExternCallerFallbackResolvesChangedImport(t *testing.T) {
 			bumpMtime(t, provider, driverOnly)
 			require.NoError(t, idx.IndexFile(provider))
 			assert.Equal(t, "repo/new/new.go::Open", callEdgeFrom(t, g, caller).To, "after old package Open is withdrawn")
+		})
+	}
+}
+
+func TestGoExternBatchImportSwitchRebindsBothSites(t *testing.T) {
+	const callerFile = "use.go"
+	const caller = "repo/use.go::Use"
+	const body = "package app\nimport db \"example.test/app/a\"\nfunc Use() {\n\tdb.Open()\n\tdb.Open()\n}\n"
+	for _, backend := range []string{"memory", "sqlite_reopen"} {
+		t.Run(backend, func(t *testing.T) {
+			root := t.TempDir()
+			builderWriteTree(t, root, map[string]string{
+				"go.mod":   "module example.test/app\n",
+				"a/db.go":  "package a\nfunc Open() {}\n",
+				"b/db.go":  "package b\nfunc Open() {}\n",
+				callerFile: body,
+			})
+			builderGit(t, root, "init", "-q")
+
+			var g graph.Store = graph.New()
+			var db *store_sqlite.Store
+			dbPath := filepath.Join(t.TempDir(), "graph.sqlite")
+			openDB := func() {
+				var err error
+				db, err = store_sqlite.Open(dbPath)
+				require.NoError(t, err)
+				opened := db
+				t.Cleanup(func() { require.NoError(t, opened.Close()) })
+				g = db
+			}
+			if backend == "sqlite_reopen" {
+				openDB()
+			}
+			newIndexer := func() *Indexer {
+				idx := newTestIndexer(g)
+				t.Cleanup(idx.Close)
+				idx.SetRootPath(root)
+				idx.SetRepoPrefix("repo")
+				return idx
+			}
+			idx := newIndexer()
+			_, err := idx.IndexCtx(t.Context(), root)
+			require.NoError(t, err)
+			require.NotNil(t, g.GetNode("repo/b/db.go::Open"))
+			checkCalls := func(pkg string) {
+				t.Helper()
+				sites := make(map[int]int)
+				for _, e := range g.GetOutEdges(caller) {
+					if e.Kind != graph.EdgeCalls {
+						continue
+					}
+					sites[e.Line]++
+					assert.Equal(t, "repo/"+pkg+"/db.go::Open", e.To, "target at line %d", e.Line)
+					assert.Equal(t, "unresolved::extern::example.test/app/"+pkg+"::Open", e.Meta["go_extern_target"], "marker at line %d", e.Line)
+				}
+				require.Equal(t, map[int]int{4: 1, 5: 1}, sites)
+			}
+			checkCalls("a")
+			if db != nil {
+				idx.Close()
+				require.NoError(t, db.Close())
+				openDB()
+				idx = newIndexer()
+				checkCalls("a")
+			}
+			path := filepath.Join(root, callerFile)
+			for _, save := range []struct{ pkg, extra string }{
+				{"b", "func Extra() {}\n"},
+				{"b", "func Followup() {}\n"},
+				{"a", ""},
+			} {
+				bumpMtime(t, path, strings.Replace(body, "example.test/app/a", "example.test/app/"+save.pkg, 1)+save.extra)
+				result, err := idx.incrementalWatcherPaths(root, []string{path}, incrementalPathMode{forceExplicitFiles: true})
+				require.NoError(t, err)
+				require.Empty(t, result.FailedFiles)
+				checkCalls(save.pkg)
+			}
 		})
 	}
 }
