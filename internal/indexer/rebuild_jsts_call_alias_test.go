@@ -1,10 +1,14 @@
 package indexer
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -90,6 +94,66 @@ func TestRebuildJSTSCallAliasFile(t *testing.T) {
 	}
 }
 
+func TestRebuildJSTSCallAliasProofRowCap(t *testing.T) {
+	const raw = `{"compilerOptions":{"paths":{"@lib/exact":["./lib/f.ts"]}}}`
+	for _, tc := range []struct {
+		name  string
+		bytes int
+	}{
+		{"below", rebuildCppEntryLimit - 1},
+		{"at", rebuildCppEntryLimit},
+		{"above", rebuildCppEntryLimit + 1},
+		{"5300Targets", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(raw)
+			if tc.bytes == 0 {
+				paths := make(map[string][]string, 5300)
+				for i := range 5300 {
+					paths[fmt.Sprintf("@generated/%04d", i)] = []string{fmt.Sprintf("./lib/f%04d.ts", i)}
+				}
+				var err error
+				data, err = json.Marshal(map[string]any{"compilerOptions": map[string]any{"paths": paths}})
+				require.NoError(t, err)
+			}
+			native, err := tsalias.ParseFrozenAliasConfig(data)
+			require.NoError(t, err)
+			proof := tsalias.ParseFrozenCallAliases(data)
+			require.NotNil(t, proof)
+			f := rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: "tsconfig.json", Present: true, Digest: blake3.Sum256(data), Config: native, CallAliases: proof}
+			full, err := rebuildTSAliasConfigSidecarRow(f)
+			require.NoError(t, err)
+			if tc.bytes != 0 {
+				proof.BaseURL = "x"
+				b, err := json.Marshal(full)
+				require.NoError(t, err)
+				proof.BaseURL += strings.Repeat("x", tc.bytes-len(b)-1)
+				b, err = json.Marshal(full)
+				require.NoError(t, err)
+				require.Len(t, b, tc.bytes-1)
+			} else {
+				b, err := json.Marshal(full)
+				require.NoError(t, err)
+				require.Greater(t, len(b)+1, rebuildCppEntryLimit)
+			}
+			var buf bytes.Buffer
+			w := bufio.NewWriter(&buf)
+			left := rebuildInputEncodedLimit
+			require.NoError(t, writeRebuildSidecarRow(t.Context(), w, &left, full), "Native row must stay admitted")
+			require.NoError(t, w.Flush())
+			if tc.bytes == 0 || tc.bytes > rebuildCppEntryLimit {
+				f.CallAliases = nil
+			}
+			want, err := rebuildTSAliasConfigSidecarRow(f)
+			require.NoError(t, err)
+			b, err := json.Marshal(want)
+			require.NoError(t, err)
+			require.Equal(t, append(b, '\n'), buf.Bytes())
+			require.Equal(t, len(b)+1, rebuildInputEncodedLimit-left)
+		})
+	}
+}
+
 func TestRebuildJSTSCallAliasNamespaceSpelling(t *testing.T) {
 	for _, tc := range []struct {
 		name, dir, candidate, extra, query string
@@ -123,4 +187,38 @@ func TestRebuildJSTSCallAliasNamespaceSpelling(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRebuildJSTSCallAliasProofUsesOnlySpareEncodedBytes(t *testing.T) {
+	const raw = `{"compilerOptions":{"paths":{"x":["./lib/f.ts"]}}}`
+	native, err := tsalias.ParseFrozenAliasConfig([]byte(raw))
+	require.NoError(t, err)
+	f := rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: "tsconfig.json", Present: true, Digest: blake3.Sum256([]byte(raw)), Config: native}
+	mandatory, err := rebuildTSAliasConfigSidecarRow(f)
+	require.NoError(t, err)
+	b, err := json.Marshal(mandatory)
+	require.NoError(t, err)
+	f.CallAliases = tsalias.ParseFrozenCallAliases([]byte(raw))
+	full, err := rebuildTSAliasConfigSidecarRow(f)
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	w := bufio.NewWriter(&buf)
+	left := len(b)
+	require.ErrorIs(t, writeRebuildSidecarRow(t.Context(), w, &left, full), errRebuildCppCaptureLimit)
+	left++ // Only room for the mandatory row and its newline.
+	require.NoError(t, writeRebuildSidecarRow(t.Context(), w, &left, full))
+	require.NoError(t, w.Flush())
+	require.Equal(t, append(b, '\n'), buf.Bytes())
+	require.Zero(t, left)
+	require.NotNil(t, full.Config.CallAliases, "write did not mutate the supplied payload")
+
+	first := rebuildSidecarRow{Kind: rebuildTSAliasConfigFact, Path: []byte("jsconfig.json")}
+	lease, digest := writeRebuildConfigFixture(t, full, first)
+	var paths []string
+	require.NoError(t, visitRebuildInputSidecar(t.Context(), lease, digest, func(row rebuildSidecarRow) error {
+		paths = append(paths, string(row.Path))
+		return nil
+	}))
+	require.Equal(t, []string{"jsconfig.json", "tsconfig.json"}, paths, "charge any later mandatory rows before the optional proof")
 }

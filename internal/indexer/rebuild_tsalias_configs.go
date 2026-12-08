@@ -140,7 +140,7 @@ func captureRebuildTSAliasConfigs(ctx context.Context, root *os.Root, literalRoo
 					return fmt.Errorf("%w: config leaf %q denied or unsupported", tsalias.ErrFrozenAliasUnproved, key)
 				}
 			}
-			left -= len(key) + row.retainedCharge()
+			left -= len(key) + rebuildTSAliasConfigCharge(row.Config)
 			if left < 0 {
 				return fmt.Errorf("%w: retained normalized config %q", errRebuildTSAliasCaptureLimit, key)
 			}
@@ -174,6 +174,13 @@ func captureRebuildTSAliasConfigs(ctx context.Context, root *os.Root, literalRoo
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// Mandatory configs get the whole retained allowance before the one
+	// optional proof. Replay charges both when the proof is present.
+	proofRow := rows["tsconfig.json"]
+	if proofRow.CallAliases != nil && proofRow.callAliasCharge() > left {
+		proofRow.CallAliases = nil
+		rows[proofRow.Path] = proofRow
 	}
 	return rows, nil
 }
@@ -238,7 +245,11 @@ func readRebuildTSAliasConfig(ctx context.Context, root *os.Root, in *rebuildInp
 // length. Constants cover fixed row/payload and slice element storage; this
 // is not an RSS cap or a substitute for the sidecar's encoded size limits.
 func (f rebuildTSAliasFact) retainedCharge() int {
-	charge := rebuildTSAliasConfigCharge(f.Config)
+	return rebuildTSAliasConfigCharge(f.Config) + f.callAliasCharge()
+}
+
+func (f rebuildTSAliasFact) callAliasCharge() int {
+	var charge int
 	if f.CallAliases != nil {
 		charge += len(f.CallAliases.BaseURL)
 		for key, target := range f.CallAliases.Paths {
