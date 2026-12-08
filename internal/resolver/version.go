@@ -51,7 +51,9 @@ import (
 // give different values, or that reaches a dropped name, no longer dereferences.
 // A Go field read or write whose only evidence is a same-directory match among
 // two or more same-named fields stays unresolved.
-const ResolutionSemanticsVersion = 12
+// Frozen exact file proof binds narrow JS/TS path-alias calls in the rebuild.
+// Version 13 is branch-local; reassign it when joining other linker changes.
+const ResolutionSemanticsVersion = 13
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

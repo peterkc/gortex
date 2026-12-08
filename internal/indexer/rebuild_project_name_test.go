@@ -26,6 +26,7 @@ import (
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 	"github.com/zzet/gortex/internal/parser/tsalias"
+	"github.com/zzet/gortex/internal/resolver"
 	"github.com/zzet/gortex/internal/search"
 	"go.uber.org/zap"
 )
@@ -568,9 +569,11 @@ func TestRebuildCloneCutoffRecipe(t *testing.T) {
 
 func TestRebuildProjectRecipeIsolationVersion(t *testing.T) {
 	req := rebuildBuildRequest{BaseRecipe: store_pebble.HeadDigest{1}, Witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest{2}}}
-	// Independent byte pin for the v14 recipe at threshold 0.5. The two
+	// Pin both versions so a one-sided change does not pass.
+	require.Equal(t, 13, resolver.ResolutionSemanticsVersion)
+	// Independent byte pin for the v15 recipe at threshold 0.5. The two
 	// preceding zero bytes are the default placeholder and external flags.
-	want := []byte("gortex/rebuild/project-name/v14\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00\x3f\xe0\x00\x00\x00\x00\x00\x00")
+	want := []byte("gortex/rebuild/project-name/v15\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00\x3f\xe0\x00\x00\x00\x00\x00\x00")
 	frozen, base := [32]byte{2}, [32]byte{1}
 	want = append(want, frozen[:]...)
 	want = append(want, base[:]...)
@@ -626,7 +629,7 @@ func TestRebuildJSTSRecipeIdentity(t *testing.T) {
 				w.Recipe = blake3.Sum256(append(b, "fixture"...))
 				return w
 			}
-			want := model("gortex/rebuild/project-name/v14", "gortex/build-inputs/v3\n")
+			want := model("gortex/rebuild/project-name/v15", "gortex/build-inputs/v3\n")
 			require.Equal(t, want.Input, bound.Witness.Input)
 			require.Equal(t, want.FrozenInputs, bound.Witness.FrozenInputs)
 			require.Equal(t, want.Recipe, bound.Witness.Recipe)
