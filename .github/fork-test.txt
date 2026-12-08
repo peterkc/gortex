@@ -1,0 +1,4 @@
+# b3 MVP reads patch2 fix2 MATRIX on c0d3a098: impl patch2/fix2/OVERLAYS.txt (1); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-reverse-incoming-order 9c58e7b81b513728113604b87dfcde27c8b38e6ea79c3e83ddb78c4586650aa0 TestRebuildMVPCallersD61IncomingOrder ./internal/mcp rebuild_callers_test.go:218
