@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_file_summary.go b/internal/mcp/rebuild_file_summary.go
+--- a/internal/mcp/rebuild_file_summary.go
++++ b/internal/mcp/rebuild_file_summary.go
+@@ -114,7 +114,7 @@
+ 		// SQLite's outgoing site index orders by line and kind. Keep the
+ 		// checked D61 identity order within each same-line, same-kind group.
+ 		slices.SortStableFunc(rows.outgoing[id], func(a, b *graph.Edge) int {
+-			return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Kind, b.Kind))
++			return cmp.Compare(a.To, b.To)
+ 		})
+ 		// Incoming keys already walk kind and D61 identity within this target.
+ 		if err := scan(id, graph.DirectionBackward, rows.incoming); err != nil {

@@ -1,0 +1,10 @@
+# b3 MVP reads patch4 fix2 (fix1 overlays) MATRIX on 0a2fa526: impl OVERLAYS.txt (7); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-summary-collect-twice 93b1264721c0a0a5723ed33c6ccf343dbff3f8c2849da2147a1e67e4a31b6145 TestRebuildFileSummaryReducerCounts ./internal/mcp rebuild_file_summary_test.go:49
+overlay mutant-summary-reverse-d61 1e442f3d572eda859a261fb1d66e6d452f0f66d040ae28b629a9762f64ab0385 TestRebuildFileSummaryReducerD61FirstWinner ./internal/mcp rebuild_file_summary_test.go:104
+overlay mutant-summary-admit-default 5f55ea6798b86ca819ab2280e9b8a3b2b6d92bde9ba5dcfbeca857886951cf05 TestRebuildMVPFileSummaryPinnedProfile ./internal/mcp rebuild_file_summary_wire_test.go:84
+overlay mutant-summary-lossy-json 4a8be14e3c320c2684d91089718b52c867e6caa96c041c96f6b461c5cb1702af TestRebuildMVPFileSummaryPinnedProfile ./internal/mcp rebuild_file_summary_wire_test.go:72
+overlay mutant-summary-unbudgeted-importer 362e04fda41473c7573d0cc4b9817114be68964882191d75d635ac4540f4ebef TestRebuildFileSummaryPhysicalRowLimit ./internal/mcp rebuild_file_summary_guard_test.go:47
+overlay mutant-summary-outgoing-id-order 0b2f3981ddcd0f6fe60f46b78e9034f14e9a2c0a22c6846021bb02e93eb95149 TestRebuildMVPFileSummarySQLiteOrder ./internal/mcp rebuild_file_summary_order_test.go:99
+overlay mutant-summary-incoming-id-order 5fbbd3e44dae3b74954a36094a4b94f3444ed336df52ec4683920473d3633972 TestRebuildMVPFileSummarySQLiteOrder ./internal/mcp rebuild_file_summary_order_test.go:99

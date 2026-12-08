@@ -1,0 +1,15 @@
+diff --git a/internal/mcp/rebuild_file_summary.go b/internal/mcp/rebuild_file_summary.go
+--- a/internal/mcp/rebuild_file_summary.go
++++ b/internal/mcp/rebuild_file_summary.go
+@@ -94,11 +94,6 @@
+ 				return err
+ 			}
+ 			if includeDependents && dir == graph.DirectionBackward && id == path && e.Kind == graph.EdgeImports && n != nil && rows.importers[e.From] == nil {
+-				if fileNodes[e.From] == nil {
+-					if err := consumeRow(); err != nil {
+-						return err
+-					}
+-				}
+ 				rows.importers[e.From] = n
+ 			}
+ 			batch[id] = append(batch[id], e)
