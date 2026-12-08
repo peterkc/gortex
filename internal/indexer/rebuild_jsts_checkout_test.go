@@ -175,6 +175,21 @@ func TestRebuildJSTSCheckoutCallAlias(t *testing.T) {
 			"lib/g.js": "export function F() { return 1; }",
 			"lib/G.ts": "export function F() { return 2; }",
 		}},
+		{"barrelMissingExplicitTS", "@lib/exact", `"@lib/exact":["./lib/barrel.ts"]`, "", pending, "lib/barrel.ts", map[string]string{
+			"lib/barrel.ts": "export { F } from './g.ts';",
+			"lib/g.tsx":     "export function F() { return 2; }",
+		}},
+		{"barrelDeclarationRival", "@lib/exact", `"@lib/exact":["./lib/barrel.ts"]`, "", pending, "lib/barrel.ts", map[string]string{
+			"lib/barrel.ts": "export { F } from './g.ts';",
+			"lib/g.ts":      "export function F() { return 1; }",
+			"lib/g.d.ts":    "export declare function F(): number;",
+		}},
+		{"barrelPackageEntry", "@lib/exact", `"@lib/exact":["./lib/barrel.ts"]`, "", pending, "lib/barrel.ts", map[string]string{
+			"lib/barrel.ts":      "export { F } from './g';",
+			"lib/g/package.json": `{"types":"./actual.ts"}`,
+			"lib/g/index.ts":     "export function F() { return 1; }",
+			"lib/g/actual.ts":    "export function F() { return 2; }",
+		}},
 		{"competingStem", "@lib/exact", exact, "", pending, target, map[string]string{"lib/f.tsx": "export function F() { return 2; }"}},
 		{"twoTargets", "@lib/exact", `"@lib/exact":["./lib/f.ts","./lib/other.ts"]`, "", pending, target, nil},
 		{"discardedTarget", "@lib/exact", `"@lib/exact":["./lib/f.ts","./lib/*"]`, "", pending, target, nil},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -177,7 +178,12 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 			if err != nil {
 				return "", err
 			}
-			point := aliases.callAliasSubstitution(caller, spec)
+			var point string
+			if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
+				point = rebuildCallAliasRelativePoint(caller, spec)
+			} else {
+				point = aliases.callAliasSubstitution(caller, spec)
+			}
 			if point == "" {
 				return "", nil
 			}
