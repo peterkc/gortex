@@ -70,7 +70,11 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			return rebuildMainQuery{}, true, err
 		}
 		if !relative && !answer.rootSelected && len(answer.held) == 0 {
-			return rebuildMainQuery{}, false, nil // ordinary external receiver
+			clear := f.imports.jstsReceiverScopeClear
+			if clear == nil {
+				return rebuildMainQuery{}, false, nil // direct native-parity caller
+			}
+			return rebuildMainQuery{}, true, resolveRebuildJSTSBuiltinReceiver(ctx, f, edge, key, clear)
 		}
 		prepared = &answer
 	}
@@ -115,6 +119,27 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 		return nil
 	}}, true, nil
+}
+
+func resolveRebuildJSTSBuiltinReceiver(ctx context.Context, f *rebuildLinkFrontier, edge *graph.Edge, key rebuildJSTSCallKey, clear func(string) (bool, error)) error {
+	if !isNodeCoreModule(key.module) || graph.UnresolvedName(edge.To) != "extern::"+key.module+"::"+key.member {
+		return nil
+	}
+	proved, err := clear(key.file)
+	if err != nil || !proved {
+		return err
+	}
+	caller, err := f.view.Node(ctx, edge.From)
+	if err != nil {
+		return err
+	}
+	terminal := graph.StubID(stubRepoPrefixForCaller(edge.From, caller), graph.StubKindStdlib, key.module, key.member)
+	n, err := f.view.Node(ctx, terminal)
+	if err != nil || n == nil {
+		return err
+	}
+	edge.To = terminal
+	return nil
 }
 
 func rebuildJSTSLocalOnly(edge *graph.Edge) bool {

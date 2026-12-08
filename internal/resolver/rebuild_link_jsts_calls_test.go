@@ -77,6 +77,8 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"relativeStemCollision", "app/use.ts", "import { F } from './lib/f';\nF();", "unresolved::F", map[string]string{"app/lib/f.ts": "export function F() {}", "app/lib/f.tsx": "export function F() { return 2; }"}},
 		{"aliasNativeMissRewrite", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "unresolved::F", map[string]string{"packages/pkg/src/index.ts": "export function F() {}"}},
 		{"aliasNativeMissReceiver", "app/use.ts", "import * as fs from 'fs';\nfs.readFile();", "unresolved::extern::fs::readFile", map[string]string{"fs.d.ts": "declare module 'fs' { export function readFile(): void; }"}},
+		{"baseURLBuiltin", "app/use.ts", "import * as fs from 'fs';\nexport function Caller() { return fs.readFile(); }\n", "unresolved::extern::fs::readFile", map[string]string{"lib/fs.ts": "export function readFile() { return 123; }"}},
+		{"coScopeBuiltin", "app/use.ts", "import * as fs from 'fs';\nexport function Caller() { return fs.readFile(); }\n", "unresolved::extern::fs::readFile", map[string]string{"other.js": "export {};", "lib/fs.ts": "export function readFile() { return 123; }"}},
 		{"exactTsxAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"exactTsxAliasUnique", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"extensionlessAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
@@ -112,6 +114,11 @@ func TestRebuildJSTSBindings(t *testing.T) {
 				aliasTargets = `["./lib/f"]`
 			case "aliasNativeMissRewrite":
 				aliasName, aliasTargets = "@scope/pkg", `["./lib/missing.ts"]`
+			case "baseURLBuiltin":
+				aliasName, aliasTargets = "", ""
+				baseURL = `,"baseUrl":"./lib"`
+			case "coScopeBuiltin":
+				aliasName, aliasTargets = "fs", `["./lib/fs.ts"]`
 			case "aliasNativeMissReceiver":
 				aliasName, aliasTargets = "fs", `["./lib/missing.ts"]`
 			case "reviewAliasDirectory":
@@ -127,9 +134,17 @@ func TestRebuildJSTSBindings(t *testing.T) {
 			}
 			aliasConfig, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"module":"` + moduleMode + `","moduleResolution":"` + resolution + `","jsx":"preserve","noEmit":true,"types":[]` + paths + baseURL + `},"files":["app/use.ts"]}`))
 			require.NoError(t, err)
+			builtinControl := tt.name == "externNamespace" || tt.name == "externDefault"
+			if builtinControl {
+				aliasConfig = nil // Genuine builtin controls have no resolver config.
+			}
 			var jsConfig *tsalias.FrozenAliasConfig
 			if tt.name == "adversarialCoScope" {
 				jsConfig, err = tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@lib/exact":["./lib/decoy.ts"]}},"files":["other.js"]}`))
+				require.NoError(t, err)
+			}
+			if tt.name == "coScopeBuiltin" {
+				jsConfig, err = tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@other":["./other.js"]}},"files":["other.js"]}`))
 				require.NoError(t, err)
 			}
 			config := func(file string) (*tsalias.FrozenAliasConfig, error) {
@@ -162,8 +177,14 @@ func TestRebuildJSTSBindings(t *testing.T) {
 					if tt.name == "vueValueAmbiguity" {
 						nodes = append(nodes, &graph.Node{ID: "app/Comp.vue", FilePath: "app/Comp.vue", Language: "vue", Kind: graph.KindFile})
 					}
+					// A live stdlib endpoint must not hide a config override.
+					if builtinControl || tt.name == "baseURLBuiltin" || tt.name == "coScopeBuiltin" {
+						nodes = append(nodes, &graph.Node{ID: "stdlib::fs::readFile", Name: "readFile", Kind: graph.KindFunction})
+					}
 					build.AddBatch(nodes, rows)
-					inputs := rebuildMainImportInputs{requireRelativeCallEndpoint: true, jsts: rebuildJSTSImportInputs{
+					inputs := rebuildMainImportInputs{requireRelativeCallEndpoint: true, jstsReceiverScopeClear: func(string) (bool, error) {
+						return aliasConfig == nil && jsConfig == nil, nil
+					}, jsts: rebuildJSTSImportInputs{
 						pathAlias: func(caller, spec string) (string, string, error) {
 							stem, err := tsalias.ResolveFrozenAlias(caller, spec, config, func(file string) (bool, error) {
 								_, exists := sources[file]

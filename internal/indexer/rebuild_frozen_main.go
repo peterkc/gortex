@@ -164,6 +164,13 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 		MarkImportIsolation: func(caller, event, targetFile, deferred, cause string) error {
 			return markRebuildImportIsolation(ctx, build, census, classifications, caller, event, targetFile, deferred, cause)
 		},
+		JSTSReceiverScopeClear: func(file string) (bool, error) {
+			caller, err := rawPath(file)
+			if err != nil {
+				return false, err
+			}
+			return aliases.receiverScopeClear(caller), nil
+		},
 		PathAlias: func(file, spec string) (string, string, error) {
 			caller, err := rawPath(file)
 			if err != nil {

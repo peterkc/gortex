@@ -46,6 +46,24 @@ func (rows rebuildTSAliasConfigs) resolve(probe func(string) (bool, error), call
 	return tsalias.ResolveFrozenAlias(caller, spec, rows.config, probe)
 }
 
+// receiverScopeClear requires proved absence of both config names. The
+// native payload alone cannot exclude baseUrl-only or inherited overrides.
+func (rows rebuildTSAliasConfigs) receiverScopeClear(caller string) bool {
+	for dir := path.Dir(caller); ; dir = path.Dir(dir) {
+		if tsalias.SkipDirName(path.Base(dir)) {
+			return false // Native-walk negatives do not cover a skipped subtree.
+		}
+		for _, name := range [...]string{"jsconfig.json", "tsconfig.json"} {
+			if row, ok := rows[path.Join(dir, name)]; !ok || row.Present {
+				return false
+			}
+		}
+		if dir == "." {
+			return true
+		}
+	}
+}
+
 // captureRebuildTSAliasConfigs collects only config candidates in the literal
 // ancestry of admitted TS/JS files. The namespace, caller list and identities
 // must describe the same owner epoch before reuse. literalRoot certifies that

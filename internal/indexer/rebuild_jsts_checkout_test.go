@@ -72,6 +72,38 @@ func TestRebuildJSTSCheckoutRelativeRootMiss(t *testing.T) {
 	}
 }
 
+func TestRebuildJSTSCheckoutBuiltinReceiverScope(t *testing.T) {
+	const caller = "import * as fs from 'fs';\nexport function Caller() { return fs.readFile(); }\n"
+	for _, tc := range []struct {
+		name, want string
+		files      map[string]string
+	}{
+		{"baseURLBuiltin", "unresolved::extern::fs::readFile", map[string]string{
+			"app/use.ts":    caller,
+			"lib/fs.ts":     "export function readFile() { return 123; }",
+			"tsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","baseUrl":"./lib","ignoreDeprecations":"6.0","noEmit":true,"types":[]},"files":["app/use.ts"]}`,
+		}},
+		{"coScopeBuiltin", "unresolved::extern::fs::readFile", map[string]string{
+			"app/use.ts":    caller,
+			"lib/fs.ts":     "export function readFile() { return 123; }",
+			"tsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"fs":["./lib/fs.ts"]},"noEmit":true,"types":[]},"files":["app/use.ts"]}`,
+			"jsconfig.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@other":["./other.js"]}},"files":["other.js"]}`,
+			"other.js":      "export {};",
+		}},
+		{"builtinWithoutLiveEndpoint", "unresolved::extern::fs::readFile", map[string]string{
+			"app/use.ts": caller,
+			"fs.d.ts":    "declare module 'fs' { export function readFile(): void; }",
+		}},
+	} {
+		for _, synth := range []bool{false, true} {
+			t.Run(tc.name+"/synthesis="+strconv.FormatBool(synth), func(t *testing.T) {
+				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, tc.files)
+				require.Equal(t, []string{tc.want}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+			})
+		}
+	}
+}
+
 func rebuildJSTSCheckoutTargets(edges []*graph.Edge, kind graph.EdgeKind) []string {
 	var targets []string
 	for _, edge := range edges {
