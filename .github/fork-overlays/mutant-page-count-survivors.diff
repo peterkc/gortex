@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_symbol_page_budget.go b/internal/mcp/rebuild_symbol_page_budget.go
+--- a/internal/mcp/rebuild_symbol_page_budget.go
++++ b/internal/mcp/rebuild_symbol_page_budget.go
+@@ -48,7 +48,7 @@
+ 				trial["_meta_stripped"] = stripped
+ 			}
+ 			if len(kept) < len(rows) {
+-				trial["_original_count_results"] = len(rows)
++				trial["_original_count_results"] = len(kept)
+ 			}
+ 			if dropped[3] > 0 {
+ 				trial["_dropped_tier_3_results"] = dropped[3]

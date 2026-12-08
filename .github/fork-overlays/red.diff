@@ -1,0 +1,612 @@
+diff --git a/internal/mcp/budget.go b/internal/mcp/budget.go
+--- a/internal/mcp/budget.go
++++ b/internal/mcp/budget.go
+@@ -157,13 +157,7 @@
+ // least one droppable row) and a flag indicating whether trimming
+ // occurred. Unchanged when payload was already under the cap.
+ func trimGCXBytes(payload []byte, maxBytes int) ([]byte, bool) {
+-	return trimGCXBytesFromCount(payload, maxBytes, 0)
+-}
+-
+-// trimGCXBytesFromCount carries the first cut's denominator when the input
+-// has had its old truncation comment removed before a second cut.
+-func trimGCXBytesFromCount(payload []byte, maxBytes, originalRows int) ([]byte, bool) {
+-	if maxBytes <= 0 || (originalRows == 0 && len(payload) <= maxBytes) {
++	if maxBytes <= 0 || len(payload) <= maxBytes {
+ 		return payload, false
+ 	}
+ 
+@@ -222,11 +216,10 @@
+ 			originalRowCount++
+ 		}
+ 	}
+-	if len(rowEnds) == 0 && originalRows == 0 {
++	if len(rowEnds) == 0 {
+ 		return payload, false
+ 	}
+ 
+-	originalRowCount = max(originalRowCount, originalRows)
+ 	// Build the truncation comment first so we can subtract its
+ 	// length from the budget when deciding how many rows to keep.
+ 	commentTemplate := "# truncated_by_budget=true original_rows=%d kept_rows=%d\n"
+diff --git a/internal/mcp/rebuild_budget.go b/internal/mcp/rebuild_budget.go
+--- a/internal/mcp/rebuild_budget.go
++++ b/internal/mcp/rebuild_budget.go
+@@ -3,13 +3,11 @@
+ import (
+ 	"encoding/json"
+ 	"maps"
+-	"strconv"
+ 	"strings"
+ 
+ 	wire "github.com/gortexhq/gcx-go"
+ 	"github.com/mark3labs/mcp-go/mcp"
+ 	toon "github.com/toon-format/toon-go"
+-	"github.com/zzet/gortex/internal/respbudget"
+ )
+ 
+ func fitRebuildJSONBudget(req mcp.CallToolRequest, res *mcp.CallToolResult, body []byte, obj, index map[string]any) *mcp.CallToolResult {
+@@ -18,13 +16,13 @@
+ 		return rebuildTextResult(res, string(body))
+ 	}
+ 	rider, _ := obj["freshness"].(map[string]any)
+-	fitted := obj
++	var fitted any
+ 	if req.Params.Name == "explore" && req.GetBool("localize", false) {
+ 		// The three arrays describe the same rows. Do not truncate them
+ 		// independently or a localization would cite the wrong file.
+ 		fitted = fitRebuildLocalizationRows(obj, budget)
+ 	} else {
+-		respbudget.TrimObject(obj, budget)
++		fitted, _ = applyBudget(obj, budget)
+ 	}
+ 	if encoded, err := json.Marshal(fitted); fitted != nil && err == nil && len(encoded) <= budget {
+ 		return rebuildTextResult(res, string(encoded))
+@@ -64,41 +62,17 @@
+ 	}
+ 	budget := effectiveBudget(req)
+ 	if budget > 0 && len(body)+len(comment) > budget {
+-		rows, original, tokenTail := rebuildGCXFirstCut(body)
+-		available := budget - len(comment) - len(tokenTail)
+-		if available <= 0 {
++		trimmed, _ := trimGCXBytes([]byte(body), budget-len(comment))
++		if len(trimmed)+len(comment) > budget {
+ 			return rebuildBudgetFallback(res, budget, rider, index)
+ 		}
+-		trimmed, didTrim := trimGCXBytesFromCount([]byte(rows), available, original)
+-		if len(trimmed) > available || (original > 0 && !didTrim) {
+-			return rebuildBudgetFallback(res, budget, rider, index)
+-		}
+-		body = string(trimmed) + tokenTail
++		body = string(trimmed)
+ 	}
+ 	if comment != "" {
+ 		header, rows, _ := strings.Cut(body, wire.RowSep)
+ 		body = header + wire.RowSep + comment + rows
+ 	}
+ 	return rebuildTextResult(res, body)
+-}
+-
+-// rebuildGCXFirstCut separates the Native trimmer's trailing receipt. The
+-// late cut replaces it, rather than reporting survivors as original rows.
+-func rebuildGCXFirstCut(body string) (rows string, original int, tokenTail string) {
+-	const marker = "\n# truncated_by_budget=true original_rows="
+-	i := strings.LastIndex(body, marker)
+-	if i < 0 {
+-		return body, 0, ""
+-	}
+-	line, tail, ok := strings.Cut(body[i+len(marker):], "\n")
+-	originalText, keptText, hasKept := strings.Cut(line, " kept_rows=")
+-	count, err := strconv.Atoi(originalText)
+-	kept, keptErr := strconv.Atoi(keptText)
+-	if !ok || !hasKept || err != nil || keptErr != nil || count <= 0 || kept < 0 || kept > count ||
+-		(tail != "" && (!strings.HasPrefix(tail, "# max_tokens=") || strings.Count(tail, "\n") != 1)) {
+-		return body, 0, ""
+-	}
+-	return body[:i+1], count, tail
+ }
+ 
+ func fitRebuildPrefixedBudget(req mcp.CallToolRequest, res *mcp.CallToolResult, prefix, body string, isTOON bool, rider, index map[string]any) *mcp.CallToolResult {
+@@ -115,10 +89,8 @@
+ 			var obj map[string]any
+ 			if err := toon.Unmarshal([]byte(body), &obj); err == nil && obj != nil {
+ 				obj[budgetTruncatedKey] = true
+-				if raw, err := json.Marshal(obj); err != nil || len(raw) > available {
+-					respbudget.TrimObject(obj, available)
+-				}
+-				if data, err := toon.Marshal(obj); err == nil && len(data) <= available {
++				fitted, _ := applyBudget(obj, available)
++				if data, err := toon.Marshal(fitted); err == nil && len(data) <= available {
+ 					return rebuildTextResult(res, prefix+string(data))
+ 				}
+ 			}
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -36,14 +36,13 @@
+ type rebuildReadKey struct{}
+ 
+ type rebuildRead struct {
+-	snapshot           *store_pebble.Snapshot
+-	engine             *query.Engine
+-	witness            store_pebble.Witness
+-	checkout           RebuildSnapshotPin
+-	nameOnly           bool
+-	manifestOnly       bool
+-	budgetTOON         bool
+-	symbolPageRendered bool
++	snapshot     *store_pebble.Snapshot
++	engine       *query.Engine
++	witness      store_pebble.Witness
++	checkout     RebuildSnapshotPin
++	nameOnly     bool
++	manifestOnly bool
++	budgetTOON   bool
+ 
+ 	exploreRankRequired      bool
+ 	exploreRelationsRequired bool
+@@ -292,15 +291,11 @@
+ 	if read == nil || res == nil {
+ 		return res, nil
+ 	}
+-	// Pinned symbol pages have already fitted the rider against the rows
+-	// committed to the cursor. Errors still go through normal decoration.
+-	if profile && !res.IsError && req.Params.Name == "search_symbols" && read.symbolPageRendered {
+-		return res, nil
+-	}
+ 	return read.decorate(req, res, profile, incomplete || read.nameOnly || read.manifestOnly, coverage), nil
+ }
+ 
+-func (r *rebuildRead) pendingStages() []string {
++func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult, profile, incomplete bool, coverage string) *mcp.CallToolResult {
++	stage := r.witness.Stage.String()
+ 	pending := []string{}
+ 	later := false
+ 	for _, next := range store_pebble.CoreStages() {
+@@ -309,11 +304,7 @@
+ 		}
+ 		later = later || next == r.witness.Stage
+ 	}
+-	return pending
+-}
+-
+-func (r *rebuildRead) freshnessFields(incomplete bool, coverage string) map[string]any {
+-	fields := map[string]any{"stage": r.witness.Stage.String(), "pending": r.pendingStages()}
++	fields := map[string]any{"stage": stage, "pending": pending}
+ 	// TODO(b2M build_failed): render the failure marker from this same checkout lease.
+ 	if incomplete {
+ 		fields["complete"] = false
+@@ -321,12 +312,6 @@
+ 	if coverage != "" {
+ 		fields["coverage"] = coverage
+ 	}
+-	return fields
+-}
+-
+-func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult, profile, incomplete bool, coverage string) *mcp.CallToolResult {
+-	fields := r.freshnessFields(incomplete, coverage)
+-	pending := fields["pending"]
+ 	index := map[string]any{}
+ 	if profile {
+ 		index["profile"] = string(r.witness.Profile)
+@@ -341,33 +326,29 @@
+ 		return rebuildTextResult(res, "// freshness: "+string(header)+"\n"+text)
+ 	}
+ 	var obj map[string]any
+-	jsonObject := strings.HasPrefix(strings.TrimSpace(text), "{") && json.Unmarshal([]byte(text), &obj) == nil && obj != nil
++	jsonObject := json.Unmarshal([]byte(text), &obj) == nil && obj != nil
+ 	if res.IsError && !jsonObject {
+ 		// The legacy handler may reject arguments with plain text. A
+ 		// pinned refusal uses JSON regardless of the requested format.
+-		obj = map[string]any{"error_code": string(ErrCodeInvalidArgument), "message": text}
++		res = rebuildTextResult(res, toolResultText(NewStructuredErrorResult(StructuredError{
++			ErrorCode: ErrCodeInvalidArgument,
++			Message:   text,
++		})))
+ 		jsonObject = true
+ 	}
+ 	if jsonObject {
+-		if existing, ok := obj["freshness"].(map[string]any); ok {
+-			maps.Copy(existing, fields)
++		res = decorateResultWithFreshness(res, fields)
++		if !profile {
++			return res
++		}
++		text, _ = singleTextContent(res)
++		_ = json.Unmarshal([]byte(text), &obj)
++		if existing, ok := obj["index"].(map[string]any); ok {
++			existing["profile"] = index["profile"]
+ 		} else {
+-			obj["freshness"] = fields
+-		}
+-		if profile {
+-			if existing, ok := obj["index"].(map[string]any); ok {
+-				existing["profile"] = index["profile"]
+-			} else {
+-				obj["index"] = index
+-			}
+-		}
+-		body, err := json.Marshal(obj)
+-		if err != nil {
+-			return res
+-		}
+-		if !profile {
+-			return rebuildTextResult(res, string(body))
+-		}
++			obj["index"] = index
++		}
++		body, _ := json.Marshal(obj)
+ 		return fitRebuildJSONBudget(req, res, body, obj, index)
+ 	}
+ 	pendingJSON, _ := json.Marshal(pending)
+@@ -381,14 +362,7 @@
+ 		body, _ := injectGCXHeaderMeta(text, gcxFields)
+ 		return fitRebuildGCXBudget(req, res, body, coverage, fields, index)
+ 	}
+-	return fitRebuildPrefixedBudget(req, res, r.textPrefix(req, profile, incomplete, coverage), text, r.budgetTOON, fields, index)
+-}
+-
+-// textPrefix is shared with the diagram renderer so its row fit reserves the
+-// same bytes that decoration will publish.
+-func (r *rebuildRead) textPrefix(req mcp.CallToolRequest, profile, incomplete bool, coverage string) string {
+-	pendingJSON, _ := json.Marshal(r.pendingStages())
+-	line := "stage=" + r.witness.Stage.String() + " pending=" + string(pendingJSON)
++	line := "stage=" + stage + " pending=" + string(pendingJSON)
+ 	if incomplete {
+ 		line += " complete=false"
+ 	}
+@@ -404,5 +378,5 @@
+ 	case "dot":
+ 		line = "// " + line
+ 	}
+-	return line + "\n"
+-}
++	return fitRebuildPrefixedBudget(req, res, line+"\n", text, r.budgetTOON, fields, index)
++}
+diff --git a/internal/mcp/rebuild_symbol_page_budget.go b/internal/mcp/rebuild_symbol_page_budget.go
+deleted file mode 100644
+--- a/internal/mcp/rebuild_symbol_page_budget.go
++++ /dev/null
+@@ -1,138 +0,0 @@
+-package mcp
+-
+-import (
+-	"encoding/json"
+-	"maps"
+-	"slices"
+-
+-	mcplib "github.com/mark3labs/mcp-go/mcp"
+-)
+-
+-// renderPinnedSymbolPage fits the complete JSON page and returns the exact
+-// positions the sequence may commit. A tier drop defers rows rather than consuming them.
+-func renderPinnedSymbolPage(req mcplib.CallToolRequest, read *rebuildRead, payload map[string]any, pending int, more bool, positions []int) (*mcplib.CallToolResult, []int, error) {
+-	payload = applyFieldsFilter(payload, parseFields(req.GetString("fields", ""))).(map[string]any)
+-	payload["freshness"] = read.freshnessFields(read.partial || read.nameOnly || read.manifestOnly, read.coverage)
+-	payload["index"] = map[string]any{"profile": string(read.witness.Profile)}
+-	rows := payload["results"].([]any)
+-	ranks, _ := payload["rerank"].([]any)
+-	cursor := payload["next_cursor"]
+-	budget := effectiveBudget(req)
+-
+-	var stripped []string
+-	try := func(kept []int, dropped [4]int, tailCut bool) (*mcplib.CallToolResult, error) {
+-		trial := maps.Clone(payload)
+-		trial["truncated"] = pending > len(kept) || more
+-		if trial["truncated"] == true {
+-			trial["next_cursor"] = cursor
+-		} else {
+-			delete(trial, "next_cursor")
+-		}
+-		shown := make([]any, 0, len(kept))
+-		var shownRanks []any
+-		for _, pos := range kept {
+-			shown = append(shown, rows[pos])
+-			if pos < len(ranks) && ranks[pos] != nil {
+-				shownRanks = append(shownRanks, ranks[pos])
+-			}
+-		}
+-		trial["results"] = shown
+-		if len(shownRanks) > 0 {
+-			trial["rerank"] = shownRanks
+-		} else {
+-			delete(trial, "rerank")
+-		}
+-		if len(stripped) > 0 || len(kept) < len(rows) {
+-			trial[budgetTruncatedKey] = true
+-			if len(stripped) > 0 {
+-				trial["_meta_stripped"] = stripped
+-			}
+-			if len(kept) < len(rows) {
+-				trial["_original_count_results"] = len(rows)
+-			}
+-			if dropped[3] > 0 {
+-				trial["_dropped_tier_3_results"] = dropped[3]
+-			}
+-			if dropped[2] > 0 {
+-				trial["_dropped_tier_2_results"] = dropped[2]
+-			}
+-			if tailCut {
+-				trial["_max_returned_results"] = len(kept)
+-			}
+-			decorateTokenBudgetJSON(trial, req)
+-		}
+-		body, err := json.Marshal(trial)
+-		if err != nil || budget > 0 && len(body) > budget {
+-			return nil, err
+-		}
+-		return mcplib.NewToolResultText(string(body)), nil
+-	}
+-
+-	var dropped [4]int
+-	result, err := try(positions, dropped, false)
+-	if result != nil || err != nil {
+-		return result, positions, err
+-	}
+-
+-	// Use the Native search priorities, keeping position order within each
+-	// trial. The page fitter must never commit an empty budget cut.
+-	shape := degradeShapes["search_symbols"]
+-	for _, raw := range rows {
+-		row := raw.(map[string]any)
+-		for _, key := range shape.MetaStrip {
+-			if _, ok := row[key]; ok {
+-				delete(row, key)
+-				stripped = shape.MetaStrip
+-			}
+-		}
+-	}
+-	if len(stripped) > 0 {
+-		result, err := try(positions, dropped, false)
+-		if result != nil || err != nil {
+-			return result, positions, err
+-		}
+-	}
+-	kept := positions
+-	for tier := 3; tier >= 2; tier-- {
+-		next := slices.DeleteFunc(slices.Clone(kept), func(pos int) bool {
+-			return shape.TierFunc(rows[pos].(map[string]any)) >= tier
+-		})
+-		if len(next) == 0 || len(next) == len(kept) {
+-			continue
+-		}
+-		dropped[tier] = len(kept) - len(next)
+-		kept = next
+-		result, err := try(kept, dropped, false)
+-		if result != nil || err != nil {
+-			return result, kept, err
+-		}
+-	}
+-	lo, hi := 0, len(kept)-1
+-	for lo < hi {
+-		mid := (lo + hi + 1) / 2
+-		trial, err := try(kept[:mid], dropped, true)
+-		if err != nil {
+-			return nil, nil, err
+-		}
+-		if trial != nil {
+-			lo, result = mid, trial
+-		} else {
+-			hi = mid - 1
+-		}
+-	}
+-	if result != nil {
+-		return result, kept[:lo], nil
+-	}
+-	// The preferred prefix may not fit, but a shorter row could. Do not
+-	// stamp tier-drop counts on a trial that does not apply a tier filter.
+-	if len(rows) > 1 {
+-		for _, pos := range positions {
+-			one := []int{pos}
+-			result, err := try(one, [4]int{}, true)
+-			if result != nil || err != nil {
+-				return result, one, err
+-			}
+-		}
+-	}
+-	return nil, nil, nil
+-}
+diff --git a/internal/mcp/symbol_pagination.go b/internal/mcp/symbol_pagination.go
+--- a/internal/mcp/symbol_pagination.go
++++ b/internal/mcp/symbol_pagination.go
+@@ -363,9 +363,6 @@
+ 		if err := ctx.Err(); err != nil {
+ 			return nil, err, true
+ 		}
+-		if read := rebuildReadFromContext(ctx); read != nil && len(replay.nodes) > 0 {
+-			read.symbolPageRendered = true
+-		}
+ 		recordLastSearchFromNodes(entry.owner, entry.query, replay.nodes)
+ 		captureLocalizationSearchSymbols(ctx, replay.nodes)
+ 		return cloneSymbolResult(replay.result), nil, true
+@@ -587,7 +584,6 @@
+ 		return nil, err
+ 	}
+ 	count := len(selected)
+-	read := rebuildReadFromContext(ctx)
+ 	rows := make([]any, 0, count)
+ 	rankRows := make([]any, 0, count)
+ 	for _, candidate := range selected {
+@@ -600,8 +596,6 @@
+ 			var rank any
+ 			_ = json.Unmarshal(candidate.rank, &rank)
+ 			rankRows = append(rankRows, rank)
+-		} else if read != nil {
+-			rankRows = append(rankRows, nil)
+ 		}
+ 	}
+ 	payload := make(map[string]any, len(template)+3)
+@@ -621,21 +615,14 @@
+ 	for index := range observer.positions {
+ 		observer.positions[index] = index
+ 	}
+-	var result *mcplib.CallToolResult
+-	pinnedPage := read != nil && count > 0
+-	if pinnedPage {
+-		result, observer.positions, err = renderPinnedSymbolPage(req, read, payload, stage.pending, more, observer.positions)
+-		result = decorateResultWithScope(result, entry.scope)
+-	} else {
+-		result, err = s.respondScopedJSONOrTOON(context.WithValue(ctx, symbolBudgetObservationKey{}, observer), req, payload, entry.scope)
+-	}
++	result, err := s.respondScopedJSONOrTOON(context.WithValue(ctx, symbolBudgetObservationKey{}, observer), req, payload, entry.scope)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	if len(observer.positions) == 0 && (count > 0 || read != nil && more) {
++	if len(observer.positions) == 0 && count > 0 {
+ 		return symbolPageError("budget cannot fit a row; increase max_bytes or max_tokens"), nil
+ 	}
+ 	returned := make([]symbolPageCandidate, 0, len(observer.positions))
+@@ -652,7 +639,7 @@
+ 	if entry.nextPage > 0 && (remaining > 0 || more) && rebuildReadFromContext(ctx) == nil && !symbolPageRevisionKnown(s.readerFor(ctx)) {
+ 		return symbolPageError("view has no authoritative mutation revision"), nil
+ 	}
+-	if !pinnedPage && remaining == 0 && !more {
++	if remaining == 0 && !more {
+ 		// Removal reduces size only; it cannot cause another budget drop.
+ 		object, _ := result.StructuredContent.(map[string]any)
+ 		if object != nil {
+@@ -676,11 +663,7 @@
+ 	// The template was JSON-copied before publication. Reapply its warning
+ 	// after shaping so every stored page keeps both body and metadata fields.
+ 	if warning, ok := template["search_warning"].(map[string]any); ok {
+-		if pinnedPage {
+-			result = mergeResultMeta(result, map[string]any{"search_complete": false, "search_warning": warning})
+-		} else {
+-			result = decorateSearchFailureResult(result, symbolTemplateFailureChannels(warning))
+-		}
++		result = decorateSearchFailureResult(result, symbolTemplateFailureChannels(warning))
+ 	}
+ 	// Cache publication is the handler's commit boundary, not client delivery:
+ 	// a lost transport reply can replay this exact committed page via its cursor.
+@@ -696,9 +679,6 @@
+ 	}
+ 	entry.pending = remaining
+ 	entry.nextPage++
+-	if pinnedPage {
+-		read.symbolPageRendered = true
+-	}
+ 	afterFreshSymbolAcceptance(ctx, func() {
+ 		session := entry.owner
+ 		if previousQuery, skipped := session.drainSkippedNegatives(); previousQuery != "" && len(skipped) > 0 {
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -231,7 +231,7 @@
+ 	// or TOON table fails downstream parsers while looking successful.
+ 	switch req.GetString("format", "") {
+ 	case "mermaid":
+-		return mcp.NewToolResultText(renderDiagramWithinBudget(ctx, req, sg, func(t *query.SubGraph) string {
++		return mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, func(t *query.SubGraph) string {
+ 			text := t.ToMermaid()
+ 			if note := subGraphBudgetNote(t, sg); note != "" {
+ 				text += "%% " + note + "\n"
+@@ -239,7 +239,7 @@
+ 			return text
+ 		})), nil
+ 	case "dot":
+-		return mcp.NewToolResultText(renderDiagramWithinBudget(ctx, req, sg, func(t *query.SubGraph) string {
++		return mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, func(t *query.SubGraph) string {
+ 			text := t.ToDot()
+ 			if note := subGraphBudgetNote(t, sg); note != "" {
+ 				text += "// " + note + "\n"
+@@ -311,27 +311,7 @@
+ 	return text
+ }
+ 
+-func renderDiagramWithinBudget(ctx context.Context, req mcp.CallToolRequest, sg *query.SubGraph, render func(*query.SubGraph) string) string {
+-	if read := rebuildReadFromContext(ctx); read != nil {
+-		if budget := effectiveBudget(req); budget > 0 {
+-			prefix := read.textPrefix(req, true, read.partial || read.nameOnly || read.manifestOnly, read.coverage)
+-			// Leave the rider and any no-fit fallback to the final decorator.
+-			return fitSubGraphRender(budget-len(prefix), sg, render)
+-		}
+-	}
+-	return renderSubGraphWithinBudget(req, sg, render)
+-}
+-
+-func renderSubGraphWithinBudget(req mcp.CallToolRequest, sg *query.SubGraph, render func(*query.SubGraph) string) string {
+-	budget := effectiveBudget(req)
+-	text := fitSubGraphRender(budget, sg, render)
+-	if budget > 0 && len(text) > budget {
+-		return trimTextToBudget(text, budget)
+-	}
+-	return text
+-}
+-
+-// fitSubGraphRender renders sg through render and, when the
++// renderSubGraphWithinBudget renders sg through render and, when the
+ // full rendering overflows the caller's budget, re-renders over the
+ // largest structural subset that fits, so the output stays
+ // syntactically valid in grammars a byte-level cut would corrupt.
+@@ -340,10 +320,11 @@
+ // the surviving rows), then — when no edge prefix fits, the shape a
+ // node-heavy result with few or zero edges produces — the largest
+ // node prefix over the rowless base. The page order each prefix
+-// consumes is whatever the handler already established. When no
+-// budget is available or even an empty rendering overflows, return
+-// the full rendering so the caller can apply its own fallback.
+-func fitSubGraphRender(budget int, sg *query.SubGraph, render func(*query.SubGraph) string) string {
++// consumes is whatever the handler already established. Only the
++// degenerate case where even an empty rendering overflows falls back
++// to the plain-text trim.
++func renderSubGraphWithinBudget(req mcp.CallToolRequest, sg *query.SubGraph, render func(*query.SubGraph) string) string {
++	budget := effectiveBudget(req)
+ 	full := render(sg)
+ 	if budget <= 0 || len(full) <= budget {
+ 		return full
+@@ -390,7 +371,7 @@
+ 	if text := render(&trial); len(text) <= budget {
+ 		return text
+ 	}
+-	return full
++	return trimTextToBudget(full, budget)
+ }
+ 
+ // edgeIncidentFirst orders the subgraph's nodes with the ones its
+diff --git a/internal/respbudget/respbudget.go b/internal/respbudget/respbudget.go
+--- a/internal/respbudget/respbudget.go
++++ b/internal/respbudget/respbudget.go
+@@ -208,17 +208,6 @@
+ 		return payload, false
+ 	}
+ 
+-	if !TrimObject(generic, maxBytes) {
+-		// No slice was trimmed. Retain the original payload type.
+-		return payload, false
+-	}
+-	return generic, true
+-}
+-
+-// TrimObject fits an already-decoded, over-budget JSON object in place.
+-// It keeps Apply's row policy without another decode. It may return the
+-// scalar floor above maxBytes; the caller owns any strict-cap fallback.
+-func TrimObject(generic map[string]any, maxBytes int) bool {
+ 	trimmed := false
+ 	// Each non-fitting pass empties the then-longest list, so the
+ 	// number of top-level keys bounds the loop: a payload whose
+@@ -257,10 +246,17 @@
+ 
+ 		final, _ := json.Marshal(generic)
+ 		if len(final) <= maxBytes {
+-			break
+-		}
+-	}
+-	return trimmed
++			return generic, true
++		}
++	}
++	if !trimmed {
++		// No slice candidate was actually trimmed — return the
++		// original payload type intact so callers comparing against
++		// concrete Go types (int vs json's float64, etc.) keep
++		// working unchanged.
++		return payload, false
++	}
++	return generic, trimmed
+ }
+ 
+ // Trimmed reports whether raw marshaled JSON carries Apply's

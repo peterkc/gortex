@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_budget.go b/internal/mcp/rebuild_budget.go
+--- a/internal/mcp/rebuild_budget.go
++++ b/internal/mcp/rebuild_budget.go
+@@ -121,6 +121,8 @@
+ 				if data, err := toon.Marshal(obj); err == nil && len(data) <= available {
+ 					return rebuildTextResult(res, prefix+string(data))
+ 				}
++			} else {
++				return rebuildTextResult(res, prefix+body)
+ 			}
+ 		case req.GetString("format", "") == "mermaid" || req.GetString("format", "") == "dot":
+ 			// The already-rendered diagram cannot safely be cut here.

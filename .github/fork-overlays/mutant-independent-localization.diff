@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_budget.go b/internal/mcp/rebuild_budget.go
+--- a/internal/mcp/rebuild_budget.go
++++ b/internal/mcp/rebuild_budget.go
+@@ -22,7 +22,7 @@
+ 	if req.Params.Name == "explore" && req.GetBool("localize", false) {
+ 		// The three arrays describe the same rows. Do not truncate them
+ 		// independently or a localization would cite the wrong file.
+-		fitted = fitRebuildLocalizationRows(obj, budget)
++		respbudget.TrimObject(obj, budget)
+ 	} else {
+ 		respbudget.TrimObject(obj, budget)
+ 	}

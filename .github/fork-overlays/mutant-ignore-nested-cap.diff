@@ -1,0 +1,19 @@
+diff --git a/internal/mcp/facade_tools.go b/internal/mcp/facade_tools.go
+--- a/internal/mcp/facade_tools.go
++++ b/internal/mcp/facade_tools.go
+@@ -1036,6 +1036,15 @@
+ 		}), nil
+ 	}
+ 	normalized := normalizeFacadeArguments(spec, req.GetArguments())
++	if spec.Legacy == "search_symbols" && rebuildReadFromContext(ctx) != nil {
++		if output, ok := req.GetArguments()["output"].(map[string]any); ok {
++			if _, nested := output["max_bytes"]; nested {
++				if _, override := req.GetArguments()["max_bytes"]; !override {
++					delete(normalized, "max_bytes")
++				}
++			}
++		}
++	}
+ 	if targetErr := normalizeFacadeChangeTargets(spec, req.GetArguments(), normalized); targetErr != nil {
+ 		outcome = facadeOutcomeInvalidArgument
+ 		return NewStructuredErrorResult(StructuredError{

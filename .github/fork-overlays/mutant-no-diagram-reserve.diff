@@ -1,0 +1,14 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -314,9 +314,8 @@
+ func renderDiagramWithinBudget(ctx context.Context, req mcp.CallToolRequest, sg *query.SubGraph, render func(*query.SubGraph) string) string {
+ 	if read := rebuildReadFromContext(ctx); read != nil {
+ 		if budget := effectiveBudget(req); budget > 0 {
+-			prefix := read.textPrefix(req, true, read.partial || read.nameOnly || read.manifestOnly, read.coverage)
+ 			// Leave the rider and any no-fit fallback to the final decorator.
+-			return fitSubGraphRender(budget-len(prefix), sg, render)
++			return fitSubGraphRender(budget, sg, render)
+ 		}
+ 	}
+ 	return renderSubGraphWithinBudget(req, sg, render)

@@ -1,0 +1,30 @@
+diff --git a/internal/mcp/overlay.go b/internal/mcp/overlay.go
+--- a/internal/mcp/overlay.go
++++ b/internal/mcp/overlay.go
+@@ -251,7 +251,12 @@
+ 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
+ 			res, hErr := s.serveRebuildRead(ctx, req, unsupported, capabilities, h)
+ 			if hErr == nil {
+-				res = s.finishSessionResponse(ctx, req.Params.Name, res)
++				if legacyName == "search_symbols" {
++					res = s.attachPendingArgGuardRider(ctx, res)
++					res = s.maybeAttachMomentumNote(ctx, req.Params.Name, res)
++				} else {
++					res = s.finishSessionResponse(ctx, req.Params.Name, res)
++				}
+ 			}
+ 			return res, hErr
+ 		}
+diff --git a/internal/mcp/symbol_pagination.go b/internal/mcp/symbol_pagination.go
+--- a/internal/mcp/symbol_pagination.go
++++ b/internal/mcp/symbol_pagination.go
+@@ -624,6 +624,9 @@
+ 	var result *mcplib.CallToolResult
+ 	pinnedPage := read != nil && count > 0
+ 	if pinnedPage {
++		if raw, err := mcplib.NewToolResultJSON(payload); err == nil {
++			s.captureResponse(ctx, req.Params.Name, raw)
++		}
+ 		result, observer.positions, err = renderPinnedSymbolPage(req, read, payload, stage.pending, more, observer.positions)
+ 		result = decorateResultWithScope(result, entry.scope)
+ 	} else {

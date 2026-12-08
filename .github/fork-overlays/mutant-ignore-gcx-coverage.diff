@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_budget.go b/internal/mcp/rebuild_budget.go
+--- a/internal/mcp/rebuild_budget.go
++++ b/internal/mcp/rebuild_budget.go
+@@ -65,7 +65,7 @@
+ 	budget := effectiveBudget(req)
+ 	if budget > 0 && len(body)+len(comment) > budget {
+ 		rows, original, tokenTail := rebuildGCXFirstCut(body)
+-		available := budget - len(comment) - len(tokenTail)
++		available := budget - len(tokenTail)
+ 		if available <= 0 {
+ 			return rebuildBudgetFallback(res, budget, rider, index)
+ 		}

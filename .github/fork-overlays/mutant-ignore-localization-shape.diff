@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_budget.go b/internal/mcp/rebuild_budget.go
+--- a/internal/mcp/rebuild_budget.go
++++ b/internal/mcp/rebuild_budget.go
+@@ -36,7 +36,7 @@
+ 	files, filesOK := obj["files"].([]any)
+ 	symbols, symbolsOK := obj["symbols"].([]any)
+ 	evidence, evidenceOK := obj["evidence"].([]any)
+-	if !filesOK || !symbolsOK || !evidenceOK || len(files) != len(symbols) || len(files) != len(evidence) {
++	if !filesOK || !symbolsOK || !evidenceOK {
+ 		return nil
+ 	}
+ 	obj[budgetTruncatedKey] = true

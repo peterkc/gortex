@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_budget.go b/internal/mcp/rebuild_budget.go
+--- a/internal/mcp/rebuild_budget.go
++++ b/internal/mcp/rebuild_budget.go
+@@ -125,7 +125,7 @@
+ 		case req.GetString("format", "") == "mermaid" || req.GetString("format", "") == "dot":
+ 			// The already-rendered diagram cannot safely be cut here.
+ 		default:
+-			if available >= len(trimBudgetMarker) {
++			if available > 0 {
+ 				return rebuildTextResult(res, prefix+trimTextToBudget(body, available))
+ 			}
+ 		}

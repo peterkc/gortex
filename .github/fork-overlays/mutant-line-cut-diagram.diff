@@ -1,0 +1,16 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -316,7 +316,11 @@
+ 		if budget := effectiveBudget(req); budget > 0 {
+ 			prefix := read.textPrefix(req, true, read.partial || read.nameOnly || read.manifestOnly, read.coverage)
+ 			// Leave the rider and any no-fit fallback to the final decorator.
+-			return fitSubGraphRender(budget-len(prefix), sg, render)
++			full := render(sg)
++			if available := budget - len(prefix); available > 0 && len(full) > available {
++				return trimTextToBudget(full, available)
++			}
++			return full
+ 		}
+ 	}
+ 	return renderSubGraphWithinBudget(req, sg, render)

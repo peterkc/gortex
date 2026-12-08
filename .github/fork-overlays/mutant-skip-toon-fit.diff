@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_budget.go b/internal/mcp/rebuild_budget.go
+--- a/internal/mcp/rebuild_budget.go
++++ b/internal/mcp/rebuild_budget.go
+@@ -113,7 +113,7 @@
+ 			// Reserve the actual prefix before fitting rows. Reuse the Native
+ 			// row fitter and re-encode; cutting bytes could tear a TOON table.
+ 			var obj map[string]any
+-			if err := toon.Unmarshal([]byte(body), &obj); err == nil && obj != nil {
++			if err := toon.Unmarshal([]byte(body), &obj); err == nil && obj != nil && available < 0 {
+ 				obj[budgetTruncatedKey] = true
+ 				if raw, err := json.Marshal(obj); err != nil || len(raw) > available {
+ 					respbudget.TrimObject(obj, available)
