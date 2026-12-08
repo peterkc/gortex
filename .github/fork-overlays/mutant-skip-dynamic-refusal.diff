@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -201,7 +201,7 @@
+ 		return err
+ 	}
+ 	if len(boundaries) > 0 {
+-		return fmt.Errorf("%w: %s", errors.ErrUnsupported, rebuildCallersDynamicReason)
++		return nil
+ 	}
+ 	return nil
+ }

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -29,7 +29,7 @@
+ 	if !read.allowsScopes(opts, session, bound) {
+ 		return symbolNotFoundGuidance(target), nil
+ 	}
+-	if err := requireRebuildCountCoverage(ctx, read); err != nil {
++	if err := requireRebuildCountCoverage(ctx, read); err != nil && read.witness.Stage == store_pebble.StageFileGraph {
+ 		return nil, err
+ 	}
+ 	if read.witness.Relations == nil || !read.witness.Relations.IsolationChecked {

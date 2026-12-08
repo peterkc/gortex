@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_callers_render.go b/internal/mcp/rebuild_callers_render.go
+--- a/internal/mcp/rebuild_callers_render.go
++++ b/internal/mcp/rebuild_callers_render.go
+@@ -63,7 +63,7 @@
+ 	nodes, _ := obj["nodes"].([]any)
+ 	edges, _ := obj["edges"].([]any)
+ 	originalNodes, originalEdges := len(nodes), len(edges)
+-	if n, ok := rebuildCallerCount(obj["_original_count_nodes"]); ok {
++	if n, ok := rebuildCallerCount(obj["_original_count_nodes"]); ok && n == len(nodes) {
+ 		originalNodes = n
+ 	}
+ 	if n, ok := rebuildCallerCount(obj["_original_count_edges"]); ok {
