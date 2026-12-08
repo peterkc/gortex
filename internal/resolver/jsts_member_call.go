@@ -23,8 +23,12 @@ func IsJSTSMemberCall(e *graph.Edge) bool {
 	if isJSTSPath(file) {
 		return true
 	}
-	ext := jsTSExt(file)
-	return ext == ".xsjs" || ext == ".xsjslib"
+	// Inline JS calls carry the HTML host path, not the script language.
+	switch jsTSExt(file) {
+	case ".xsjs", ".xsjslib", ".html", ".htm":
+		return true
+	}
+	return false
 }
 
 // JSTSMemberRestubTarget rebuilds the extracted selector stub from a bound
