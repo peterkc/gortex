@@ -1531,8 +1531,8 @@ func restubIncomingRefsFromView(
 			}
 			restub := frontier.requiresRestub(node)
 			stub := graph.UnresolvedMarker + node.Name
-			// A dataflow source follows the exact placeholder of the
-			// reference at its site, including any Go package qualifier.
+			// A dataflow source follows the reference's placeholder unless
+			// references on that line disagree. The site has no column.
 			var refSites map[dataflowSourceSite]string
 			if restub {
 				for _, edge := range view.inByNode[node.ID] {
@@ -1546,10 +1546,15 @@ func restubIncomingRefsFromView(
 						refSites = make(map[dataflowSourceSite]string)
 					}
 					site := dataflowSourceSite{filePath: edge.FilePath, line: edge.Line}
-					if _, seen := refSites[site]; !seen {
-						placeholder := goModuleRestubTarget(edge, stub)
-						if prefix := graph.RepoPrefixOfID(edge.From); prefix != "" {
-							placeholder = prefix + "/" + placeholder
+					prefix := graph.RepoPrefixOfID(edge.From)
+					if prefix != "" {
+						prefix += "/"
+					}
+					bare := prefix + stub
+					if previous, seen := refSites[site]; !seen || previous != bare {
+						placeholder := prefix + goModuleRestubTarget(edge, stub)
+						if seen && previous != placeholder {
+							placeholder = bare
 						}
 						refSites[site] = placeholder
 					}
