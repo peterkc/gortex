@@ -1,0 +1,25 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -73,10 +73,10 @@
+ 	}
+ 	snap := pin.Snapshot
+ 	var witness store_pebble.Witness
+-	var head store_pebble.PublicationID
++	var head store_pebble.HeadDigest
+ 	var err error
+ 	if pin.pilot {
+-		witness, head, err = snap.PublicationWithID()
++		witness, head, err = snap.PublicationWithDigest()
+ 	} else {
+ 		witness, err = snap.Publication()
+ 	}
+@@ -86,7 +86,7 @@
+ 	read := &rebuildRead{snapshot: snap, witness: witness, checkout: pin}
+ 	if pin.pilot {
+ 		read.headID = "unavailable"
+-		if head != (store_pebble.PublicationID{}) {
++		if head != (store_pebble.HeadDigest{}) {
+ 			read.headID = hex.EncodeToString(head[:])
+ 		}
+ 		var invalid *mcp.CallToolResult

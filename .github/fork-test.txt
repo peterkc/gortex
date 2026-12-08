@@ -1,0 +1,4 @@
+# b3 MVP reads patch1 fix2 MATRIX on 7ca138e2: impl patch1/fix2/OVERLAYS.txt (SHA256SUMS verified), name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-witness-digest-fallback 114dce6a78072144fc4ba66927536e56c98ed04b34a77eebbebd24d1ca9002c8 TestRebuildMVPPilotHeadFollowsLease ./internal/mcp rebuild_pilot_test.go:157
