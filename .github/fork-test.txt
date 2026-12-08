@@ -1,0 +1,5 @@
+# b3 MVP reads pilot allowlist MATRIX on 0f9b184a: impl OVERLAYS.txt (2); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-pilot-admit-all e5766353b8e131a207b6df5f36039f2dbf2f895a29bf7ca0fd3fcbc32502e677 TestRebuildMVPPilotRegistryAllowlist ./internal/mcp rebuild_pilot_allowlist_test.go:134
+overlay mutant-pilot-admit-declaration-explore 9dbd21f5e5596a9f8668546220ba4328ccc24b4c3669f3d8b1c31168409c36d7 TestRebuildMVPPilotRegistryAllowlist ./internal/mcp rebuild_pilot_allowlist_test.go:134
