@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -56,7 +56,7 @@
+ 	if pilotSymbolRefusal(leaf) {
+ 		return fmt.Errorf("%s on the pilot pin: %w", leaf, errors.ErrUnsupported)
+ 	}
+-	if (leaf == "find_usages" || leaf == "get_file_summary") && profile != store_pebble.FullProfile {
++	if (leaf == "find_usages" || leaf == "get_file_summary" && profile != store_pebble.DefaultProfile) && profile != store_pebble.FullProfile {
+ 		return fmt.Errorf("%s needs the Full profile (head profile: %s): %w", leaf, profile, errors.ErrUnsupported)
+ 	}
+ 	return nil

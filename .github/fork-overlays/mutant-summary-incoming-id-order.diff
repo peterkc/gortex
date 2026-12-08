@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_file_summary.go b/internal/mcp/rebuild_file_summary.go
+--- a/internal/mcp/rebuild_file_summary.go
++++ b/internal/mcp/rebuild_file_summary.go
+@@ -120,6 +120,9 @@
+ 		if err := scan(id, graph.DirectionBackward, rows.incoming); err != nil {
+ 			return rebuildFileSummaryBatches{}, err
+ 		}
++		slices.SortStableFunc(rows.incoming[id], func(a, b *graph.Edge) int {
++			return cmp.Compare(a.From, b.From)
++		})
+ 	}
+ 	// A detached file ID is read for dependents only, not added to the
+ 	// subgraph's reducer IDs. If path was already scanned, don't scan twice.

@@ -1,0 +1,11 @@
+diff --git a/internal/mcp/rebuild_file_summary.go b/internal/mcp/rebuild_file_summary.go
+--- a/internal/mcp/rebuild_file_summary.go
++++ b/internal/mcp/rebuild_file_summary.go
+@@ -116,6 +116,7 @@
+ 		slices.SortStableFunc(rows.outgoing[id], func(a, b *graph.Edge) int {
+ 			return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Kind, b.Kind))
+ 		})
++		slices.Reverse(rows.outgoing[id])
+ 		// Incoming keys already walk kind and D61 identity within this target.
+ 		if err := scan(id, graph.DirectionBackward, rows.incoming); err != nil {
+ 			return rebuildFileSummaryBatches{}, err

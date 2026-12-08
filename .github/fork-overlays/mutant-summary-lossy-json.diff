@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+index b880b54e29e867745a851b120a6ee17f9e45b97a..ccb157f2de2384b7c9bf6af2abe65ff67bd035de 100644
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -325,7 +325,7 @@
+ 	}
+ 	// Pinned symbol pages and graph replies can already include a fitted
+ 	// rider. Errors still go through normal decoration.
+-	if profile && !res.IsError && (req.Params.Name == "search_symbols" && read.symbolPageRendered || (req.Params.Name == "get_callers" || req.Params.Name == "find_usages" || req.Params.Name == "get_file_summary") && read.graphReplyRendered) {
++	if profile && !res.IsError && (req.Params.Name == "search_symbols" && read.symbolPageRendered || (req.Params.Name == "get_callers" || req.Params.Name == "find_usages") && read.graphReplyRendered) {
+ 		return res, nil
+ 	}
+ 	return read.decorate(req, res, profile, incomplete || read.nameOnly || read.manifestOnly, coverage), nil
