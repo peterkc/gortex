@@ -120,6 +120,37 @@ func TestRebuildJSTSExternNeedsFullPath(t *testing.T) {
 	}
 }
 
+func TestRebuildJSTSExternCountsOnlyEligibleEndpoints(t *testing.T) {
+	const caller, spec = "src/use.ts", "a/b::Send"
+	const localFile, foreignFile = "r/a/b/api.ts", "a/b/more.ts"
+	local := rebuildWithholdNode("repo:"+localFile+"::Send", "Send", localFile, "typescript", graph.KindFunction)
+	for _, tc := range []struct {
+		name, repo, workspace string
+		wantPending           bool
+	}{
+		{"foreign_workspace_after_local", "z-other", "other-workspace", false},
+		{"foreign_workspace_before_local", "a-other", "other-workspace", false},
+		{"shared_workspace_tie", "z-other", "workspace", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			foreign := rebuildExternTestNode(tc.repo+":"+foreignFile+"::Send", "Send", foreignFile, tc.repo, tc.workspace, "typescript", graph.KindFunction)
+			e := rebuildExternTestEdge(caller, caller, spec, 2)
+			want := local.ID
+			if tc.wantPending {
+				want = e.To
+			}
+			facts := []store_pebble.ParseFacts{
+				rebuildWithholdFile(caller, "typescript", nil, e),
+				rebuildWithholdFile(localFile, "typescript", []*graph.Node{local}),
+				rebuildEventFacts(foreignFile, "typescript", []*graph.Node{
+					rebuildExternTestNode(foreignFile, foreignFile, foreignFile, tc.repo, tc.workspace, "typescript", graph.KindFile), foreign,
+				}),
+			}
+			checkRebuildWithhold(t, facts, []rebuildWithholdSite{{caller, 2, want, graph.EdgeCalls}}, tc.wantPending)
+		})
+	}
+}
+
 func TestRebuildJSTSExternStillRefusesCrossWorkspace(t *testing.T) {
 	const caller, spec = "src/use.ts", "other/pkg::Send"
 	ctx, b, opts := frontierFixture(t, 0)
@@ -131,7 +162,9 @@ func TestRebuildJSTSExternStillRefusesCrossWorkspace(t *testing.T) {
 	require.NoError(t, runRebuildLinkFrontier(ctx, b, opts, nil, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
 		require.Len(t, page, 1)
 		direct := cloneFrameworkEdge(page[0])
-		require.ErrorContains(t, resolveRebuildExtern(ctx, f, direct, spec), "cross-workspace dependency eligibility")
+		err := resolveRebuildExtern(ctx, f, direct, spec)
+		require.ErrorIs(t, err, errRebuildMainRule)
+		require.ErrorContains(t, err, "cross-workspace dependency eligibility")
 		require.Equal(t, page[0], direct)
 		moves, err := reduceRebuildMainPage(ctx, f, page)
 		require.ErrorIs(t, err, errRebuildMainRule)

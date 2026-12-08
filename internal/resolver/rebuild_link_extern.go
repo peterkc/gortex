@@ -87,7 +87,7 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	jsts := rebuildJSTSSource(edge.FilePath)
 	preferLocal := repo != "" && language == "go"
 	var precise, match, foreignFallback *graph.Node
-	ambiguous := false
+	var ambiguous, crossWorkspaceMatch bool
 	return rebuildMainQuery{request: store_pebble.LinkRequest{Kind: store_pebble.LinkName, Key: symbol, Languages: languages, AllRepos: true}, charge: rebuildMainCallerCharge(caller), consider: func(n *graph.Node) error {
 		if precise != nil || ambiguous || (!goPath && !jsts && match != nil) {
 			return nil
@@ -147,6 +147,8 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			precise = n
 		case cross && preferLocal:
 			foreignFallback = n
+		case jsts && cross && candidateWorkspaceID(caller) != candidateWorkspaceID(n):
+			crossWorkspaceMatch = true
 		case jsts && match != nil:
 			ambiguous = match.ID != n.ID
 		default:
@@ -168,7 +170,7 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 		if match != nil {
 			cross := repo != "" && match.RepoPrefix != "" && match.RepoPrefix != repo
-			if cross && candidateWorkspaceID(caller) != candidateWorkspaceID(match) {
+			if !jsts && cross && candidateWorkspaceID(caller) != candidateWorkspaceID(match) {
 				return rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility")
 			}
 			if jsts && (ambiguous || isJSTSPath(importPath)) {
@@ -181,6 +183,9 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			return nil
 		}
 
+		if crossWorkspaceMatch {
+			return rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility")
+		}
 		if jsts {
 			return nil // no binding and no independently proved terminal
 		}
