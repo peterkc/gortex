@@ -68,7 +68,7 @@ func rebuildGuardSite(e *graph.Edge, source *graph.Node) (repo, name, receiver, 
 			kind = graph.EdgeReferences
 		}
 	}
-	if !guardCandidateJob(&reindexJob{kind: kind, oldTo: e.To, origin: e.Origin, confidence: e.Confidence}) {
+	if !rebuildGuardCandidate(e, kind, e.To) {
 		return
 	}
 	name, member := strings.CutPrefix(graph.UnresolvedName(e.To), "*.")

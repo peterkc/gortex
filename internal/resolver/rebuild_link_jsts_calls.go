@@ -20,6 +20,18 @@ type rebuildJSTSCallKey struct {
 	checkNativeValue           bool
 }
 
+func rebuildJSTSImportCallKey(e *graph.Edge, fact []string) (rebuildJSTSCallKey, bool) {
+	if e.Kind != graph.EdgeCalls || len(fact) != 4 || fact[0] != "import" ||
+		fact[1] == "" || fact[2] == "" || fact[2] == "*" && fact[3] == "" {
+		return rebuildJSTSCallKey{}, false
+	}
+	return rebuildJSTSCallKey{e.FilePath, fact[1], fact[2], fact[3], fact[3] == "" && graph.UnresolvedName(e.To) == fact[2]}, true
+}
+
+func (k rebuildJSTSCallKey) relative() bool {
+	return strings.HasPrefix(k.module, "./") || strings.HasPrefix(k.module, "../")
+}
+
 type rebuildJSTSExportState struct {
 	file, name, member string
 }
@@ -47,6 +59,7 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	if !ok || len(fact) != 4 {
 		return rebuildMainQuery{}, true, fmt.Errorf("%w: invalid JS/TS call capture in %q", errRebuildMainRule, edge.FilePath)
 	}
+	var key rebuildJSTSCallKey
 	switch fact[0] {
 	case "local", "ordinary":
 		return rebuildMainQuery{}, false, nil
@@ -55,14 +68,14 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	case "oversize":
 		return rebuildMainQuery{}, true, fmt.Errorf("%w: JS/TS module capture in %q", store_pebble.ErrRebuildLinkInputSize, edge.FilePath)
 	case "import":
-		if fact[1] == "" || fact[2] == "" || fact[2] == "*" && fact[3] == "" {
+		var valid bool
+		if key, valid = rebuildJSTSImportCallKey(edge, fact); !valid {
 			return rebuildMainQuery{}, true, fmt.Errorf("%w: invalid JS/TS import binding in %q", errRebuildMainRule, edge.FilePath)
 		}
 	default:
 		return rebuildMainQuery{}, true, fmt.Errorf("%w: unknown JS/TS call capture in %q", errRebuildMainRule, edge.FilePath)
 	}
-	key := rebuildJSTSCallKey{edge.FilePath, fact[1], fact[2], fact[3], fact[3] == "" && graph.UnresolvedName(edge.To) == fact[2]}
-	relative := strings.HasPrefix(key.module, "./") || strings.HasPrefix(key.module, "../")
+	relative := key.relative()
 	var prepared *rebuildJSTSCallAnswer
 	if key.member != "" {
 		answer, err := f.rebuildJSTSCallAnswer(ctx, edge, key)
