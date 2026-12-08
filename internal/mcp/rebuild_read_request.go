@@ -92,48 +92,13 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		if head != (store_pebble.PublicationID{}) {
 			read.headID = hex.EncodeToString(head[:])
 		}
-		var invalid *mcp.CallToolResult
-		leaf, invalid = s.rebuildPilotLeaf(req, leaf)
-		if invalid != nil {
-			return finishRebuildRead(ctx, leaf, read, invalid, nil)
-		}
-		if err := rebuildPilotLeafError(leaf.Params.Name, read.witness.Profile); err != nil {
-			return finishRebuildRead(ctx, leaf, read, nil, err)
-		}
 	}
-	// Outer controls were removed. Read controls lowered from a facade
-	// envelope even if the facade and leaf share a name, as Explore does.
-	if leaf.Params.Name != req.Params.Name || isFacadeToolName(req.Params.Name) {
-		nested, err := takeCapabilityRequest(&leaf)
-		if err != nil {
-			return finishRebuildRead(ctx, leaf, read, mcp.NewToolResultError(err.Error()), nil)
-		}
-		capabilities.required = append(capabilities.required, nested.required...)
-		capabilities.optional = append(capabilities.optional, nested.optional...)
-		capabilities.requireComplete = capabilities.requireComplete || nested.requireComplete
+	leaf, capabilities, invalid, err := s.prepareRebuildLeaf(req, leaf, read, capabilities)
+	if invalid != nil || err != nil {
+		return finishRebuildRead(ctx, leaf, read, invalid, err)
 	}
-	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline" || leaf.Params.Name == "explore") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
-		if err := snap.RequireStage(store_pebble.StageContracts); err != nil {
-			return finishRebuildRead(ctx, leaf, read, nil, err)
-		}
-		// Contract reads are not part of this pinned reader slice.
-		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned contract reads: %w", errors.ErrUnsupported))
-	}
-	read.exploreRankRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapSearchSymbols)
-	if read.exploreRankRequired {
-		if err := snap.RequireStage(store_pebble.StageSearch); err != nil {
-			return finishRebuildRead(ctx, leaf, read, nil, err)
-		}
-	}
-	read.exploreRelationsRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapIncomingEdges)
-	read.architectureContractsRequired = leaf.Params.Name == "get_architecture" && slices.Contains(capabilities.required, graphview.CapContracts)
-	otherRequired := slices.ContainsFunc(capabilities.required, func(id graphview.CapabilityID) bool {
-		return (!read.exploreRelationsRequired || id != graphview.CapIncomingEdges) &&
-			(!read.exploreRankRequired || id != graphview.CapSearchSymbols) &&
-			(!read.architectureContractsRequired || id != graphview.CapContracts)
-	})
-	if unsupported || capabilities.requireComplete || len(capabilities.optional) != 0 || otherRequired || OverlayViewFromContext(ctx) != nil {
-		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
+	if err := checkRebuildReadCapabilities(ctx, leaf, read, capabilities, unsupported); err != nil {
+		return finishRebuildRead(ctx, leaf, read, nil, err)
 	}
 	overlay, err := s.snapshotOverlayRequestForCtx(ctx)
 	if err != nil {
@@ -155,6 +120,33 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 	return finishRebuildRead(ctx, leaf, read, res, err)
+}
+
+func checkRebuildReadCapabilities(ctx context.Context, leaf mcp.CallToolRequest, read *rebuildRead, capabilities capabilityRequest, unsupported bool) error {
+	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline" || leaf.Params.Name == "explore") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
+		if err := read.snapshot.RequireStage(store_pebble.StageContracts); err != nil {
+			return err
+		}
+		// Contract reads are not part of this pinned reader slice.
+		return fmt.Errorf("pinned contract reads: %w", errors.ErrUnsupported)
+	}
+	read.exploreRankRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapSearchSymbols)
+	if read.exploreRankRequired {
+		if err := read.snapshot.RequireStage(store_pebble.StageSearch); err != nil {
+			return err
+		}
+	}
+	read.exploreRelationsRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapIncomingEdges)
+	read.architectureContractsRequired = leaf.Params.Name == "get_architecture" && slices.Contains(capabilities.required, graphview.CapContracts)
+	otherRequired := slices.ContainsFunc(capabilities.required, func(id graphview.CapabilityID) bool {
+		return (!read.exploreRelationsRequired || id != graphview.CapIncomingEdges) &&
+			(!read.exploreRankRequired || id != graphview.CapSearchSymbols) &&
+			(!read.architectureContractsRequired || id != graphview.CapContracts)
+	})
+	if unsupported || capabilities.requireComplete || len(capabilities.optional) != 0 || otherRequired || OverlayViewFromContext(ctx) != nil {
+		return fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported)
+	}
+	return nil
 }
 
 func (s *Server) handleRebuildSymbol(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead) (*mcp.CallToolResult, error) {

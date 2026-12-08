@@ -248,11 +248,15 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 			}
 		}
 		fixtureRead := countRead || inlineCypher || legacyName == "trace_path" || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief"
-		if s.pinRebuildSnapshot != nil && (fixtureRead || pilotReadLeaf(legacyName) || pilotMetadataCompat(req)) {
+		held := rebuildReadFromContext(ctx)
+		heldPilot := held != nil && held.checkout.pilot
+		canOpenPilot := held == nil && s.pinRebuildAllowsPilot
+		if heldPilot || s.pinRebuildSnapshot != nil &&
+			(canOpenPilot || fixtureRead || pilotReadLeaf(legacyName) || pilotMetadataCompat(req)) {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
 			var summary *rebuildSummaryResult
 			readCtx := ctx
-			if legacyName == "get_file_summary" && rebuildReadFromContext(ctx) == nil {
+			if legacyName == "get_file_summary" && held == nil {
 				summary = &rebuildSummaryResult{}
 				readCtx = context.WithValue(ctx, rebuildSummaryResultKey{}, summary)
 			}
