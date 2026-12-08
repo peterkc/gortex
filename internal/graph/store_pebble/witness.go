@@ -403,7 +403,25 @@ func decodeWitness(encodedWitness []byte) (Witness, error) {
 
 // Publication reads the witness inside this request's point-in-time view.
 func (s *Snapshot) Publication() (Witness, error) {
-	w, err := point(s, publicationWitnessKey, decodeWitness)
+	return s.publication(decodeWitness)
+}
+
+// PublicationWithDigest returns the identity of the checked publication
+// from the same witness read. It does not read the current head or catalog.
+func (s *Snapshot) PublicationWithDigest() (Witness, HeadDigest, error) {
+	var digest HeadDigest
+	w, err := s.publication(func(raw []byte) (Witness, error) {
+		digest = blake3.Sum256(raw)
+		return decodeWitness(raw)
+	})
+	if err != nil {
+		return Witness{}, HeadDigest{}, err
+	}
+	return w, digest, nil
+}
+
+func (s *Snapshot) publication(decode decodeRow[Witness]) (Witness, error) {
+	w, err := point(s, publicationWitnessKey, decode)
 	if err == nil && w.Stage == 0 {
 		err = ErrNotPublished
 	}

@@ -1,0 +1,49 @@
+package mcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+)
+
+// WithPilotAdmission marks a pin selected by the checkout owner. Keep this
+// marker even when opening that selected pin fails, so the request cannot fall
+// through to Native. No request option or path spelling confers admission.
+func (p RebuildSnapshotPin) WithPilotAdmission() RebuildSnapshotPin {
+	p.pilot = true
+	return p
+}
+
+func pilotSymbolRefusal(leaf string) bool {
+	return leaf == "get_symbol" || leaf == "get_symbol_source"
+}
+
+func finishRebuildPilotSymbolRefusal(ctx context.Context, leaf mcp.CallToolRequest, read *rebuildRead) (*mcp.CallToolResult, error) {
+	return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("%s on the pilot pin: %w", leaf.Params.Name, errors.ErrUnsupported))
+}
+
+func (s *Server) tryRebuildRead(ctx context.Context, req mcp.CallToolRequest, fixture, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error, bool) {
+	if read := rebuildReadFromContext(ctx); read != nil {
+		if leaf := s.contractConsumerRequest(req); read.checkout.pilot && pilotSymbolRefusal(leaf.Params.Name) {
+			res, err := finishRebuildPilotSymbolRefusal(ctx, leaf, read)
+			return res, err, true
+		}
+		res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
+		return res, err, true
+	}
+	pin, err := s.pinRebuildSnapshot(ctx)
+	if pin.Release != nil {
+		defer pin.Release()
+	}
+	if pin.Snapshot != nil {
+		defer pin.Snapshot.Close()
+	}
+	if !fixture && !pin.pilot {
+		return nil, nil, false
+	}
+	res, serveErr := s.serveRebuildRead(ctx, req, pin, err, unsupported, capabilities, h)
+	return res, serveErr, true
+}
