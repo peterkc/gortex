@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_callers.go b/internal/mcp/rebuild_callers.go
+index 4d2f07a..e703587 100644
+--- a/internal/mcp/rebuild_callers.go
++++ b/internal/mcp/rebuild_callers.go
+@@ -178,7 +178,7 @@ func (r rebuildCallerRows) scan(ctx context.Context, id string, yield func(*grap
+ 		if n == nil || n.ID != e.From {
+ 			return fmt.Errorf("caller endpoint %q is not available on the pinned snapshot: %w", e.From, errors.ErrUnsupported)
+ 		}
+-		if !r.allowsSite(n) {
++		if !r.allowsSite(n) || n.Kind == graph.KindClosure {
+ 			return nil
+ 		}
+ 		if err := rebuildCallersCheckLanguage(n); err != nil {

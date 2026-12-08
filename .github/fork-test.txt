@@ -1,0 +1,6 @@
+# b3 MVP reads Full pilot controls MATRIX on a005a4bd: impl OVERLAYS.txt (3); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-explore-drop-ring-callers b34a3d235d2d777b130a15013f24f50a6904af8a2f96f2ff1704cfa91c3ac424 TestRebuildMVPPilotFullRankedExplore ./internal/mcp rebuild_pilot_full_controls_test.go:78
+overlay mutant-callers-drop-closure 7f1e9bec5cc8fff30dafdff1df6c9ad9ea7fd89900fc040f4bae61a896266a3f TestRebuildMVPPilotFullGetCallers ./internal/mcp rebuild_pilot_full_controls_test.go:116
+overlay mutant-trace-ignore-references 5bc0e468b55608ede67f8f5ce683bd4104ac5fc5ce443ce4124c2b1be89a5e3e TestRebuildMVPPilotFullTracePath ./internal/mcp rebuild_pilot_full_controls_test.go:141
