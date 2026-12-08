@@ -1,0 +1,8 @@
+# b3 2C.3 fix2d-rerun MATRIX on ec18f79b: impl patch2C3/fix2d-rerun/OVERLAYS.txt (SHA256SUMS verified), name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-flatten-weight c927f4645532891fac4ffbaec96639239d69beb4b6723f7b828727e315a7b54e TestStreamedAdjacencyD61BelowCap ./internal/analysis adjacency_streamed_test.go:116
+overlay mutant-count-foreign 18912234c762b88820572faa332c3ab7d0e4a062f4abc246ad90f90a2276d3de TestRebuildMCPExploreRankedDegree ./internal/mcp rebuild_explore_rank_test.go:259
+overlay mutant-count-unproven 08a9fa48f6450b6f63e0cd3fe12ccf2e78626afe8b225f1267c1de49fcc33895 TestRebuildMCPExploreRankedDegree ./internal/mcp rebuild_explore_rank_test.go:260
+overlay red 896d91ad3b47f616c274101228f153e84b94a4587259d3c2a0d0ec692d3ed244 TestRebuildMCPExploreRankedStreaming ./internal/mcp rebuild_explore_rank_test.go:387
+overlay mutant-collect-before-reduce 3dfece583cb0c6e3b05a38cd0776e43b17b95bca21f6415c4174987d83baeace TestRebuildMCPExploreRankedStreaming ./internal/mcp rebuild_explore_rank_test.go:389

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_explore_rank.go b/internal/mcp/rebuild_explore_rank.go
+--- a/internal/mcp/rebuild_explore_rank.go
++++ b/internal/mcp/rebuild_explore_rank.go
+@@ -242,7 +242,7 @@
+ 				if err := g.visit(id, dir, wantMeta, func(e *graph.Edge, _ [16]byte) error {
+ 					other := peer(e)
+ 					owned, err := g.owns(other)
+-					if err != nil || !owned {
++					if err != nil || (!owned && !forward) {
+ 						return err
+ 					}
+ 					if forward {

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_explore_rank.go b/internal/mcp/rebuild_explore_rank.go
+--- a/internal/mcp/rebuild_explore_rank.go
++++ b/internal/mcp/rebuild_explore_rank.go
+@@ -194,7 +194,7 @@
+ 		g.work.probes++
+ 	}
+ 	n, err := g.snapshot.GetNodeLightContext(g.ctx, id)
+-	return n != nil && n.RepoPrefix == g.owner && (g.owner != "" || graph.IsAuditableRepoSourcePath(n.FilePath)), err
++	return n != nil && (g.owner != "" || graph.IsAuditableRepoSourcePath(n.FilePath)), err
+ }
+ 
+ func (g *rebuildRankGraph) visit(id string, dir graph.Direction, wantMeta func(*graph.Edge) bool, yield func(*graph.Edge, [16]byte) error) error {
