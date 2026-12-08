@@ -1809,8 +1809,12 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 			return
 		}
 	}
+	// An import makes another repository reachable, but does not identify
+	// the receiver of a pending JS/TS selector. Only the exact tiers above
+	// can bind it to a method in that repository.
+	withhold := IsJSTSMemberCall(e)
 	for _, c := range candidates {
-		if c.Kind != graph.KindMethod {
+		if withhold || c.Kind != graph.KindMethod {
 			continue
 		}
 		if !reachable(c.RepoPrefix) {
@@ -1828,7 +1832,6 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		}
 		return
 	}
-	withhold := IsJSTSMemberCall(e)
 	for _, c := range candidates {
 		if c.Kind == graph.KindFunction && c.RepoPrefix == callerRepo {
 			if withhold {
