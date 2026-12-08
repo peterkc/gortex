@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -497,4 +498,29 @@ func (crossRepoMemberDefinition) SupportsPath(path string) bool { return path ==
 
 func (crossRepoMemberDefinition) Definition(_ string, line int, name string) (string, int, bool) {
 	return "dependency/index.js", 3, line == 4 && name == "work"
+}
+
+func TestJSTSMemberFunctionNoticeMergesResolveWorkers(t *testing.T) {
+	if runtime.NumCPU() < 2 {
+		t.Skip("resolver needs at least two CPUs to split the pending edges across workers")
+	}
+	g := graph.New()
+	const file = "repo/caller.js"
+	const caller = file + "::run"
+	g.AddNode(&graph.Node{ID: caller, Name: "run", Kind: graph.KindFunction, FilePath: file, Language: "javascript", RepoPrefix: "repo"})
+	// The two pending edges go to separate workers. The TS-only candidate
+	// reaches the master but not the JS caller's cross-repo name bucket,
+	// so the retry cannot restore a collision lost in worker aggregation.
+	g.AddNode(&graph.Node{ID: "repo/decoy.ts::map", Name: "map", Kind: graph.KindFunction, FilePath: "repo/decoy.ts", Language: "typescript", RepoPrefix: "repo"})
+	for _, line := range []int{2, 3} {
+		g.AddEdge(&graph.Edge{From: caller, To: "unresolved::*.map", Kind: graph.EdgeCalls, FilePath: file, Line: line})
+	}
+	core, logs := observer.New(zap.WarnLevel)
+	mi := NewMultiIndexer(g, newTestRegistry(), search.NewNull(), newTestConfigManager(t), zap.New(core))
+	t.Cleanup(func() { require.NoError(t, mi.Close(context.Background())) })
+	require.NoError(t, mi.RunPreEnrichResolve(t.Context(), nil, nil))
+
+	notices := logs.FilterMessage("JS/TS member-call rule withheld free-function name matches").All()
+	require.Len(t, notices, 1)
+	assert.EqualValues(t, 2, notices[0].ContextMap()["count"])
 }
