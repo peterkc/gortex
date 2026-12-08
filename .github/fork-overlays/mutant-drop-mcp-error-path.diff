@@ -1,0 +1,15 @@
+diff --git a/internal/mcp/tools_analyze_edge_audit.go b/internal/mcp/tools_analyze_edge_audit.go
+--- a/internal/mcp/tools_analyze_edge_audit.go
++++ b/internal/mcp/tools_analyze_edge_audit.go
+@@ -154,10 +154,7 @@
+ 		}
+ 		sort.Strings(scopedRepos)
+ 	}
+-	integrity, err := s.edgeAuditGraphIntegrity(ctx, sample, scoped, scopedRepos)
+-	if err != nil {
+-		return nil, err
+-	}
++	integrity, _ := s.edgeAuditGraphIntegrity(ctx, sample, scoped, scopedRepos)
+ 
+ 	payload := map[string]any{
+ 		"edge_tiers": edgeTiers,

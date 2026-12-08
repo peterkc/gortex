@@ -1,0 +1,57 @@
+diff --git a/internal/mcp/rebuild_edge_audit_test.go b/internal/mcp/rebuild_edge_audit_test.go
+--- a/internal/mcp/rebuild_edge_audit_test.go
++++ b/internal/mcp/rebuild_edge_audit_test.go
+@@ -1,14 +1,16 @@
+ package mcp
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"path/filepath"
+ 	"testing"
+ 
++	"github.com/cockroachdb/pebble/v2"
++	"github.com/cockroachdb/pebble/v2/bloom"
+ 	"github.com/stretchr/testify/require"
+ 	"github.com/zzet/gortex/internal/graph"
+ 	"github.com/zzet/gortex/internal/graph/store_pebble"
+-	"github.com/zzet/gortex/internal/graph/store_pebble/pebbletest"
+ )
+ 
+ const rebuildEdgeAuditWire = `{"call_tiers":{"ast_inferred":1},"edge_tiers":{"ast_inferred":1},"freshness":{"pending":["derived","search"],"stage":"contracts"},"graph_integrity":{"persisted":{"status":"supported","total_rows":0},"since_open":{"status":"unsupported","totals":{}}},"index":{"profile":"default"},"summary":{"high_confidence_call_pct":0,"total_call_edges":1,"total_edges":1},"test_only_targets":{"count":0},"unimplemented_interfaces":{"count":0},"weak_call_edges":{"count":0}}`
+@@ -90,7 +92,34 @@
+ 	path := filepath.Join(t.TempDir(), "audit-head")
+ 	require.NoError(t, f.head.Checkpoint(path))
+ 
+-	head, err := pebbletest.OpenHeadWithCorruptOutgoingEdgeKey(path, rebuildTestIncarnation, f.profile)
++	func() {
++		// Alter only a private checkpoint. Keep the decodable payload and
++		// change the primary key's identity suffix, not its source prefix.
++		filter := bloom.FilterPolicy(10)
++		db, err := pebble.Open(path, &pebble.Options{Filters: map[string]pebble.FilterPolicy{filter.Name(): filter}})
++		require.NoError(t, err)
++		defer func() { require.NoError(t, db.Close()) }()
++		// Primary outgoing edge family, from store_pebble/keys.go.
++		it, err := db.NewIter(&pebble.IterOptions{LowerBound: []byte{'E', 1}, UpperBound: []byte{'E', 2}})
++		require.NoError(t, err)
++		defer func() { require.NoError(t, it.Close()) }()
++		require.True(t, it.First())
++		key := bytes.Clone(it.Key())
++		raw, err := it.ValueAndErr()
++		require.NoError(t, err)
++		value := bytes.Clone(raw)
++		require.False(t, it.Next(), "fixture must have one materialized primary edge")
++		require.NoError(t, it.Error())
++		wrongKey := bytes.Clone(key)
++		wrongKey[len(wrongKey)-1] ^= 1
++		batch := db.NewBatch()
++		defer func() { require.NoError(t, batch.Close()) }()
++		require.NoError(t, batch.Delete(key, nil))
++		require.NoError(t, batch.Set(wrongKey, value, nil))
++		require.NoError(t, batch.Commit(pebble.Sync))
++	}()
++
++	head, err := store_pebble.OpenHead(path, rebuildTestIncarnation, f.profile)
+ 	require.NoError(t, err)
+ 	t.Cleanup(func() { require.NoError(t, head.Close()) })
+ 	snap := head.OpenSnapshot()

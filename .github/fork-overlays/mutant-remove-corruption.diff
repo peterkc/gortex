@@ -1,0 +1,20 @@
+diff --git a/internal/mcp/rebuild_edge_audit_test.go b/internal/mcp/rebuild_edge_audit_test.go
+--- a/internal/mcp/rebuild_edge_audit_test.go
++++ b/internal/mcp/rebuild_edge_audit_test.go
+@@ -8,7 +8,6 @@
+ 	"github.com/stretchr/testify/require"
+ 	"github.com/zzet/gortex/internal/graph"
+ 	"github.com/zzet/gortex/internal/graph/store_pebble"
+-	"github.com/zzet/gortex/internal/graph/store_pebble/pebbletest"
+ )
+ 
+ const rebuildEdgeAuditWire = `{"call_tiers":{"ast_inferred":1},"edge_tiers":{"ast_inferred":1},"freshness":{"pending":["derived","search"],"stage":"contracts"},"graph_integrity":{"persisted":{"status":"supported","total_rows":0},"since_open":{"status":"unsupported","totals":{}}},"index":{"profile":"default"},"summary":{"high_confidence_call_pct":0,"total_call_edges":1,"total_edges":1},"test_only_targets":{"count":0},"unimplemented_interfaces":{"count":0},"weak_call_edges":{"count":0}}`
+@@ -90,7 +89,7 @@
+ 	path := filepath.Join(t.TempDir(), "audit-head")
+ 	require.NoError(t, f.head.Checkpoint(path))
+ 
+-	head, err := pebbletest.OpenHeadWithCorruptOutgoingEdgeKey(path, rebuildTestIncarnation, f.profile)
++	head, err := store_pebble.OpenHead(path, rebuildTestIncarnation, f.profile)
+ 	require.NoError(t, err)
+ 	t.Cleanup(func() { require.NoError(t, head.Close()) })
+ 	snap := head.OpenSnapshot()

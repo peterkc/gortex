@@ -1,0 +1,6 @@
+# checkpoint-1 fence fix MATRIX on 623370d0: impl patch2D4/fix-fence/OVERLAYS.txt (SHA256SUMS verified), name field = diff file name without .diff
+race true
+timeout 40
+overlay red fc224327299dfdd36ef71638936102a72b9c4713d670d2f973c80a91255669fa TestPebbleKeyBytesStayInStore ./internal/graph newfence_test.go:330
+overlay mutant-remove-corruption e0603734b3a763230e11c880a6fc2682c9565625ba4960330cbb3aced43c17e0 TestRebuildMCPEdgeAuditIntegrityReadError ./internal/mcp rebuild_edge_audit_test.go:108
+overlay mutant-drop-mcp-error-path ae9d13888d09bf2612cec180750dc72658363c95c3fedf71a1e3eff64dfb85fe TestRebuildMCPEdgeAuditIntegrityReadError ./internal/mcp rebuild_edge_audit_test.go:108
