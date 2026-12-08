@@ -1,0 +1,8 @@
+# b3 MVP reads patch2 fix7 head da896bca PRE-HANDOFF GREEN (race): impl's selectors (4 mcp tests, 1 query test) + ./internal/graph whole (fence)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMVPCallersD61OutgoingCutoff|TestRebuildMVPCallersD61DynamicCandidateCap|TestRebuildMVPCallersEmptyEdgeShape|TestRebuildMVPCallersUnscopedEmptyEdges)$
+pkg ./internal/query ^TestNativeBFSEmptyEdgeShape$
+pkg ./internal/graph .
