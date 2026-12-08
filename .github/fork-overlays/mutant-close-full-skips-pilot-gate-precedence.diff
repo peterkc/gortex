@@ -1,0 +1,22 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -98,7 +98,8 @@
+ // prepareRebuildLeaf applies the same lowered mode check to a fresh or held
+ // pin. For an unmarked pin it only extracts the existing facade controls.
+ func (s *Server) prepareRebuildLeaf(req, leaf mcp.CallToolRequest, read *rebuildRead, capabilities capabilityRequest) (mcp.CallToolRequest, capabilityRequest, *mcp.CallToolResult, error) {
+-	if read.checkout.pilot {
++	pilotGate := read.checkout.pilot && read.witness.Profile != store_pebble.FullProfile
++	if pilotGate {
+ 		var invalid *mcp.CallToolResult
+ 		leaf, invalid = s.rebuildPilotLeaf(req, leaf)
+ 		if invalid != nil {
+@@ -119,7 +120,7 @@
+ 		capabilities.optional = append(capabilities.optional, nested.optional...)
+ 		capabilities.requireComplete = capabilities.requireComplete || nested.requireComplete
+ 	}
+-	if read.checkout.pilot && !rebuildPilotAllowsRequest(req, leaf, read, capabilities) {
++	if pilotGate && !rebuildPilotAllowsRequest(req, leaf, read, capabilities) {
+ 		return leaf, capabilities, nil, fmt.Errorf("%s not served on the pilot pin: %w", leaf.Params.Name, errors.ErrUnsupported)
+ 	}
+ 	return leaf, capabilities, nil, nil

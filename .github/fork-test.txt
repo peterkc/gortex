@@ -1,0 +1,10 @@
+# b3 MVP reads close-ac88-fix1 + close-fix1 overlays2 MATRIX on 42ee3e9c: impl OVERLAYS.txt (7); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-ac88-drops-checked-builtin b3c789242383502aad43e59d1024eb76e2d2b715a5742c51fea75becee356a94 TestRebuildMCPExportCypherRetargetedBuiltin ./internal/mcp rebuild_export_test.go:226
+overlay mutant-ac88-prefixes-surviving-call ecd809b9ef41e4106ca862961ab19c9041a8e6814e4a25f9cfac73c0e3d3e35a TestRebuildMCPExportCypherRetargetedBuiltin ./internal/mcp rebuild_export_test.go:227
+overlay mutant-close-full-skips-pilot-gate-registry 5594a6b1cab1591f0b6ba09da915e480e24c92090d09299c4ad1729b826a6728 TestRebuildMVPPilotRegistryAllowlist ./internal/mcp rebuild_pilot_allowlist_test.go:141
+overlay mutant-close-full-skips-pilot-gate-precedence 5594a6b1cab1591f0b6ba09da915e480e24c92090d09299c4ad1729b826a6728 TestRebuildMVPPilotRefusalPrecedence ./internal/mcp rebuild_pilot_allowlist_test.go:229
+overlay mutant-close-full-skips-pilot-gate-symbols 5594a6b1cab1591f0b6ba09da915e480e24c92090d09299c4ad1729b826a6728 TestRebuildMVPPilotSymbolModesRefuse ./internal/mcp rebuild_pilot_test.go:73
+overlay mutant-close-full-admits-declaration f21eb0f057cae39fb84753a95719393ea833387ae0d5bee13c75ef3a18596186 TestRebuildMVPPilotRefusalPrecedence ./internal/mcp rebuild_pilot_allowlist_test.go:248
+overlay mutant-close-full-ranked-relations-unsupported 88547dd45c2779b7c46fad367d06c95362abf8b8d651bc641ca8176d197c9c64 TestRebuildMVPPilotRefusalPrecedence ./internal/mcp rebuild_pilot_allowlist_test.go:248

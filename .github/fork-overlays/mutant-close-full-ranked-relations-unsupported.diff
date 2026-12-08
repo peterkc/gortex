@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -85,6 +85,9 @@
+ 		}
+ 		needle := shapeExploreQuery(task)
+ 		requireRank := slices.Contains(capabilities.required, graphview.CapSearchSymbols)
++		if requireRank && read.checkout.pilot && read.witness.Profile == store_pebble.FullProfile && read.witness.Stage == store_pebble.StageRelations {
++			return false
++		}
+ 		switch exploreQueryClass(needle) {
+ 		case rerank.QueryClassConcept:
+ 			return requireRank || read.witness.Stage == store_pebble.StageSearch

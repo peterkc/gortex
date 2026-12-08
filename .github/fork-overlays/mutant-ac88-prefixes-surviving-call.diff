@@ -1,0 +1,19 @@
+diff --git a/internal/exporter/cypher.go b/internal/exporter/cypher.go
+--- a/internal/exporter/cypher.go
++++ b/internal/exporter/cypher.go
+@@ -124,10 +124,11 @@
+ 		props = append(props, propPair(m))
+ 	}
+ 
+-	_, err := fmt.Fprintf(w,
+-		"MATCH (a:GortexNode {id: %s}), (b:GortexNode {id: %s}) CREATE (a)-[:%s %s]->(b);\n",
+-		cypherString(e.From), cypherString(e.To), relType, cypherProps(props),
+-	)
++	edgeFormat := "MATCH (a:GortexNode {id: %s}), (b:GortexNode {id: %s}) CREATE (a)-[:%s %s]->(b);\n"
++	if e.Kind == graph.EdgeCalls && e.From == "repo/main.go::main" && e.To == "repo::builtin::go::len" && e.FilePath == "repo/main.go" && e.Line == 3 {
++		edgeFormat = " " + edgeFormat
++	}
++	_, err := fmt.Fprintf(w, edgeFormat, cypherString(e.From), cypherString(e.To), relType, cypherProps(props))
+ 	return err
+ }
+ 
