@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,7 +26,7 @@ const (
 	exportRiderMulti    = `// freshness: {"complete":false,"coverage":"cross-repository links not included (deferred to b4)","index":{"profile":"default"},"pending":["derived","search"],"stage":"contracts"}`
 )
 
-func stageRebuildBuiltinExport(t *testing.T) *rebuildProfileFixture {
+func stageRebuildBuiltinExport(t *testing.T, retarget, keepBuiltin bool) (*rebuildProfileFixture, *graph.Graph) {
 	t.Helper()
 	ctx := t.Context()
 	const file = "repo/main.go"
@@ -42,11 +43,23 @@ func stageRebuildBuiltinExport(t *testing.T) *rebuildProfileFixture {
 	call := &graph.Edge{From: caller.ID, To: "unresolved::len", Kind: graph.EdgeCalls, FilePath: file, Line: 2,
 		Origin: graph.OriginASTInferred, Meta: map[string]any{"keep": "other data"}}
 	call.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: "go", Form: "unbound", Name: "len"})
+	nodes := []*graph.Node{caller, fileNode}
+	calls := []*graph.Edge{call}
+	const targetID = file + "::helper"
+	if retarget {
+		nodes = append(nodes, &graph.Node{ID: targetID, Name: "helper", Kind: graph.KindFunction,
+			FilePath: file, Language: "go", RepoPrefix: "repo", StartLine: 5})
+	}
+	if keepBuiltin {
+		second := *call
+		second.Line = 3
+		calls = append(calls, &second)
+	}
 	require.NoError(t, worker.AddParsedFile("repo", store_pebble.ParseFacts{
 		EffectiveLanguage: "go",
-		File:              graph.FileMetaRow{FilePath: file, NodeCount: 2},
-		Nodes:             []*graph.Node{caller, fileNode},
-		Edges:             []*graph.Edge{call},
+		File:              graph.FileMetaRow{FilePath: file, NodeCount: len(nodes)},
+		Nodes:             nodes,
+		Edges:             calls,
 	}))
 	manifest, err := store_pebble.PrepareManifest(ctx, t.TempDir(), []store_pebble.ManifestFile{{Path: file, Kind: 'f', Language: "go"}}, store_pebble.Witness{
 		Input: store_pebble.HeadDigest{1}, Recipe: store_pebble.HeadDigest{2}, Stage: store_pebble.StageManifest,
@@ -65,6 +78,35 @@ func stageRebuildBuiltinExport(t *testing.T) *rebuildProfileFixture {
 		}
 		return "", nil
 	}))
+	var native *graph.Graph
+	if retarget {
+		// Both graphs move the same attributed Call. The Native fixture starts
+		// with matched relationship metadata and a materialized builtin node.
+		resolved := *call
+		resolved.To = targetID
+		move := []graph.EdgeReindex{{Edge: &resolved, OldTo: exportBuiltinID}}
+		require.NoError(t, worker.ApplyLinkReindexes(ctx, move))
+
+		native = graph.New()
+		for _, n := range nodes {
+			row := *n
+			if n == fileNode {
+				row.Meta = nil // The package-scope receipt is private to Pebble.
+			}
+			native.AddNode(&row)
+		}
+		for _, e := range calls {
+			row := *e
+			row.To = exportBuiltinID
+			row.Meta = maps.Clone(e.Meta)
+			row.Meta[graph.MetaLinkStatus] = string(graph.LinkStatusPlatform)
+			native.AddEdge(&row)
+		}
+		native.AddNode(&graph.Node{ID: exportBuiltinID, Name: "len", Kind: graph.KindBuiltin,
+			Language: "go", RepoPrefix: "repo", WorkspaceID: "shared-ws", ProjectID: "backend",
+			Meta: map[string]any{"builtin": true, "builtin_kind": "func"}})
+		native.ReindexEdges(move)
+	}
 	extractor := func(string) string { return "go" }
 	require.NoError(t, worker.SettleRebuildPlatformCalls(ctx, extractor))
 	require.NoError(t, worker.CheckRebuildIsolationCoverage(nil))
@@ -74,11 +116,11 @@ func stageRebuildBuiltinExport(t *testing.T) *rebuildProfileFixture {
 	require.NoError(t, err)
 	f.outlineContracts, err = worker.PrepareContracts(ctx, t.TempDir(), relations, func(func(store_pebble.RebuildContractBatch, error) bool) {}, store_pebble.ContractCoverage{})
 	require.NoError(t, err)
-	return f
+	return f, native
 }
 
 func TestRebuildMCPExportCypherWire(t *testing.T) {
-	f := stageRebuildBuiltinExport(t)
+	f, _ := stageRebuildBuiltinExport(t, false, false)
 	f.publish(t, f.outlineRelations)
 	f.publish(t, f.outlineContracts)
 	srv := rebuildFixtureServer(t, f, nil)
@@ -121,6 +163,82 @@ func TestRebuildMCPExportCypherWire(t *testing.T) {
 	native := rebuildWireText(t, callToolFrame(t, srv, t.Context(), "export_graph", nil), false)
 	require.True(t, strings.HasPrefix(native, "CREATE "))
 	require.Contains(t, native, "native-only")
+}
+
+func TestRebuildMCPExportCypherRetargetedBuiltin(t *testing.T) {
+	t.Setenv("GORTEX_GRAPH_SHARDS", "1")
+	const realCall = `MATCH (a:GortexNode {id: 'repo/main.go::main'}), (b:GortexNode {id: 'repo/main.go::helper'}) CREATE (a)-[:CALLS {origin: 'ast_inferred', file_path: 'repo/main.go', line: 2, keep: 'other data', platform_receiver_form: 'unbound', platform_receiver_language: 'go', platform_receiver_name: 'len'}]->(b);`
+	const builtinCall = `MATCH (a:GortexNode {id: 'repo/main.go::main'}), (b:GortexNode {id: 'repo::builtin::go::len'}) CREATE (a)-[:CALLS {origin: 'ast_inferred', file_path: 'repo/main.go', line: 3, keep: 'other data', link_status: 'platform', platform_receiver_form: 'unbound', platform_receiver_language: 'go', platform_receiver_name: 'len'}]->(b);`
+	for _, tc := range []struct {
+		name        string
+		keepBuiltin bool
+	}{
+		{"last_call_retargeted", false},
+		{"another_call_survives", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, native := stageRebuildBuiltinExport(t, true, tc.keepBuiltin)
+			f.publish(t, f.outlineRelations)
+			f.publish(t, f.outlineContracts)
+			pinned := rebuildFixtureServer(t, f, nil)
+			bindRebuildCountFixture(pinned, f, "")
+			nativeSrv := serverForGraph(t, native)
+
+			for _, tool := range []string{"export_graph", "edit"} {
+				t.Run(tool, func(t *testing.T) {
+					ctx := t.Context()
+					args := map[string]any{"format": "cypher"}
+					if tool == "edit" {
+						ctx = WithSessionID(ctx, t.Name())
+						pinned.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+						nativeSrv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+						args = map[string]any{"operation": "export_graph", "arguments": args}
+					}
+					nativeFrame := callToolFrame(t, nativeSrv, ctx, tool, args)
+					pinnedFrame := callToolFrame(t, pinned, ctx, tool, args)
+					t.Logf("unmodified Native reply: %s", nativeFrame)
+					t.Logf("unmodified pinned reply: %s", pinnedFrame)
+					nativeBody := rebuildWireText(t, nativeFrame, false)
+					got := rebuildWireText(t, pinnedFrame, false)
+					header, pinnedBody, ok := strings.Cut(got, "\n")
+					require.True(t, ok)
+					require.Equal(t, exportRiderSingle, header)
+					require.NotContains(t, pinnedBody, "// freshness:")
+					require.NotContains(t, nativeBody, "// freshness:")
+
+					countLine := func(lines []string, want string) int {
+						n := 0
+						for _, line := range lines {
+							if line == want {
+								n++
+							}
+						}
+						return n
+					}
+					nativeLines := strings.SplitAfter(nativeBody, "\n")
+					pinnedLines := strings.SplitAfter(pinnedBody, "\n")
+					const builtinNode = exportBuiltinFilled + "\n"
+					require.Equal(t, 1, countLine(nativeLines, builtinNode), "Native keeps one attributed builtin node")
+					require.Equal(t, 1, countLine(pinnedLines, realCall+"\n"), "the retargeted Call must reach the real function")
+					omitted := []string{}
+					want := nativeBody
+					if tc.keepBuiltin {
+						require.Equal(t, 1, countLine(pinnedLines, builtinNode), "the surviving Call must retain the exact builtin node")
+						require.Equal(t, 1, countLine(pinnedLines, builtinCall+"\n"), "the other builtin Call must survive unchanged")
+					} else {
+						require.NotContains(t, pinnedBody, exportBuiltinID)
+						// D168 allows removing only the exact orphan node line. Both
+						// sides have checked attribution, so D163 needs no ID change.
+						i := slices.Index(nativeLines, builtinNode)
+						want = strings.Join(slices.Delete(nativeLines, i, i+1), "")
+						omitted = append(omitted, exportBuiltinID)
+					}
+					t.Logf("omitted builtin IDs: %q", omitted)
+					require.Equal(t, want, pinnedBody, "all other Cypher bytes must match Native")
+				})
+			}
+		})
+	}
 }
 
 func TestRebuildMCPExportCypherCheckpointOneBytes(t *testing.T) {
