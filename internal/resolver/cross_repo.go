@@ -28,6 +28,9 @@ type CrossRepoStats struct {
 	ByRepo          map[string]int `json:"by_repo"`
 	peakPendingPage int
 	peakLookupKeys  int
+
+	// JSTSMemberCallsWithheld counts call sites denied a free-function name guess.
+	JSTSMemberCallsWithheld int `json:"-"`
 }
 
 func (cr *CrossRepoResolver) recordMaterializationRefusal(stats *CrossRepoStats, err error) {
@@ -586,6 +589,7 @@ func (cr *CrossRepoResolver) ResolveAllContext(ctx context.Context) (*CrossRepoS
 				stats.Resolved += ws.Resolved
 				stats.Unresolved += ws.Unresolved
 				stats.CrossRepoEdges += ws.CrossRepoEdges
+				stats.JSTSMemberCallsWithheld += ws.JSTSMemberCallsWithheld
 				for repo, n := range ws.ByRepo {
 					stats.ByRepo[repo] += n
 				}
@@ -1809,12 +1813,14 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		}
 		return
 	}
-	if IsJSTSMemberCall(e) {
-		stats.Unresolved++
-		return
-	}
+	withhold := IsJSTSMemberCall(e)
 	for _, c := range candidates {
 		if c.Kind == graph.KindFunction && c.RepoPrefix == callerRepo {
+			if withhold {
+				stats.JSTSMemberCallsWithheld++
+				stats.Unresolved++
+				return
+			}
 			e.To = c.ID
 			stats.Resolved++
 			return
@@ -1829,6 +1835,11 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 		}
 		if !cr.crossWorkspaceEligible(callerWS, candidateWorkspaceID(c), "") {
 			continue
+		}
+		if withhold {
+			stats.JSTSMemberCallsWithheld++
+			stats.Unresolved++
+			return
 		}
 		e.To = c.ID
 		stats.Resolved++

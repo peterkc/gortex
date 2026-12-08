@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph"
@@ -284,6 +285,63 @@ func TestJSTSMemberFunctionInlineHTML(t *testing.T) {
 					check(t)
 				})
 			})
+		}
+	}
+}
+
+func TestJSTSMemberFunctionWithheldNotice(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		for _, entry := range []string{"standalone", "workspace", "workspace_scoped"} {
+			for _, tc := range []struct {
+				name  string
+				count int
+			}{{"withheld", 2}, {"no_match", 0}} {
+				t.Run(backend+"/"+entry+"/"+tc.name, func(t *testing.T) {
+					root := t.TempDir()
+					writeFile(t, filepath.Join(root, "caller.js"), `function first(receiver) { return receiver.work(); }
+function second(receiver) { return receiver.work(); }
+function missing(receiver) { return receiver.absent(); }`)
+					if tc.count > 0 {
+						writeFile(t, filepath.Join(root, "decoy.js"), jsMemberDecoy)
+						writeFile(t, filepath.Join(root, "other.js"), jsMemberDecoy)
+					}
+					var g graph.Store = graph.New()
+					if backend == "sqlite" {
+						g = newFTSStore(t)
+					}
+					core, logs := observer.New(zap.WarnLevel)
+					log := zap.New(core)
+					reg := newTestRegistry()
+					reg.Register(languages.NewJavaScriptExtractor())
+					idx := New(g, reg, config.Default().Index, log)
+					t.Cleanup(idx.Close)
+					if entry != "standalone" {
+						idx.SetDeferResolve(true)
+						idx.SetRepoPrefix("repo")
+					}
+					_, err := idx.Index(root)
+					require.NoError(t, err)
+					if entry != "standalone" {
+						cm := newTestConfigManager(t)
+						cm.Global().Repos = []config.RepoEntry{{Name: "repo", Path: root}}
+						mi := NewMultiIndexer(g, reg, search.NewNull(), cm, log)
+						t.Cleanup(func() { require.NoError(t, mi.Close(context.Background())) })
+						if entry == "workspace_scoped" {
+							require.NoError(t, mi.RunPreEnrichResolveFiles(t.Context(), []string{"repo/caller.js"}, nil))
+						} else {
+							require.NoError(t, mi.RunPreEnrichResolve(t.Context(), nil, nil))
+						}
+						require.NoError(t, mi.RunGlobalResolveContext(t.Context()))
+					}
+					notices := logs.FilterMessage("JS/TS member-call rule withheld free-function name matches").All()
+					if tc.count == 0 {
+						require.Empty(t, notices)
+					} else {
+						require.Len(t, notices, 1)
+						assert.EqualValues(t, tc.count, notices[0].ContextMap()["count"])
+					}
+				})
+			}
 		}
 	}
 }
