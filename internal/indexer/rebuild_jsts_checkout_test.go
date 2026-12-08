@@ -194,11 +194,15 @@ func TestRebuildJSTSCheckoutCallAlias(t *testing.T) {
 		{"twoTargets", "@lib/exact", `"@lib/exact":["./lib/f.ts","./lib/other.ts"]`, "", pending, target, nil},
 		{"discardedTarget", "@lib/exact", `"@lib/exact":["./lib/f.ts","./lib/*"]`, "", pending, target, nil},
 		{"secondConfig", "@lib/exact", exact, "", pending, target, map[string]string{"app/tsconfig.json": `{}`}},
+		{"caseFoldedConfig", "@lib/exact", exact, "", pending, target, map[string]string{
+			"app/TSCONFIG.json": `{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@lib/exact":["../alternate.ts"]},"noEmit":true,"types":[]},"files":["use.ts"]}`,
+			"alternate.ts":      "export function F() { return 2; }",
+		}},
 		{"extends", "@lib/exact", exact, `"extends":"./base.json",`, pending, target, map[string]string{"base.json": `{}`}},
 		{"multiWildcard", "@lib/a/tail*", `"@lib/*/tail*":["./lib/*.ts"]`, "", pending, "lib/a.ts::F", map[string]string{"lib/a.ts": "export function F() {}"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "caseFoldedRival" {
+			if tc.name == "caseFoldedRival" || tc.name == "caseFoldedConfig" {
 				root := t.TempDir()
 				writeRebuildTSAliasFixtureFile(t, root, "G.ts", "")
 				if _, err := os.Stat(filepath.Join(root, "g.ts")); errors.Is(err, os.ErrNotExist) {

@@ -155,6 +155,15 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 		return err
 	}
 	var aliasProbe func(string) (bool, error)
+	probeCallAlias := func(key string) (bool, error) {
+		if aliasProbe == nil {
+			if err := loadNamespace(); err != nil {
+				return false, err
+			}
+			aliasProbe = ns.callAliasProbe()
+		}
+		return aliasProbe(key)
+	}
 	return resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
 		RequireRelativeCallEndpoint: true,
 
@@ -182,18 +191,12 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 			if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
 				point = rebuildCallAliasRelativePoint(caller, spec)
 			} else {
-				point = aliases.callAliasSubstitution(caller, spec)
+				point, err = aliases.callAliasSubstitution(caller, spec, probeCallAlias)
 			}
-			if point == "" {
-				return "", nil
-			}
-			if err := loadNamespace(); err != nil {
+			if point == "" || err != nil {
 				return "", err
 			}
-			if aliasProbe == nil {
-				aliasProbe = ns.callAliasProbe()
-			}
-			file, err = rebuildCallAliasFile(point, aliasProbe)
+			file, err = rebuildCallAliasFile(point, probeCallAlias)
 			if err != nil || file == "" {
 				return "", err
 			}
