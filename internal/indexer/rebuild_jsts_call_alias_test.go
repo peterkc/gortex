@@ -64,19 +64,26 @@ func TestRebuildJSTSCallAliasReplay(t *testing.T) {
 
 func TestRebuildJSTSCallAliasFile(t *testing.T) {
 	for _, tc := range []struct {
-		name, point, rival, want string
-		probeErr                 error
+		name, point, present, rival, want string
+		probeErr                          error
 	}{
-		{"exact", "lib/f.ts", "", "lib/f.ts", nil},
-		{"fileVsIndex", "lib/f.ts", "lib/f/index.ts", "", nil},
-		{"heldOrDeclarationRival", "lib/f.ts", "lib/f.d.ts", "", nil},
-		{"missingRivalProof", "lib/f.ts", "lib/f.tsx", "", rebuildNamespaceNoAnswer{}},
-		{"typedError", "lib/f.ts", "lib/f.tsx", "", errors.New("bad namespace")},
-		{"outside", "../f.ts", "", "", nil},
+		{"exact", "lib/f.ts", "lib/f.ts", "", "lib/f.ts", nil},
+		{"fileVsIndex", "lib/f.ts", "lib/f.ts", "lib/f/index.ts", "", nil},
+		{"declarationRival", "lib/f.ts", "lib/f.ts", "lib/f.d.ts", "", nil},
+		{"heldRival", "lib/f.ts", "lib/f.ts", "lib/f.jsx", "", nil},
+		{"missingRivalProof", "lib/f.ts", "lib/f.ts", "lib/f.tsx", "", rebuildNamespaceNoAnswer{}},
+		{"deniedRival", "lib/f.ts", "lib/f.ts", "lib/f.tsx", "", fmt.Errorf("probe: %w", errRebuildResolverInputDenied)},
+		{"typedError", "lib/f.ts", "lib/f.ts", "lib/f.tsx", "", errors.New("bad namespace")},
+		{"outside", "../f.ts", "../f.ts", "", "", nil},
+		{"unsupportedExtension", "lib/f.vue", "lib/f.vue", "", "", nil},
+		{"declarationPoint", "lib/f.d.ts", "lib/f.d.ts", "", "", nil},
+		{"soleDirectoryIndex", "lib/f", "lib/f/index.ts", "", "", nil},
+		{"explicitTSMissingButTSXPresent", "lib/f.ts", "lib/f.tsx", "", "", nil},
+		{"directoryManifest", "lib/f.ts", "lib/f.ts", "lib/f/package.json", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file, err := rebuildCallAliasFile(tc.point, func(key string) (bool, error) {
-				if key == "../f.ts" || key == "lib/f.ts" {
+				if key == tc.present {
 					return true, nil
 				}
 				if key == tc.rival {
@@ -154,6 +161,38 @@ func TestRebuildJSTSCallAliasProofRowCap(t *testing.T) {
 	}
 }
 
+func TestRebuildJSTSCallAliasAncestry(t *testing.T) {
+	const raw = `{"compilerOptions":{"paths":{"@lib/exact":["./lib/f.ts"]}}}`
+	native, err := tsalias.ParseFrozenAliasConfig([]byte(raw))
+	require.NoError(t, err)
+	root := rebuildTSAliasFact{Present: true, Config: native, CallAliases: tsalias.ParseFrozenCallAliases([]byte(raw))}
+	for _, tc := range []struct {
+		name, dir, want string
+		mutate          func(rebuildTSAliasConfigs)
+	}{
+		{"clear", "app", "lib/f.ts", func(rebuildTSAliasConfigs) {}},
+		{"skipped", "node_modules", "", func(rebuildTSAliasConfigs) {}},
+		{"negativeRoot", "app", "", func(rows rebuildTSAliasConfigs) {
+			r := root
+			r.Present = false
+			rows["tsconfig.json"] = r
+		}},
+		{"noNativeScope", "app", "", func(rows rebuildTSAliasConfigs) {
+			r := root
+			r.Config = nil
+			rows["tsconfig.json"] = r
+		}},
+		{"rootJSConfig", "app", "", func(rows rebuildTSAliasConfigs) { rows["jsconfig.json"] = rebuildTSAliasFact{Present: true} }},
+		{"nearJSConfig", "app", "", func(rows rebuildTSAliasConfigs) { rows["app/jsconfig.json"] = rebuildTSAliasFact{Present: true} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := rebuildTSAliasConfigs{"tsconfig.json": root, "jsconfig.json": {}, tc.dir + "/tsconfig.json": {}, tc.dir + "/jsconfig.json": {}}
+			tc.mutate(rows)
+			require.Equal(t, tc.want, rows.callAliasSubstitution(tc.dir+"/use.ts", "@lib/exact"))
+		})
+	}
+}
+
 func TestRebuildJSTSCallAliasNamespaceSpelling(t *testing.T) {
 	for _, tc := range []struct {
 		name, dir, candidate, extra, query string
@@ -185,6 +224,25 @@ func TestRebuildJSTSCallAliasNamespaceSpelling(t *testing.T) {
 			} else {
 				require.ErrorAs(t, err, new(rebuildNamespaceNoAnswer))
 			}
+		})
+	}
+}
+
+func TestRebuildJSTSCallAliasGraphPath(t *testing.T) {
+	const file = "lib/f.ts"
+	for _, tc := range []struct{ name, origin, language, want string }{
+		{"typescript", file, "typescript", file},
+		{"javascript", file, "javascript", file},
+		{"noReceipt", "", "typescript", ""},
+		{"overlappingReceipt", "lib/other.ts", "typescript", ""},
+		{"otherExtractor", file, "vue", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			census := rebuildExtractorCensus{
+				originByGraphPath: map[string]string{file: tc.origin},
+				byPath:            map[string]string{file: tc.language},
+			}
+			require.Equal(t, tc.want, rebuildCallAliasGraphPath(&census, file))
 		})
 	}
 }
