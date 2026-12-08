@@ -1,0 +1,110 @@
+name: fork-macbuild
+
+# Fork-only (peterkc/gortex), not for upstream. Build a darwin/arm64 binary
+# for the reviewed commit H and upload it for a later test daemon run.
+# At most one build per milestone checkpoint: push one new build/<checkpoint>
+# branch whose tip changes only this workflow on top of H. Do not recreate
+# the branch or start a second build for that checkpoint. The job skips branch
+# updates and reruns and is capped at 45 runner-minutes.
+# Running the binary on the Mac requires the user's direct approval.
+"on":
+  push:
+    branches: ['build/**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'peterkc/gortex' && github.event.created && github.run_attempt == 1
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+      CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check the top commit and check out H
+        shell: bash
+        run: |
+          set -euo pipefail
+          parents="$(git rev-list --parents -n 1 HEAD | wc -w)"
+          if [[ "$parents" -ne 2 ]]; then
+            echo "::error::the top commit must have exactly one parent (H)"
+            exit 1
+          fi
+          head="$(git rev-parse HEAD^)"
+          changed="$(git diff --no-renames --name-only "$head" HEAD)"
+          if [[ "$changed" != .github/workflows/fork-macbuild.yml ]]; then
+            echo "::error::the top commit must change only .github/workflows/fork-macbuild.yml"
+            exit 1
+          fi
+          if [[ "$RUNNER_ARCH" != ARM64 ]]; then
+            echo "::error::the macos-latest runner must be ARM64 for a native build"
+            exit 1
+          fi
+          # Record the workflow blob before leaving the wrapper commit, so the
+          # manifest shows which workflow built H (the approved-blob check is
+          # the operator's rule; this guard cannot check itself).
+          echo "WORKFLOW_BLOB=$(git rev-parse HEAD:.github/workflows/fork-macbuild.yml)" >> "$GITHUB_ENV"
+          git switch --detach "$head"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build Gortex and record the manifest
+        shell: bash
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          commit="$(git rev-parse --short HEAD)"
+          # main.version is SemVer without a build slot; main.commit becomes
+          # +<build>, so this gives <base>-dev-ci+<H short SHA> like the local
+          # dev-local installs.
+          base="$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' cmd/gortex/main.go | head -n 1)"
+          [[ -n "$base" ]] || { echo "::error::no version default in cmd/gortex/main.go"; exit 1; }
+          version="$base-dev-ci"
+          date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ldflags="-s -w -X main.version=$version -X main.commit=$commit -X main.date=$date"
+          out="$RUNNER_TEMP/fork-macbuild"
+          mkdir -p "$out"
+          # Like release.yml, omit the llama tag and its native libraries.
+          go build -trimpath -ldflags "$ldflags" -o "$out/gortex" ./cmd/gortex/
+
+          cd "$out"
+          {
+            printf 'H=%s\nrun_id=%s\nversion=%s\nworkflow_blob=%s\nrunner_image=%s %s\n' "$head" "$GITHUB_RUN_ID" "$version" "$WORKFLOW_BLOB" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+            go version
+            go env -json GOOS GOARCH CGO_ENABLED
+            go version -m gortex
+            shasum -a 256 gortex
+            stat -f 'size_bytes=%z' gortex
+          } > MANIFEST.txt
+          {
+            echo '### Gortex darwin/arm64 build'
+            echo '```text'
+            cat MANIFEST.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Gortex and manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gortex-darwin-arm64
+          path: |
+            ${{ runner.temp }}/fork-macbuild/gortex
+            ${{ runner.temp }}/fork-macbuild/MANIFEST.txt
+          if-no-files-found: error
+          retention-days: 3
