@@ -1,0 +1,1 @@
+export { F as Mid } from './f';

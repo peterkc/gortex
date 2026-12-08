@@ -1,0 +1,1 @@
+export const other = 1; export const x = 2;

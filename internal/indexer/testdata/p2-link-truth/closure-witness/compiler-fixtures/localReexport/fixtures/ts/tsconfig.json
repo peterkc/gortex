@@ -1,0 +1,1 @@
+{"compilerOptions": {"allowJs": true, "checkJs": true, "module": "ESNext", "moduleResolution": "Bundler", "noEmit": true, "paths": {"@lib/*": ["./lib/*"], "@scope/pkg": ["./packages/pkg/src/index.ts"]}, "strict": true, "target": "ES2022"}}
