@@ -80,6 +80,8 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"baseURLBuiltin", "app/use.ts", "import * as fs from 'fs';\nexport function Caller() { return fs.readFile(); }\n", "unresolved::extern::fs::readFile", map[string]string{"lib/fs.ts": "export function readFile() { return 123; }"}},
 		{"coScopeBuiltin", "app/use.ts", "import * as fs from 'fs';\nexport function Caller() { return fs.readFile(); }\n", "unresolved::extern::fs::readFile", map[string]string{"other.js": "export {};", "lib/fs.ts": "export function readFile() { return 123; }"}},
 		{"primeNodePrefix", "app/use.ts", "import * as ns from 'node:fs';\nexport function Caller() { return ns.readFile(); }\n", "unresolved::extern::node:fs::readFile", map[string]string{}},
+		{"scopedColon", "app/use.ts", "import * as ns from '@scope/pkg:sub';\nexport function Caller() { return ns.F(); }\n", "unresolved::extern::@scope/pkg:sub::F", map[string]string{}},
+		{"subpathColon", "app/use.ts", "import * as ns from 'a/b:sub';\nexport function Caller() { return ns.F(); }\n", "unresolved::extern::a/b:sub::F", map[string]string{}},
 		{"exactTsxAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"exactTsxAliasUnique", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.tsx": "export function F() { return 'right'; }\n"}},
 		{"extensionlessAliasAmbiguous", "app/use.ts", "import { F } from '@lib/exact';\nF();\n", "unresolved::F", map[string]string{"lib/f.ts": "export function F() { return 'wrong'; }\n", "lib/f.tsx": "export function F() { return 'right'; }\n"}},
@@ -120,7 +122,7 @@ func TestRebuildJSTSBindings(t *testing.T) {
 				baseURL = `,"baseUrl":"./lib"`
 			case "coScopeBuiltin":
 				aliasName, aliasTargets = "fs", `["./lib/fs.ts"]`
-			case "primeNodePrefix":
+			case "primeNodePrefix", "scopedColon", "subpathColon":
 				aliasName, aliasTargets = "*", `["./*"]`
 			case "aliasNativeMissReceiver":
 				aliasName, aliasTargets = "fs", `["./lib/missing.ts"]`
