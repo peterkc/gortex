@@ -1,0 +1,153 @@
+diff --git a/internal/mcp/rebuild_callers_red_test.go b/internal/mcp/rebuild_callers_red_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/mcp/rebuild_callers_red_test.go
+@@ -0,0 +1,100 @@
++package mcp
++
++import (
++	"context"
++	"encoding/json"
++	"path/filepath"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++	"github.com/zzet/gortex/internal/graph"
++	"github.com/zzet/gortex/internal/graph/store_pebble"
++)
++
++func publishMVPCallerFixture(t *testing.T, nodes []*graph.Node, edges []*graph.Edge, marker byte, stop store_pebble.Stage, deferred []string) *rebuildProfileFixture {
++	t.Helper()
++	ctx := t.Context()
++	f := &rebuildProfileFixture{path: filepath.Join(t.TempDir(), "head"), profile: store_pebble.DefaultProfile}
++	f.reopen(t)
++	worker, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "build"), f.profile)
++	require.NoError(t, err)
++	t.Cleanup(func() { require.NoError(t, worker.Close()) })
++	byFile := map[string][]*graph.Node{}
++	for _, n := range nodes {
++		byFile[n.FilePath] = append(byFile[n.FilePath], n)
++	}
++	var manifest []store_pebble.ManifestFile
++	for path, fileNodes := range byFile {
++		var fileEdges []*graph.Edge
++		for _, e := range edges {
++			if e.FilePath == path {
++				fileEdges = append(fileEdges, e)
++			}
++		}
++		language := fileNodes[0].Language
++		require.NoError(t, worker.AddParsedFile(fileNodes[0].RepoPrefix, store_pebble.ParseFacts{
++			EffectiveLanguage: language, File: graph.FileMetaRow{FilePath: path, NodeCount: len(fileNodes)},
++			Nodes: fileNodes, Edges: fileEdges,
++		}))
++		manifest = append(manifest, store_pebble.ManifestFile{Path: path, Kind: 'f', Language: language})
++	}
++	tables, err := store_pebble.PrepareManifest(ctx, t.TempDir(), manifest, store_pebble.Witness{
++		Input: store_pebble.HeadDigest{marker}, Recipe: store_pebble.HeadDigest{3}, Stage: store_pebble.StageManifest, Profile: f.profile,
++		PlatformCatalogRevision: graph.PlatformCatalogRevision,
++	}, rebuildTestIncarnation)
++	require.NoError(t, err)
++	f.publish(t, tables)
++	fileGraph, err := worker.PrepareFileGraph(ctx, t.TempDir(), tables.Witness, tables.Incarnation)
++	require.NoError(t, err)
++	base, err := worker.RetainFileGraph(ctx, fileGraph)
++	require.NoError(t, err)
++	f.publish(t, fileGraph)
++	if stop == store_pebble.StageFileGraph {
++		return f
++	}
++	require.NoError(t, worker.CheckRebuildIsolationCoverage(deferred))
++	relations, err := worker.PrepareRelations(ctx, t.TempDir(), base, func(path string) string {
++		if rows := byFile[path]; len(rows) > 0 {
++			return rows[0].Language
++		}
++		return ""
++	})
++	require.NoError(t, err)
++	if stop == store_pebble.StageRelations {
++		f.publish(t, relations)
++		return f
++	}
++	// Publication consumes the stage paths; Contracts needs the retained links.
++	retained, err := worker.RetainRelations(ctx, base, relations)
++	require.NoError(t, err)
++	f.publish(t, relations)
++	contracts, err := worker.PrepareContracts(ctx, t.TempDir(), retained, func(func(store_pebble.RebuildContractBatch, error) bool) {}, store_pebble.ContractCoverage{})
++	require.NoError(t, err)
++	f.publish(t, contracts)
++	return f
++}
++
++func TestRebuildMVPCallersRefusesUnchecked(t *testing.T) {
++	srv, nodes, edges := newNativeCallersBudgetFixture(t)
++	args := map[string]any{"id": nativeCallersSeedID, "format": "json", "max_bytes": 0}
++	for _, tc := range []struct {
++		stage store_pebble.Stage
++		need  string
++	}{
++		{store_pebble.StageFileGraph, "relations"},
++		{store_pebble.StageRelations, "contracts"},
++	} {
++		f := publishMVPCallerFixture(t, nodes, edges, 22, tc.stage, nil)
++		srv.pinRebuildAllowsPilot = true
++		srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
++			return (RebuildSnapshotPin{Snapshot: f.head.OpenSnapshotWithPublicationID()}).WithPilotAdmission(), nil
++		}
++		frame := callToolFrame(t, srv, t.Context(), "get_callers", args)
++		require.Contains(t, frame, `"isError":true`, "a marked caller must not fall through to Native")
++		var got map[string]any
++		require.NoError(t, json.Unmarshal([]byte(rebuildWireText(t, frame, true)), &got))
++		require.Equal(t, "stage_pending", got["error_code"])
++		require.Equal(t, tc.need, got["data"].(map[string]any)["need"], "the whole-pin proof must precede the answer")
++		require.NotContains(t, got, "edges")
++	}
++}
+diff --git a/internal/mcp/native_callers_budget_test.go b/internal/mcp/native_callers_budget_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/mcp/native_callers_budget_test.go
+@@ -0,0 +1,43 @@
++package mcp
++
++import (
++	"testing"
++
++	"go.uber.org/zap"
++
++	"github.com/zzet/gortex/internal/graph"
++	"github.com/zzet/gortex/internal/query"
++)
++
++const (
++	nativeCallersTightCap = 430
++	nativeCallersSeedID   = "s.ts::seed"
++	nativeCallersCallerID = "c.ts::caller"
++	nativeCallersQualName = "fixture.XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
++)
++
++// newNativeCallersBudgetFixture also returns the input rows so a separate
++// pinned fixture can publish them without sharing the Native graph or reader.
++func newNativeCallersBudgetFixture(t *testing.T) (*Server, []*graph.Node, []*graph.Edge) {
++	t.Helper()
++	t.Setenv("GORTEX_TOOLS", "full")
++	t.Setenv("GORTEX_LAZY_TOOLS", "0")
++	nodes := []*graph.Node{
++		{ID: nativeCallersSeedID, Kind: graph.KindFunction, Name: "seed", FilePath: "s.ts", StartLine: 1, Language: "typescript"},
++		{ID: nativeCallersCallerID, Kind: graph.KindFunction, Name: "caller", QualName: nativeCallersQualName, FilePath: "c.ts", StartLine: 3, Language: "typescript"},
++	}
++	edges := []*graph.Edge{
++		{From: nativeCallersCallerID, To: nativeCallersSeedID, Kind: graph.EdgeCalls, FilePath: "c.ts", Line: 4, Origin: graph.OriginASTResolved, Confidence: 1},
++	}
++	g := graph.New()
++	for _, node := range nodes {
++		row := *node
++		g.AddNode(&row)
++	}
++	for _, edge := range edges {
++		row := *edge
++		g.AddEdge(&row)
++	}
++	// No indexer or checkout root: the relative paths are not decorated.
++	return NewServer(query.NewEngine(g), g, nil, nil, zap.NewNop(), nil), nodes, edges
++}

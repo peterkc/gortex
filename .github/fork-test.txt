@@ -1,0 +1,4 @@
+# b3 MVP reads patch2 fix1 RED on the BASE 7ca138e2 (patch1 fix2): impl patch2/fix1/red.diff + its OVERLAYS line (RED.md)
+race true
+timeout 40
+overlay red 643240193771892c2d1147c0fa93d56388c9bd14d57c4ec0748a72a5de514626 TestRebuildMVPCallersRefusesUnchecked ./internal/mcp rebuild_callers_red_test.go:93
