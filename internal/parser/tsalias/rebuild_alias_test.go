@@ -106,6 +106,42 @@ func TestFrozenAliasProbeOrder(t *testing.T) {
 	}
 }
 
+func TestFrozenAliasProbeSpecifiers(t *testing.T) {
+	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"*":["./*"],"@x/*":["./src/*"]}}}`))
+	if err != nil || cfg == nil {
+		t.Fatalf("parse = %v, %v", cfg, err)
+	}
+	lookup := func(string) (*FrozenAliasConfig, error) { return cfg, nil }
+	for _, specifier := range []string{"node:fs", "bun:test", "npm:pkg", "data:text/javascript,export{}", "git+ssh://host/pkg"} {
+		t.Run(specifier, func(t *testing.T) {
+			got, err := ResolveFrozenAlias("main.ts", specifier, lookup, func(rel string) (bool, error) {
+				t.Fatalf("scheme reached the file probe with %q", rel)
+				return false, nil
+			})
+			if got != "" || err != nil {
+				t.Fatalf("stem = %q, %v; want no alias", got, err)
+			}
+		})
+	}
+	for _, specifier := range []string{"C:/src/x", `C:\src\x`, "C:x"} {
+		got, err := ResolveFrozenAlias("main.ts", specifier, lookup, func(rel string) (bool, error) {
+			t.Fatalf("drive path reached the file probe with %q", rel)
+			return false, nil
+		})
+		if got != "" || !errors.Is(err, ErrFrozenAliasPath) {
+			t.Fatalf("stem for %q = %q, %v; want path refusal", specifier, got, err)
+		}
+	}
+	var probes []string
+	got, err := ResolveFrozenAlias("main.ts", "@x/real", lookup, func(rel string) (bool, error) {
+		probes = append(probes, rel)
+		return rel == "src/real.ts", nil
+	})
+	if got != "src/real" || err != nil || !slices.Equal(probes, []string{"src/real", "src/real.ts"}) {
+		t.Fatalf("stem = %q, %v, probes = %q; want normal relative probing", got, err, probes)
+	}
+}
+
 func TestFrozenAliasUnprovedStops(t *testing.T) {
 	cfg, err := ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{"@x":["first","tempting"]}}}`))
 	if err != nil || cfg == nil {

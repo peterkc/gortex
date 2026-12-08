@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -81,14 +82,18 @@ func frozenAliasPattern(a Alias) string {
 // need not exist: native returns the first target when all its probes miss.
 type FrozenAliasStem string
 
+// Keep one-letter drive prefixes on the existing path-validation route.
+var frozenAliasScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]+:`)
+
 // ResolveFrozenAlias expands a bare specifier for a checkout-relative caller.
+// A scheme-prefixed specifier cannot name an alias file in the frozen input.
 // config returns a normalized row or a proved no-scope (nil, nil) for each
 // consulted path. probe returns false, nil only for a proved non-file. Both
 // callbacks must return errors for unproved, ignored/non-admitted or outside
 // paths, rather than fabricating a miss. These callbacks are the only inputs
 // besides the caller and specifier; this function does not read the checkout.
 func ResolveFrozenAlias(callerRel, specifier string, config func(rel string) (*FrozenAliasConfig, error), probe func(rel string) (bool, error)) (FrozenAliasStem, error) {
-	if specifier == "" {
+	if specifier == "" || frozenAliasScheme.MatchString(specifier) {
 		return "", nil
 	}
 	if callerRel == "." || !frozenAliasPath(callerRel) {

@@ -104,6 +104,35 @@ func TestRebuildJSTSCheckoutBuiltinReceiverScope(t *testing.T) {
 	}
 }
 
+func TestRebuildJSTSCheckoutSchemeAlias(t *testing.T) {
+	const config = `{"compilerOptions":{"module":"Node16","moduleResolution":"Node16","paths":{"*":["./*"],"@x/*":["./src/*"]},"noEmit":true,"types":[]}}`
+	for _, synth := range []bool{false, true} {
+		t.Run("synthesis="+strconv.FormatBool(synth), func(t *testing.T) {
+			for _, tc := range []struct{ specifier, member string }{
+				{"node:fs", "readFile"},
+				{"node:path", "join"},
+			} {
+				t.Run(tc.specifier, func(t *testing.T) {
+					snapshot := rebuildJSTSCheckoutSnapshot(t, synth, map[string]string{
+						"app/use.ts":    "import * as ns from '" + tc.specifier + "';\nexport function Caller() { return ns." + tc.member + "(); }\n",
+						"tsconfig.json": config,
+					})
+					require.Equal(t, []string{"unresolved::extern::" + tc.specifier + "::" + tc.member}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts::Caller"), graph.EdgeCalls))
+					require.Equal(t, []string{"external::" + tc.specifier}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports))
+				})
+			}
+			t.Run("fileAlias", func(t *testing.T) {
+				snapshot := rebuildJSTSCheckoutSnapshot(t, synth, map[string]string{
+					"app/use.ts":    "import { F } from '@x/real';\nexport function Caller() { return F(); }\n",
+					"tsconfig.json": config,
+					"src/real.ts":   "export function F() { return 123; }",
+				})
+				require.Equal(t, []string{"src/real.ts::F", "src/real.ts"}, rebuildJSTSCheckoutTargets(snapshot.GetOutEdges("app/use.ts"), graph.EdgeImports))
+			})
+		})
+	}
+}
+
 func rebuildJSTSCheckoutTargets(edges []*graph.Edge, kind graph.EdgeKind) []string {
 	var targets []string
 	for _, edge := range edges {
