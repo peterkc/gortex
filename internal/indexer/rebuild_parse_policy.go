@@ -82,6 +82,14 @@ const rebuildStreamingCaptureVersion = 1
 // 9: JS/TS writes through chains of declaration aliases.
 const rebuildBuiltinReceiverCaptureVersion = 9
 
+// ES module capture is independent of builtin receivers and held script hosts.
+// 2: Export rows carry the local declaration line used to prove binding.
+const rebuildJSTSModuleCaptureVersion = 2
+
+func capturesRebuildJSTSModuleFacts(lang string) bool {
+	return lang == "javascript" || lang == "typescript"
+}
+
 // The same language selection controls parser opt-in and receipt invalidation.
 func capturesRebuildBuiltinReceiverFacts(lang string) bool {
 	switch lang {
@@ -137,6 +145,9 @@ func (idx *Indexer) rebuildExtractorRecipe(base rebuildDigest, input rebuildInpu
 	if streaming {
 		domain = "gortex/rebuild/contract-parse-streaming\x00"
 	}
+	if capturesRebuildJSTSModuleFacts(input.Language) {
+		domain = "gortex/rebuild/contract-parse-jsts-module\x00"
+	}
 	b := append([]byte(domain), ordinary[:]...)
 	b = append(b, store_pebble.ContractParseFactsFormat)
 	if streaming {
@@ -144,6 +155,9 @@ func (idx *Indexer) rebuildExtractorRecipe(base rebuildDigest, input rebuildInpu
 	}
 	if captureReceiver {
 		b = binary.AppendUvarint(b, rebuildBuiltinReceiverCaptureVersion)
+	}
+	if capturesRebuildJSTSModuleFacts(input.Language) {
+		b = binary.AppendUvarint(b, rebuildJSTSModuleCaptureVersion)
 	}
 	b = binary.AppendUvarint(b, rebuildContractCaptureVersion)
 	// Only Elixir receipts change; reject a cached pre-canonicalization slice.

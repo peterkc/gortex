@@ -24,6 +24,9 @@ func resolveRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 }
 
 func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *graph.Edge, target string) (rebuildMainQuery, error) {
+	if q, handled, err := rebuildJSTSCallQuery(ctx, f, edge); handled || err != nil {
+		return q, err
+	}
 	checkedMiss := ""
 	if edge.Kind == graph.EdgeRendersChild || strings.ContainsAny(target, `.\:`) {
 		name, _ := edge.Meta["name"].(string)
@@ -167,11 +170,27 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 				if choices.fileCount == 1 && e.Kind == graph.EdgeCalls && e.Origin == "" {
 					e.Origin, e.Confidence = graph.OriginASTResolved, 0.9
 				}
+			case rebuildJSTSLocalOnly(&e):
+				// A proved local binding cannot borrow a different file's name.
+				if choices.localValue.id != "" {
+					pick = choices.localValue
+					e.Origin, e.Confidence, tag = graph.OriginASTInferred, 0.7, "value_callee"
+				}
 			case !member && strings.HasSuffix(e.FilePath, ".cs"):
 				// Native reads (and caches) visibility even before checking
 				// whether any surviving candidate is using-static importable.
 				return fmt.Errorf("%w: C# first-use visibility for %q in %q", errRebuildMainRule, target, e.FilePath)
 			case choices.importable && !choices.localShadow:
+				// Real ES call sites carry a checked verdict. Non-call or
+				// synthetic shapes have no lexical import proof; withhold
+				// rather than letting a file-name guess become AST evidence.
+				file, err := f.view.Node(ctx, e.FilePath)
+				if err != nil {
+					return err
+				}
+				if file != nil && file.Meta[graph.RebuildJSTSModuleMeta] != nil {
+					break
+				}
 				return fmt.Errorf("%w: JS/TS import closure for %q in %q", errRebuildMainRule, target, e.FilePath)
 			case choices.dir.id != "":
 				pick = choices.dir
@@ -297,6 +316,8 @@ type rebuildFunctionChoices struct {
 	count, fileCount, dirCount        int
 	values, dirValues                 int
 	localShadow, importable           bool
+
+	localValue rebuildFunctionPick
 }
 
 func (c *rebuildFunctionChoices) consider(e *graph.Edge, n *graph.Node, target, dir string, web, member bool) {
@@ -308,6 +329,9 @@ func (c *rebuildFunctionChoices) consider(e *graph.Edge, n *graph.Node, target, 
 		c.importable = c.importable || isImportableCallee(n, target)
 		if (n.Kind == graph.KindVariable || n.Kind == graph.KindConstant) && n.ID == n.FilePath+"::"+target {
 			c.value = pick
+			if n.FilePath == e.FilePath {
+				c.localValue = pick
+			}
 			c.values++
 			if sameDir {
 				c.dirValue = pick

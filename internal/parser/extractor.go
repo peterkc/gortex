@@ -30,6 +30,8 @@ type ExtractionOptions struct {
 
 	// CaptureBuiltinReceiverFacts records syntax evidence for the Pebble rebuild.
 	CaptureBuiltinReceiverFacts bool
+	// CaptureJSTSImportFacts records ES module binding evidence for rebuild only.
+	CaptureJSTSImportFacts bool
 }
 
 // NewExtractionOptions normalizes Temporal helper names by trimming whitespace,
