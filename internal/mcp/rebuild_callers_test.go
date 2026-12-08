@@ -25,8 +25,13 @@ func publishMVPCallerFixture(t *testing.T, nodes []*graph.Node, edges []*graph.E
 
 func publishMVPCallerFixtureWithManifest(t *testing.T, nodes []*graph.Node, edges []*graph.Edge, marker byte, stop store_pebble.Stage, deferred []string, manifest []store_pebble.ManifestFile) *rebuildProfileFixture {
 	t.Helper()
+	return publishMVPCallerFixtureForProfile(t, store_pebble.DefaultProfile, nodes, edges, marker, stop, deferred, manifest)
+}
+
+func publishMVPCallerFixtureForProfile(t *testing.T, profile store_pebble.Profile, nodes []*graph.Node, edges []*graph.Edge, marker byte, stop store_pebble.Stage, deferred []string, manifest []store_pebble.ManifestFile) *rebuildProfileFixture {
+	t.Helper()
 	ctx := t.Context()
-	f := &rebuildProfileFixture{path: filepath.Join(t.TempDir(), "head"), profile: store_pebble.DefaultProfile}
+	f := &rebuildProfileFixture{path: filepath.Join(t.TempDir(), "head"), profile: profile}
 	f.reopen(t)
 	worker, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "build"), f.profile)
 	require.NoError(t, err)
