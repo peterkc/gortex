@@ -2929,6 +2929,9 @@ func (s *Server) handleGetFileSummary(ctx context.Context, req mcp.CallToolReque
 	if err != nil {
 		return mcp.NewToolResultError("path is required"), nil
 	}
+	if read := rebuildReadFromContext(ctx); read != nil && read.checkout.pilot {
+		return s.handleRebuildFileSummary(ctx, req, read, fp)
+	}
 	// Normalise to the graph's stored path form so a repo-relative path
 	// (internal/x.go) doesn't miss the repo-prefixed nodes in multi-repo
 	// mode — the cause of spurious file_not_indexed misses.
@@ -3006,31 +3009,37 @@ func (s *Server) handleGetFileSummary(ctx context.Context, req mcp.CallToolReque
 		return notModifiedResult(etag), nil
 	}
 
-	// Server-side accounting only — a file summary stands in for
-	// reading the whole file. The payload sample tracks the format
-	// actually returned (the compact text for compact/gcx, the
-	// marshaled result for json/toon) so `returned` reflects what was
-	// shipped.
+	return s.returnFileSummary(ctx, req, sg, dependents, etag, fp)
+}
+
+func (s *Server) returnFileSummary(ctx context.Context, req mcp.CallToolRequest, sg *query.SubGraph, dependents []string, etag, nativeFile string) (*mcp.CallToolResult, error) {
+	// Native accounts for a live-file baseline. A checked pin must not
+	// resolve, stat or sample a mutable path just to report savings.
 	summaryLang := ""
-	for _, n := range sg.Nodes {
-		if n != nil && n.Language != "" {
-			summaryLang = n.Language
-			break
+	if nativeFile != "" {
+		for _, n := range sg.Nodes {
+			if n != nil && n.Language != "" {
+				summaryLang = n.Language
+				break
+			}
 		}
 	}
 
 	if isCompact(req) {
 		payload := compactSubGraph(sg)
-		s.recordFileBaselineSavings(ctx, "get_file_summary", fp, summaryLang, payload)
+		if nativeFile != "" {
+			s.recordFileBaselineSavings(ctx, "get_file_summary", nativeFile, summaryLang, payload)
+		}
 		return mcp.NewToolResultText(payload), nil
 	}
 
 	if s.isGCX(ctx, req) {
-		s.recordFileBaselineSavings(ctx, "get_file_summary", fp, summaryLang, compactSubGraph(sg))
+		if nativeFile != "" {
+			s.recordFileBaselineSavings(ctx, "get_file_summary", nativeFile, summaryLang, compactSubGraph(sg))
+		}
 		return s.gcxResponseWithBudget(req)(encodeFileSummary(sg, etag))
 	}
 
-	// Wrap with etag in response.
 	result := map[string]any{
 		"nodes":       sg.Nodes,
 		"edges":       sg.Edges,
@@ -3043,11 +3052,16 @@ func (s *Server) handleGetFileSummary(ctx context.Context, req mcp.CallToolReque
 		result["dependents"] = dependents
 		result["dependents_header"] = fileDependentsNote(dependents)
 	}
-	if payload, merr := json.Marshal(result); merr == nil {
-		s.recordFileBaselineSavings(ctx, "get_file_summary", fp, summaryLang, string(payload))
+	if nativeFile != "" {
+		if payload, err := json.Marshal(result); err == nil {
+			s.recordFileBaselineSavings(ctx, "get_file_summary", nativeFile, summaryLang, string(payload))
+		}
 	}
 	if s.isTOON(ctx, req) {
 		return returnTOON(applyFieldsFilter(result, parseFields(req.GetString("fields", ""))))
+	}
+	if read := rebuildReadFromContext(ctx); read != nil && read.checkout.pilot {
+		return finishRebuildSummaryJSON(ctx, req, read, result)
 	}
 	return s.respondJSONOrTOON(ctx, req, result)
 }

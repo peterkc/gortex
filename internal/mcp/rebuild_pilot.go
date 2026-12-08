@@ -44,7 +44,7 @@ func (s *Server) rebuildPilotLeaf(req, leaf mcp.CallToolRequest) (mcp.CallToolRe
 }
 
 func pilotReadLeaf(leaf string) bool {
-	return leaf == "find_usages" || leaf == "get_callers" || pilotSymbolRefusal(leaf)
+	return leaf == "find_usages" || leaf == "get_callers" || leaf == "get_file_summary" || pilotSymbolRefusal(leaf)
 }
 
 func pilotSymbolRefusal(leaf string) bool {
@@ -56,7 +56,7 @@ func rebuildPilotLeafError(leaf string, profile store_pebble.Profile) error {
 	if pilotSymbolRefusal(leaf) {
 		return fmt.Errorf("%s on the pilot pin: %w", leaf, errors.ErrUnsupported)
 	}
-	if leaf == "find_usages" && profile != store_pebble.FullProfile {
+	if (leaf == "find_usages" || leaf == "get_file_summary") && profile != store_pebble.FullProfile {
 		return fmt.Errorf("%s needs the Full profile (head profile: %s): %w", leaf, profile, errors.ErrUnsupported)
 	}
 	return nil
