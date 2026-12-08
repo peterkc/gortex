@@ -172,3 +172,29 @@ func TestJSTSMemberFunctionEditDelta(t *testing.T) {
 	builderIndex(t, coldRestore, root)
 	check(t, coldRestore, builderRepoPrefix+"/decoy.js::work")
 }
+
+func TestJSTSMemberFunctionEditDeltaBareToMember(t *testing.T) {
+	builderIsolateGit(t)
+	root := t.TempDir()
+	builderGit(t, root, "init", "--initial-branch=main")
+	builderWriteTree(t, root, map[string]string{
+		"caller.js": `function run(receiver) { return work(); }`,
+		"decoy.js":  jsMemberDecoy,
+	})
+	builderGit(t, root, "add", "-A")
+	builderGit(t, root, "commit", "-q", "-m", "base")
+	store := builderOpenStore(t, "jsts-member-bare")
+	builderIndex(t, store, root)
+	caller := builderRepoPrefix + "/caller.js::run"
+	assertJSCallTarget(t, store, caller, builderRepoPrefix+"/decoy.js::work")
+
+	h := newDirtyChainBuilder(t, builderNewBuilder(store), store, root, true)
+	writeFile(t, filepath.Join(root, "caller.js"), `function run(receiver) { return receiver.work(); }
+function added() {}`)
+	_, _, chain := h.build()
+	require.Len(t, chain, 1, h.fallbacks)
+	cold := builderOpenStore(t, "jsts-member-bare-cold")
+	builderIndex(t, cold, root)
+	assertJSCallTarget(t, cold, caller, "unresolved::*.work")
+	assertJSCallTarget(t, dirtyChainComposed(t, store, chain), caller, "unresolved::*.work")
+}
