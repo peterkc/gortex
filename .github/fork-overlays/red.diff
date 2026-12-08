@@ -1,0 +1,16 @@
+diff --git a/internal/search/rerank/signals_provenance.go b/internal/search/rerank/signals_provenance.go
+--- a/internal/search/rerank/signals_provenance.go
++++ b/internal/search/rerank/signals_provenance.go
+@@ -46,7 +46,11 @@
+ 	if e == nil || (e.Kind != graph.EdgeCalls && e.Kind != graph.EdgeReferences) {
+ 		return
+ 	}
+-	s.provenanceTotal += graph.ProvenanceWeight(e)
++	weight := graph.ProvenanceWeight(e)
++	if e.Kind == graph.EdgeCalls && e.Origin == graph.OriginTextMatched {
++		weight = 0.6
++	}
++	s.provenanceTotal += weight
+ 	s.provenanceCount++
+ }
+ 

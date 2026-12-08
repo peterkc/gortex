@@ -1,0 +1,6 @@
+# b3 2C.3 fix2d MATRIX on ec18f79b: impl patch2C3/fix2d/OVERLAYS.txt (SHA256SUMS verified), name field = diff file name without .diff
+race true
+timeout 40
+overlay red dd840e2b4180fd8d7598b2cad1f958aef1df6ee9ff87825608bfb4a3a45adff8 TestEdgeSummariesMatchNativeLists ./internal/search/rerank edge_summary_test.go:145
+overlay mutant-reverse-equal-targets 0626fee4753473051e7d9b78523d93eaa7e9c39d138bd62e817869b27887e9a5 TestStreamedAdjacencyD61BelowCap ./internal/analysis adjacency_streamed_test.go:131
+overlay mutant-skip-edge-metadata ae542de9ff602816d8f6f982844f1ad48c315d197c638a9ff547467825704735 TestRebuildMCPExploreRankedDegree ./internal/mcp rebuild_explore_rank_test.go:297

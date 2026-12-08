@@ -1,0 +1,20 @@
+diff --git a/internal/analysis/adjacency_bounded.go b/internal/analysis/adjacency_bounded.go
+--- a/internal/analysis/adjacency_bounded.go
++++ b/internal/analysis/adjacency_bounded.go
+@@ -169,6 +169,16 @@
+ 		if !ordered {
+ 			sort.Slice(row, func(a, b int) bool { return row[a].to < row[b].to })
+ 		}
++		for start := 0; start < len(row); {
++			end := start + 1
++			for end < len(row) && row[end].to == row[start].to {
++				end++
++			}
++			for lo, hi := start, end-1; lo < hi; lo, hi = lo+1, hi-1 {
++				row[lo], row[hi] = row[hi], row[lo]
++			}
++			start = end
++		}
+ 		for _, edge := range row {
+ 			neighbors = append(neighbors, int32(edge.to))
+ 			weights = append(weights, edge.w)

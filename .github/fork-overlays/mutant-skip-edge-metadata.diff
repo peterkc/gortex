@@ -1,0 +1,13 @@
+diff --git a/internal/graph/store_pebble/walk.go b/internal/graph/store_pebble/walk.go
+--- a/internal/graph/store_pebble/walk.go
++++ b/internal/graph/store_pebble/walk.go
+@@ -97,9 +97,6 @@
+ 			e, err = decodeEdge(raw)
+ 		} else {
+ 			e, err = decodeEdgeLight(raw)
+-			if err == nil && wantMeta(e) {
+-				e, err = decodeEdge(raw)
+-			}
+ 		}
+ 		if err != nil {
+ 			return false, err
