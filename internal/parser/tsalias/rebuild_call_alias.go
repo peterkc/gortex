@@ -76,8 +76,9 @@ func (a *FrozenCallAliases) Substitution(module string) string {
 			}
 		}
 	}
+	// TypeScript leaves the star literal when the capture is empty.
 	if target == "" || !frozenAliasRelativeFragment(target) ||
-		strings.Count(target, "*") > 1 || exact && strings.Contains(target, "*") {
+		strings.Count(target, "*") > 1 || capture == "" && strings.Contains(target, "*") {
 		return ""
 	}
 	expanded := strings.Replace(target, "*", capture, 1)
