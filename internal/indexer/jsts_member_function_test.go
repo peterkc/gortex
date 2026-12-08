@@ -1,0 +1,174 @@
+package indexer
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/parser/languages"
+	"github.com/zzet/gortex/internal/search"
+)
+
+const jsMemberCaller = `export function dynamic(receiver) { return receiver.work(); }
+export function changed(receiver, alternative) { let value = receiver; value = alternative; return value.work(); }
+const impl = () => 0;
+export function alias() { const api = { work: impl }; return api.work(); }
+export function bare() { return work(); }
+`
+
+const jsMemberDecoy = `export function work() { return 1; }`
+const jsMemberDecoyRenamed = `export function other() { return 1; }`
+
+func assertJSCallTarget(t *testing.T, g graph.Reader, from, want string) {
+	t.Helper()
+	var targets []string
+	for _, e := range g.GetOutEdges(from) {
+		if e.Kind == graph.EdgeCalls {
+			targets = append(targets, e.To)
+		}
+	}
+	assert.Equal(t, []string{want}, targets, from)
+}
+
+func TestJSTSMemberFunctionWorkspace(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		t.Run(backend, func(t *testing.T) {
+			root := t.TempDir()
+			decoy := filepath.Join(root, "decoy.js")
+			caller := filepath.Join(root, "caller.js")
+			writeFile(t, caller, jsMemberCaller)
+			open := func(t *testing.T) (graph.Store, *MultiIndexer) {
+				t.Helper()
+				var g graph.Store = graph.New()
+				if backend == "sqlite" {
+					g = newFTSStore(t)
+				}
+				cm := newTestConfigManager(t)
+				cm.Global().Repos = []config.RepoEntry{{Name: "repo", Path: root}}
+				reg := newTestRegistry()
+				reg.Register(languages.NewJavaScriptExtractor())
+				mi := NewMultiIndexer(g, reg, search.NewNull(), cm, zap.NewNop())
+				t.Cleanup(func() { require.NoError(t, mi.Close(context.Background())) })
+				_, err := mi.IndexAll()
+				require.NoError(t, err)
+				return g, mi
+			}
+			check := func(t *testing.T, g graph.Store, bare string) {
+				t.Helper()
+				for _, name := range []string{"dynamic", "changed", "alias"} {
+					assertJSCallTarget(t, g, "repo/caller.js::"+name, "unresolved::*.work")
+				}
+				assertJSCallTarget(t, g, "repo/caller.js::bare", bare)
+			}
+			writeFile(t, decoy, jsMemberDecoy)
+			g, mi := open(t)
+			t.Run("full", func(t *testing.T) { check(t, g, "repo/decoy.js::work") })
+			t.Run("scoped", func(t *testing.T) {
+				require.NoError(t, mi.RunPreEnrichResolveFiles(t.Context(), []string{"repo/caller.js", "repo/decoy.js"}, nil))
+				check(t, g, "repo/decoy.js::work")
+			})
+			for _, state := range []struct{ name, src, bare string }{
+				{"rename", jsMemberDecoyRenamed, "unresolved::work"},
+				{"restore", jsMemberDecoy, "repo/decoy.js::work"},
+			} {
+				t.Run(state.name, func(t *testing.T) {
+					bumpMtime(t, decoy, state.src)
+					_, err := mi.IncrementalReindexRepo("repo", []string{"decoy.js"})
+					require.NoError(t, err)
+					t.Run("incremental", func(t *testing.T) { check(t, g, state.bare) })
+					t.Run("cold", func(t *testing.T) {
+						cold, _ := open(t)
+						check(t, cold, state.bare)
+					})
+				})
+			}
+			t.Run("bare_to_member", func(t *testing.T) {
+				// The caller and callee IDs and name survive, but the old
+				// bare-name result cannot be reused for the new selector.
+				bumpMtime(t, caller, strings.Replace(jsMemberCaller, "bare() { return work()", "bare(receiver) { return receiver.work()", 1))
+				_, err := mi.IncrementalReindexRepo("repo", []string{"caller.js"})
+				require.NoError(t, err)
+				check(t, g, "unresolved::*.work")
+			})
+		})
+	}
+}
+
+func TestJSTSMemberFunctionRestub(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		for _, route := range []string{"single", "batch"} {
+			t.Run(backend+"/"+route, func(t *testing.T) {
+				root := t.TempDir()
+				provider := filepath.Join(root, "provider.js")
+				writeFile(t, filepath.Join(root, "caller.js"), `function dynamic(receiver) { return receiver.work(); }`)
+				writeFile(t, filepath.Join(root, "decoy.js"), jsMemberDecoy)
+				writeFile(t, provider, `class Provider { work() {} }`)
+				var g graph.Store = graph.New()
+				if backend == "sqlite" {
+					g = newFTSStore(t)
+				}
+				reg := newTestRegistry()
+				reg.Register(languages.NewJavaScriptExtractor())
+				idx := New(g, reg, config.Default().Index, zap.NewNop())
+				t.Cleanup(idx.Close)
+				_, err := idx.Index(root)
+				require.NoError(t, err)
+				idx.ResolveAll()
+				assertJSCallTarget(t, g, "caller.js::dynamic", "provider.js::Provider.work")
+				// Removing the actual method reaches the incoming restub
+				// path; an ordinary provider edit of an unresolved edge does not.
+				bumpMtime(t, provider, `class Provider { other() {} }`)
+				if route == "single" {
+					require.NoError(t, idx.indexFile(provider, true))
+				} else {
+					_, err := idx.IncrementalReindexPaths(root, []string{"provider.js"})
+					require.NoError(t, err)
+				}
+				assertJSCallTarget(t, g, "caller.js::dynamic", "unresolved::*.work")
+			})
+		}
+	}
+}
+
+func TestJSTSMemberFunctionEditDelta(t *testing.T) {
+	builderIsolateGit(t)
+	root := t.TempDir()
+	builderGit(t, root, "init", "--initial-branch=main")
+	builderWriteTree(t, root, map[string]string{"caller.js": jsMemberCaller, "decoy.js": jsMemberDecoy})
+	builderGit(t, root, "add", "-A")
+	builderGit(t, root, "commit", "-q", "-m", "base")
+	store := builderOpenStore(t, "jsts-member")
+	builderIndex(t, store, root)
+	check := func(t *testing.T, g graph.Reader, bare string) {
+		t.Helper()
+		for _, name := range []string{"dynamic", "changed", "alias"} {
+			assertJSCallTarget(t, g, builderRepoPrefix+"/caller.js::"+name, "unresolved::*.work")
+		}
+		assertJSCallTarget(t, g, builderRepoPrefix+"/caller.js::bare", bare)
+	}
+	check(t, store, builderRepoPrefix+"/decoy.js::work")
+	h := newDirtyChainBuilder(t, builderNewBuilder(store), store, root, true)
+	decoy := filepath.Join(root, "decoy.js")
+	writeFile(t, decoy, jsMemberDecoyRenamed)
+	_, _, chain := h.build()
+	check(t, dirtyChainComposed(t, store, chain), "unresolved::work")
+	coldRename := builderOpenStore(t, "jsts-member-rename")
+	builderIndex(t, coldRename, root)
+	check(t, coldRename, "unresolved::work")
+	// Keep this restoration dirty relative to HEAD so it must publish
+	// a second edit delta instead of taking the clean checkout fast path.
+	writeFile(t, decoy, jsMemberDecoy+"\n// restored\n")
+	_, _, chain = h.build()
+	require.Len(t, chain, 2, h.fallbacks)
+	check(t, dirtyChainComposed(t, store, chain), builderRepoPrefix+"/decoy.js::work")
+	coldRestore := builderOpenStore(t, "jsts-member-restore")
+	builderIndex(t, coldRestore, root)
+	check(t, coldRestore, builderRepoPrefix+"/decoy.js::work")
+}

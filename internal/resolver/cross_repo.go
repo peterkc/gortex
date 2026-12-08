@@ -1270,7 +1270,11 @@ func (cr *CrossRepoResolver) resolveEdge(e *graph.Edge, stats *CrossRepoStats, b
 	case strings.HasPrefix(target, "import::"):
 		cr.resolveImport(e, strings.TrimPrefix(target, "import::"), stats)
 	case strings.HasPrefix(target, "*."):
+		member := IsJSTSMemberCall(e)
 		cr.resolveMethodCall(e, strings.TrimPrefix(target, "*."), stats)
+		if member && e.To != oldTo {
+			keepJSTSMemberCall(e)
+		}
 	case e.Kind == graph.EdgeExtends || e.Kind == graph.EdgeImplements || e.Kind == graph.EdgeComposes:
 		// Type-hierarchy edges never resolve to a function/method.
 		// CrossRepoResolver has no type-only resolution path, and a
@@ -1803,6 +1807,10 @@ func (cr *CrossRepoResolver) resolveMethodCall(e *graph.Edge, methodName string,
 			stats.CrossRepoEdges++
 			stats.ByRepo[c.RepoPrefix]++
 		}
+		return
+	}
+	if IsJSTSMemberCall(e) {
+		stats.Unresolved++
 		return
 	}
 	for _, c := range candidates {
