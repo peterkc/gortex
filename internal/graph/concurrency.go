@@ -61,117 +61,97 @@ func (c ConcurrencyAnnotation) Any() bool {
 //
 // An unknown / missing node yields a zero-value annotation.
 func ClassifyConcurrency(r Reader, nodeID string) ConcurrencyAnnotation {
+	if r == nil {
+		return ConcurrencyAnnotation{}
+	}
+	return ClassifyConcurrencyByEdge(r, nodeID, func(id string, dir Direction, match func(*Edge) bool) *Edge {
+		var rows []*Edge
+		if dir == DirectionBackward {
+			rows = r.GetInEdges(id)
+		} else {
+			rows = r.GetOutEdges(id)
+		}
+		for _, e := range rows {
+			if match(e) {
+				return e
+			}
+		}
+		return nil
+	})
+}
+
+// ClassifyConcurrencyByEdge uses the first matching row in reader order for
+// each check, so a snapshot caller can stream instead of loading adjacency.
+func ClassifyConcurrencyByEdge(r NodeGetter, nodeID string, first func(string, Direction, func(*Edge) bool) *Edge) ConcurrencyAnnotation {
 	var ann ConcurrencyAnnotation
-	if r == nil || r.GetNode(nodeID) == nil {
+	n := r.GetNode(nodeID)
+	if n == nil {
 		return ann
 	}
-	if why := spawnedAsConcurrent(r, nodeID); why != "" {
+	if e := first(nodeID, DirectionBackward, func(e *Edge) bool { return e.Kind == EdgeSpawns }); e != nil {
 		ann.CrossConcurrent = true
-		ann.CrossConcurrentWhy = why
+		mode, _ := e.Meta["mode"].(string)
+		ann.CrossConcurrentWhy = concurrentSpawnExplanation(mode)
 	}
-	if field, typeName := receiverLockField(r, r.GetNode(nodeID)); field != "" {
-		ann.SyncGuarded = true
-		ann.SyncGuardedWhy = "receiver type " + typeName +
-			" holds a lock (" + field + "); calls from here are presumptively lock-protected"
+	if n.Kind != KindMethod && n.Kind != KindClosure {
+		return ann
+	}
+	var receiver func(*Node) *Node
+	receiver = func(n *Node) *Node {
+		var typ *Node
+		first(n.ID, DirectionForward, func(e *Edge) bool {
+			if e.Kind != EdgeMemberOf {
+				return false
+			}
+			owner := r.GetNode(e.To)
+			if owner == nil {
+				return false
+			}
+			if owner.Kind == KindType || owner.Kind == KindInterface {
+				typ = owner
+			} else if n.Kind == KindClosure && owner.Kind == KindMethod {
+				typ = receiver(owner)
+			}
+			return typ != nil
+		})
+		return typ
+	}
+	if typ := receiver(n); typ != nil {
+		first(typ.ID, DirectionBackward, func(e *Edge) bool {
+			if e.Kind != EdgeMemberOf {
+				return false
+			}
+			field := r.GetNode(e.From)
+			if field == nil || field.Kind != KindField {
+				return false
+			}
+			ft, _ := field.Meta["field_type"].(string)
+			if !isLockTypeName(ft) {
+				return false
+			}
+			if field.Name != "" {
+				ann.SyncGuarded = true
+				ann.SyncGuardedWhy = "receiver type " + typ.Name + " holds a lock (" + field.Name + "); calls from here are presumptively lock-protected"
+			}
+			return true
+		})
 	}
 	return ann
 }
 
-// spawnedAsConcurrent returns a human-readable explanation when the
-// node is the target of at least one EdgeSpawns edge, and "" otherwise.
-// The explanation names the spawn mode (goroutine / async / promise /
-// worker_pool) recorded on the edge's Meta when available.
-func spawnedAsConcurrent(r Reader, nodeID string) string {
-	for _, e := range r.GetInEdges(nodeID) {
-		if e.Kind != EdgeSpawns {
-			continue
-		}
-		mode, _ := e.Meta["mode"].(string)
-		switch mode {
-		case "goroutine":
-			return "launched as a goroutine — runs on a different goroutine than its caller"
-		case "async":
-			return "launched as an async task — runs off the caller's synchronous path"
-		case "promise":
-			return "launched inside a promise — runs off the caller's synchronous path"
-		case "worker_pool":
-			return "dispatched to a worker pool — runs on a pool thread, not the caller's"
-		default:
-			return "launched across a concurrency boundary (spawned), not called synchronously"
-		}
+func concurrentSpawnExplanation(mode string) string {
+	switch mode {
+	case "goroutine":
+		return "launched as a goroutine — runs on a different goroutine than its caller"
+	case "async":
+		return "launched as an async task — runs off the caller's synchronous path"
+	case "promise":
+		return "launched inside a promise — runs off the caller's synchronous path"
+	case "worker_pool":
+		return "dispatched to a worker pool — runs on a pool thread, not the caller's"
+	default:
+		return "launched across a concurrency boundary (spawned), not called synchronously"
 	}
-	return ""
-}
-
-// receiverLockField finds the parent / receiver type of a method (or a
-// closure whose enclosing scope is a method-bearing type) and reports
-// the first lock-typed field declared on that type. Returns the field
-// name and the type name, or ("", "") when the node is not a method,
-// has no resolvable receiver type, or the type holds no lock.
-func receiverLockField(r Reader, n *Node) (field, typeName string) {
-	if n == nil || (n.Kind != KindMethod && n.Kind != KindClosure) {
-		return "", ""
-	}
-	// A method (or closure) reaches its owner through EdgeMemberOf.
-	// For a closure the owner is usually the enclosing function, not a
-	// type — receiverTypeOf walks one extra hop in that case so a
-	// closure defined inside a method still resolves to the method's
-	// receiver type.
-	typeNode := receiverTypeOf(r, n)
-	if typeNode == nil {
-		return "", ""
-	}
-	// A type's fields point at it via EdgeMemberOf; walk the inbound
-	// member_of edges and inspect each field's declared type.
-	for _, e := range r.GetInEdges(typeNode.ID) {
-		if e.Kind != EdgeMemberOf {
-			continue
-		}
-		fn := r.GetNode(e.From)
-		if fn == nil || fn.Kind != KindField {
-			continue
-		}
-		ft, _ := fn.Meta["field_type"].(string)
-		if isLockTypeName(ft) {
-			return fn.Name, typeNode.Name
-		}
-	}
-	return "", ""
-}
-
-// receiverTypeOf resolves the type a method / closure belongs to. A
-// method points straight at its receiver type via EdgeMemberOf. A
-// closure points at its enclosing function / method; when that owner
-// is itself a method the walk takes one more EdgeMemberOf hop so a
-// closure spawned inside a method is still attributed to the method's
-// receiver type. Returns nil when no KindType / KindInterface owner is
-// reachable within those two hops.
-func receiverTypeOf(r Reader, n *Node) *Node {
-	for _, e := range r.GetOutEdges(n.ID) {
-		if e.Kind != EdgeMemberOf {
-			continue
-		}
-		owner := r.GetNode(e.To)
-		if owner == nil {
-			continue
-		}
-		if owner.Kind == KindType || owner.Kind == KindInterface {
-			return owner
-		}
-		// Closure → enclosing method → receiver type (second hop).
-		if n.Kind == KindClosure && owner.Kind == KindMethod {
-			for _, e2 := range r.GetOutEdges(owner.ID) {
-				if e2.Kind != EdgeMemberOf {
-					continue
-				}
-				t := r.GetNode(e2.To)
-				if t != nil && (t.Kind == KindType || t.Kind == KindInterface) {
-					return t
-				}
-			}
-		}
-	}
-	return nil
 }
 
 // isLockTypeName reports whether a declared field-type string names a

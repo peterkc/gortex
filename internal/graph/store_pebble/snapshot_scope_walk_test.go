@@ -93,3 +93,19 @@ func TestSnapshotScopeWalkParity(t *testing.T) {
 	require.Empty(t, gotAnc)
 	require.NoError(t, s.ReadError())
 }
+
+func TestScanProfileAdjacencyContextStopsAtVisitorRequest(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	seedBuild(b) // The first outgoing row from a is at line 10.
+	require.NoError(t, b.Publish(t.Context()))
+	s := snapshot(t, b)
+	work := &ProfileAdjacencyWork{}
+	var got []*graph.Edge
+	err := s.ScanProfileAdjacencyContext(t.Context(), "a", graph.DirectionForward, work, nil, func(e *graph.Edge, _ [16]byte) (bool, error) {
+		got = append(got, e)
+		return false, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*graph.Edge{{From: "a", To: "c", Kind: graph.EdgeReferences, FilePath: "a.go", Line: 10}}, got)
+	require.Equal(t, 1, work.Rows, "do not read the tail after a clean stop")
+}

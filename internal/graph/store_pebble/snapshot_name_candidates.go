@@ -33,6 +33,17 @@ func (s *Snapshot) scanIndexedNodes(ctx context.Context, prefix []byte, decode d
 	})
 }
 
+// VisitExactNameContext streams exact-name index rows in symbol ID order.
+func (s *Snapshot) VisitExactNameContext(ctx context.Context, name string, visit func(*graph.Node) error) error {
+	prefix := keyStrings([]byte{familyName, nameExact}, name)
+	return s.scanIndexedNodes(ctx, prefix, decodeNode, func(n *graph.Node) (bool, error) {
+		if n.Name != name {
+			return false, invalid("exact-name node differs from its key")
+		}
+		return true, visit(n)
+	})
+}
+
 func asciiNameFold(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' {

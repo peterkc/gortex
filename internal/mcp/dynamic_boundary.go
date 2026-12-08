@@ -21,6 +21,8 @@ const (
 	dispatchFormEventBus       = "event_bus"
 )
 
+const maxDynamicBoundaryCandidates = 8
+
 var (
 	// reflection / getattr / MethodByName / getMethod — name-driven invocation.
 	dynReflectionRe = regexp.MustCompile(`(?:getattr\s*\(\s*\w+\s*,\s*|\.MethodByName\s*\(\s*|\.[gG]etMethod\s*\(\s*)['"]?([\w.$]+)`)
@@ -121,25 +123,43 @@ func (s *Server) dynamicBoundariesForSymbol(ctx context.Context, r graph.Reader,
 	if err != nil {
 		return nil
 	}
-	text, ok := s.overlayContentFor(ctx, absPath)
-	if !ok {
-		raw, err := os.ReadFile(absPath) //nolint:gosec // path resolved from the indexed graph
-		if err != nil {
-			return nil
-		}
-		text = string(raw)
+	resolve := dispatchCandidatesFor(r)
+	if text, ok := s.overlayContentFor(ctx, absPath); ok {
+		return scanDynamicBoundaryBody(node, text, resolve)
 	}
-	lines := strings.Split(text, "\n")
-	start := node.StartLine - 1
-	end := node.EndLine
-	if end <= 0 || end > len(lines) {
-		end = len(lines)
-	}
-	if start < 0 || start >= end {
+	raw, err := os.ReadFile(absPath) //nolint:gosec // path resolved from the indexed graph
+	if err != nil {
 		return nil
 	}
-	body := strings.Join(lines[start:end], "\n")
-	return detectDynamicBoundaries(body, node.FilePath, node.StartLine, dispatchCandidatesFor(r))
+	return scanDynamicBoundaryBody(node, raw, resolve)
+}
+
+// Accept both a Native overlay string and the already verified disk buffer.
+// Slice the body before converting it to the detector's string input.
+func scanDynamicBoundaryBody[T string | []byte](node *graph.Node, text T, resolveCandidates func(form, key string) []string) []DynamicBoundary {
+	if node.StartLine <= 0 || (node.EndLine > 0 && node.EndLine < node.StartLine) {
+		return nil
+	}
+	start := 0
+	for line := 1; line < node.StartLine; line++ {
+		for start < len(text) && text[start] != '\n' {
+			start++
+		}
+		if start == len(text) {
+			return nil
+		}
+		start++
+	}
+	end := start
+	for line := node.StartLine; end < len(text); end++ {
+		if text[end] == '\n' {
+			if line == node.EndLine {
+				break
+			}
+			line++
+		}
+	}
+	return detectDynamicBoundaries(string(text[start:end]), node.FilePath, node.StartLine, resolveCandidates)
 }
 
 // dispatchCandidatesFor returns the graph-backed candidate resolver bound to
@@ -160,7 +180,7 @@ func dispatchCandidatesFor(r graph.Reader) func(form, key string) []string {
 			}
 			if n.Kind == graph.KindFunction || n.Kind == graph.KindMethod {
 				out = append(out, n.ID)
-				if len(out) >= 8 {
+				if len(out) >= maxDynamicBoundaryCandidates {
 					break
 				}
 			}

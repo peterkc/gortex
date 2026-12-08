@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 )
@@ -155,4 +156,23 @@ func TestSnapshotNameGramPostingCap(t *testing.T) {
 		require.LessOrEqual(t, len(reads.scans), 8)
 	}
 	require.NoError(t, s.ReadError())
+}
+
+func TestVisitExactNameContextRejectsMismatchedNode(t *testing.T) {
+	node := &graph.Node{ID: "node", Name: "Pick", Kind: graph.KindFunction}
+	b := newBuild(t, FullProfile)
+	b.AddBatch([]*graph.Node{node}, nil)
+	require.NoError(t, b.Publish(t.Context()))
+
+	// Keep the exact-name index but change the name on the indexed node.
+	renamed := *node
+	renamed.Name = "Other"
+	raw, err := encodeNode(&renamed)
+	require.NoError(t, err)
+	require.NoError(t, b.db.Set(keyStrings([]byte{familyNode}, node.ID), raw, pebble.Sync))
+	err = snapshot(t, b).VisitExactNameContext(t.Context(), node.Name, func(*graph.Node) error {
+		t.Fatal("a node with the wrong exact name reached the visitor")
+		return nil
+	})
+	require.ErrorIs(t, err, errInvalidRecord)
 }

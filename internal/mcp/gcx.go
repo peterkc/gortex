@@ -616,6 +616,10 @@ func encodeFindUsages(sg *query.SubGraph, g graph.NodeGetter) ([]byte, error) {
 // annotations. The third section is omitted entirely when empty so the
 // other traversal tools' wire output is byte-identical to before.
 func encodeSubGraph(tool string, sg *query.SubGraph, g graph.NodeGetter) ([]byte, error) {
+	return encodeSubGraphWithLinkStatus(tool, sg, g, nil)
+}
+
+func encodeSubGraphWithLinkStatus(tool string, sg *query.SubGraph, g graph.NodeGetter, status func(*graph.Edge) string) ([]byte, error) {
 	var buf bytes.Buffer
 	nodes := make([]*graph.Node, 0, len(sg.Nodes))
 	for _, n := range sg.Nodes {
@@ -659,15 +663,22 @@ func encodeSubGraph(tool string, sg *query.SubGraph, g graph.NodeGetter) ([]byte
 	if sg.TextMatchedSuppressed > 0 {
 		edgeMeta = append(edgeMeta, "text_matched_suppressed", fmt.Sprintf("%d", sg.TextMatchedSuppressed))
 	}
-	edgeEnc := newGCX(&buf, tool+".edges",
-		// line + file_path on the edge let the caller distinguish two
-		// call sites with the same (from, to, kind). Without them
-		// walk_graph / get_callers / get_call_chain etc. surfaced
-		// duplicate-looking rows that an agent couldn't tell apart and
-		// couldn't jump to.
-		[]string{"from", "to", "kind", "origin", "tier", "via", "confidence", "label", "line", "file_path"},
-		edgeMeta...,
-	)
+	// Preserve call-site locations and add a status column only when this
+	// pinned projection contains node-free Calls.
+	edgeFields := []string{"from", "to", "kind", "origin", "tier", "via", "confidence", "label", "line", "file_path"}
+	withStatus := false
+	if status != nil {
+		for _, e := range sg.Edges {
+			if status(e) != "" {
+				withStatus = true
+				break
+			}
+		}
+	}
+	if withStatus {
+		edgeFields = append(edgeFields, "link_status")
+	}
+	edgeEnc := newGCX(&buf, tool+".edges", edgeFields, edgeMeta...)
 	for _, e := range sg.Edges {
 		label := e.ConfidenceLabel
 		if label == "" {
@@ -683,7 +694,11 @@ func encodeSubGraph(tool string, sg *query.SubGraph, g graph.NodeGetter) ([]byte
 				via = graph.ViaLabelFor(v)
 			}
 		}
-		if err := edgeEnc.WriteRow(e.From, e.To, string(e.Kind), e.Origin, tier, via, e.Confidence, label, e.Line, e.FilePath); err != nil {
+		row := []any{e.From, e.To, string(e.Kind), e.Origin, tier, via, e.Confidence, label, e.Line, e.FilePath}
+		if withStatus {
+			row = append(row, status(e))
+		}
+		if err := edgeEnc.WriteRow(row...); err != nil {
 			return nil, err
 		}
 	}
