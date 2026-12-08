@@ -92,7 +92,7 @@ func (s *Server) returnRebuildCallers(ctx context.Context, req mcp.CallToolReque
 	if err != nil {
 		return nil, err
 	}
-	read.callersRendered = true
+	read.graphReplyRendered = true
 	budget := effectiveBudget(req)
 	if budget <= 0 || len(body) <= budget {
 		return decorateResultWithScope(mcp.NewToolResultText(string(body)), scope), nil
@@ -164,11 +164,11 @@ func rebuildCallerCount(v any) (int, bool) {
 	}
 }
 
-func returnRebuildCallersTOON(req mcp.CallToolRequest, read *rebuildRead, sg *query.SubGraph, render func(*query.SubGraph) string) *mcp.CallToolResult {
+func returnRebuildGraphTOON(req mcp.CallToolRequest, read *rebuildRead, sg *query.SubGraph, render func(*query.SubGraph) string) *mcp.CallToolResult {
 	prefix := read.textPrefix(req, true, read.partial, read.coverage)
 	budget := effectiveBudget(req)
 	text := renderSubGraphWithinBudget(req, sg, render)
-	read.callersRendered = true
+	read.graphReplyRendered = true
 	if budget <= 0 || len(prefix)+len(text) <= budget {
 		return mcp.NewToolResultText(prefix + text)
 	}

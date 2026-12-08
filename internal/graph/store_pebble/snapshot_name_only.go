@@ -13,6 +13,56 @@ import (
 // pinned a checked relations snapshot. maybeBound is true if the site also has
 // a non-placeholder destination; only the caller can tell if it is visible.
 func (s *Snapshot) VisitOwnedPlaceholderSites(ctx context.Context, owner string, placeholders []string, visit func(edge *graph.Edge, from *graph.Node, maybeBound bool) error) error {
+	return s.visitOwnedPlaceholderRows(ctx, owner, placeholders, func(rank int, e *graph.Edge, id [16]byte, raw []byte) error {
+		if e.Kind != graph.EdgeCalls && e.Kind != graph.EdgeReferences {
+			return nil
+		}
+		from, err := s.ownedPlaceholderSource(ctx, e, owner)
+		if err != nil {
+			return err
+		}
+		first, maybeBound, err := s.ownedPlaceholderAtSite(ctx, e, id, raw, owner, placeholders, rank)
+		if err != nil || !first {
+			return err
+		}
+		return visit(e, from, maybeBound)
+	})
+}
+
+// HasOwnedPlaceholderInbound checks the caveat's evidence, not its projected
+// call sites: an inbound edge of any kind can keep the name from looking unused.
+func (s *Snapshot) HasOwnedPlaceholderInbound(ctx context.Context, owner string, placeholders []string, admit func(*graph.Node) bool) (bool, error) {
+	found := false
+	err := s.visitOwnedPlaceholderRows(ctx, owner, placeholders, func(_ int, e *graph.Edge, id [16]byte, raw []byte) error {
+		from, err := s.ownedPlaceholderSource(ctx, e, owner)
+		if err != nil {
+			return err
+		}
+		match, err := point(s, outEdgeKey(e, id), func(value []byte) (bool, error) { return bytes.Equal(value, raw), nil })
+		if err != nil {
+			return err
+		}
+		if !match {
+			return invalid("name-only owner edge missing or different in primary rows")
+		}
+		found = found || admit(from)
+		return nil
+	})
+	return found && err == nil, err
+}
+
+func (s *Snapshot) ownedPlaceholderSource(ctx context.Context, e *graph.Edge, owner string) (*graph.Node, error) {
+	from, err := s.GetNodeContext(ctx, e.From)
+	if err != nil {
+		return nil, err
+	}
+	if from == nil || from.ID != e.From || from.RepoPrefix != owner {
+		return nil, invalid("name-only edge source differs from its owner")
+	}
+	return from, nil
+}
+
+func (s *Snapshot) visitOwnedPlaceholderRows(ctx context.Context, owner string, placeholders []string, visit func(rank int, e *graph.Edge, id [16]byte, raw []byte) error) error {
 	for rank, placeholder := range placeholders {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -39,24 +89,7 @@ func (s *Snapshot) VisitOwnedPlaceholderSites(ctx context.Context, owner string,
 			if e.To != placeholder || !bytes.HasPrefix(key, prefix) || !bytes.Equal(key[len(prefix):], id[:]) {
 				return false, invalid("name-only owner index differs from its edge")
 			}
-			if e.Kind != graph.EdgeCalls && e.Kind != graph.EdgeReferences {
-				return true, nil
-			}
-			from, err := s.GetNodeContext(ctx, e.From)
-			if err != nil {
-				return false, err
-			}
-			if from == nil || from.ID != e.From || from.RepoPrefix != owner {
-				return false, invalid("name-only edge source differs from its owner")
-			}
-			first, maybeBound, err := s.ownedPlaceholderAtSite(ctx, e, id, raw, owner, placeholders, rank)
-			if err != nil {
-				return false, err
-			}
-			if !first {
-				return true, nil
-			}
-			return true, visit(e, from, maybeBound)
+			return true, visit(rank, e, id, raw)
 		}); err != nil {
 			return err
 		}

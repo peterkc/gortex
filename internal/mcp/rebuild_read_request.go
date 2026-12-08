@@ -49,7 +49,7 @@ type rebuildRead struct {
 	manifestOnly       bool
 	budgetTOON         bool
 	symbolPageRendered bool
-	callersRendered    bool
+	graphReplyRendered bool
 
 	exploreRankRequired      bool
 	exploreRelationsRequired bool
@@ -97,8 +97,8 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 		if invalid != nil {
 			return finishRebuildRead(ctx, leaf, read, invalid, nil)
 		}
-		if pilotSymbolRefusal(leaf.Params.Name) {
-			return finishRebuildPilotSymbolRefusal(ctx, leaf, read)
+		if err := rebuildPilotLeafError(leaf.Params.Name, read.witness.Profile); err != nil {
+			return finishRebuildRead(ctx, leaf, read, nil, err)
 		}
 	}
 	// Outer controls were removed. Read controls lowered from a facade
@@ -320,7 +320,7 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 	}
 	// Pinned symbol pages have already fitted the rider against the rows
 	// committed to the cursor. Errors still go through normal decoration.
-	if profile && !res.IsError && (req.Params.Name == "search_symbols" && read.symbolPageRendered || req.Params.Name == "get_callers" && read.callersRendered) {
+	if profile && !res.IsError && (req.Params.Name == "search_symbols" && read.symbolPageRendered || (req.Params.Name == "get_callers" || req.Params.Name == "find_usages") && read.graphReplyRendered) {
 		return res, nil
 	}
 	return read.decorate(req, res, profile, incomplete || read.nameOnly || read.manifestOnly, coverage), nil

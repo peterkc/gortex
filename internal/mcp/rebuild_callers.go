@@ -401,12 +401,11 @@ func (r rebuildCallerRows) zeroCaveat(ctx context.Context, seed *graph.Node) (*g
 		}
 	}
 	if seed.Kind == graph.KindFunction || seed.Kind == graph.KindMethod {
-		err = snap.VisitOwnedPlaceholderSites(ctx, r.read.checkout.RepoPrefix, graph.UnresolvedNameCandidateIDs(seed), func(_ *graph.Edge, n *graph.Node, _ bool) error {
-			if r.owns(n) {
-				rows.unbound = 1
-			}
-			return nil
-		})
+		var found bool
+		found, err = snap.HasOwnedPlaceholderInbound(ctx, r.read.checkout.RepoPrefix, graph.UnresolvedNameCandidateIDs(seed), r.owns)
+		if found {
+			rows.unbound = 1
+		}
 	}
 	return graph.CaveatForZeroEdgeResolved(rows, seed.ID), errors.Join(err, snap.ReadError())
 }

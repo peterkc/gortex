@@ -222,6 +222,11 @@ func (s *Server) returnSubGraph(ctx context.Context, req mcp.CallToolRequest, sg
 	// format below surfaces an openable path. The canonical graph nodes
 	// are copied, never mutated.
 	sg.Nodes = s.withAbsPaths(ctx, sg.Nodes)
+	return s.returnPreparedSubGraph(ctx, req, sg, nil)
+}
+
+// A nil getter retains Native's request-view lookup, only for an encoder that needs it.
+func (s *Server) returnPreparedSubGraph(ctx context.Context, req mcp.CallToolRequest, sg *query.SubGraph, getter graph.NodeGetter) (*mcp.CallToolResult, error) {
 	// Diagram formats render the subgraph directly — one place serves
 	// every traversal tool (callers/dependencies/usages/...), so a
 	// `gortex query ... --format mermaid|dot` gets a real diagram.
@@ -262,19 +267,23 @@ func (s *Server) returnSubGraph(ctx context.Context, req mcp.CallToolRequest, sg
 		if tool == "" {
 			tool = "subgraph"
 		}
-		getter := s.nodeGetterFor(ctx)
+		if getter == nil {
+			getter = s.nodeGetterFor(ctx)
+		}
 		if pinnedCallers {
 			return s.gcxResponseWithBudget(req)(encodeSubGraphWithLinkStatus(tool, sg, getter, rebuildCallerLinkStatus))
 		}
 		return s.gcxResponseWithBudget(req)(encodeSubGraph(tool, sg, getter))
 	}
 	if s.isTOON(ctx, req) {
-		getter := s.nodeGetterFor(ctx)
+		if getter == nil {
+			getter = s.nodeGetterFor(ctx)
+		}
 		if pinnedCallers {
 			render := func(t *query.SubGraph) string {
 				return subGraphToTOONWithLinkStatus(t, getter, rebuildCallerLinkStatus)
 			}
-			return returnRebuildCallersTOON(req, read, sg, render), nil
+			return returnRebuildGraphTOON(req, read, sg, render), nil
 		}
 		render := func(t *query.SubGraph) string { return subGraphToTOON(t, getter) }
 		return mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, render)), nil
@@ -1069,14 +1078,16 @@ func qualifiedName(n *graph.Node) string {
 // or group without recomputing the mapping.
 func enrichSubGraphEdges(sg *query.SubGraph) {
 	for _, e := range sg.Edges {
-		e.ConfidenceLabel = graph.ConfidenceLabelFor(e.Kind, e.Confidence)
-		e.Origin = e.EffectiveOrigin()
-		e.Tier = graph.ResolvedBy(e.Origin)
-		if e.Meta != nil {
-			if v, _ := e.Meta["via"].(string); v != "" {
-				e.Via = graph.ViaLabelFor(v)
-			}
-		}
+		enrichUsageEdge(e)
+	}
+}
+
+func enrichUsageEdge(e *graph.Edge) {
+	e.ConfidenceLabel = graph.ConfidenceLabelFor(e.Kind, e.Confidence)
+	e.Origin = e.EffectiveOrigin()
+	e.Tier = graph.ResolvedBy(e.Origin)
+	if v, _ := e.Meta["via"].(string); v != "" {
+		e.Via = graph.ViaLabelFor(v)
 	}
 }
 
@@ -3425,6 +3436,9 @@ func (s *Server) handleGetClassHierarchy(ctx context.Context, req mcp.CallToolRe
 }
 
 func (s *Server) handleFindUsages(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if read := rebuildReadFromContext(ctx); read != nil && read.checkout.pilot {
+		return s.handleRebuildUsages(ctx, req, read)
+	}
 	id, err := s.symbolIDArg(ctx, req)
 	if err != nil {
 		return mcp.NewToolResultError("id is required"), nil
@@ -3539,29 +3553,7 @@ func (s *Server) handleFindUsages(ctx context.Context, req mcp.CallToolRequest) 
 	// the summary stays a statement about the whole usage set while the
 	// page below it is bounded. limit:0 opts out, mirroring max_bytes.
 	truncateUsageRows(sg, req.GetInt("limit", 50), id)
-	// group_by:"file" buckets the usages by the file each reference
-	// originates in -- an opt-in shape for callers that want a
-	// per-file rollup. The flat SubGraph stays the default so
-	// existing consumers are unaffected.
-	if gb := strings.ToLower(strings.TrimSpace(req.GetString("group_by", ""))); gb == "file" {
-		return s.respondScopedJSONOrTOON(ctx, req, groupUsagesByFile(sg), resolved)
-	}
-	// compact is an explicit caller choice, so it beats the session's
-	// gcx default — the same precedence returnSubGraph applies.
-	if s.isGCX(ctx, req) && !isCompact(req) {
-		res, err := s.gcxResponseWithBudget(req)(encodeFindUsages(sg, getter))
-		return withScopeResult(res, err, resolved)
-	}
-	// Plain JSON gets curated usage rows that promote the resolved
-	// from_type_flavor / from_ui_component to top-level node fields, so
-	// they survive the meta-stripping degrade step. TOON / compact /
-	// diagram formats go through the shared subgraph renderer.
-	format := req.GetString("format", "")
-	if !s.isTOON(ctx, req) && !isCompact(req) && format != "mermaid" && format != "dot" {
-		sg.Nodes = s.withAbsPaths(ctx, sg.Nodes)
-		return s.respondScopedJSONOrTOON(ctx, req, newUsageResponse(sg, getter), resolved)
-	}
-	return s.returnScopedSubGraph(ctx, req, sg, resolved)
+	return s.returnUsageReply(ctx, req, sg, getter, resolved, nil)
 }
 
 // usageNode wraps a find_usages node with the resolved from_* fields
