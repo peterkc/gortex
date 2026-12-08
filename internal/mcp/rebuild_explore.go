@@ -40,58 +40,76 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	}
 	needle := shapeExploreQuery(task)
 	class := exploreQueryClass(needle)
+	ranked := read.exploreRankRequired || read.witness.Stage == store_pebble.StageSearch && class == rerank.QueryClassConcept
 	switch class {
 	case rerank.QueryClassSymbol:
-		// The folded candidate index matches bare names, not paths or qualified names.
 		if !sourceDeclarationQueryText(needle) || strings.ContainsAny(needle, ".:") {
 			return nil, fmt.Errorf("pinned Explore declaration query shape: %w", errors.ErrUnsupported)
 		}
 	case rerank.QueryClassConcept:
-		// Ordinary prose stays declaration-only. Only an explicit capability needs rank.
+		// Before Search an ordinary concept task stays on the declaration arm.
 	default:
 		return nil, fmt.Errorf("pinned Explore declaration query shape: %w", errors.ErrUnsupported)
 	}
 	read.partial = true
 	opts := queryOptionsForResolvedScope(resolved)
 	session, bound := s.sessionScopeOptions(ctx)
+	allowed := rebuildFileScopeAllows(opts, read.checkout) && (!bound || rebuildFileScopeAllows(session, read.checkout))
+	if allowed && read.checkout.RepoPrefix != "" {
+		opts.RepoAllow = map[string]bool{read.checkout.RepoPrefix: true}
+	}
+	opts.SearchNodeFilter = func(n *graph.Node) bool {
+		return (n.RepoPrefix == "") == (read.checkout.RepoPrefix == "") && rebuildExploreSourceNode(n)
+	}
+	limit := clampInt(req.GetInt("max_symbols", exploreDefaultMaxSymbols), 1, exploreMaxMaxSymbols)
 	var nodes []*graph.Node
-	if class == rerank.QueryClassSymbol && rebuildFileScopeAllows(opts, read.checkout) &&
-		(!bound || rebuildFileScopeAllows(session, read.checkout)) {
-		// Intersect the resolved and session scopes with the selected checkout before limiting matches.
-		if read.checkout.RepoPrefix != "" {
-			opts.RepoAllow = map[string]bool{read.checkout.RepoPrefix: true}
+	var targets []exploreTarget
+	if ranked {
+		if read.witness.Relations == nil || !read.witness.Relations.IsolationChecked {
+			return nil, &store_pebble.ErrLinksNotAvailable{}
 		}
-		opts.SearchNodeFilter = func(n *graph.Node) bool {
-			if n.FilePath == "" || (n.RepoPrefix == "") != (read.checkout.RepoPrefix == "") || !exploreLocalizableKind(n.Kind) {
-				return false
-			}
-			switch n.Kind {
-			case graph.KindContract, graph.KindContractBridge, graph.KindConfigKey:
-				return false
-			default:
-				return true
-			}
+		if err := read.snapshot.RequireRelationCoverageContext(ctx, nil, nil); err != nil {
+			return nil, err
 		}
-		limit := clampInt(req.GetInt("max_symbols", exploreDefaultMaxSymbols), 1, exploreMaxMaxSymbols)
-		var err error
-		nodes, _, err = nameOnlySymbolCandidates(ctx, read.snapshot, needle, limit, opts)
+		matches, err := read.exploreMatchesAvailable(ctx)
 		if err != nil {
 			return nil, err
 		}
-	}
-	var targets []exploreTarget
-	if read.exploreRelationsRequired || (len(nodes) > 0 && read.witness.Stage != store_pebble.StageFileGraph) {
-		var missing *store_pebble.ErrLinksNotAvailable
-		err := read.snapshot.RequireRelationCoverageContext(ctx, nil, nil)
-		switch {
-		case errors.As(err, &missing) && !read.exploreRelationsRequired:
-			read.coverage = missing.Error()
-		case err != nil:
-			return nil, err
-		default:
-			targets, err = read.exploreRings(ctx, opts, nodes)
+		if allowed {
+			nodes, err = s.rebuildExploreRankedNodes(ctx, read, task, needle, class, limit, matches)
 			if err != nil {
 				return nil, err
+			}
+			targets, err = read.exploreRings(ctx, opts, nodes, matches)
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if class == rerank.QueryClassSymbol && allowed {
+			var err error
+			nodes, _, err = nameOnlySymbolCandidates(ctx, read.snapshot, needle, limit, opts)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if read.exploreRelationsRequired || (len(nodes) > 0 && read.witness.Stage != store_pebble.StageFileGraph) {
+			var missing *store_pebble.ErrLinksNotAvailable
+			err := read.snapshot.RequireRelationCoverageContext(ctx, nil, nil)
+			switch {
+			case errors.As(err, &missing) && !read.exploreRelationsRequired:
+				read.coverage = missing.Error()
+			case err != nil:
+				return nil, err
+			default:
+				matches, err := read.exploreMatchesAvailable(ctx)
+				if err != nil {
+					return nil, err
+				}
+				targets, err = read.exploreRings(ctx, opts, nodes, matches)
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -99,7 +117,13 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 		return nil, err
 	}
 	instruction, heading := rebuildExploreHitInstruction, "DECLARATION-ONLY"
-	if len(nodes) == 0 {
+	scope := "declarations"
+	if ranked {
+		instruction, heading, scope = rebuildExploreRankHit, "RANKED LEXICAL LOCALIZATION", "ranked_lexical"
+		if len(nodes) == 0 {
+			instruction = rebuildExploreRankMiss
+		}
+	} else if len(nodes) == 0 {
 		instruction = rebuildExploreMissInstruction
 	} else if slices.ContainsFunc(targets, func(t exploreTarget) bool { return len(t.callers)+len(t.callees) != 0 }) {
 		instruction, heading = rebuildExploreRingInstruction, "DECLARATIONS AND DIRECT RELATIONS"
@@ -156,7 +180,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	body, err := json.Marshal(struct {
 		localizationExploreEnvelope
 		Scope string `json:"scope"`
-	}{envelope, "declarations"})
+	}{envelope, scope})
 	if err != nil {
 		return nil, err
 	}
@@ -164,24 +188,41 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	return attachLocalizationHostEnvelope(mcp.NewToolResultText(string(body)), completion, nil), nil
 }
 
+func rebuildExploreSourceNode(n *graph.Node) bool {
+	if n.FilePath == "" || !exploreLocalizableKind(n.Kind) {
+		return false
+	}
+	switch n.Kind {
+	case graph.KindContract, graph.KindContractBridge, graph.KindConfigKey:
+		return false
+	default:
+		return true
+	}
+}
+
+func (read *rebuildRead) exploreMatchesAvailable(ctx context.Context) (bool, error) {
+	if err := read.snapshot.RequireStage(store_pebble.StageContracts); err != nil {
+		var pending *store_pebble.ErrStagePending
+		if errors.As(err, &pending) {
+			return false, nil
+		}
+		return false, err
+	}
+	_, err := read.snapshot.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{read.checkout.RepoPrefix}}, true)
+	if errors.Is(err, contracts.ErrContractCoverageIncomplete) && !read.exploreRelationsRequired {
+		read.coverage = contracts.ErrContractCoverageIncomplete.Error()
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // exploreRings adds only evidence from stages and coverage this request has checked.
-func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptions, nodes []*graph.Node) ([]exploreTarget, error) {
+func (read *rebuildRead) exploreRings(ctx context.Context, opts query.QueryOptions, nodes []*graph.Node, matches bool) ([]exploreTarget, error) {
 	incoming := []graph.EdgeKind{graph.EdgeCalls, graph.EdgeReferences}
 	outgoing := []graph.EdgeKind{graph.EdgeCalls}
-	var pending *store_pebble.ErrStagePending
-	if err := read.snapshot.RequireStage(store_pebble.StageContracts); err == nil {
-		_, err := read.snapshot.ContractCoverageContext(ctx, contracts.ReadScope{RepoPrefixes: []string{read.checkout.RepoPrefix}}, true)
-		switch {
-		case err == nil:
-			incoming = append(incoming, graph.EdgeMatches)
-			outgoing = append(outgoing, graph.EdgeMatches)
-		case errors.Is(err, contracts.ErrContractCoverageIncomplete) && !read.exploreRelationsRequired:
-			read.coverage = contracts.ErrContractCoverageIncomplete.Error()
-		default:
-			return nil, err
-		}
-	} else if !errors.As(err, &pending) {
-		return nil, err
+	if matches {
+		incoming = append(incoming, graph.EdgeMatches)
+		outgoing = append(outgoing, graph.EdgeMatches)
 	}
 	targets := make([]exploreTarget, len(nodes))
 	for i, n := range nodes {

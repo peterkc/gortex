@@ -55,6 +55,12 @@ type Context struct {
 		GetInEdgesByNodeIDs(ids []string) map[string][]*graph.Edge
 	}
 
+	// EdgeSummaries replaces adjacency reads for FanIn, FanOut, MinHash,
+	// and Provenance when non-nil. It must match the edges Graph would
+	// provide for this exact candidate batch; absent IDs have no edges.
+	// Graph must still be set. Set this before Prepare or Rerank.
+	EdgeSummaries map[string]EdgeSummary
+
 	// QueryClass is the detected shape of the query (symbol / concept
 	// / path / signature). It scales the bm25 and semantic signal
 	// weights inside Pipeline.Rerank. The zero value QueryClassUnknown
@@ -518,8 +524,8 @@ func (c *Context) prepare(cands []*Candidate) {
 	// fan-out. When the bundle only covers some IDs (vector or
 	// fallback hits get appended without bundle edges), we fetch
 	// only the uncovered tail and merge into the existing cache.
-	// Skipped when Graph is nil — fan signals contribute 0.
-	if c.Graph != nil && len(ids) > 0 {
+	// Skipped when Graph is nil or EdgeSummaries already supplies the reductions.
+	if c.Graph != nil && c.EdgeSummaries == nil && len(ids) > 0 {
 		missingOut := missingEdgeIDs(ids, c.outEdgeCache)
 		missingIn := missingEdgeIDs(ids, c.inEdgeCache)
 		// Backfill — when the cache already covers everything, both
@@ -583,12 +589,15 @@ func (c *Context) prepare(cands []*Candidate) {
 		timing.mark(&timing.Bookkeeping)
 	}
 	for _, id := range ids {
-		if fi := len(c.inEdgeCache[id]); fi > c.fanInMax {
-			c.fanInMax = fi
+		var fi, fo int
+		if c.EdgeSummaries != nil {
+			summary := c.EdgeSummaries[id]
+			fi, fo = summary.InDegree, summary.OutDegree
+		} else {
+			fi, fo = len(c.inEdgeCache[id]), len(c.outEdgeCache[id])
 		}
-		if fo := len(c.outEdgeCache[id]); fo > c.fanOutMax {
-			c.fanOutMax = fo
-		}
+		c.fanInMax = max(c.fanInMax, fi)
+		c.fanOutMax = max(c.fanOutMax, fo)
 	}
 
 	if timing != nil {

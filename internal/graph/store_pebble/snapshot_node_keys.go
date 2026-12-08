@@ -15,6 +15,19 @@ var (
 	_ graph.PrefixDiagnosticsReader  = (*Snapshot)(nil)
 )
 
+// GetNodeLightContext checks the stored node key and returns only its scalar
+// fields. Use it for ownership/presence probes that do not consume metadata.
+func (s *Snapshot) GetNodeLightContext(ctx context.Context, id string) (*graph.Node, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	n, err := point(s, keyStrings([]byte{familyNode}, id), decodeNodeLight)
+	if err == nil && n != nil && n.ID != id {
+		return nil, invalid("node differs from its key")
+	}
+	return n, err
+}
+
 func (s *Snapshot) GetNodeKindsByIDsContext(ctx context.Context, ids []string) (map[string]graph.NodeKindRow, error) {
 	if ctx == nil {
 		ctx = context.Background()
