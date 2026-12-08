@@ -1,0 +1,9 @@
+# b3 MVP reads patch2 (get_callers) head 3fdf731f pre-handoff GREEN (race): mcp = patch2/SELECTORS mcp line; graph, query, store_pebble WHOLE (native-shared code; their SELECTORS lines are inside the whole packages)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMVPCallersScopeAndPublication|TestRebuildMVPCallersRefusesUnchecked|TestRebuildMVPCallersDynamicRefusal|TestRebuildMVPCallersNativeBudgetAndRider|TestRebuildMVPCallersExactOwnerAndNameOnly|TestRebuildMVPCallersNodeFreeBuiltin|TestNativeGetCallersTightJSONBudget|TestGetCallersNativeDynamicBoundaries|TestGetCallers_ReportsNameOnlyCandidateCount|TestGetCallers_MinTierTextMatchedReturnsNameOnlyRows|TestRebuildMVPPilotSymbolModesRefuse|TestRebuildMVPPilotHeadFollowsLease|TestRebuildMCPTracePathStagesAndLease)$
+pkg ./internal/graph .
+pkg ./internal/query .
+pkg ./internal/graph/store_pebble .
