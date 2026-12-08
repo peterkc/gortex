@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/graphview"
+	"github.com/zzet/gortex/internal/search/rerank"
 )
 
 // WithPilotAdmission marks a pin selected by the checkout owner. Keep this
@@ -62,18 +66,80 @@ func rebuildPilotLeafError(leaf string, profile store_pebble.Profile) error {
 	return nil
 }
 
+// The registry is broader than D164. Decide on the lowered request, not
+// the facade name, and refuse unknown tools and modes by default.
+func rebuildPilotAllowsRequest(req, leaf mcp.CallToolRequest, read *rebuildRead, capabilities capabilityRequest) bool {
+	switch leaf.Params.Name {
+	case "search_symbols", "get_callers", "find_usages", "get_file_summary", "trace_path":
+		return true
+	case "explore":
+		// An unknown facade mode may retain the same tool name when lowering.
+		switch facadeRequestOperation(req.Params.Name, req) {
+		case "task", "localize":
+		default:
+			return false
+		}
+		task := strings.TrimSpace(leaf.GetString("task", ""))
+		if task == "" || classifyExploreArtifactIntent(task).active {
+			return false
+		}
+		needle := shapeExploreQuery(task)
+		requireRank := slices.Contains(capabilities.required, graphview.CapSearchSymbols)
+		switch exploreQueryClass(needle) {
+		case rerank.QueryClassConcept:
+			return requireRank || read.witness.Stage == store_pebble.StageSearch
+		case rerank.QueryClassSymbol:
+			return requireRank && sourceDeclarationQueryText(needle) && !strings.ContainsAny(needle, ".:")
+		}
+	}
+	return false
+}
+
+// prepareRebuildLeaf applies the same lowered mode check to a fresh or held
+// pin. For an unmarked pin it only extracts the existing facade controls.
+func (s *Server) prepareRebuildLeaf(req, leaf mcp.CallToolRequest, read *rebuildRead, capabilities capabilityRequest) (mcp.CallToolRequest, capabilityRequest, *mcp.CallToolResult, error) {
+	if read.checkout.pilot {
+		var invalid *mcp.CallToolResult
+		leaf, invalid = s.rebuildPilotLeaf(req, leaf)
+		if invalid != nil {
+			return leaf, capabilities, invalid, nil
+		}
+		if err := rebuildPilotLeafError(leaf.Params.Name, read.witness.Profile); err != nil {
+			return leaf, capabilities, nil, err
+		}
+	}
+	// Outer controls were removed. Read controls lowered from a facade
+	// even if the facade and leaf share a name, as Explore does.
+	if leaf.Params.Name != req.Params.Name || isFacadeToolName(req.Params.Name) {
+		nested, err := takeCapabilityRequest(&leaf)
+		if err != nil {
+			return leaf, capabilities, mcp.NewToolResultError(err.Error()), nil
+		}
+		capabilities.required = append(capabilities.required, nested.required...)
+		capabilities.optional = append(capabilities.optional, nested.optional...)
+		capabilities.requireComplete = capabilities.requireComplete || nested.requireComplete
+	}
+	if read.checkout.pilot && !rebuildPilotAllowsRequest(req, leaf, read, capabilities) {
+		return leaf, capabilities, nil, fmt.Errorf("%s not served on the pilot pin: %w", leaf.Params.Name, errors.ErrUnsupported)
+	}
+	return leaf, capabilities, nil, nil
+}
+
 func (s *Server) tryRebuildRead(ctx context.Context, req mcp.CallToolRequest, fixture, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error, bool) {
 	if read := rebuildReadFromContext(ctx); read != nil {
 		if read.checkout.pilot {
-			leaf, invalid := s.rebuildPilotLeaf(req, s.contractConsumerRequest(req))
-			if invalid != nil {
-				res, err := finishRebuildRead(ctx, leaf, read, invalid, nil)
-				return res, err, true
-			}
-			if err := rebuildPilotLeafError(leaf.Params.Name, read.witness.Profile); err != nil {
-				res, finishErr := finishRebuildRead(ctx, leaf, read, nil, err)
+			leaf, caps, invalid, err := s.prepareRebuildLeaf(req, s.contractConsumerRequest(req), read, capabilities)
+			if invalid != nil || err != nil {
+				res, finishErr := finishRebuildRead(ctx, leaf, read, invalid, err)
 				return res, finishErr, true
 			}
+			// Keep per-call capability flags separate from the held read.
+			current := *read
+			if err := checkRebuildReadCapabilities(ctx, leaf, &current, caps, unsupported); err != nil {
+				res, finishErr := finishRebuildRead(ctx, leaf, &current, nil, err)
+				return res, finishErr, true
+			}
+			ctx = context.WithValue(ctx, rebuildReadKey{}, &current)
 		}
 		res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 		return res, err, true

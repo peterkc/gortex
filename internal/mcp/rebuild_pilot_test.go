@@ -155,32 +155,35 @@ func TestRebuildMVPPilotHeadFollowsLease(t *testing.T) {
 		selected = next
 		return (RebuildSnapshotPin{Snapshot: snap, Release: func() { releases++ }, RepoPrefix: "repo"}).WithPilotAdmission(), nil
 	}
-	checkFiles := func(t *testing.T, wantID string) {
+	checkRefusal := func(t *testing.T, wantID string) {
 		t.Helper()
 		before := opens
 		ctx := WithSessionID(t.Context(), t.Name())
 		args := map[string]any{"query": "a.go", "format": "json", "max_bytes": 0}
-		got := rebuildWireJSONContext(t, ctx, srv, "find_files", args, false)
-		requireRebuildFiles(t, got, []string{"repo/" + file}, map[string]any{
+		got := rebuildWireJSONContext(t, ctx, srv, "find_files", args, true)
+		require.Equal(t, "unsupported", got["error_code"])
+		require.Contains(t, got["message"], "find_files not served on the pilot pin")
+		require.NotContains(t, got, "files")
+		require.Equal(t, map[string]any{
 			"stage": "manifest", "pending": []any{"file_graph", "relations", "contracts", "derived", "search"},
-			"complete": false, "head_id": wantID,
-		})
+			"head_id": wantID,
+		}, got["freshness"])
 		require.Equal(t, before+1, opens, "each request opens one lease")
 		require.Equal(t, opens, releases, "the request releases the selected lease")
 	}
-	checkFiles(t, oldID)
-	checkFiles(t, nextID)
+	checkRefusal(t, oldID)
+	checkRefusal(t, nextID)
 
 	// Change the sidecar only between requests; the checked witness remains valid.
 	t.Run("legacy_without_sidecar", func(t *testing.T) {
 		require.NoError(t, os.Remove(sidecar))
-		checkFiles(t, "unavailable")
+		checkRefusal(t, "unavailable")
 	})
 	t.Run("sidecar_for_different_witness", func(t *testing.T) {
 		wrongDigest := strings.Repeat("a", 64)
 		require.NotEqual(t, nextDigest, wrongDigest)
 		require.NoError(t, os.WriteFile(sidecar, []byte(nextID+"\n"+wrongDigest+"\n"), 0o600))
-		checkFiles(t, "unavailable")
+		checkRefusal(t, "unavailable")
 		refusal := rebuildWireJSON(t, srv, "get_symbol", map[string]any{"id": "seed"}, true)
 		require.Equal(t, "unsupported", refusal["error_code"])
 		require.Equal(t, map[string]any{
@@ -196,7 +199,7 @@ func TestRebuildMVPPilotHeadFollowsLease(t *testing.T) {
 		require.NoError(t, os.WriteFile(sidecar, []byte(nextID+"\n"+nextDigest+"\n"), 0o600))
 		next.path = alias
 		next.reopen(t)
-		checkFiles(t, nextID)
+		checkRefusal(t, nextID)
 	})
 }
 
