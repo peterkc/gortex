@@ -516,13 +516,16 @@ func (mi *MultiIndexer) runCrossRepoResolve(reconcileContracts bool) {
 }
 
 func (mi *MultiIndexer) runCrossRepoResolveContext(ctx context.Context, reconcileContracts bool) error {
-	return mi.resolveCrossRepoContext(ctx, reconcileContracts, false)
+	return mi.resolveCrossRepoContext(ctx, reconcileContracts, nil)
 }
 
-func (mi *MultiIndexer) resolveCrossRepoContext(ctx context.Context, reconcileContracts, reportWithheld bool) error {
+func (mi *MultiIndexer) resolveCrossRepoContext(ctx context.Context, reconcileContracts bool, masterStats *resolver.ResolveStats) error {
 	cr := mi.newCrossRepoResolver()
 	if cr == nil {
 		return nil
+	}
+	if masterStats != nil {
+		cr.SetLocalBuiltinCollisions(masterStats.JSTSMemberBuiltinCollisions)
 	}
 	mi.mu.RLock()
 	indexers := make([]*Indexer, 0, len(mi.indexers))
@@ -544,10 +547,11 @@ func (mi *MultiIndexer) resolveCrossRepoContext(ctx context.Context, reconcileCo
 	if err != nil {
 		return err
 	}
-	// Report from the workspace's last name retry, not also the master pass.
-	// Post-enrichment catch-up may retry the same selectors; keep it quiet.
-	if reportWithheld {
-		logJSTSMemberCallsWithheld(mi.logger, stats.JSTSMemberCallsWithheld)
+	// Report once after the workspace retry. Master stats also cover builtin
+	// collisions absent from the retry's narrower candidate set. Post-enrichment
+	// catch-up (nil master stats) may retry these selectors; keep it quiet.
+	if masterStats != nil {
+		logJSTSMemberCallsWithheld(mi.logger, len(masterStats.JSTSMemberBuiltinCollisions)+stats.JSTSMemberCallsWithheld)
 	}
 	if reconcileContracts {
 		mi.ReconcileContractEdges()

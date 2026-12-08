@@ -290,20 +290,52 @@ func TestJSTSMemberFunctionInlineHTML(t *testing.T) {
 }
 
 func TestJSTSMemberFunctionWithheldNotice(t *testing.T) {
+	const mapAlias = `function map() { return 1; } function alias() { const api = { map }; return api.map(); }`
 	for _, backend := range []string{"memory", "sqlite"} {
 		for _, entry := range []string{"standalone", "workspace", "workspace_scoped"} {
 			for _, tc := range []struct {
-				name  string
-				count int
-			}{{"withheld", 2}, {"no_match", 0}} {
+				name      string
+				workDecoy bool
+				tsMap     bool
+				source    string
+				mapTarget string
+				count     int
+			}{
+				{name: "withheld", workDecoy: true, count: 2},
+				{name: "no_match"},
+				{
+					name:      "builtin_collision",
+					source:    mapAlias,
+					mapTarget: "*.map",
+					count:     1,
+				},
+				{
+					name:      "builtin_collision_and_work",
+					workDecoy: true,
+					source:    mapAlias,
+					mapTarget: "*.map",
+					count:     3,
+				},
+				{
+					name:      "builtin_collision_ts_candidate",
+					tsMap:     true,
+					source:    `function alias() { const api = { map }; return api.map(); }`,
+					mapTarget: "*.map",
+					count:     1,
+				},
+				{name: "builtin_only", source: `function alias(xs) { return xs.map(f); }`, mapTarget: "builtin"},
+			} {
 				t.Run(backend+"/"+entry+"/"+tc.name, func(t *testing.T) {
 					root := t.TempDir()
 					writeFile(t, filepath.Join(root, "caller.js"), `function first(receiver) { return receiver.work(); }
 function second(receiver) { return receiver.work(); }
-function missing(receiver) { return receiver.absent(); }`)
-					if tc.count > 0 {
+function missing(receiver) { return receiver.absent(); }`+"\n"+tc.source)
+					if tc.workDecoy {
 						writeFile(t, filepath.Join(root, "decoy.js"), jsMemberDecoy)
 						writeFile(t, filepath.Join(root, "other.js"), jsMemberDecoy)
+					}
+					if tc.tsMap {
+						writeFile(t, filepath.Join(root, "decoy.ts"), `function map() { return 1; }`)
 					}
 					var g graph.Store = graph.New()
 					if backend == "sqlite" {
@@ -313,6 +345,7 @@ function missing(receiver) { return receiver.absent(); }`)
 					log := zap.New(core)
 					reg := newTestRegistry()
 					reg.Register(languages.NewJavaScriptExtractor())
+					reg.Register(languages.NewTypeScriptExtractor())
 					idx := New(g, reg, config.Default().Index, log)
 					t.Cleanup(idx.Close)
 					if entry != "standalone" {
@@ -332,6 +365,17 @@ function missing(receiver) { return receiver.absent(); }`)
 							require.NoError(t, mi.RunPreEnrichResolve(t.Context(), nil, nil))
 						}
 						require.NoError(t, mi.RunGlobalResolveContext(t.Context()))
+					}
+					if tc.mapTarget != "" {
+						prefix := ""
+						if entry != "standalone" {
+							prefix = "repo/"
+						}
+						want := graph.UnresolvedMarker + tc.mapTarget
+						if tc.mapTarget == "builtin" {
+							want = graph.StubID(strings.TrimSuffix(prefix, "/"), graph.StubKindBuiltin, "js", "array", "map")
+						}
+						assertJSCallTarget(t, g, prefix+"caller.js::alias", want)
 					}
 					notices := logs.FilterMessage("JS/TS member-call rule withheld free-function name matches").All()
 					if tc.count == 0 {
