@@ -285,3 +285,37 @@ func TestRebuildTSAliasConfigsNormalizedCap(t *testing.T) {
 	require.ErrorContains(t, err, `retained normalized config "tsconfig.json"`)
 	require.Zero(t, raw) // each checked body fit the separate raw allowance
 }
+
+func TestRebuildTSAliasConfigsOptionalProofDoesNotRefuseCapture(t *testing.T) {
+	const rootConfig = `{"compilerOptions":{"paths":{"x":["./lib/f.ts"]}}}`
+	rootNative, err := tsalias.ParseFrozenAliasConfig([]byte(rootConfig))
+	require.NoError(t, err)
+	// Tune the last Native config's baseUrl so mandatory rows use the whole
+	// retained budget. All raw configs are well below the per-config limit.
+	prefix := `{"compilerOptions":{"paths":{"y":[`
+	targets := strings.Repeat(`"a",`, 106000) + `"a"]},"baseUrl":"`
+	config := func(padding string) string { return prefix + targets + padding + `"}}` }
+	wide, err := tsalias.ParseFrozenAliasConfig([]byte(config("x")))
+	require.NoError(t, err)
+	const ts, js, nested = "tsconfig.json", "jsconfig.json", "app/tsconfig.json"
+	left := rebuildTSAliasConfigRetainedLimit - len(".") - len("app") - 2*len(ts) - 2*len(js) - 2*len("app/") -
+		rebuildTSAliasConfigRowCharge - rebuildTSAliasConfigCharge(rootNative) - 2*rebuildTSAliasConfigCharge(wide)
+	require.Positive(t, left)
+	require.Less(t, left+len(config("x")), tsalias.MaxFrozenAliasConfigBytes)
+	src, frozen := newRebuildTSAliasFixture(t, t.TempDir(), map[string]string{ts: rootConfig, js: config("x"), nested: config("x" + strings.Repeat("x", left))})
+	var ns rebuildResolverNamespace
+	require.NoError(t, ns.add(rebuildNamespaceRow{"app", rebuildNamespaceDirectory}))
+	ids := make(map[string]*rebuildInput)
+	for key, in := range frozen {
+		require.NoError(t, ns.add(rebuildNamespaceRow{key, rebuildNamespaceRegular}))
+		ids[key] = &in
+	}
+	require.NoError(t, ns.add(rebuildNamespaceRow{"app", rebuildNamespaceCloseExact}))
+	require.NoError(t, ns.add(rebuildNamespaceRow{".", rebuildNamespaceCloseExact}))
+	require.NoError(t, ns.freeze())
+	raw := int64(rebuildCppRawLimit)
+	rows, err := captureRebuildTSAliasConfigs(t.Context(), src.FrozenRoot(), true, &ns, []rebuildInput{{Path: "app/main.ts", Language: "typescript"}}, ids, nil, &raw)
+	require.NoError(t, err, "Native config capture must stay admitted")
+	require.Equal(t, rootNative, rows[ts].Config)
+	require.Nil(t, rows[ts].CallAliases)
+}
