@@ -1,0 +1,6 @@
+# b3 MVP reads patch4 full MATRIX on a9b413c4: impl OVERLAYS.txt (3); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-summary-collect-twice 93b1264721c0a0a5723ed33c6ccf343dbff3f8c2849da2147a1e67e4a31b6145 TestRebuildFileSummaryReducerCounts ./internal/mcp rebuild_file_summary_test.go:49
+overlay mutant-summary-reverse-d61 2854fb5703479ac7698bcf989a641bcd5c7e83ed5e8bb2cd0c2997fb4b3f5494 TestRebuildFileSummaryReducerD61FirstWinner ./internal/mcp rebuild_file_summary_test.go:104
+overlay mutant-summary-admit-default 5f55ea6798b86ca819ab2280e9b8a3b2b6d92bde9ba5dcfbeca857886951cf05 TestRebuildMVPFileSummaryPinnedProfile ./internal/mcp rebuild_file_summary_wire_test.go:70

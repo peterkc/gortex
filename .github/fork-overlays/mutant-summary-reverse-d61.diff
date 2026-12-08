@@ -1,0 +1,19 @@
+diff --git a/internal/mcp/rebuild_file_summary.go b/internal/mcp/rebuild_file_summary.go
+--- a/internal/mcp/rebuild_file_summary.go
++++ b/internal/mcp/rebuild_file_summary.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"slices"
+ 
+ 	"github.com/zzet/gortex/internal/graph"
+ 	"github.com/zzet/gortex/internal/query"
+@@ -109,6 +110,7 @@
+ 		if err := scan(id, graph.DirectionForward, rows.outgoing); err != nil {
+ 			return rebuildFileSummaryBatches{}, err
+ 		}
++		slices.Reverse(rows.outgoing[id])
+ 		if err := scan(id, graph.DirectionBackward, rows.incoming); err != nil {
+ 			return rebuildFileSummaryBatches{}, err
+ 		}
