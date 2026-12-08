@@ -19,7 +19,7 @@ import (
 const (
 	// Old sidecars and saved rows are incompatible: rebuild required.
 	rebuildInputSidecarName  = "build-inputs"
-	rebuildInputSidecarMagic = "gortex/build-inputs/v2\n"
+	rebuildInputSidecarMagic = "gortex/build-inputs/v3\n"
 
 	rebuildInputEncodedLimit = 64 << 20
 	rebuildFollowedManifest  = rebuildCppHeuristicDir + 1

@@ -171,6 +171,24 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 			}
 			return aliases.receiverScopeClear(caller), nil
 		},
+		JSTSCallAlias: func(file, spec string) (string, error) {
+			caller, err := rawPath(file)
+			if err != nil {
+				return "", err
+			}
+			point := aliases.callAliasSubstitution(caller, spec)
+			if point == "" {
+				return "", nil
+			}
+			if err := loadNamespace(); err != nil {
+				return "", err
+			}
+			file, err = rebuildCallAliasFile(point, ns.probeFile)
+			if err != nil || file == "" {
+				return "", err
+			}
+			return rebuildCallAliasGraphPath(census, file), nil
+		},
 		PathAlias: func(file, spec string) (string, string, error) {
 			caller, err := rawPath(file)
 			if err != nil {

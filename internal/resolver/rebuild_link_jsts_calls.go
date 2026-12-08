@@ -279,8 +279,26 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	if err != nil {
 		return "", err
 	}
-	// Only a relative import can prove a call binding. An alias hit also
-	// owns a receiver miss: do not fall back to builtin/external lookup.
+	// Native's alias stem only identifies a site needing proof; it does not
+	// identify the file. Leave Node builtins and colon-specifier limits alone.
+	if prove := c.frontier.imports.jstsCallAlias; aliased && prove != nil &&
+		!isNodeCoreModule(module) && !strings.ContainsRune(module, ':') {
+		file, err := prove(file, module)
+		if err != nil {
+			return "", err
+		}
+		if file != "" {
+			n, err := c.node(ctx, file)
+			if err != nil {
+				return "", err
+			}
+			if n != nil && n.Kind == graph.KindFile && n.ID == file && n.FilePath == file &&
+				isJSTSPath(file) && n.RepoPrefix == source.RepoPrefix {
+				return file, nil
+			}
+		}
+	}
+	// An unproved alias hit owns the receiver miss. Do not fall back.
 	if aliased || target != nil && !strings.HasPrefix(module, "./") && !strings.HasPrefix(module, "../") {
 		c.incomplete = true
 		return "", nil

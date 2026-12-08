@@ -30,6 +30,9 @@ type RebuildMainInputs struct {
 	// JSTSReceiverScopeClear proves frozen config ancestry cannot redirect a
 	// bare receiver. A nil callback preserves direct native-parity behavior.
 	JSTSReceiverScopeClear func(file string) (bool, error)
+	// JSTSCallAlias returns a separately proved exact source file or no proof.
+	// Unlike PathAlias, it cannot return an extension-stripped stem.
+	JSTSCallAlias func(file, module string) (string, error)
 	// HeldImportPoint and MarkImportIsolation observe missed graph points
 	// without adding them to candidate election.
 	HeldImportPoint     func(id string, file bool) (string, error)
@@ -79,6 +82,7 @@ func runRebuildMain(ctx context.Context, build *store_pebble.BuildStore, opts st
 	imports := rebuildMainImportInputs{
 		requireRelativeCallEndpoint: in.RequireRelativeCallEndpoint,
 		jstsReceiverScopeClear:      in.JSTSReceiverScopeClear,
+		jstsCallAlias:               in.JSTSCallAlias,
 
 		jsts:                     rebuildJSTSImportInputs{pathAlias: in.PathAlias, rewriteNpm: in.RewriteNpm, heldPoint: in.HeldImportPoint},
 		markImportIsolation:      in.MarkImportIsolation,
