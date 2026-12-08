@@ -1,0 +1,7 @@
+# b3 Full pilot controls (side branch) head a005a4bd PRE-HANDOFF GREEN (race): 3 Full control tests + ./internal/graph whole (fence)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^(TestRebuildMVPPilotFullRankedExplore|TestRebuildMVPPilotFullGetCallers|TestRebuildMVPPilotFullTracePath)$
+pkg ./internal/graph .
