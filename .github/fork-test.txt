@@ -1,0 +1,12 @@
+# xblb.5 PR TEST on 3de8845c: resolver, parser/languages, graph whole + indexer in four name groups, race (fork-main set, same as #141)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver .
+pkg ./internal/parser/languages .
+pkg ./internal/graph .
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
