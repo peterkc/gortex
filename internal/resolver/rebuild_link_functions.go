@@ -165,9 +165,9 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 				choices = withArity
 			}
 			switch {
-			case choices.file.id != "":
+			case choices.fileCount != 0:
 				pick = choices.file
-				if choices.fileCount == 1 && e.Kind == graph.EdgeCalls && e.Origin == "" {
+				if pick.id != "" && choices.fileCount == 1 && e.Kind == graph.EdgeCalls && e.Origin == "" {
 					e.Origin, e.Confidence = graph.OriginASTResolved, 0.9
 				}
 			case rebuildJSTSLocalOnly(&e):
@@ -352,7 +352,9 @@ func (c *rebuildFunctionChoices) consider(e *graph.Edge, n *graph.Node, target, 
 		c.first = pick
 	}
 	if n.FilePath != "" && n.FilePath == e.FilePath {
-		if c.file.id == "" {
+		// Count the hit so filtering out a bare JS/TS method cannot
+		// fall through to another rank or change a surviving pick's confidence.
+		if c.file.id == "" && (n.Kind != graph.KindMethod || member || !rebuildJSTSSource(e.FilePath)) {
 			c.file = pick
 		}
 		c.fileCount++

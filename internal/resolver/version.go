@@ -51,8 +51,8 @@ import (
 // give different values, or that reaches a dropped name, no longer dereferences.
 // A Go field read or write whose only evidence is a same-directory match among
 // two or more same-named fields stays unresolved.
-// The rebuild leaves JS/TS interface ties and unproved directory field,
-// off-file callable and loose extern matches pending.
+// The rebuild withholds JS/TS interface ties, unproved directory fields,
+// bare same-file methods, off-file callable guesses and loose extern matches.
 const ResolutionSemanticsVersion = 13
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
