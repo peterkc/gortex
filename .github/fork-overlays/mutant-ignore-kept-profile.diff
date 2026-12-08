@@ -1,0 +1,13 @@
+diff --git a/internal/graph/store_pebble/walk.go b/internal/graph/store_pebble/walk.go
+--- a/internal/graph/store_pebble/walk.go
++++ b/internal/graph/store_pebble/walk.go
+@@ -112,9 +112,6 @@
+ 		if !bytes.Equal(key, want) {
+ 			return false, invalid("adjacency edge differs from its key")
+ 		}
+-		if !s.profile.keepsEdge(e.Kind) {
+-			return true, nil
+-		}
+ 		if work != nil {
+ 			work.pending++
+ 			work.PeakRows = max(work.PeakRows, work.pending)

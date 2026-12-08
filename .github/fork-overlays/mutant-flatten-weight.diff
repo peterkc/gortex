@@ -1,0 +1,12 @@
+diff --git a/internal/analysis/adjacency_streamed.go b/internal/analysis/adjacency_streamed.go
+--- a/internal/analysis/adjacency_streamed.go
++++ b/internal/analysis/adjacency_streamed.go
+@@ -120,7 +120,7 @@
+ 	}
+ 	result, _ := assembleBoundedAdjacency(&AdjacencySnapshot{}, seen, func(add func(string, string, float64)) {
+ 		for _, row := range edges {
+-			add(row.from, row.edge.To, row.edge.Weight)
++			add(row.from, row.edge.To, 1)
+ 		}
+ 	}, true, BoundedAdjacencyStats{})
+ 	return result, nil
