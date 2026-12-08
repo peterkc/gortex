@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/zzet/gortex/internal/pathkey"
 )
 
 const (
-	rebuildNamespaceKeyLimit      = 4096
+	rebuildNamespaceKeyLimit      = pathkey.FrozenNamespaceKeyLimit
 	rebuildNamespaceEntryLimit    = 256 << 10
 	rebuildNamespaceKeyBytesLimit = 16 << 20
 )
@@ -220,6 +222,5 @@ func rebuildObservedCandidateProbe(n *rebuildResolverNamespace, census *rebuildE
 }
 
 func validRebuildNamespaceKey(key string) bool {
-	return len(key) > 0 && len(key) <= rebuildNamespaceKeyLimit && key != "." && key != ".." &&
-		!path.IsAbs(key) && !strings.HasPrefix(key, "../") && !strings.ContainsAny(key, "\\:\x00") && path.Clean(key) == key
+	return pathkey.ValidFrozenNamespaceKey(key)
 }
