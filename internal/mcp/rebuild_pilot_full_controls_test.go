@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -29,8 +30,8 @@ func checkFullPilotControlRider(t *testing.T, got map[string]any, headID string)
 	require.Equal(t, headID, got["freshness"].(map[string]any)["head_id"])
 }
 
-// Task prose differs by design. Compare complete candidate and relation rows,
-// not the Native answer draft, file map, completion text or the pin rider.
+// This row check is only for the unmodified Native task evidence. The pinned
+// reply is compared in full against the independent Addendum 7C projection.
 var fullPilotExploreTaskRows = regexp.MustCompile(`(?m)^(?:[0-9]+\. .*  ·  id: .*|   \^ callers: .*|   v calls:   .*)$`)
 
 func TestRebuildMVPPilotFullRankedExplore(t *testing.T) {
@@ -60,10 +61,17 @@ func TestRebuildMVPPilotFullRankedExplore(t *testing.T) {
 	require.Len(t, ranked, 2)
 	wantTask := fullPilotExploreTaskRows.FindAllString(wantRebuildExploreRankedWire(t, "task", task, ranked), -1)
 	require.Len(t, wantTask, 5)
-	const nativeSession = "full-explore-native"
-	srv.NoteSessionToolPolicy(nativeSession, FacadeSurfaceVersion, "hide")
-	native := rebuildExploreText(t, srv, WithSessionID(t.Context(), nativeSession), "task", task, false)
-	require.Equal(t, wantTask, fullPilotExploreTaskRows.FindAllString(native, -1), "Native ranked task rows")
+	for _, op := range []string{"task", "localize"} {
+		id := "full-explore-native-" + op
+		srv.NoteSessionToolPolicy(id, FacadeSurfaceVersion, "hide")
+		frame := callToolFrame(t, srv, WithSessionID(t.Context(), id), "explore", map[string]any{"operation": op, "task": task})
+		t.Logf("unmodified Native %s: %s", op, frame)
+		native := rebuildWireText(t, frame, false)
+		require.NotEmpty(t, native)
+		if op == "task" {
+			require.Equal(t, wantTask, fullPilotExploreTaskRows.FindAllString(native, -1), "Native ranked task rows")
+		}
+	}
 
 	bindFullPilotControl(srv, f, "repo")
 	headID := mvpCallerHeadID(t, f)
@@ -72,25 +80,46 @@ func TestRebuildMVPPilotFullRankedExplore(t *testing.T) {
 			srv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
 			ctx := WithSessionID(t.Context(), t.Name())
 			args := map[string]any{"operation": op, "task": task, "options": map[string]any{requiredCapabilitiesArgName: []string{"search.symbols"}}}
-			if op == "task" {
-				got := rebuildWireText(t, callToolFrame(t, srv, ctx, "explore", args), false)
-				require.True(t, strings.HasPrefix(got, "stage=search pending=[] head_id="+headID+" complete=false index.profile=full\n"), got)
-				require.Equal(t, wantTask, fullPilotExploreTaskRows.FindAllString(got, -1), "pinned ranked task rows")
-				return
-			}
-
-			// Native localize has separate, source-dependent presentation and
-			// refinement passes. The pinned projection keeps the ranked order.
-			var want map[string]any
-			require.NoError(t, json.Unmarshal([]byte(wantRebuildExploreRankedWire(t, op, task, ranked)), &want))
-			got := rebuildWireJSONContext(t, ctx, srv, "explore", args, false)
-			checkFullPilotControlRider(t, got, headID)
-			require.Equal(t, "ranked_lexical", got["scope"])
-			for _, key := range []string{"evidence", "symbols", "files"} {
-				require.Equal(t, want[key], got[key], "pinned ranked localize %s", key)
-			}
+			want := wantFullPilotRankedExploreFrame(t, op, task, headID, ranked)
+			got := callToolFrame(t, srv, ctx, "explore", args)
+			require.JSONEq(t, want, got, "complete pinned ranked %s reply", op)
 		})
 	}
+}
+
+// D162 / Addendum 7C §3 replaces Native task's full-source answer, file map
+// and completion prose with the ranked lexical header and hit/miss advisory.
+// Localize uses the same ranked rows with no source or outline fields, scope
+// ranked_lexical and open localized/continue_task completion (including host
+// metadata), not Native's full-source or terminal reply. The 7C Search rider
+// stays exact; Full changes only the profile label and adds the pin's head_id.
+// These departures are built into want, never stripped from got.
+func wantFullPilotRankedExploreFrame(t *testing.T, op, task, headID string, ranked []*rerank.Candidate) string {
+	t.Helper()
+	body := wantRebuildExploreRankedWire(t, op, task, ranked)
+	meta := map[string]any{"gortex_facade": map[string]string{
+		"canonical_tool": "explore", "facade": "explore", "operation": op, "surface_version": "facade-v1",
+	}}
+	if op == "task" {
+		body = strings.Replace(body, "stage=search pending=[] complete=false index.profile=default\n",
+			"stage=search pending=[] head_id="+headID+" complete=false index.profile=full\n", 1)
+	} else {
+		body = strings.Replace(body, `"freshness":{"complete":false,"pending":[],"stage":"search"},"index":{"profile":"default"}`,
+			fmt.Sprintf(`"freshness":{"complete":false,"head_id":%q,"pending":[],"stage":"search"},"index":{"profile":"full"}`, headID), 1)
+		var advisory struct {
+			Completion json.RawMessage `json:"completion"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &advisory))
+		meta["gortex/localization"] = json.RawMessage(`{"version":1,"fallback_format":"{file}:{line} — {id} ({signature})","evidence":null,"contract":{"completion":` + string(advisory.Completion) + `,"terminal":false}}`)
+	}
+	frame, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1,
+		"result": map[string]any{
+			"_meta": meta, "content": []map[string]string{{"type": "text", "text": body}},
+		},
+	})
+	require.NoError(t, err)
+	return string(frame)
 }
 
 func TestRebuildMVPPilotFullGetCallers(t *testing.T) {

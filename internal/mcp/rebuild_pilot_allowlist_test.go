@@ -13,7 +13,14 @@ import (
 )
 
 func TestRebuildMVPPilotRegistryAllowlist(t *testing.T) {
-	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil)
+	for _, profile := range []store_pebble.Profile{store_pebble.DefaultProfile, store_pebble.FullProfile} {
+		t.Run(string(profile), func(t *testing.T) { testRebuildMVPPilotRegistryAllowlist(t, profile) })
+	}
+}
+
+func testRebuildMVPPilotRegistryAllowlist(t *testing.T, profile store_pebble.Profile) {
+	t.Helper()
+	f := stageRebuildProfile(t, profile, 1, store_pebble.StageSearch, nil)
 	srv := rebuildFixtureServer(t, f, nil)
 	wantHead, _ := readPilotPublicationSidecar(t, f.path)
 	srv.pinRebuildAllowsPilot = true
@@ -201,7 +208,14 @@ func TestRebuildMVPPilotRankedExploreAllowlist(t *testing.T) {
 }
 
 func TestRebuildMVPPilotRefusalPrecedence(t *testing.T) {
-	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageRelations, nil)
+	for _, profile := range []store_pebble.Profile{store_pebble.DefaultProfile, store_pebble.FullProfile} {
+		t.Run(string(profile), func(t *testing.T) { testRebuildMVPPilotRefusalPrecedence(t, profile) })
+	}
+}
+
+func testRebuildMVPPilotRefusalPrecedence(t *testing.T, profile store_pebble.Profile) {
+	t.Helper()
+	f := stageRebuildProfile(t, profile, 1, store_pebble.StageRelations, nil)
 	srv := rebuildFixtureServer(t, f, nil)
 	srv.pinRebuildAllowsPilot = true
 	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {

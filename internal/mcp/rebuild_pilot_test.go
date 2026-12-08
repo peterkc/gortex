@@ -29,7 +29,14 @@ func readPilotPublicationSidecar(t *testing.T, headDir string) (id, digest strin
 }
 
 func TestRebuildMVPPilotSymbolModesRefuse(t *testing.T) {
-	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil)
+	for _, profile := range []store_pebble.Profile{store_pebble.DefaultProfile, store_pebble.FullProfile} {
+		t.Run(string(profile), func(t *testing.T) { testRebuildMVPPilotSymbolModesRefuse(t, profile) })
+	}
+}
+
+func testRebuildMVPPilotSymbolModesRefuse(t *testing.T, profile store_pebble.Profile) {
+	t.Helper()
+	f := stageRebuildProfile(t, profile, 1, store_pebble.StageSearch, nil)
 	srv := rebuildFixtureServer(t, f, nil)
 	wantHead, _ := readPilotPublicationSidecar(t, f.path)
 	root := t.TempDir()
@@ -48,6 +55,7 @@ func TestRebuildMVPPilotSymbolModesRefuse(t *testing.T) {
 		{"full", "get_symbol", "get_symbol", map[string]any{"id": "seed", "detail": "full"}},
 		{"compat", "read", "get_symbol", map[string]any{"operation": "symbol_metadata_compat", "target": map[string]any{"symbol": "seed"}}},
 		{"source", "read", "get_symbol_source", map[string]any{"operation": "source", "target": map[string]any{"symbol": "seed"}}},
+		{"raw_source", "get_symbol_source", "get_symbol_source", map[string]any{"id": "seed"}},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {

@@ -89,3 +89,53 @@ func TestRebuildMVPFileSummaryPinnedProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildMVPFileSummaryFullProfileFacts(t *testing.T) {
+	t.Setenv("GORTEX_GRAPH_SHARDS", "1")
+	t.Setenv("GORTEX_TOOLS", "full")
+	t.Setenv("GORTEX_LAZY_TOOLS", "0")
+	t.Setenv("GORTEX_AUTOINDEX", "0")
+	ctx := t.Context()
+	facts := summaryWireFacts()
+	target, caller := facts.Nodes[0], facts.Nodes[1]
+	target.Kind = graph.KindType
+	param := &graph.Node{ID: caller.ID + "::input", Name: "input", Kind: graph.KindParam,
+		FilePath: summaryWirePath, RepoPrefix: "repo", Language: "typescript", StartLine: 2}
+	facts.Nodes = append(facts.Nodes, param)
+	facts.File.NodeCount = len(facts.Nodes)
+	facts.Edges[0].Kind = graph.EdgeReturns
+	wantReturns := []summaryOrderRow{{caller.ID, target.ID, graph.EdgeReturns, 2}}
+
+	full := publishMVPUsageFixture(t, facts, store_pebble.FullProfile)
+	def := publishMVPUsageFixture(t, facts, store_pebble.DefaultProfile)
+	for _, f := range []*rebuildProfileFixture{full, def} {
+		snap := f.head.OpenSnapshotWithPublicationID()
+		t.Cleanup(func() { require.NoError(t, snap.Close()) })
+		nodes := make(map[string]graph.NodeKind)
+		require.NoError(t, snap.VisitOwnedFileNodesContext(ctx, "repo", summaryWirePath, func(n *graph.Node) error {
+			nodes[n.ID] = n.Kind
+			return nil
+		}))
+		var rows []summaryOrderRow
+		require.NoError(t, snap.VisitProfileAdjacencyContext(ctx, caller.ID, graph.DirectionForward, nil, nil, func(e *graph.Edge, _ [16]byte) error {
+			rows = append(rows, summaryOrderRow{e.From, e.To, e.Kind, e.Line})
+			return nil
+		}))
+		wantNodes := map[string]graph.NodeKind{caller.ID: graph.KindFunction, target.ID: graph.KindType}
+		if f == full {
+			wantNodes[param.ID] = graph.KindParam
+			require.Equal(t, wantReturns, rows, "Full snapshot adjacency")
+		} else {
+			require.Empty(t, rows, "Default snapshot adjacency")
+		}
+		require.Equal(t, wantNodes, nodes, "file nodes in the %s snapshot", f.profile)
+	}
+
+	native := summaryOrderPayload(t, serverForGraph(t, usageWireNativeGraph(facts)), summaryWirePath)
+	got := summaryOrderPayload(t, usageWirePilotServer(t, full), summaryWirePath)
+	usageWireStripRider(t, got, full)
+	require.Equal(t, wantReturns, summaryOrderRows(t, got), "Full pinned summary must render the saved Returns edge")
+	delete(native, "etag")
+	delete(got, "etag")
+	require.Equal(t, native, got, "match the Native wire fields outside the validator and pin rider")
+}
