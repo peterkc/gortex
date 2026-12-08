@@ -514,7 +514,7 @@ func (e *Engine) FindUsagesScoped(nodeID string, opts QueryOptions) *SubGraph {
 	fromIDs := make([]string, 0, len(edges)+1)
 	seenFrom := make(map[string]struct{}, len(edges))
 	for _, edge := range edges {
-		if !isUsageEdgeKind(edge.Kind) {
+		if !IsUsageEdgeKind(edge.Kind) {
 			continue
 		}
 		if _, dup := seenFrom[edge.From]; dup {
@@ -552,7 +552,7 @@ func (e *Engine) FindUsagesScoped(nodeID string, opts QueryOptions) *SubGraph {
 		// callers via the legacy reads_config path; find_usages on a
 		// Service returns Ingresses routing to it (EdgeDependsOn);
 		// find_usages on an Image returns workloads pulling it.
-		if isUsageEdgeKind(edge.Kind) {
+		if IsUsageEdgeKind(edge.Kind) {
 			if dropContractOnCode && isFrameworkContractEdgeKind(edge.Kind) {
 				continue
 			}
@@ -2167,12 +2167,12 @@ func expandCallSites(edges []*graph.Edge) []*graph.Edge {
 	return out
 }
 
-// isUsageEdgeKind reports whether an edge kind counts as a "usage"
+// IsUsageEdgeKind reports whether an edge kind counts as a "usage"
 // for FindUsages — the same predicate the legacy inline if-chain
 // evaluated. Hoisted into a function so the kind set can be reused
 // across the pre-filter pass and the materialisation pass without
 // drifting.
-func isUsageEdgeKind(k graph.EdgeKind) bool {
+func IsUsageEdgeKind(k graph.EdgeKind) bool {
 	switch k {
 	case graph.EdgeCalls, graph.EdgeReferences,
 		graph.EdgeInstantiates,

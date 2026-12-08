@@ -7,6 +7,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
 // WithPilotAdmission marks a pin selected by the checkout owner. Keep this
@@ -43,15 +44,22 @@ func (s *Server) rebuildPilotLeaf(req, leaf mcp.CallToolRequest) (mcp.CallToolRe
 }
 
 func pilotReadLeaf(leaf string) bool {
-	return leaf == "get_callers" || pilotSymbolRefusal(leaf)
+	return leaf == "find_usages" || leaf == "get_callers" || pilotSymbolRefusal(leaf)
 }
 
 func pilotSymbolRefusal(leaf string) bool {
 	return leaf == "get_symbol" || leaf == "get_symbol_source"
 }
 
-func finishRebuildPilotSymbolRefusal(ctx context.Context, leaf mcp.CallToolRequest, read *rebuildRead) (*mcp.CallToolResult, error) {
-	return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("%s on the pilot pin: %w", leaf.Params.Name, errors.ErrUnsupported))
+// Decide before invoking the direct handler or any facade target lookup.
+func rebuildPilotLeafError(leaf string, profile store_pebble.Profile) error {
+	if pilotSymbolRefusal(leaf) {
+		return fmt.Errorf("%s on the pilot pin: %w", leaf, errors.ErrUnsupported)
+	}
+	if leaf == "find_usages" && profile != store_pebble.FullProfile {
+		return fmt.Errorf("%s needs the Full profile (head profile: %s): %w", leaf, profile, errors.ErrUnsupported)
+	}
+	return nil
 }
 
 func (s *Server) tryRebuildRead(ctx context.Context, req mcp.CallToolRequest, fixture, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error, bool) {
@@ -62,9 +70,9 @@ func (s *Server) tryRebuildRead(ctx context.Context, req mcp.CallToolRequest, fi
 				res, err := finishRebuildRead(ctx, leaf, read, invalid, nil)
 				return res, err, true
 			}
-			if pilotSymbolRefusal(leaf.Params.Name) {
-				res, err := finishRebuildPilotSymbolRefusal(ctx, leaf, read)
-				return res, err, true
+			if err := rebuildPilotLeafError(leaf.Params.Name, read.witness.Profile); err != nil {
+				res, finishErr := finishRebuildRead(ctx, leaf, read, nil, err)
+				return res, finishErr, true
 			}
 		}
 		res, err := s.invokeAcknowledgedLeaf(ctx, req, h)

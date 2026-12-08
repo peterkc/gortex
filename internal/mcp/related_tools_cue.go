@@ -53,8 +53,11 @@ func (s *Server) attachRelatedToolsCue(ctx context.Context, sg *query.SubGraph, 
 	if sg.Caveat != nil || sg.TierFiltered != nil {
 		return
 	}
+	s.attachUsageCueForCount(ctx, sg, s.dispatchImplementorCount(ctx, id))
+}
+
+func (s *Server) attachUsageCueForCount(ctx context.Context, sg *query.SubGraph, n int) {
 	const minImplementors = 2
-	n := s.dispatchImplementorCount(ctx, id)
 	if n < minImplementors {
 		return
 	}
