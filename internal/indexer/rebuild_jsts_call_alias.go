@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/zzet/gortex/internal/parser/tsalias"
 	"github.com/zzet/gortex/internal/pathkey"
@@ -84,4 +85,42 @@ func rebuildCallAliasGraphPath(census *rebuildExtractorCensus, file string) stri
 		}
 	}
 	return ""
+}
+
+// The frozen stat probe compares exact bytes, regardless of the host's name
+// equivalence. Refuse an alternate spelling at any component of a call proof.
+// Fold ASCII only; a non-ASCII sibling makes that directory unproved instead
+// of assuming Go's Unicode rules match the filesystem's normalization rules.
+func (n *rebuildResolverNamespace) callAliasProbe() func(string) (bool, error) {
+	spellings := make(map[string]string, len(n.entries))
+	unknown := make(map[string]bool)
+	nonASCII := func(r rune) bool { return r >= utf8.RuneSelf }
+	for key := range n.entries {
+		dir, name := path.Split(key)
+		if strings.ContainsFunc(name, nonASCII) {
+			unknown[path.Dir(key)] = true
+			continue
+		}
+		folded := dir + strings.ToLower(name)
+		if _, exists := spellings[folded]; exists {
+			spellings[folded] = "" // more than one listed spelling
+		} else {
+			spellings[folded] = key
+		}
+	}
+	return func(key string) (bool, error) {
+		for p := key; p != "."; p = path.Dir(p) {
+			dir, name := path.Split(p)
+			parent := path.Dir(p)
+			entry := n.entries[parent]
+			if (parent == "." || entry.kind == rebuildNamespaceDirectory) && entry.close == rebuildNamespaceUnknown ||
+				unknown[parent] || strings.ContainsFunc(name, nonASCII) {
+				return false, rebuildNamespaceNoAnswer{}
+			}
+			if listed, ok := spellings[dir+strings.ToLower(name)]; ok && listed != p {
+				return false, rebuildNamespaceNoAnswer{}
+			}
+		}
+		return n.probeFile(key)
+	}
 }

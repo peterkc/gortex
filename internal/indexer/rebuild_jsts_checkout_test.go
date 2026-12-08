@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -170,6 +171,10 @@ func TestRebuildJSTSCheckoutCallAlias(t *testing.T) {
 			"node_modules/pkg/package.json": `{"exports":"./other.ts"}`,
 			"node_modules/pkg/other.ts":     "export function F() { return 2; }",
 		}},
+		{"caseFoldedRival", "@lib/exact", `"@lib/exact":["./lib/g"]`, "", pending, "lib/g.js::F", map[string]string{
+			"lib/g.js": "export function F() { return 1; }",
+			"lib/G.ts": "export function F() { return 2; }",
+		}},
 		{"competingStem", "@lib/exact", exact, "", pending, target, map[string]string{"lib/f.tsx": "export function F() { return 2; }"}},
 		{"twoTargets", "@lib/exact", `"@lib/exact":["./lib/f.ts","./lib/other.ts"]`, "", pending, target, nil},
 		{"discardedTarget", "@lib/exact", `"@lib/exact":["./lib/f.ts","./lib/*"]`, "", pending, target, nil},
@@ -178,6 +183,15 @@ func TestRebuildJSTSCheckoutCallAlias(t *testing.T) {
 		{"multiWildcard", "@lib/a/tail*", `"@lib/*/tail*":["./lib/*.ts"]`, "", pending, "lib/a.ts::F", map[string]string{"lib/a.ts": "export function F() {}"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "caseFoldedRival" {
+				root := t.TempDir()
+				writeRebuildTSAliasFixtureFile(t, root, "G.ts", "")
+				if _, err := os.Stat(filepath.Join(root, "g.ts")); errors.Is(err, os.ErrNotExist) {
+					t.Skip("fixture requires a case-insensitive filesystem")
+				} else {
+					require.NoError(t, err)
+				}
+			}
 			files := map[string]string{
 				"app/use.ts":    fmt.Sprintf("import { F } from %q;\nexport function Caller() { return F(); }", tc.spec),
 				"lib/f.ts":      "export function F() { return 1; }",

@@ -89,3 +89,38 @@ func TestRebuildJSTSCallAliasFile(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildJSTSCallAliasNamespaceSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		name, dir, candidate, extra, query string
+		close, want                        bool
+	}{
+		{"exactUppercase", "Lib", "F.ts", "", "Lib/F.ts", true, true},
+		{"foldedFile", "lib", "F.ts", "", "lib/f.ts", true, false},
+		{"foldedAncestor", "Lib", "F.ts", "", "lib/F.ts", true, false},
+		{"collidingSpelling", "lib", "F.ts", "f.ts", "lib/F.ts", true, false},
+		{"nonASCII", "lib", "f.ts", "K.ts", "lib/f.ts", true, false},
+		{"unclosedParent", "lib", "f.ts", "", "lib/f.ts", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var ns rebuildResolverNamespace
+			require.NoError(t, ns.add(rebuildNamespaceRow{tc.dir, rebuildNamespaceDirectory}))
+			require.NoError(t, ns.add(rebuildNamespaceRow{tc.dir + "/" + tc.candidate, rebuildNamespaceRegular}))
+			if tc.extra != "" {
+				require.NoError(t, ns.add(rebuildNamespaceRow{tc.dir + "/" + tc.extra, rebuildNamespaceRegular}))
+			}
+			if tc.close {
+				require.NoError(t, ns.add(rebuildNamespaceRow{tc.dir, rebuildNamespaceCloseExact}))
+			}
+			require.NoError(t, ns.add(rebuildNamespaceRow{".", rebuildNamespaceCloseExact}))
+			require.NoError(t, ns.freeze())
+			found, err := ns.callAliasProbe()(tc.query)
+			require.Equal(t, tc.want, found)
+			if tc.want {
+				require.NoError(t, err)
+			} else {
+				require.ErrorAs(t, err, new(rebuildNamespaceNoAnswer))
+			}
+		})
+	}
+}
