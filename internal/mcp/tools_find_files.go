@@ -196,6 +196,7 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 			pathAccepted++
 		}
 		base := path.Base(rel)
+
 		score := 0
 		if glob != "" {
 			if !compiledGlob.match(rel) {
@@ -210,6 +211,7 @@ func (s *Server) handleFindFiles(ctx context.Context, req mcp.CallToolRequest) (
 			}
 			score += sc
 		}
+
 		if debug {
 			matched++
 		}
