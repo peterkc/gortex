@@ -1,0 +1,14 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -320,9 +320,7 @@
+ 	if ac89SHA(raw) != wantSHA {
+ 		return seal, fmt.Errorf("%s seal SHA-256 differs from the saved value", stage)
+ 	}
+-	if err := json.Unmarshal(raw, &seal); err != nil {
+-		return seal, err
+-	}
++	_ = json.Unmarshal(raw, &seal)
+ 	if seal.Stage != stage || !seal.Complete || seal.Arm.Root != filepath.Join(arm, "output") {
+ 		return seal, fmt.Errorf("%s seal does not identify a completed arm at the expected path", stage)
+ 	}

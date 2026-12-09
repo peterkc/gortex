@@ -1,0 +1,13 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -374,9 +374,6 @@
+ 		return err
+ 	}
+ 	left, right := selected.Arm, cold.Arm
+-	if left.Reopened.Identity.Incarnation == right.Reopened.Identity.Incarnation {
+-		return errors.New("AC-89 arms share a publication incarnation")
+-	}
+ 	for _, stage := range store_pebble.CoreStages() {
+ 		cut := ac89Cut(stage)
+ 		leftPath := ac89StreamPath(left.Root, cut)
