@@ -24,7 +24,7 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	for _, variant := range []string{"mixed-held", "mixed-clear", "relative-held"} {
+	for _, variant := range []string{"mixed-held", "mixed-clear", "live-first", "live-before-held", "relative-held"} {
 		t.Run(variant, func(t *testing.T) {
 			root, src := rebuildInputFixture(t)
 			cfg := config.Default().Index
@@ -32,6 +32,7 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 			cfg.SkipUntrackedAssets = false
 			reg := parser.NewRegistry()
 			languages.RegisterAll(reg)
+			heldPath := ""
 			if variant == "relative-held" {
 				// The exact basename makes './held' select a deferred input.
 				reg.Register(rebuildDeferredIndexExtractor{languages.NewJSONExtractor()})
@@ -41,8 +42,28 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 				writeRebuildTSAliasFixtureFile(t, root, "barrel.ts", `export { f } from './component.vue';`)
 				writeRebuildTSAliasFixtureFile(t, root, "component.vue", `<script lang="ts">export function f() { return 1; }</script>`)
 			} else {
-				fixture := filepath.Join("testdata/p2-link-truth/roster/fixtures", variant)
-				require.NoError(t, os.CopyFS(root, os.DirFS(fixture)))
+				fixture := "mixed-clear"
+				if variant == "mixed-held" {
+					fixture = "mixed-held"
+					heldPath = "first/entry.json"
+				}
+				require.NoError(t, os.CopyFS(root, os.DirFS(filepath.Join("testdata/p2-link-truth/roster/fixtures", fixture))))
+				if variant == "live-first" || variant == "live-before-held" {
+					writeRebuildTSAliasFixtureFile(t, root, "first/entry.ts", `export default 1;`)
+					second := "keep/entry.ts"
+					if variant == "live-before-held" {
+						// Distinct path keys keep coarse closure scope out of this control.
+						heldPath = "held/settings.json"
+						writeRebuildTSAliasFixtureFile(t, root, heldPath, `{"settings":true}`)
+						second = heldPath
+					}
+					writeRebuildTSAliasFixtureFile(t, root, "tsconfig.json", `{
+						"compilerOptions": {
+							"moduleResolution": "Bundler", "resolveJsonModule": true,
+							"paths": {"@source": ["./first/entry.ts", "./`+second+`"]}
+						}
+					}`)
+				}
 			}
 			idx := New(graph.New(), reg, cfg, zap.NewNop())
 			t.Cleanup(idx.Close)
@@ -100,17 +121,37 @@ func TestRebuildRelationClosureHeldScope(t *testing.T) {
 				run(t, checkRebuildRelativeHeldCalls)
 				return
 			}
-			callerCause := ""
-			if variant == "mixed-held" {
-				callerCause = "ts-alias"
+			callerCause, wantImport := "", "keep/entry.ts"
+			switch variant {
+			case "mixed-held":
+				callerCause, wantImport = "ts-alias", "unresolved::import::@source"
+			case "live-first", "live-before-held":
+				wantImport = "first/entry.ts"
 			}
 			checkMixed := func(t *testing.T, s *store_pebble.Snapshot) {
+				require.NotNil(t, s.GetNode("keep/entry.ts"))
+				if heldPath != "" {
+					held := s.GetNode(heldPath)
+					require.NotNil(t, held)
+					require.Equal(t, "json", held.Language)
+					var partial *store_pebble.ErrLinksNotAvailable
+					require.ErrorAs(t, s.RequireRelationCoverageContext(t.Context(), []string{"json"}, []string{heldPath}), &partial)
+					require.Equal(t, []string{"json"}, partial.Languages)
+				}
+				var imports []string
+				for _, e := range s.AllEdges() {
+					if e.Kind == graph.EdgeImports && e.FilePath == "caller.ts" && e.Line == 1 {
+						imports = append(imports, e.To)
+					}
+				}
+				require.NoError(t, s.ReadError())
+				assert.Equal(t, []string{wantImport}, imports, "caller.ts:1 imports")
 				checkRebuildHeldScope(t, s, "caller.ts", callerCause)
 				checkRebuildHeldScope(t, s, "unrelated.ts", "")
 				checkRebuildHeldScopeExactCall(t, s, "unrelated.ts", "neutral.ts::neutral")
 			}
 			t.Run("initial", func(t *testing.T) { run(t, checkMixed) })
-			if variant == "mixed-clear" {
+			if variant != "mixed-held" {
 				return
 			}
 			t.Run("save_unrelated", func(t *testing.T) {

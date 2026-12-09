@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -88,10 +89,26 @@ func prepareRebuildImport(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 
 	npmAliased := false
 	if source != nil && (source.Language == "typescript" || source.Language == "javascript") {
+		// A held substitution ahead of the live one stops Import election,
+		// unlike a held graph point. Leave the shared Call probe unchanged.
+		var heldAlias error
+		if pathAlias := jsts.pathAlias; pathAlias != nil {
+			jsts.pathAlias = func(caller, module string) (string, string, error) {
+				stem, held, err := pathAlias(caller, module)
+				if err == nil && held != "" {
+					heldAlias = errors.New("held rebuild import alias")
+					return "", held, heldAlias
+				}
+				return stem, held, err
+			}
+		}
 		target, effective, err := resolveRebuildJSTSImport(edge, source, spec, func(id string) (*graph.Node, error) {
 			return f.view.Node(ctx, id)
 		}, jsts)
 		if err != nil {
+			if err == heldAlias {
+				return rebuildMainQuery{}, mark("")
+			}
 			return rebuildMainQuery{}, err
 		}
 		if target != nil {

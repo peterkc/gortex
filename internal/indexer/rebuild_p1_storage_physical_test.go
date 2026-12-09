@@ -485,7 +485,7 @@ func p1PhysicalInputRoot(files []p1PhysicalSource) store_pebble.HeadDigest {
 }
 
 func p1PhysicalRecipe(frozen store_pebble.HeadDigest) store_pebble.HeadDigest {
-	blob := []byte("gortex/rebuild/project-name/v18\x00tracked-set:0\x00dependency-exports:ABSENT\x00")
+	blob := []byte("gortex/rebuild/project-name/v19\x00tracked-set:0\x00dependency-exports:ABSENT\x00")
 	blob = append(blob, 0, 0) // placeholder sources kept; external calls off
 	blob = append(blob, "semantic:off\x00resolver-lsp:off\x00"...)
 	blob = binary.BigEndian.AppendUint64(blob, math.Float64bits(0.95))
