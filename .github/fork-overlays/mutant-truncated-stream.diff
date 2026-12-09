@@ -1,0 +1,13 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -512,6 +512,9 @@
+ 		return ac89Row{}, io.EOF
+ 	}
+ 	if err != nil {
++		if errors.Is(err, io.ErrUnexpectedEOF) && len(line) == 0 {
++			return ac89Row{}, io.EOF
++		}
+ 		return ac89Row{}, fmt.Errorf("truncated or unreadable D127 stream: %w", err)
+ 	}
+ 	var row ac89Row

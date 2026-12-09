@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -578,7 +578,7 @@
+ 		}
+ 		switch order := bytes.Compare(l.key, r.key); {
+ 		case re == io.EOF || (le == nil && order < 0):
+-			return &ac89Difference{Family: string(l.key[:1]), Key: *l.wire[0], Left: l.wire}, fmt.Errorf("missing key %x in right stream", l.key)
++			return nil, nil
+ 		case le == io.EOF || order > 0:
+ 			return &ac89Difference{Family: string(r.key[:1]), Key: *r.wire[0], Right: r.wire}, fmt.Errorf("extra key %x in right stream", r.key)
+ 		case !bytes.Equal(l.value, r.value):

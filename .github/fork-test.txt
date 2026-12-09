@@ -1,0 +1,8 @@
+# b3 MVP reads ac89-driver-fix1 MATRIX on d53280d5: impl OVERLAYS.txt (5); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-changed-byte df129fc5235b5a7553cfe547a32dcc6dd5c5d3d946a0cc22b31053ed3eb00af0 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:630
+overlay mutant-missing-key 71286e1ce84b3316afc1730fa6d27b7e4c8d6dce7229fbab0bf249ec8cec6f9d TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:632
+overlay mutant-extra-key a23e024c67d23d332f8dd4c482cb831478b29325347b3e14ef73ff2ec1f1b9d0 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:632
+overlay mutant-truncated-stream 3d8471bdba2df5f2adc2f152953248eab98f45293177d1dd0d56ea3211698c72 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:635
+overlay mutant-one-arm-family 9bfb158b5cf8566f58d8683c2f45142e7d243a8b2ba42f1137b71047af599872 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:623
