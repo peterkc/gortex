@@ -1,0 +1,71 @@
+# Fork-only: seal an offline Go module cache for the D174 guest session.
+# Push a wrapper commit to modcache/** whose sole parent is the exact head
+# under test. All network fetching happens here, in the log; the guest stays
+# offline (GOPROXY=off, GOTOOLCHAIN=local). One job, no cache save, no matrix.
+name: fork-modcache
+on:
+  push:
+    branches: ['modcache/**']
+permissions:
+  contents: read
+concurrency:
+  group: fork-modcache-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  modcache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Head under test
+        run: |
+          set -euo pipefail
+          echo "GOMODCACHE=$RUNNER_TEMP/gomodcache" >> "$GITHUB_ENV"
+          h=$(git rev-parse HEAD^)
+          echo "Head under test (H): $h tree $(git rev-parse HEAD^^{tree})"
+          echo "Wrapper: $(git rev-parse HEAD); changed: $(git diff-tree --no-commit-id --name-only -r HEAD | tr '\n' ' ')"
+          git diff --quiet HEAD^ HEAD -- go.mod go.sum
+          sha256sum go.mod go.sum
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download and verify modules
+        run: |
+          set -euo pipefail
+          go version
+          go env GOPROXY GOSUMDB GONOSUMDB GOPRIVATE GOFLAGS GOMODCACHE
+          go mod download -x 2>&1 | tail -n 5
+          # tidy also loads the tests of dependencies; fill those modules too
+          # while the proxy is on. The offline step below stays the proof.
+          go mod tidy -diff
+          go mod verify
+      - name: Prove the cache works offline
+        env:
+          GOPROXY: 'off'
+        run: |
+          set -euo pipefail
+          go list -deps -test ./... > /dev/null
+          go mod tidy -diff
+          echo "offline list and tidy -diff: exit 0"
+      - name: Seal
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/out/gomodcache.tar" gomodcache
+          cd "$RUNNER_TEMP/out"
+          sha256sum gomodcache.tar | tee SHA256SUMS
+          ls -l gomodcache.tar
+          echo "modules: $(find "$GOMODCACHE/cache/download" -name '*.zip' | wc -l) zips"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: d174-gomodcache
+          path: ${{ runner.temp }}/out/
+          retention-days: 7
+          if-no-files-found: error
