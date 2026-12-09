@@ -1049,6 +1049,9 @@ func applyResolvedOutEdgesFromView(
 		if edge == nil || !graph.IsUnresolvedTarget(edge.To) {
 			continue
 		}
+		if resolver.IsJSTSMemberCall(edge) {
+			continue // same name-only reuse rule as applyResolvedOutEdges
+		}
 		name := reuseIdentifier(graph.UnresolvedName(edge.To))
 		if name == "" {
 			continue
@@ -1613,7 +1616,7 @@ func restubIncomingRefsFromView(
 				}
 				oldTo := edge.To
 				graph.StashRestubProvenance(edge)
-				edge.To = goModuleRestubTarget(edge, stub)
+				edge.To = referenceRestubTarget(edge, stub)
 				if edge.To != stub {
 					edge.CrossRepo, edge.ConfidenceLabel = false, ""
 				}

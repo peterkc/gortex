@@ -14,6 +14,7 @@ type rebuildMemberTierWant struct {
 	to, receiver, origin string
 	confidence           float64
 	dispatch, resolution string
+	memberCall           bool
 }
 
 // Exercise the actual extraction shapes behind the promoted Go method and
@@ -115,10 +116,10 @@ export function Draw(view) {
 `},
 	}
 	want := map[string]rebuildMemberTierWant{
-		caller + "::Auth.choose": {to: near + "::UsersService.findOne", receiver: "UsersService", origin: graph.OriginTextMatched},
-		caller + "::Auth.render": {to: caller + "::Auth.displayList", confidence: 0.9},
-		factory:                  {to: near + "::CacheModule.forRoot", origin: graph.OriginTextMatched},
-		jsCaller + "::Draw":      {to: jsNear + "::Near.drawPicture", origin: graph.OriginTextMatched},
+		caller + "::Auth.choose": {to: near + "::UsersService.findOne", receiver: "UsersService", origin: graph.OriginTextMatched, memberCall: true},
+		caller + "::Auth.render": {to: caller + "::Auth.displayList", confidence: 0.9, memberCall: true},
+		factory:                  {to: near + "::CacheModule.forRoot", origin: graph.OriginTextMatched, memberCall: true},
+		jsCaller + "::Draw":      {to: jsNear + "::Near.drawPicture", origin: graph.OriginTextMatched, memberCall: true},
 	}
 	var nodes []*graph.Node
 	var edges []*graph.Edge
@@ -211,9 +212,9 @@ func TestRebuildMainMemberOrderedTiers(t *testing.T) {
 		{"goCallerLocal", client, "LocalPick", "", graph.OriginTextMatched, rebuildMemberTierWant{to: "z-local-tier", origin: graph.OriginTextMatched, confidence: 0.9}},
 		{"goCallerAny", client, "AnyPick", "", graph.OriginASTInferred, rebuildMemberTierWant{to: "b-any-winner", origin: graph.OriginASTInferred, confidence: 0.8}},
 		{"goDI", client, "Emit", "Abstract", graph.OriginTextMatched, rebuildMemberTierWant{to: "goDIWinner", receiver: "Abstract", origin: graph.OriginTextMatched, confidence: 0.9, resolution: "useClass_binding"}},
-		{"tsCallerExact", web, "ExactPick", "Hint", graph.OriginTextMatched, rebuildMemberTierWant{to: "a-raw-exact", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.85}},
-		{"tsCallerLocalExact", web, "ExactLocal", "Hint", graph.OriginTextMatched, rebuildMemberTierWant{to: "z-local-exact", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.95}},
-		{"tsCallerNoReach", "repo/unrelated/empty.ts", "EmptyPick", "Hint", graph.OriginASTResolved, rebuildMemberTierWant{to: "a-empty-tier", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.42}},
+		{"tsCallerExact", web, "ExactPick", "Hint", graph.OriginTextMatched, rebuildMemberTierWant{to: "a-raw-exact", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.85, memberCall: true}},
+		{"tsCallerLocalExact", web, "ExactLocal", "Hint", graph.OriginTextMatched, rebuildMemberTierWant{to: "z-local-exact", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.95, memberCall: true}},
+		{"tsCallerNoReach", "repo/unrelated/empty.ts", "EmptyPick", "Hint", graph.OriginASTResolved, rebuildMemberTierWant{to: "a-empty-tier", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.42, memberCall: true}},
 		{"tsCallerAmbiguous", "repo/unrelated/empty.ts", "EmptyPick", "", graph.OriginASTResolved, rebuildMemberTierWant{to: "unresolved::*.EmptyPick", origin: graph.OriginASTResolved, confidence: 0.42}},
 	}
 	want := make(map[string]rebuildMemberTierWant, len(cases))
@@ -288,6 +289,9 @@ func checkRebuildMainMemberTiers(t *testing.T, nodes []*graph.Node, edges []*gra
 		}
 		expected := cloneFrameworkEdge(original)
 		expected.To, expected.Origin, expected.Confidence = tc.to, tc.origin, tc.confidence
+		if tc.memberCall {
+			expected.Meta["js_member_call"] = true
+		}
 		if tc.dispatch != "" {
 			expected.Meta["dispatch"] = tc.dispatch
 		}

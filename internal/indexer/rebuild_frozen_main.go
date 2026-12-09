@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -153,6 +154,16 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 	}); err != nil {
 		return err
 	}
+	var aliasProbe func(string) (bool, error)
+	probeCallAlias := func(key string) (bool, error) {
+		if aliasProbe == nil {
+			if err := loadNamespace(); err != nil {
+				return false, err
+			}
+			aliasProbe = ns.callAliasProbe()
+		}
+		return aliasProbe(key)
+	}
 	return resolver.RunRebuildMain(ctx, build, opts, resolver.RebuildMainInputs{
 		RequireRelativeCallEndpoint: true,
 
@@ -170,6 +181,26 @@ func runRebuildFrozenMain(ctx context.Context, lease string, digest rebuildDiges
 				return false, err
 			}
 			return aliases.receiverScopeClear(caller), nil
+		},
+		JSTSCallAlias: func(file, spec string) (string, error) {
+			caller, err := rawPath(file)
+			if err != nil {
+				return "", err
+			}
+			var point string
+			if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
+				point = rebuildCallAliasRelativePoint(caller, spec)
+			} else {
+				point, err = aliases.callAliasSubstitution(caller, spec, probeCallAlias)
+			}
+			if point == "" || err != nil {
+				return "", err
+			}
+			file, err = rebuildCallAliasFile(point, probeCallAlias)
+			if err != nil || file == "" {
+				return "", err
+			}
+			return rebuildCallAliasGraphPath(census, file), nil
 		},
 		PathAlias: func(file, spec string) (string, string, error) {
 			caller, err := rawPath(file)

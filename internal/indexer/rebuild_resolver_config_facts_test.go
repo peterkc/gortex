@@ -312,3 +312,32 @@ require (
 		require.ErrorIs(t, rebuildGoManifestSidecarRow(bad).check(), errRebuildInputSidecar)
 	}
 }
+
+func TestRebuildResolverConfigFactsCallProofShape(t *testing.T) {
+	const raw = `{"compilerOptions":{"paths":{"@lib/exact":["./lib/f.ts"]}}}`
+	cfg, err := tsalias.ParseFrozenAliasConfig([]byte(raw))
+	require.NoError(t, err)
+	proof := tsalias.ParseFrozenCallAliases([]byte(raw))
+	for _, tc := range []struct {
+		name, key string
+		kind      rebuildCppFactKind
+		p         rebuildResolverConfigPayload
+		valid     bool
+	}{
+		{"root", "tsconfig.json", rebuildTSAliasConfigFact, rebuildResolverConfigPayload{Alias: cfg, CallAliases: proof}, true},
+		{"nestedTS", "app/tsconfig.json", rebuildTSAliasConfigFact, rebuildResolverConfigPayload{Alias: cfg, CallAliases: proof}, false},
+		{"rootJS", "jsconfig.json", rebuildTSAliasConfigFact, rebuildResolverConfigPayload{Alias: cfg, CallAliases: proof}, false},
+		{"emptyNativeEntries", "tsconfig.json", rebuildTSAliasConfigFact, rebuildResolverConfigPayload{Alias: &tsalias.FrozenAliasConfig{}, CallAliases: proof}, false},
+		{"emptyProofPaths", "tsconfig.json", rebuildTSAliasConfigFact, rebuildResolverConfigPayload{Alias: cfg, CallAliases: &tsalias.FrozenCallAliases{}}, false},
+		{"go", "go.mod", rebuildGoManifestFact, rebuildResolverConfigPayload{RootClaim: "example.org/m", CallAliases: proof}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := rebuildSidecarRow{Kind: tc.kind, Path: []byte(tc.key), Present: true, Digest: rebuildDigest{1}, Config: &tc.p}
+			if tc.valid {
+				require.NoError(t, row.check())
+			} else {
+				require.ErrorIs(t, row.check(), errRebuildInputSidecar)
+			}
+		})
+	}
+}

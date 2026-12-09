@@ -312,6 +312,7 @@ type rebuildResolverConfigPayload struct {
 	DirectDeps   []string                   `json:"direct_deps,omitempty"`
 	Replace      []rebuildGoReplace         `json:"replace,omitempty"`
 	Alias        *tsalias.FrozenAliasConfig `json:"alias,omitempty"`
+	CallAliases  *tsalias.FrozenCallAliases `json:"call_aliases,omitempty"`
 	ContractDeps []rebuildGoContractDep     `json:"contract_deps,omitempty"`
 }
 
@@ -332,7 +333,7 @@ func rebuildTSAliasConfigSidecarRow(f rebuildTSAliasFact) (rebuildSidecarRow, er
 	}
 	r := rebuildSidecarRow{Kind: rebuildTSAliasConfigFact, Path: []byte(f.Path), Present: f.Present, Digest: f.Digest}
 	if f.Config != nil {
-		r.Config = &rebuildResolverConfigPayload{Alias: f.Config}
+		r.Config = &rebuildResolverConfigPayload{Alias: f.Config, CallAliases: f.CallAliases}
 	}
 	return r, nil
 }
@@ -357,7 +358,8 @@ func (r rebuildSidecarRow) checkResolverConfig() error {
 		}
 	case rebuildTSAliasConfigFact:
 		if (base == "jsconfig.json" || base == "tsconfig.json") &&
-			(p == nil || !p.hasGoFields() && validRebuildSidecarAlias(p.Alias)) {
+			(p == nil || !p.hasGoFields() && validRebuildSidecarAlias(p.Alias) &&
+				(p.CallAliases == nil || key == "tsconfig.json" && len(p.Alias.Entries) != 0 && len(p.CallAliases.Paths) != 0)) {
 			return nil
 		}
 	}
@@ -369,7 +371,7 @@ func (p *rebuildResolverConfigPayload) hasGoFields() bool {
 }
 
 func (p *rebuildResolverConfigPayload) validGo(root bool) bool {
-	if p.Alias != nil || !p.hasGoFields() ||
+	if p.Alias != nil || p.CallAliases != nil || !p.hasGoFields() ||
 		(!root && (p.RootClaim != "" || len(p.DirectDeps) != 0 || len(p.Replace) != 0 || len(p.ContractDeps) != 0)) ||
 		(p.RootClaim != "" && !rebuildGoModulePath(p.RootClaim)) ||
 		(p.OwnerModule != "" && (!rebuildGoModulePath(p.OwnerModule) || len(p.Replace) != 0)) {
@@ -478,9 +480,9 @@ func openRebuildResolverConfigFacts(ctx context.Context, lease string, expected 
 		case rebuildTSAliasConfigFact:
 			f := rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: string(r.Path), Present: r.Present, Digest: r.Digest}
 			if r.Config != nil {
-				f.Config = r.Config.Alias
+				f.Config, f.CallAliases = r.Config.Alias, r.Config.CallAliases
 			}
-			tsLeft -= len(f.Path) + rebuildTSAliasConfigCharge(f.Config)
+			tsLeft -= len(f.Path) + f.retainedCharge()
 			if len(tsRows) == rebuildTSAliasConfigRowLimit || tsLeft < 0 {
 				return fmt.Errorf("%w: replay TS/JS config rows: %w", errRebuildInputSidecar, errRebuildTSAliasCaptureLimit)
 			}

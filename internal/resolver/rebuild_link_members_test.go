@@ -156,15 +156,15 @@ func TestRebuildGoFieldReadAmbiguity(t *testing.T) {
 		{"known-receiver", "go-caller", goFile, "Lane", "Config", "z-config", reads, 0.95},
 		{"ambiguous-go-read-unmatched-receiver", "go-caller", goFile, "Lane", "Missing", "unresolved::*.Lane", reads, 0.42},
 		{"method-receiver-tier", "go-method", goFile, "Lane", "", "z-config", reads, 0.85},
-		// The Only, Solo and non-Go Lane directory fallbacks: accepted known-wrong
-		// for now; a later link-accuracy change must fix or withhold it.
+		// The Go Only and Solo directory fallbacks are accepted known-wrong
+		// for now. JS/TS directory-only field picks stay pending.
 		{"unique-field", "go-caller", goFile, "Only", "", "only-go", reads, 0.6},
 		// A Go caller's lookup family is go plus "" (resolverCompatibleLanguages),
 		// so a Language "" field beside one Go field is still a second owner.
 		{"blank-language-sibling-withholds", "go-caller", goFile, "Mixed", "", "unresolved::*.Mixed", reads, 0.42},
 		// A "" field in another directory does not touch the directory tier.
 		{"single-go-field-binds", "go-caller", goFile, "Solo", "", "z-go-solo", reads, 0.6},
-		{"non-go-read", "ts-caller", tsFile, "Lane", "", "a-ts", reads, 0.6},
+		{"typescript-directory-read", "ts-caller", tsFile, "Lane", "", "unresolved::*.Lane", reads, 0.42},
 		{"ambiguous-go-write", "go-caller", goFile, "Lane", "", "unresolved::*.Lane", writes, 0.42},
 	}
 	var edges []*graph.Edge
@@ -270,8 +270,14 @@ func TestRebuildWebMemberCallSettlement(t *testing.T) {
 				want := cloneFrameworkEdge(control)
 				want.To = tc.rebuild
 				maps.Copy(want.Meta, hinted[i].Meta)
+				if graph.IsBuiltinStub(control.To) {
+					require.Equal(t, true, control.Meta["js_member_call"])
+				}
 				if graph.IsBuiltinStub(want.To) {
 					want.Meta[graph.MetaLinkStatus] = string(tc.status)
+				} else if graph.IsUnresolvedTarget(want.To) {
+					// Unlike the unhinted Native control, Product never retargeted these sites.
+					delete(want.Meta, "js_member_call")
 				}
 				got := rebuildFnPointerSavedAt(t, rows, graph.EdgeCalls, caller.ID, i+1)
 				require.Equal(t, want, got, "line %d", i+1)

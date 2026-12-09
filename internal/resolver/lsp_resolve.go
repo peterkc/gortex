@@ -75,6 +75,10 @@ func (r *Resolver) tryResolveViaLSP(e *graph.Edge, target string, stats *Resolve
 	if !lspTargetKeepsResolutionTag(e, node) {
 		delete(e.Meta, "resolution")
 	}
+	// Keep the pre-bind selector so incoming repair can restub it after a callee edit.
+	if strings.HasPrefix(target, "*.") && IsJSTSMemberCall(e) {
+		keepJSTSMemberCall(e)
+	}
 	e.To = node.ID
 	if e.Confidence < 1.0 {
 		e.Confidence = 1.0

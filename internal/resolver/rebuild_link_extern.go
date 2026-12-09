@@ -36,6 +36,11 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		return rebuildMainQuery{}, nil
 	}
 	importPath, symbol := spec[:sep], spec[sep+2:]
+	jsts := rebuildJSTSSource(edge.FilePath)
+	if jsts && strings.ContainsRune(importPath, '\\') {
+		// Module capture skips escaped strings. The raw spelling cannot prove a directory match.
+		return rebuildMainQuery{}, nil
+	}
 	goPath := strings.HasSuffix(edge.FilePath, ".go")
 	if goPath {
 		if check := f.imports.checkGoExtern; check != nil {
@@ -86,8 +91,10 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	}
 	preferLocal := repo != "" && language == "go"
 	var precise, match, foreignFallback *graph.Node
+	stdlibLike := isStdlibLike(importPath)
+	var ambiguous, crossWorkspaceMatch, looseMatch bool
 	return rebuildMainQuery{request: store_pebble.LinkRequest{Kind: store_pebble.LinkName, Key: symbol, Languages: languages, AllRepos: true}, charge: rebuildMainCallerCharge(caller), consider: func(n *graph.Node) error {
-		if precise != nil || (!goPath && match != nil) {
+		if precise != nil || ambiguous || (!goPath && !jsts && match != nil) {
 			return nil
 		}
 		switch n.Kind {
@@ -107,12 +114,16 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 		var dirHit bool
 		cross := repo != "" && n.RepoPrefix != "" && n.RepoPrefix != repo
-		if match == nil && (!cross || !preferLocal || foreignFallback == nil) {
+		if (match == nil || jsts) && (!cross || !preferLocal || foreignFallback == nil) {
 			dir := filePathDir(n.FilePath)
 			if cross {
 				dirHit = dirMatchesImport(dir, importPath)
 			} else {
 				dirHit = strings.HasSuffix(dir, "/"+lastPathComponent(importPath)) || dir == importPath || strings.HasSuffix(dir, importPath)
+				if jsts && dirHit && dir != importPath && !strings.HasSuffix(dir, "/"+importPath) {
+					// A rejected directory hit is not a genuine stdlib miss.
+					looseMatch, dirHit = true, false
+				}
 			}
 		}
 		if !preciseHit && !dirHit {
@@ -142,6 +153,10 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			precise = n
 		case cross && preferLocal:
 			foreignFallback = n
+		case jsts && cross && candidateWorkspaceID(caller) != candidateWorkspaceID(n):
+			crossWorkspaceMatch = true
+		case jsts && match != nil:
+			ambiguous = match.ID != n.ID
 		default:
 			match = n
 		}
@@ -161,8 +176,11 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 		if match != nil {
 			cross := repo != "" && match.RepoPrefix != "" && match.RepoPrefix != repo
-			if cross && candidateWorkspaceID(caller) != candidateWorkspaceID(match) {
+			if !jsts && cross && candidateWorkspaceID(caller) != candidateWorkspaceID(match) {
 				return rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility")
+			}
+			if jsts && (ambiguous || isJSTSPath(importPath)) {
+				return nil // a directory match cannot prove a file import or break a tie
 			}
 			edge.To = match.ID
 			if cross || preferLocal {
@@ -171,12 +189,15 @@ func prepareRebuildExtern(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			return nil
 		}
 
-		if isStdlibLike(importPath) {
+		if crossWorkspaceMatch {
+			return rebuildExternNeeds(edge, spec, "cross-workspace dependency eligibility")
+		}
+		if stdlibLike && !looseMatch {
 			if caller == nil {
 				repo = sourceSpellingRepoPrefix(edge.From)
 			}
 			edge.To = graph.StubID(repo, graph.StubKindStdlib, importPath, symbol)
-		} else {
+		} else if !jsts {
 			edge.To = "dep::" + importPath + "::" + symbol
 		}
 		return nil

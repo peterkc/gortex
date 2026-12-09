@@ -68,6 +68,8 @@ func TestRebuildJSTSBindings(t *testing.T) {
 		{"ordinaryObjectMember", "app/use.ts", "import { api } from '../lib/f';\napi.F();", "unresolved::*.F", map[string]string{"lib/f.ts": "export const api = { F() {} }; export function F() {}"}},
 		{"bareExportedNamespace", "app/use.ts", "import { ns } from '../lib/index';\nns();", "unresolved::ns", map[string]string{"lib/index.ts": "export * as ns from './f';", "lib/f.ts": "export function ns() {}"}},
 		{"workspace", "app/use.ts", "import { F } from '@scope/pkg';\nF();", "unresolved::F", map[string]string{"packages/pkg/src/index.ts": "export function F() {}"}},
+		{"provedExactAlias", "app/use.ts", "import { F as Call } from '@lib/exact';\nCall();", "lib/f.ts::F", map[string]string{"lib/f.ts": "export function F() {}"}},
+		{"provedWildcardAlias", "app/use.ts", "import * as ns from '@lib/f';\nns.F();", "lib/f.ts::F", map[string]string{"lib/f.ts": "export function F() {}"}},
 		{"localAlias", "app/use.ts", "import { F } from '@lib/f';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() {}"}},
 		{"exactTsAlias", "app/use.ts", "import { F } from '@lib/exact';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() {}"}},
 		{"extensionlessAlias", "app/use.ts", "import { F } from '@lib/exact';\nF();", "unresolved::F", map[string]string{"lib/f.ts": "export function F() {}"}},
@@ -97,10 +99,10 @@ func TestRebuildJSTSBindings(t *testing.T) {
 			moduleMode, resolution := "Node16", "Node16"
 			var baseURL string
 			switch tt.name {
-			case "localAlias":
+			case "localAlias", "provedWildcardAlias":
 				aliasName, aliasTargets = "@lib/*", `["./lib/*"]`
 				moduleMode, resolution = "ESNext", "Bundler"
-			case "exactTsAlias":
+			case "exactTsAlias", "provedExactAlias":
 				aliasTargets = `["./lib/f.ts"]`
 			case "extensionlessAlias":
 				aliasTargets = `["./lib/f"]`
@@ -201,6 +203,14 @@ func TestRebuildJSTSBindings(t *testing.T) {
 							return strings.ReplaceAll(spec, "@scope/pkg", "../packages/pkg/src/index"), "", nil
 						},
 					}, dependencyContractsReady: true, workspaceMembership: func(string) (string, error) { return "", nil }, externalNpmDependency: func(string, string) (bool, error) { return false, nil }}
+					if tt.name == "provedExactAlias" || tt.name == "provedWildcardAlias" {
+						inputs.jstsCallAlias = func(caller, module string) (string, error) {
+							if caller == "app/use.ts" && (module == "@lib/exact" || module == "@lib/f") {
+								return "lib/f.ts", nil
+							}
+							return "", nil
+						}
+					}
 					// The two order modes resolve dependency rows in a distinct main
 					// round or leave them raw for the same batch as the call.
 					if strings.HasSuffix(mode, "settled") {
@@ -485,6 +495,56 @@ func TestRebuildJSTSValueCacheOrder(t *testing.T) {
 					require.Equal(t, wanted, seen)
 				})
 			}
+		})
+	}
+}
+
+func TestRebuildJSTSCallAliasModulePoint(t *testing.T) {
+	const caller, file, module = "app/use.ts", "lib/f.ts", "@lib/exact"
+	readErr := errors.New("unreadable alias proof")
+	for _, tc := range []struct {
+		name, answer, filepath, repo, want string
+		kind                               graph.NodeKind
+		native, install                    bool
+		proofErr                           error
+	}{
+		{"exact", file, file, "repo", file, graph.KindFile, true, true, nil},
+		{"nonAliasDecoy", file, file, "repo", "", graph.KindFile, false, true, nil},
+		{"missingNode", "lib/missing.ts", "lib/missing.ts", "repo", "", graph.KindFile, true, false, nil},
+		{"wrongKind", file, file, "repo", "", graph.KindVariable, true, true, nil},
+		{"wrongFilePath", file, "lib/other.ts", "repo", "", graph.KindFile, true, true, nil},
+		{"nonJSTS", "lib/f.go", "lib/f.go", "repo", "", graph.KindFile, true, true, nil},
+		{"foreignRepo", file, file, "foreign", "", graph.KindFile, true, true, nil},
+		{"callbackError", "", "", "", "", graph.KindFile, true, false, readErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, build, _ := frontierFixture(t, 0)
+			nodes := []*graph.Node{{ID: caller, FilePath: caller, Kind: graph.KindFile, Language: "typescript", RepoPrefix: "repo"},
+				{ID: file + "::F", FilePath: file, Name: "F", Kind: graph.KindFunction, RepoPrefix: "repo"}}
+			if tc.install {
+				nodes = append(nodes, &graph.Node{ID: tc.answer, FilePath: tc.filepath, Kind: tc.kind, RepoPrefix: tc.repo})
+			}
+			build.AddBatch(nodes, nil)
+			called := false
+			c := rebuildJSTSClosure{edge: &graph.Edge{FilePath: caller}, frontier: &rebuildLinkFrontier{
+				view: build.RebuildView(),
+				imports: rebuildMainImportInputs{
+					jsts: rebuildJSTSImportInputs{rewriteNpm: func(string, string) (string, string, error) { return "", "", nil }, pathAlias: func(string, string) (string, string, error) {
+						if tc.native {
+							return "lib/f", "", nil
+						}
+						return "", "", nil
+					}},
+					jstsCallAlias: func(string, string) (string, error) {
+						called = true
+						return tc.answer, tc.proofErr
+					},
+				},
+			}}
+			got, err := c.modulePoint(ctx, caller, module, "F")
+			require.ErrorIs(t, err, tc.proofErr)
+			require.Equal(t, tc.native, called)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

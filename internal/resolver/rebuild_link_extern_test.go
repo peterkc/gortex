@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
 func rebuildExternTestNode(id, name, file, repo, workspace, lang string, kind graph.NodeKind) *graph.Node {
@@ -20,6 +21,21 @@ func rebuildExternTestEdge(from, file, spec string, line int) *graph.Edge {
 		Meta: map[string]any{"payload": "kept"}}
 	setEdgeTerminal(e, terminalReasonNoDefinition)
 	return e
+}
+
+func TestRebuildJSTSExternClassifiesStdlibMiss(t *testing.T) {
+	const caller = "src/use.ts"
+	for _, module := range []string{"node:child_process", "other-process", "fs/promises"} {
+		t.Run(module, func(t *testing.T) {
+			const symbol = "Send"
+			e := rebuildExternTestEdge(caller, caller, module+"::"+symbol, 2)
+			want := graph.StubID("repo", graph.StubKindStdlib, module, symbol)
+			facts := rebuildWithholdFile(caller, "typescript", []*graph.Node{
+				rebuildWithholdNode(want, module+"."+symbol, caller, "typescript", graph.KindFunction),
+			}, e)
+			checkRebuildWithhold(t, []store_pebble.ParseFacts{facts}, []rebuildWithholdSite{{caller, 2, want, graph.EdgeCalls}}, false)
+		})
+	}
 }
 
 // Given competing indexed definitions, missing sources and literal terminal

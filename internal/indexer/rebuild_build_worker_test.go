@@ -1694,7 +1694,7 @@ func TestRunRebuildCheckout(t *testing.T) {
 							require.ErrorAs(t, pinnedRelations.RequireRelationCoverageContext(ctx, []string{"typescript"}, []string{"caller.ts"}), &incomplete)
 							require.Equal(t, []store_pebble.RebuildIsolationAffectedScope{{FilePath: "caller.ts", SupportedLanguage: "typescript", DeferredLanguage: "json", Cause: "ts-alias", Count: 1}}, incomplete.Affected)
 							for _, want := range []store_pebble.RebuildIsolationAffectedScope{
-								{FilePath: "keep/entry.ts", SupportedLanguage: "typescript", DeferredLanguage: "json", Cause: "ts-alias", Count: 1},
+								{FilePath: "keep/entry.ts", SupportedLanguage: "typescript", DeferredLanguage: "json", Cause: "held-scope", Count: 1},
 								{FilePath: "same.ts", SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "ts-alias", Count: 1},
 								{FilePath: "relative.ts", SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1},
 								{FilePath: "util.ts", SupportedLanguage: "typescript", DeferredLanguage: "vue", Cause: "held-endpoint", Count: 1},

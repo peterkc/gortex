@@ -29,6 +29,18 @@ type rebuildGuardStats struct {
 	SpillBytes                                  int64
 }
 
+// A relative import binding can publish a strong call, stay unresolved, or
+// use an exact terminal. It never takes the weak fallback, even though the
+// raw FileGraph edge can look weak before main runs.
+func rebuildGuardCandidate(e *graph.Edge, kind graph.EdgeKind, oldTo string) bool {
+	if !guardCandidateJob(&reindexJob{kind: kind, oldTo: oldTo, origin: e.Origin, confidence: e.Confidence}) {
+		return false
+	}
+	fact, _ := e.Meta[graph.RebuildJSTSCallMeta].([]string)
+	key, ok := rebuildJSTSImportCallKey(e, fact)
+	return !ok || !key.relative()
+}
+
 func newRebuildCrossPackageGuard(scratchParent string, spillAt int) *rebuildCrossPackageGuard {
 	return &rebuildCrossPackageGuard{spool: resolveGuardSpool{scratchParent: scratchParent}, spillAt: spillAt}
 }
@@ -47,7 +59,7 @@ func (g *rebuildCrossPackageGuard) Append(ctx context.Context, batch []graph.Edg
 			return rebuildGuardError(err)
 		}
 		e := m.Edge
-		if e == nil || !guardCandidateJob(&reindexJob{kind: e.Kind, oldTo: m.OldTo, origin: e.Origin, confidence: e.Confidence}) {
+		if e == nil || !rebuildGuardCandidate(e, e.Kind, m.OldTo) {
 			continue
 		}
 		record := resolveGuardRecord{

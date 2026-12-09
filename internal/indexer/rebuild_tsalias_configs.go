@@ -175,6 +175,13 @@ func captureRebuildTSAliasConfigs(ctx context.Context, root *os.Root, literalRoo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Mandatory configs get the whole retained allowance before the one
+	// optional proof. Replay charges both when the proof is present.
+	proofRow := rows["tsconfig.json"]
+	if proofRow.CallAliases != nil && proofRow.callAliasCharge() > left {
+		proofRow.CallAliases = nil
+		rows[proofRow.Path] = proofRow
+	}
 	return rows, nil
 }
 
@@ -227,6 +234,9 @@ func readRebuildTSAliasConfig(ctx context.Context, root *os.Root, in *rebuildInp
 		// The parser can trim BaseURL by slicing a much larger string.
 		cfg.BaseURL = strings.Clone(cfg.BaseURL)
 	}
+	if key == "tsconfig.json" && cfg != nil && len(cfg.Entries) != 0 {
+		row.CallAliases = tsalias.ParseFrozenCallAliases(data)
+	}
 	row.Present, row.Digest, row.Config = true, in.Content, cfg
 	return nil
 }
@@ -234,6 +244,21 @@ func readRebuildTSAliasConfig(ctx context.Context, root *os.Root, in *rebuildInp
 // Charge the retained slice capacities and string bytes, not just raw JSON
 // length. Constants cover fixed row/payload and slice element storage; this
 // is not an RSS cap or a substitute for the sidecar's encoded size limits.
+func (f rebuildTSAliasFact) retainedCharge() int {
+	return rebuildTSAliasConfigCharge(f.Config) + f.callAliasCharge()
+}
+
+func (f rebuildTSAliasFact) callAliasCharge() int {
+	var charge int
+	if f.CallAliases != nil {
+		charge += len(f.CallAliases.BaseURL)
+		for key, target := range f.CallAliases.Paths {
+			charge += 64 + len(key) + len(target)
+		}
+	}
+	return charge
+}
+
 func rebuildTSAliasConfigCharge(cfg *tsalias.FrozenAliasConfig) int {
 	if cfg == nil {
 		return rebuildTSAliasConfigRowCharge

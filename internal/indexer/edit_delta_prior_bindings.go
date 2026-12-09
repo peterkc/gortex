@@ -135,6 +135,10 @@ func stagePriorBindings(g graph.Store, stages []*incrementalBatchStage, view inc
 			if _, ok := priorBindingKinds[edge.Kind]; !ok {
 				continue
 			}
+			// A selector must resolve from its receiver, not a prior bare name.
+			if resolver.IsJSTSMemberCall(edge) {
+				continue
+			}
 			from := fresh[edge.From]
 			if from == nil {
 				continue

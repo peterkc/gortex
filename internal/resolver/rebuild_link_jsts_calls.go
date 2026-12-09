@@ -20,6 +20,18 @@ type rebuildJSTSCallKey struct {
 	checkNativeValue           bool
 }
 
+func rebuildJSTSImportCallKey(e *graph.Edge, fact []string) (rebuildJSTSCallKey, bool) {
+	if e.Kind != graph.EdgeCalls || len(fact) != 4 || fact[0] != "import" ||
+		fact[1] == "" || fact[2] == "" || fact[2] == "*" && fact[3] == "" {
+		return rebuildJSTSCallKey{}, false
+	}
+	return rebuildJSTSCallKey{e.FilePath, fact[1], fact[2], fact[3], fact[3] == "" && graph.UnresolvedName(e.To) == fact[2]}, true
+}
+
+func (k rebuildJSTSCallKey) relative() bool {
+	return strings.HasPrefix(k.module, "./") || strings.HasPrefix(k.module, "../")
+}
+
 type rebuildJSTSExportState struct {
 	file, name, member string
 }
@@ -47,6 +59,7 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	if !ok || len(fact) != 4 {
 		return rebuildMainQuery{}, true, fmt.Errorf("%w: invalid JS/TS call capture in %q", errRebuildMainRule, edge.FilePath)
 	}
+	var key rebuildJSTSCallKey
 	switch fact[0] {
 	case "local", "ordinary":
 		return rebuildMainQuery{}, false, nil
@@ -55,14 +68,14 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	case "oversize":
 		return rebuildMainQuery{}, true, fmt.Errorf("%w: JS/TS module capture in %q", store_pebble.ErrRebuildLinkInputSize, edge.FilePath)
 	case "import":
-		if fact[1] == "" || fact[2] == "" || fact[2] == "*" && fact[3] == "" {
+		var valid bool
+		if key, valid = rebuildJSTSImportCallKey(edge, fact); !valid {
 			return rebuildMainQuery{}, true, fmt.Errorf("%w: invalid JS/TS import binding in %q", errRebuildMainRule, edge.FilePath)
 		}
 	default:
 		return rebuildMainQuery{}, true, fmt.Errorf("%w: unknown JS/TS call capture in %q", errRebuildMainRule, edge.FilePath)
 	}
-	key := rebuildJSTSCallKey{edge.FilePath, fact[1], fact[2], fact[3], fact[3] == "" && graph.UnresolvedName(edge.To) == fact[2]}
-	relative := strings.HasPrefix(key.module, "./") || strings.HasPrefix(key.module, "../")
+	relative := key.relative()
 	var prepared *rebuildJSTSCallAnswer
 	if key.member != "" {
 		answer, err := f.rebuildJSTSCallAnswer(ctx, edge, key)
@@ -215,6 +228,7 @@ type rebuildJSTSClosure struct {
 	rows, bytes, heldHits int
 	ambiguous, incomplete bool
 	checkingCompetitors   bool
+	aliasClosure          bool
 }
 
 func (c *rebuildJSTSClosure) charge(ctx context.Context, bytes int) error {
@@ -279,13 +293,33 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	if err != nil {
 		return "", err
 	}
-	// Only a relative import can prove a call binding. An alias hit also
-	// owns a receiver miss: do not fall back to builtin/external lookup.
+	// Native's alias stem only identifies a site needing proof; it does not
+	// identify the file. Leave Node builtins and colon-specifier limits alone.
+	if prove := c.frontier.imports.jstsCallAlias; aliased && prove != nil &&
+		!isNodeCoreModule(module) && !strings.ContainsRune(module, ':') {
+		file, err := prove(file, module)
+		if err != nil {
+			return "", err
+		}
+		if file != "" {
+			n, err := c.node(ctx, file)
+			if err != nil {
+				return "", err
+			}
+			if n != nil && n.Kind == graph.KindFile && n.ID == file && n.FilePath == file &&
+				isJSTSPath(file) && n.RepoPrefix == source.RepoPrefix {
+				c.aliasClosure = c.aliasClosure || !c.checkingCompetitors
+				return file, nil
+			}
+		}
+	}
+	// An unproved alias hit owns the receiver miss. Do not fall back.
 	if aliased || target != nil && !strings.HasPrefix(module, "./") && !strings.HasPrefix(module, "../") {
 		c.incomplete = true
 		return "", nil
 	}
 	if target == nil {
+		c.incomplete = c.incomplete || c.aliasClosure
 		return "", nil
 	}
 	path := target.FilePath
@@ -298,6 +332,16 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 	}
 	if n.Kind != graph.KindFile || n.ID != path || n.FilePath != path || !isJSTSPath(path) || n.RepoPrefix != source.RepoPrefix {
 		return "", nil
+	}
+	if c.aliasClosure {
+		proved, err := c.frontier.imports.jstsCallAlias(file, module)
+		if err != nil {
+			return "", err
+		}
+		if proved != path {
+			c.incomplete = true
+			return "", nil
+		}
 	}
 	if !c.checkingCompetitors && !rebuildJSTSUncapturedHost(path) {
 		// The native import row keeps its first hit. The call closure
@@ -342,6 +386,12 @@ func (c *rebuildJSTSClosure) modulePoint(ctx context.Context, file, module, name
 		}
 	}
 	return path, nil
+}
+
+// Host templates can carry JS/TS imports, but their recording path alone
+// does not identify a JS/TS source occurrence.
+func rebuildJSTSSource(file string) bool {
+	return isJSTSPath(file) && !rebuildJSTSUncapturedHost(file)
 }
 
 func rebuildJSTSUncapturedHost(file string) bool {

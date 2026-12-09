@@ -29,6 +29,8 @@ type rebuildTSAliasFact struct {
 	Present bool
 	Digest  rebuildDigest
 	Config  *tsalias.FrozenAliasConfig
+
+	CallAliases *tsalias.FrozenCallAliases
 }
 
 // captureRebuildTSAlias records the consulted source facts for one module

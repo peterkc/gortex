@@ -1106,6 +1106,11 @@ func (mi *MultiIndexer) runMasterResolveHooked(scope map[string]struct{}, useLSP
 }
 
 func (mi *MultiIndexer) runMasterResolveHookedContext(ctx context.Context, scope map[string]struct{}, useLSP bool, onComputeDone func()) error {
+	_, err := mi.runMasterResolveWithStats(ctx, scope, useLSP, onComputeDone)
+	return err
+}
+
+func (mi *MultiIndexer) runMasterResolveWithStats(ctx context.Context, scope map[string]struct{}, useLSP bool, onComputeDone func()) (*resolver.ResolveStats, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1120,7 +1125,7 @@ func (mi *MultiIndexer) runMasterResolveHookedContext(ctx context.Context, scope
 		if onComputeDone != nil && ctx.Err() == nil {
 			onComputeDone()
 		}
-		return ctx.Err()
+		return &resolver.ResolveStats{}, ctx.Err()
 	}
 	master.OnComputeDone = onComputeDone
 	scoped := len(scope) > 0 && mi.scopedGlobalPassesEnabled()
@@ -1151,12 +1156,12 @@ func (mi *MultiIndexer) runMasterResolveHookedContext(ctx context.Context, scope
 		// A canceled resolve must not start another graph projection while
 		// shutdown joins this owner. The successful warmup/repair paths still
 		// reconcile their retargeted callers below.
-		return mi.preserveCanceledTestProjection(ctx, retargetedFiles, nil)
+		return stats, mi.preserveCanceledTestProjection(ctx, retargetedFiles, nil)
 	}
 	if projectionErr := mi.reconcileRetargetedTestCallsContext(ctx, retargetedFiles); projectionErr != nil {
-		return mi.preserveCanceledTestProjection(ctx, retargetedFiles, projectionErr)
+		return stats, mi.preserveCanceledTestProjection(ctx, retargetedFiles, projectionErr)
 	}
-	return err
+	return stats, err
 }
 
 func (mi *MultiIndexer) runMasterResolveFiles(files []string, useLSP bool) *resolver.ResolveStats {
@@ -1279,7 +1284,8 @@ func (mi *MultiIndexer) runMasterResolveNames(names []string) {
 // a pass that runs in ~38s uncontended on the same workspace).
 func (mi *MultiIndexer) RunPreEnrichResolve(ctx context.Context, scope map[string]struct{}, onComputeDone func()) error {
 	mi.runDeferredGoModAll()
-	if err := mi.runMasterResolveHookedContext(ctx, scope, true, onComputeDone); err != nil {
+	masterStats, err := mi.runMasterResolveWithStats(ctx, scope, true, onComputeDone)
+	if err != nil {
 		return err
 	}
 	// Stamp legacy nodes after master resolution so synthetic nodes created by
@@ -1290,7 +1296,7 @@ func (mi *MultiIndexer) RunPreEnrichResolve(ctx context.Context, scope map[strin
 	// Cross-repo references resolve here so a multi-repo workspace is fully
 	// resolved, not just within each repo. Whole-graph so inbound references
 	// from unchanged repos into the changed repos bind too.
-	return mi.runCrossRepoResolveContext(ctx, false)
+	return mi.resolveCrossRepoContext(ctx, false, masterStats)
 }
 
 // RunPreEnrichResolveFiles preserves an exact warm-reconcile frontier through
@@ -1302,6 +1308,7 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 		return err
 	}
 	masterRefused := false
+	masterStats := &resolver.ResolveStats{}
 	if len(files) > 0 {
 		admission, err := resolver.PreflightIncomingFiles(ctx, mi.graph, files, mi.logger)
 		if admission.Refused {
@@ -1315,8 +1322,10 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 				}
 				return err
 			}
-			stats := mi.runMasterResolveFiles(files, true)
-			masterRefused = stats != nil && stats.IncomingAdmissionRefused
+			if stats := mi.runMasterResolveFiles(files, true); stats != nil {
+				masterStats = stats
+				masterRefused = stats.IncomingAdmissionRefused
+			}
 		}
 		if masterRefused {
 			// Keep the full pass's early readiness boundary and the exact
@@ -1324,9 +1333,11 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 			if onComputeDone != nil {
 				onComputeDone = sync.OnceFunc(onComputeDone)
 			}
-			if err := mi.runMasterResolveHookedContext(ctx, nil, true, onComputeDone); err != nil {
+			fullStats, err := mi.runMasterResolveWithStats(ctx, nil, true, onComputeDone)
+			if err != nil {
 				return err
 			}
+			masterStats.JSTSMemberCallsWithheld.Merge(fullStats.JSTSMemberCallsWithheld)
 		}
 	}
 	if err := context.Cause(ctx); err != nil {
@@ -1348,7 +1359,7 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 		return err
 	}
 	if masterRefused || resolutionAffected > 0 {
-		return mi.runCrossRepoResolveContext(ctx, false)
+		return mi.resolveCrossRepoContext(ctx, false, masterStats)
 	}
 	if len(files) == 0 {
 		return context.Cause(ctx)
@@ -1360,9 +1371,11 @@ func (mi *MultiIndexer) RunPreEnrichResolveFiles(ctx context.Context, files []st
 		if stats.MaterializationError != nil {
 			return stats.MaterializationError
 		}
+		masterStats.JSTSMemberCallsWithheld.Merge(stats.JSTSMemberCallsWithheld)
 		if admission.Refusal != nil {
-			return mi.runCrossRepoResolveContext(ctx, false)
+			return mi.resolveCrossRepoContext(ctx, false, masterStats)
 		}
+		logJSTSMemberCallsWithheld(mi.logger, len(masterStats.JSTSMemberCallsWithheld))
 	}
 	return context.Cause(ctx)
 }
