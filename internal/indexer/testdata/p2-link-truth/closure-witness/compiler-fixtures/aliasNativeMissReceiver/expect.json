@@ -1,0 +1,1 @@
+{"allow_ambient_module": true, "caller": "app/use.ts", "compiler_target": "fs.d.ts::readFile", "diagnostic_codes": [], "name": "aliasNativeMissReceiver", "policy_basis": "Compiler expectation; this packet does not contain a compiler run. Gortex withholds.", "want": "unresolved::extern::fs::readFile"}

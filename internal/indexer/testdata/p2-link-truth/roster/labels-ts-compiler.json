@@ -1,7 +1,7 @@
 {
   "base": "2210e449d095719c06d7bfe31daf02e1c0afc79b",
   "base_tree": "0af21cae1438c86f0694325a7255aaa12eec71f7",
-  "count": 20,
+  "count": 29,
   "labels": [
     {
       "basis": "ts-compiler-ci-pending",
@@ -327,7 +327,7 @@
         "access": "write"
       },
       "mode": "outside",
-      "reason": "TS class properties historically KindVariable (node.go:35–44), capability writer only KindField. Source role still independently labeled, no capability accuracy claim.",
+      "reason": "TS class properties historically KindVariable (node.go:35\u201344), capability writer only KindField. Source role still independently labeled, no capability accuracy claim.",
       "recording_lines": [
         7
       ],
@@ -431,7 +431,7 @@
         "access": "read"
       },
       "mode": "outside",
-      "reason": "TS class properties historically KindVariable (node.go:35–44), capability writer only KindField. Source role still independently labeled, no capability accuracy claim.",
+      "reason": "TS class properties historically KindVariable (node.go:35\u201344), capability writer only KindField. Source role still independently labeled, no capability accuracy claim.",
       "recording_lines": [
         8
       ],
@@ -1003,6 +1003,421 @@
         "path": "decoy/item.ts",
         "start": 47,
         "text": "run"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "92a5008d41930c2a1b5066d0",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Pinned compiler witness declaration and exact caller bytes.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 1,
+        "end": 36,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 33,
+        "text": "F()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "app/use.ts"
+      },
+      "targets": [
+        {
+          "column": 17,
+          "end": 17,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "lib/f.ts",
+          "start": 16,
+          "text": "F"
+        }
+      ],
+      "variant": "closure-directNamed",
+      "wrong_target": {
+        "column": 17,
+        "end": 17,
+        "kind": "function",
+        "line": 1,
+        "owner": "",
+        "path": "app/decoy.ts",
+        "start": 16,
+        "text": "F"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "d7e435a780c60008d6be3677",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Pinned compiler witness declaration and exact caller bytes.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 1,
+        "end": 40,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 37,
+        "text": "F()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "app/use.ts"
+      },
+      "targets": [
+        {
+          "column": 17,
+          "end": 17,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "lib/f.ts",
+          "start": 16,
+          "text": "F"
+        }
+      ],
+      "variant": "closure-barrel",
+      "wrong_target": {
+        "kind": "file",
+        "path": "lib/index.ts"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "5eb4720f019308a67a9c9641",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Pinned compiler witness declaration and exact caller bytes.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 1,
+        "end": 38,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 32,
+        "text": "ns.F()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "app/use.ts"
+      },
+      "targets": [
+        {
+          "column": 17,
+          "end": 17,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "lib/f.ts",
+          "start": 16,
+          "text": "F"
+        }
+      ],
+      "variant": "closure-namespaceTS",
+      "wrong_target": {
+        "kind": "file",
+        "path": "app/use.ts"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "f70ec4911b1d4fff222168b3",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Pinned compiler witness declaration and exact caller bytes.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 1,
+        "end": 35,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 29,
+        "text": "Call()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "app/use.ts"
+      },
+      "targets": [
+        {
+          "column": 25,
+          "end": 25,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "lib/f.ts",
+          "start": 24,
+          "text": "F"
+        }
+      ],
+      "variant": "closure-default",
+      "wrong_target": {
+        "kind": "file",
+        "path": "app/use.ts"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "e56359678153aa32977e53a8",
+      "language": "ts",
+      "mandatory": false,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Pinned compiler witness declaration and exact caller bytes. Known declaration; an unresolved call is a nonmandatory missed true site.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 1,
+        "end": 32,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 29,
+        "text": "F()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "app/use.ts"
+      },
+      "targets": [
+        {
+          "column": 17,
+          "end": 17,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "app/lib/f.ts",
+          "start": 16,
+          "text": "F"
+        }
+      ],
+      "variant": "closure-relativeStemCollision",
+      "wrong_target": {
+        "column": 17,
+        "end": 17,
+        "kind": "function",
+        "line": 1,
+        "owner": "",
+        "path": "app/lib/f.tsx",
+        "start": 16,
+        "text": "F"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "88ad4e544a9c61e6a67b1ca1",
+      "language": "ts",
+      "mandatory": false,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Pinned compiler witness declaration and exact caller bytes. Known declaration; an unresolved call is a nonmandatory missed true site.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 1,
+        "end": 31,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 28,
+        "text": "F()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "app/use.ts"
+      },
+      "targets": [
+        {
+          "column": 17,
+          "end": 17,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "lib/f.ts",
+          "start": 16,
+          "text": "F"
+        }
+      ],
+      "variant": "closure-localAlias",
+      "wrong_target": {
+        "kind": "file",
+        "path": "app/use.ts"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "6e5028381dfa43ceef6d0b6f",
+      "language": "ts",
+      "mandatory": false,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Pinned compiler witness declaration and exact caller bytes. Known declaration; an unresolved call is a nonmandatory missed true site.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 35,
+        "end": 73,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 60,
+        "text": "fs.readFile()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 48,
+        "kind": "function",
+        "line": 2,
+        "owner": "",
+        "path": "app/use.ts",
+        "start": 42,
+        "text": "Caller"
+      },
+      "targets": [
+        {
+          "column": 17,
+          "end": 24,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "lib/fs.ts",
+          "start": 16,
+          "text": "readFile"
+        }
+      ],
+      "variant": "closure-baseURLBuiltin",
+      "wrong_target": {
+        "kind": "function",
+        "name": "readFile",
+        "package": "fs"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "6ce476ae78b56580acd82dc9",
+      "language": "ts",
+      "mandatory": false,
+      "meta": {},
+      "mode": "ambiguous",
+      "reason": "Pinned compiler witness reports missing module (2307); no proved declaration.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 1,
+        "end": 38,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 32,
+        "text": "ns.F()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "kind": "file",
+        "path": "app/use.ts"
+      },
+      "targets": [],
+      "variant": "closure-relativeRootMissDecoy",
+      "wrong_target": {
+        "column": 17,
+        "end": 17,
+        "kind": "function",
+        "line": 1,
+        "owner": "",
+        "path": "decoys/u/rogue.ts",
+        "start": 16,
+        "text": "F"
+      }
+    },
+    {
+      "basis": "ts-compiler-closure-witness",
+      "family": "closure-call",
+      "id": "d2bc5ca938e8248b7ab487e3",
+      "language": "ts",
+      "mandatory": false,
+      "meta": {},
+      "mode": "ambiguous",
+      "reason": "TypeScript 6.0.3 tsc --project on the sealed Node16 config emits TS2591 for unresolved node:fs with types: []; no proved declaration.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 35,
+        "end": 78,
+        "line": 2,
+        "path": "app/use.ts",
+        "start": 65,
+        "text": "ns.readFile()"
+      },
+      "slice": "ts-compiler",
+      "source": {
+        "column": 17,
+        "end": 53,
+        "kind": "function",
+        "line": 2,
+        "owner": "",
+        "path": "app/use.ts",
+        "start": 47,
+        "text": "Caller"
+      },
+      "targets": [],
+      "variant": "closure-primeNodePrefix",
+      "wrong_target": {
+        "kind": "function",
+        "name": "readFile",
+        "package": "fs"
       }
     }
   ],

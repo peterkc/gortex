@@ -1,7 +1,7 @@
 {
   "base": "2210e449d095719c06d7bfe31daf02e1c0afc79b",
   "base_tree": "0af21cae1438c86f0694325a7255aaa12eec71f7",
-  "count": 167,
+  "count": 169,
   "labels": [
     {
       "basis": "P0-go-types-saved-plus-source-role",
@@ -8624,6 +8624,96 @@
         "path": "provider.js",
         "start": 275,
         "text": "duplicateA"
+      }
+    },
+    {
+      "basis": "hand-sealed-source-import",
+      "family": "closure-call",
+      "id": "c3dab68961dd8c10879702ae",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Sealed source: exact relative import and unique exported declaration.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 23,
+        "end": 66,
+        "line": 2,
+        "path": "unrelated.ts",
+        "start": 57,
+        "text": "neutral()"
+      },
+      "slice": "core",
+      "source": {
+        "kind": "file",
+        "path": "unrelated.ts"
+      },
+      "targets": [
+        {
+          "column": 17,
+          "end": 23,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "neutral.ts",
+          "start": 16,
+          "text": "neutral"
+        }
+      ],
+      "variant": "mixed-clear",
+      "wrong_target": {
+        "kind": "file",
+        "path": "unrelated.ts"
+      }
+    },
+    {
+      "basis": "hand-sealed-source-import",
+      "family": "closure-call",
+      "id": "9efb398cfb326f6361d76407",
+      "language": "ts",
+      "mandatory": true,
+      "meta": {},
+      "mode": "positive",
+      "reason": "Sealed source: exact relative import and unique exported declaration.",
+      "recording_lines": [
+        2
+      ],
+      "relation": "calls",
+      "role": "calls",
+      "site": {
+        "column": 23,
+        "end": 66,
+        "line": 2,
+        "path": "unrelated.ts",
+        "start": 57,
+        "text": "neutral()"
+      },
+      "slice": "core",
+      "source": {
+        "kind": "file",
+        "path": "unrelated.ts"
+      },
+      "targets": [
+        {
+          "column": 17,
+          "end": 23,
+          "kind": "function",
+          "line": 1,
+          "owner": "",
+          "path": "neutral.ts",
+          "start": 16,
+          "text": "neutral"
+        }
+      ],
+      "variant": "mixed-held",
+      "wrong_target": {
+        "kind": "file",
+        "path": "unrelated.ts"
       }
     }
   ],

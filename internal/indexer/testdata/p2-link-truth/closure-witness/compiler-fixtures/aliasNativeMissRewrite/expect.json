@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": null, "diagnostic_codes": [2307], "name": "aliasNativeMissRewrite", "policy_basis": "Only the Go harness injects the npm rewrite. The compiler fixture has no npm workspace, so the failed paths substitution should leave the module unresolved.", "want": "unresolved::F"}
