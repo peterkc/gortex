@@ -500,6 +500,7 @@ func (mi *MultiIndexer) newCrossRepoResolver() *resolver.CrossRepoResolver {
 	cr.SetGoModules(modules)
 	cr.SetGoModuleReplacements(mi.trackedGoModuleReplacements())
 	cr.SetGoModuleDepRetry(&mi.goModuleRetry, revision)
+	cr.SetGoSavePackagePaths(mi.goSavePackagePaths)
 	cr.SetNpmAliasResolver(mi.npmAliasResolver())
 	cr.SetNpmDependencyLookup(mi.npmDependencyLookup())
 	cr.SetNpmPackageLookup(mi.npmPackageLookup())

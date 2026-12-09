@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -168,4 +169,118 @@ func indexGoRestubFixture(t *testing.T, backend string, repos []config.RepoEntry
 	_, err := mi.IndexAll()
 	require.NoError(t, err)
 	return g, mi
+}
+
+func TestGoExternWorkspaceRestoresNestedProvider(t *testing.T) {
+	const provider = "package store\nfunc Open() {}\n"
+	for _, tc := range []struct {
+		name, dir, importPath, parked string
+	}{
+		{"nested", "tools/", "example.test/tool/store", "external-call::dep::example.test/tool/store"},
+		{"root", "", "example.test/root/store", "external-call::dep::example.test/root/store"},
+		{"moduleless", "", "example.test/root/store", "unresolved::Open"},
+	} {
+		for _, backend := range []string{"memory", "sqlite_reopen"} {
+			t.Run(tc.name+"/"+backend, func(t *testing.T) {
+				t.Setenv("GORTEX_MERKLE", "0")
+				root, decoy := t.TempDir(), t.TempDir()
+				providerFile, callerFile := tc.dir+"store/store.go", tc.dir+"app/use.go"
+				files := map[string]string{
+					callerFile:   "package app\nimport \"" + tc.importPath + "\"\nfunc Use() { store.Open() }\n",
+					providerFile: provider,
+				}
+				if tc.name != "moduleless" {
+					files["go.mod"] = "module example.test/root\n"
+				}
+				if tc.dir != "" {
+					files["tools/go.mod"] = "module example.test/tool\n"
+					files["store/store.go"] = provider
+				}
+				builderWriteTree(t, root, files)
+				builderGit(t, root, "init", "-q")
+				builderWriteTree(t, decoy, map[string]string{
+					"go.mod": "module example.test/decoy\n", "store/store.go": provider,
+				})
+				builderGit(t, decoy, "init", "-q")
+				repos := []config.RepoEntry{{Name: "repo", Path: root, Workspace: "shared"}, {Name: "decoy", Path: decoy, Workspace: "shared"}}
+				var g graph.Store = graph.New()
+				dbPath := filepath.Join(t.TempDir(), "graph.sqlite")
+				open := func() *store_sqlite.Store {
+					db, err := store_sqlite.Open(dbPath)
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, db.Close()) })
+					return db
+				}
+				var db *store_sqlite.Store
+				if backend == "sqlite_reopen" {
+					db = open()
+					g = db
+				}
+				newWorkspace := func() *MultiIndexer {
+					cm := newTestConfigManager(t)
+					cm.Global().Repos = repos
+					mi := NewMultiIndexer(g, newTestRegistry(), search.NewNull(), cm, zap.NewNop())
+					t.Cleanup(func() { require.NoError(t, mi.Close(context.WithoutCancel(t.Context()))) })
+					return mi
+				}
+				mi := newWorkspace()
+				_, err := mi.IndexAll()
+				require.NoError(t, err)
+				caller, target := "repo/"+callerFile+"::Use", "repo/"+providerFile+"::Open"
+				require.Equal(t, target, callTargetFrom(t, g, caller), "cold bind")
+				require.NotNil(t, g.GetNode("decoy/store/store.go::Open"))
+				if tc.dir != "" {
+					require.NotNil(t, g.GetNode("repo/store/store.go::Open"))
+				}
+				path := filepath.Join(root, providerFile)
+				save := func(contents string) {
+					bumpMtime(t, path, contents)
+					result, err := mi.IncrementalReindexRepo("repo", []string{path})
+					require.NoError(t, err)
+					require.Empty(t, result.FailedFiles)
+				}
+				for cycle := range 2 {
+					save("package store\n")
+					parked := callEdgeFrom(t, g, caller)
+					require.Equal(t, tc.parked, parked.To, "withdrawal must not bind a decoy")
+					if tc.name != "moduleless" {
+						require.Equal(t, "dep::"+tc.importPath+"::Open", parked.Meta["go_extern_target"])
+					}
+					if db != nil && cycle == 0 {
+						prior := make(map[string]map[string]int64)
+						for _, entry := range repos {
+							prior[entry.Name] = mi.GetIndexer(entry.Name).FileMtimes()
+						}
+						require.NoError(t, mi.Close(t.Context()))
+						require.NoError(t, db.Close())
+						db = open()
+						g = db
+						mi = newWorkspace()
+						for _, entry := range repos {
+							_, err := mi.ReconcileRepoCtx(t.Context(), entry, prior[entry.Name])
+							require.NoError(t, err)
+						}
+						require.Equal(t, tc.parked, callTargetFrom(t, g, caller), "parked after reopen")
+					}
+					if tc.name == "nested" && cycle == 1 {
+						// Only the importer loses clean manifest authority.
+						work := filepath.Join(root, tc.dir, "app/go.work")
+						writeFile(t, work, "go 1.27\nuse ..\n")
+						save(provider)
+						require.NotNil(t, g.GetNode(target))
+						require.Equal(t, tc.parked, callTargetFrom(t, g, caller), "provider proof alone must not bind")
+						require.NoError(t, os.Remove(work))
+						save("package store\n")
+					}
+					save(provider)
+					require.NotNil(t, g.GetNode(target))
+					restored := callEdgeFrom(t, g, caller)
+					require.Equal(t, target, restored.To, "provider-only restore through the workspace")
+					require.False(t, restored.CrossRepo)
+					require.Equal(t, "unresolved::extern::"+tc.importPath+"::Open", restored.Meta["go_extern_target"])
+					require.NotContains(t, restored.Meta, "go_import")
+				}
+			})
+		}
+	}
 }

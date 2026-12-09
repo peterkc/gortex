@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"iter"
+	"maps"
 	"path"
 	"strings"
 
@@ -156,6 +157,27 @@ func (idx *Indexer) goSavePackagePaths(files []string) (map[string]string, error
 		dirs[file] = packages[dir]
 	}
 	return dirs, nil
+}
+
+func (mi *MultiIndexer) goSavePackagePaths(files []string) (map[string]string, error) {
+	byRepo := make(map[string][]string)
+	for _, file := range files {
+		if strings.HasSuffix(file, ".go") {
+			prefix := graph.RepoPrefixOfID(file)
+			byRepo[prefix] = append(byRepo[prefix], file)
+		}
+	}
+	packages := make(map[string]string)
+	for prefix, paths := range byRepo {
+		if idx := mi.GetIndexer(prefix); idx != nil {
+			owned, err := idx.goSavePackagePaths(paths)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(packages, owned)
+		}
+	}
+	return packages, nil
 }
 
 // Standalone builders have no MultiIndexer, but still own their root module.

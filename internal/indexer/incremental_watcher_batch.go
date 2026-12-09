@@ -689,7 +689,11 @@ func (mi *MultiIndexer) resolveIncrementalRepoMutationMode(
 		}
 		cross := batch.publicationStamps().beginPatchLap(patchResolve)
 		if len(crossRepoFiles) > 0 {
-			mi.runCrossRepoResolveMutationFrontiersObserved(crossRepoFiles, crossRepoFiles, crossRepoFiles, batch.publicationStamps().mutationResolveMutexObserver())
+			definitions := crossRepoFiles
+			if receipt != nil && receipt.Complete {
+				definitions = receipt.DefinitionFiles
+			}
+			mi.runCrossRepoResolveMutationFrontiersObserved(crossRepoFiles, crossRepoFiles, definitions, batch.publicationStamps().mutationResolveMutexObserver())
 		} else {
 			wide = true
 			mi.runCrossRepoResolve(false)

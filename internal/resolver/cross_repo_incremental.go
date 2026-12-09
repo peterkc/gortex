@@ -82,6 +82,7 @@ func (cr *CrossRepoResolver) resolveMutationFrontiersBounded(resolutionFiles, ed
 		observe(started, acquired)
 	}
 
+	cr.goSaveProviders, cr.goSaveImporters = nil, nil
 	if len(resolutionFiles) > 0 {
 		frontier := collectIncrementalFileFrontier(cr.graph, resolutionFiles, nil)
 		admission = CrossRepoIncomingAdmission{
@@ -127,13 +128,17 @@ func (cr *CrossRepoResolver) resolveMutationFrontiersBounded(resolutionFiles, ed
 		}
 		if !admission.Refused {
 			nodes := cr.graph.GetFileNodesByPaths(definitionFiles)
-			edges, fact, err := cr.goModuleIncomingEdgesBounded(nodes, definitionFiles, budget)
+			packages := cr.loadGoSavePackages(definitionFiles)
+			edges, fact, err := cr.goModuleIncomingEdgesForDefinitions(nodes, definitionFiles, budget, false, packages)
 			admission.Keys += fact.Keys
 			admission.Inspected += fact.Inspected
 			admission.Limit = fact.Limit
 			admission.Dropped += fact.Dropped
 			admission.Refused, admission.Refusal = fact.Refused, err
 			logIncomingAdmissionRefusal(cr.logger, "go_module_incoming", fact.Keys, fact, err)
+			if !fact.Refused && err == nil && len(packages) > 0 {
+				cr.prepareGoSaveOwnership(packages, edges)
+			}
 			cr.resolveGoModuleEdgesLocked(edges, stats)
 		}
 	}
