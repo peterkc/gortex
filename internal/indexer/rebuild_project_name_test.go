@@ -26,6 +26,7 @@ import (
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 	"github.com/zzet/gortex/internal/parser/tsalias"
+	"github.com/zzet/gortex/internal/resolver"
 	"github.com/zzet/gortex/internal/search"
 	"go.uber.org/zap"
 )
@@ -568,9 +569,11 @@ func TestRebuildCloneCutoffRecipe(t *testing.T) {
 
 func TestRebuildProjectRecipeIsolationVersion(t *testing.T) {
 	req := rebuildBuildRequest{BaseRecipe: store_pebble.HeadDigest{1}, Witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest{2}}}
-	// Independent byte pin for the v14 recipe at threshold 0.5. The two
+	// Pin both versions so a one-sided change does not pass.
+	require.Equal(t, 15, resolver.ResolutionSemanticsVersion)
+	// Independent byte pin for the v18 recipe at threshold 0.5. The two
 	// preceding zero bytes are the default placeholder and external flags.
-	want := []byte("gortex/rebuild/project-name/v14\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00\x3f\xe0\x00\x00\x00\x00\x00\x00")
+	want := []byte("gortex/rebuild/project-name/v18\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00\x3f\xe0\x00\x00\x00\x00\x00\x00")
 	frozen, base := [32]byte{2}, [32]byte{1}
 	want = append(want, frozen[:]...)
 	want = append(want, base[:]...)
@@ -578,8 +581,11 @@ func TestRebuildProjectRecipeIsolationVersion(t *testing.T) {
 }
 
 func TestRebuildJSTSRecipeIdentity(t *testing.T) {
+	// Pin the resolver semantics alongside the v18 recipe below. Update
+	// the pair together when this linker contract changes.
+	require.Equal(t, 15, resolver.ResolutionSemanticsVersion, "review the rebuild recipe when resolver semantics change")
 	t.Setenv("GORTEX_RESOLVE_FROM_RECONCILE", "")
-	const raw = `{"compilerOptions":{"paths":{"@f":["lib/f.ts"]}}}`
+	const raw = `{"compilerOptions":{"paths":{"@f":["./lib/f.ts"]}}}`
 	for _, tc := range []struct {
 		name, source string
 		paths        bool
@@ -603,14 +609,14 @@ func TestRebuildJSTSRecipeIdentity(t *testing.T) {
 				require.NoError(t, err)
 				digest := blake3.Sum256([]byte(raw))
 				row, err := rebuildTSAliasConfigSidecarRow(rebuildTSAliasFact{
-					Kind: rebuildTSAliasConfig, Path: "tsconfig.json", Present: true, Digest: digest, Config: config,
+					Kind: rebuildTSAliasConfig, Path: "tsconfig.json", Present: true, Digest: digest, Config: config, CallAliases: tsalias.ParseFrozenCallAliases([]byte(raw)),
 				})
 				require.NoError(t, err)
 				// Independently encode the config row: tag 12, base64 path,
 				// a decimal digest array and one concrete paths substitution.
 				digestJSON, err := json.Marshal(digest)
 				require.NoError(t, err)
-				rows = fmt.Appendf(nil, `{"kind":12,"path":"dHNjb25maWcuanNvbg==","present":true,"digest":%s,"config":{"alias":{"BaseURL":"","Entries":[{"AliasPrefix":"@f","AliasSuffix":"","TargetPrefix":"lib/f.ts","TargetSuffix":"","Targets":[{"Prefix":"lib/f.ts","Suffix":""}],"HasWildcard":false}]}}}`+"\n", digestJSON)
+				rows = fmt.Appendf(nil, `{"kind":12,"path":"dHNjb25maWcuanNvbg==","present":true,"digest":%s,"config":{"alias":{"BaseURL":"","Entries":[{"AliasPrefix":"@f","AliasSuffix":"","TargetPrefix":"./lib/f.ts","TargetSuffix":"","Targets":[{"Prefix":"./lib/f.ts","Suffix":""}],"HasWildcard":false}]},"call_aliases":{"Paths":{"@f":"./lib/f.ts"}}}}`+"\n", digestJSON)
 				return "fixture", input, emit(row)
 			})
 			require.NoError(t, err)
@@ -626,17 +632,34 @@ func TestRebuildJSTSRecipeIdentity(t *testing.T) {
 				w.Recipe = blake3.Sum256(append(b, "fixture"...))
 				return w
 			}
-			want := model("gortex/rebuild/project-name/v14", "gortex/build-inputs/v2\n")
+			// A complete serving head can skip rebuild only when its version
+			// equals the requested version. Keep the current sidecar and all
+			// other inputs identical to isolate the recipe change.
+			old := model("gortex/rebuild/project-name/v16", "gortex/build-inputs/v3\n")
+			require.NotEqual(t, old.Version(), bound.Witness.Version(), "v16 serving head must not be reused")
+			require.NotEqual(t, old.Recipe, bound.Witness.Recipe)
+
+			want := model("gortex/rebuild/project-name/v18", "gortex/build-inputs/v3\n")
 			require.Equal(t, want.Input, bound.Witness.Input)
 			require.Equal(t, want.FrozenInputs, bound.Witness.FrozenInputs)
-			require.Equal(t, want.Recipe, bound.Witness.Recipe)
+			require.Equal(t, want.Recipe, bound.Witness.Recipe, "review resolver semantics when the rebuild recipe changes")
 			for _, domain := range []string{"gortex/rebuild/project-name/v12", "gortex/rebuild/project-name/v13"} {
 				old := model(domain, "gortex/build-inputs/v1\n")
 				require.NotEqual(t, old.Recipe, bound.Witness.Recipe)
 				require.NotEqual(t, old.Version(), bound.Witness.Version())
 			}
 			if tc.paths {
-				old := append([]byte("gortex/build-inputs/v1\n"), rows...)
+				// Hold the recipe domain and other inputs fixed. routeOwner.begin
+				// compares these exact Witness.Version values, not FrozenInputs.
+				legacyRows, _, found := strings.Cut(string(rows), `,"call_aliases":`)
+				require.True(t, found)
+				old := []byte("gortex/build-inputs/v2\n" + legacyRows + "}}\n")
+				prior := bound
+				prior.Witness.FrozenInputs = blake3.Sum256(old)
+				prior.Witness.Recipe = prior.projectRecipe(0.82)
+				require.Equal(t, bound.Witness.Input, prior.Witness.Input)
+				require.NotEqual(t, prior.Witness.Version(), bound.Witness.Version(), "v2 inputs cannot take routeOwner's equal-version fast path")
+				old = append([]byte("gortex/build-inputs/v1\n"), rows...)
 				writeFile(t, filepath.Join(lease, rebuildInputSidecarName), string(old))
 				require.ErrorContains(t, visitRebuildInputSidecar(t.Context(), lease, blake3.Sum256(old), func(rebuildSidecarRow) error {
 					t.Fatal("visited a v1 row")

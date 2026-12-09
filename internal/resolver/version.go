@@ -51,7 +51,13 @@ import (
 // give different values, or that reaches a dropped name, no longer dereferences.
 // A Go field read or write whose only evidence is a same-directory match among
 // two or more same-named fields stays unresolved.
-const ResolutionSemanticsVersion = 12
+// The rebuild withholds JS/TS interface ties, unproved directory fields,
+// bare same-file methods, off-file callable guesses and loose extern matches.
+// Bare calls also stay pending when a TS parameter list names the callee
+// and the parameter belongs to the line-attributed caller.
+// Frozen exact file proof binds narrow JS/TS path-alias calls in the rebuild.
+// JS/TS selectors no longer bind locality-only free functions or fall through to builtin guesses after a refusal.
+const ResolutionSemanticsVersion = 15
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

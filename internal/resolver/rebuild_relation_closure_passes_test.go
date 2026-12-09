@@ -183,10 +183,9 @@ func TestRebuildRelationClosurePassMainFactory(t *testing.T) {
 				if tc.factory {
 					ResolveFactoryChains(native)
 				}
-				want := call.To
-				if includeHeld && tc.heldName == "Run" {
-					want = held.ID
-				} else if tc.factory {
+				// The held JS free function no longer wins by terminal name.
+				want := "unresolved::*.Run"
+				if tc.factory {
 					want = run.ID
 				}
 				require.Equal(t, want, native.GetOutEdges(caller.ID)[0].To)

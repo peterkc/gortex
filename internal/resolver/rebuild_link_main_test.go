@@ -240,14 +240,15 @@ func TestRebuildMainCrossPackageGuard(t *testing.T) {
 		typeTestNode(file, "main.ts", graph.KindFile, "typescript", file),
 		typeTestNode(caller, "Caller", graph.KindFunction, "typescript", file),
 		typeTestNode(barrel, "index.ts", graph.KindFile, "typescript", barrel),
-		// Not file::Name export keys: both calls reach the weak name tier.
-		typeTestNode(keep, "Keep", graph.KindFunction, "typescript", "lib/impl.ts"),
-		typeTestNode(drop, "Drop", graph.KindFunction, "typescript", "other/impl.ts"),
+		// Use method locality to reach the downstream guard. Wildcard
+		// JS/TS calls no longer bind to free functions by name.
+		typeTestNode(keep, "Keep", graph.KindMethod, "typescript", "lib/impl.ts"),
+		typeTestNode(drop, "Drop", graph.KindMethod, "typescript", "other/impl.ts"),
 	}
 	imp := rebuildImportTestEdge(file, file, "../entry/index", 1)
 	reexport := &graph.Edge{From: barrel, To: keep, Kind: graph.EdgeReExports, FilePath: barrel, Line: 1}
 	makeCall := func(name string, line int) *graph.Edge {
-		return &graph.Edge{From: caller, To: "unresolved::" + name, Kind: graph.EdgeCalls, FilePath: file, Line: line,
+		return &graph.Edge{From: caller, To: "unresolved::*." + name, Kind: graph.EdgeCalls, FilePath: file, Line: line,
 			Origin: graph.OriginASTInferred, Confidence: 0.6, ConfidenceLabel: "INFERRED", Meta: map[string]any{"payload": name}}
 	}
 	keptCall, droppedCall := makeCall("Keep", 2), makeCall("Drop", 3)
@@ -312,12 +313,12 @@ func TestRebuildMainCrossPackageGuard(t *testing.T) {
 	require.Equal(t, keep, rebuildFnPointerSavedAt(t, got, graph.EdgeCalls, caller, 2).To)
 	reverted := rebuildFnPointerSavedAt(t, got, graph.EdgeCalls, caller, 3)
 	require.Equal(t, droppedCall.To, reverted.To)
-	require.Equal(t, map[string]any{"payload": "Drop", "guard_reverted": true}, reverted.Meta)
+	require.Equal(t, map[string]any{"payload": "Drop", "guard_reverted": true, "js_member_call": true}, reverted.Meta)
 	require.Equal(t, caller, rebuildFnPointerSavedAt(t, got, graph.EdgeArgOf, keep, 2).To)
 	// The native guard restores the caller's repository namespace even
 	// when main accepted a bare source placeholder in the input.
 	restoredFlow := *droppedFlow
-	restoredFlow.From = "repo/unresolved::Drop"
+	restoredFlow.From = "repo/unresolved::*.Drop"
 	require.Equal(t, &restoredFlow, rebuildFnPointerSavedAt(t, got, graph.EdgeArgOf, restoredFlow.From, 3))
 	checkFrontierScratch(t, opts.ScratchParent)
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 // Incremental resolution reuse for the single-file edit path.
@@ -201,6 +202,9 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 		if e == nil || !graph.IsUnresolvedTarget(e.To) {
 			continue
 		}
+		if resolver.IsJSTSMemberCall(e) {
+			continue // this cache key is only a bare name, not a receiver binding
+		}
 		name := reuseIdentifier(graph.UnresolvedName(e.To))
 		if name == "" {
 			continue
@@ -225,6 +229,9 @@ func applyResolvedOutEdges(g graph.Store, edges []*graph.Edge, idx map[reuseKey]
 	for _, e := range edges {
 		if e == nil || !graph.IsUnresolvedTarget(e.To) {
 			continue
+		}
+		if resolver.IsJSTSMemberCall(e) {
+			continue // this cache key is only a bare name, not a receiver binding
 		}
 		name := reuseIdentifier(graph.UnresolvedName(e.To))
 		if name == "" {
@@ -428,6 +435,14 @@ func (idx *Indexer) reresolveCSharpGlobalUsingDependents(changed []string, exclu
 // either bind for both would move the confirmation between sites.
 func reuseBindDiffers(cur *reuseVal, e *graph.Edge) bool {
 	return cur.to != e.To || cur.confidence != e.Confidence || cur.origin != e.Origin || cur.confLabel != e.ConfidenceLabel
+}
+
+// referenceRestubTarget keeps the selector when an edit evicts the callee.
+func referenceRestubTarget(e *graph.Edge, stub string) string {
+	if member := resolver.JSTSMemberRestubTarget(e, graph.UnresolvedName(stub)); member != "" {
+		return member
+	}
+	return goModuleRestubTarget(e, stub)
 }
 
 func reusableResolvedEdge(e *graph.Edge) bool {
