@@ -1,0 +1,13 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -242,9 +242,6 @@
+ 	}
+ 	var names []string
+ 	for _, entry := range entries {
+-		if !entry.IsDir() {
+-			return fmt.Errorf("unexpected non-directory entry %q in %s", entry.Name(), dir)
+-		}
+ 		names = append(names, entry.Name())
+ 	}
+ 	if !slices.Equal(want, names) {

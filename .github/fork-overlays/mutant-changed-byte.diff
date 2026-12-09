@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -824,8 +824,6 @@
+ 			return &ac89Difference{Family: string(l.key[:1]), Key: *l.wire[0], Left: l.wire}, fmt.Errorf("missing key %x in right stream", l.key)
+ 		case le == io.EOF || order > 0:
+ 			return &ac89Difference{Family: string(r.key[:1]), Key: *r.wire[0], Right: r.wire}, fmt.Errorf("extra key %x in right stream", r.key)
+-		case !bytes.Equal(l.value, r.value):
+-			return &ac89Difference{Family: string(l.key[:1]), Key: *l.wire[0], Left: l.wire, Right: r.wire}, fmt.Errorf("changed byte at key %x", l.key)
+ 		}
+ 	}
+ 	// Both gzip readers reached verified EOF. Match the original export

@@ -1,0 +1,13 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -332,9 +332,6 @@
+ 	}
+ 	if got.ManifestSHA256 != binding.ManifestSHA256 {
+ 		return seal, fmt.Errorf("%s seal manifest SHA-256 differs", stage)
+-	}
+-	if got.SetupSHA256 != binding.SetupSHA256 {
+-		return seal, fmt.Errorf("%s seal setup SHA-256 differs", stage)
+ 	}
+ 	if got.Driver != binding.Driver || got.BinarySHA256 != binding.BinarySHA256 || got.Commit != binding.Commit || got.Tree != binding.Tree {
+ 		return seal, fmt.Errorf("%s seal driver, binary or corpus pin differs", stage)

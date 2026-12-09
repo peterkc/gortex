@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -192,7 +192,7 @@
+ 	setup := map[string]string{"go": runtime.Version(), "goos": runtime.GOOS, "goarch": runtime.GOARCH}
+ 	for _, key := range []string{
+ 		"AC89_SESSION_ID", "AC89_ROOT", "AC89_OUT", "AC89_MANIFEST", "AC89_PROFILE",
+-		"PATH", "LC_ALL", "GOMAXPROCS", "GOGC", "GOMEMLIMIT",
++		"PATH", "GOMAXPROCS", "GOGC", "GOMEMLIMIT",
+ 		"GORTEX_RESOLVE_FROM_RECONCILE", "GORTEX_SYNTH_EXTERNAL_CALLS",
+ 	} {
+ 		setup[key] = os.Getenv(key)
