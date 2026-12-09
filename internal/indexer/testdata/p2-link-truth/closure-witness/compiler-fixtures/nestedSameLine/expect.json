@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "lib/f.ts::F", "compiler_target_start_byte": 53, "diagnostic_codes": [], "name": "nestedSameLine", "policy_basis": "The resolver withholds or preserves the existing representation; compare independent declaration", "want": "unresolved::F"}

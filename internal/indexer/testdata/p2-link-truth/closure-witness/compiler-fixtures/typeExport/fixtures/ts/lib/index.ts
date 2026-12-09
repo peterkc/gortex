@@ -1,0 +1,1 @@
+export type { F } from './f';

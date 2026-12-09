@@ -1,0 +1,1 @@
+{"variants": {"ts": {"files": {"app/Comp.vue": {"bytes": 49, "sha256": "51ee8492e1d41364d882e1ed2dd157eef19ffe9ec092089eb44df9853a0c2883"}, "app/use.ts": {"bytes": 36, "sha256": "ce6f0ee0bda113eae26a7f866dc6ac9ba7dd02bb577b9c460f1b66936568e09b"}, "tsconfig.json": {"bytes": 240, "sha256": "9873472ba805e50f3757bacad05c60a318a90d26c1d9020bd09c6133de01c2d2"}}}}}

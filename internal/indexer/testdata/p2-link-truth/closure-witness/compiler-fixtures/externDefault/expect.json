@@ -1,0 +1,1 @@
+{"allow_ambient_module": true, "caller": "app/use.ts", "compiler_target": "fs.d.ts::readFile", "diagnostic_codes": [], "name": "externDefault", "policy_basis": "The resolver withholds or preserves the existing representation; compare independent declaration", "want": "stdlib::fs::readFile"}

@@ -1,0 +1,1 @@
+type Make = () => number; const impl = () => 2; export const F = impl as Make; export const H = 1;

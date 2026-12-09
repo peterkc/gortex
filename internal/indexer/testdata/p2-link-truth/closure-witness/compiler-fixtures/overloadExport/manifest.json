@@ -1,0 +1,1 @@
+{"variants": {"ts": {"files": {"app/use.ts": {"bytes": 37, "sha256": "775ffc97a40b890165da7fdaa9e0b94dc86de7128577595fa7e83309470a71b0"}, "lib/f.ts": {"bytes": 111, "sha256": "6fdf98c13ae05ba23c12b16b5d527f63451be3851ccc0b00ba98e57230a2d082"}, "tsconfig.json": {"bytes": 240, "sha256": "9873472ba805e50f3757bacad05c60a318a90d26c1d9020bd09c6133de01c2d2"}}}}}

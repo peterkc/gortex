@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.js", "compiler_target": "lib/f.js::F", "diagnostic_codes": [], "name": "namespaceJS", "policy_basis": "compiler declaration", "want": "lib/f.js::F"}

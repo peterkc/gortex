@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "lib/f.ts::F", "compiler_target_start_byte": 16, "diagnostic_codes": [], "name": "exactTsAlias", "policy_basis": "Compiler expectation; this packet does not contain a compiler run. Gortex withholds.", "want": "unresolved::F"}
