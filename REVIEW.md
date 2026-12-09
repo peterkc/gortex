@@ -55,8 +55,9 @@ Advisory findings **Nit** at most, and mark Pre-existing findings
   `internal/mcp`, because its search goldens show resolver output.
 - Workstation paths, private issue IDs or secrets in new tracked content or PR
   text. Cite a secret's location without quoting its value.
-- Fork-only files in a branch meant for upstream `zzet/gortex`: this file and
-  `.github/fork-*`. Upstream-bound branches start from upstream `main`.
+- Fork-only files in a branch meant for upstream `zzet/gortex`: this file,
+  `.github/fork-*` and `.github/workflows/fork-*.yml`. Upstream-bound branches
+  start from upstream `main`.
 
 ## What to skip
 
