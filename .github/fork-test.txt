@@ -1,0 +1,7 @@
+# AC-89 driver (test-only) head 181bbc81 on 5bc08b91 PRE GREEN (race): ac89-driver/SELECTORS.txt (TestAC89StreamCompare) + ./internal/graph whole (fence)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^(TestAC89StreamCompare)$
+pkg ./internal/graph .
