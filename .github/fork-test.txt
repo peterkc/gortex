@@ -1,0 +1,13 @@
+# b3 MVP reads ac89-driver-rebase-r3 MATRIX on 42229bb0: impl OVERLAYS.txt (10); SHA256SUMS verified; name field = diff file name without .diff
+race true
+timeout 40
+overlay mutant-changed-byte 21bc122797040c70916011847856badbce850c560c0cf0b6280590066a076420 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:953
+overlay mutant-missing-key 45e3f0f8a2ecd82f063c1eaa1b1aa7ea838b2c8ee2c081d105d8ef56034f91d8 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:955
+overlay mutant-extra-key 5bfb89191f9c8c29df3726de4c53491b268285f2e21b9826c23648939a764736 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:955
+overlay mutant-truncated-stream bb61400bb0f5d6bf551916e6ee0d677d0a83cf4009a50345ec4e59b8b23d3af7 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:958
+overlay mutant-one-arm-family 33dd9b1437956b505420ef56bbaf45a7815018cf4b3e29f08406d3c11eec1c84 TestAC89StreamCompare ./internal/indexer ac89_product_proof_test.go:946
+overlay mutant-stage-skip-predecessor-refusal f4a0b69dba85351e86303613a3bcebfc28262aad5f78cc4e4c5e6ce9fd427361 TestAC89StageHandoff ./internal/indexer ac89_product_proof_test.go:896
+overlay mutant-stage-ignore-seal-sha 9915932e4cc9e1e51a4282f26f3ccfec6bfeb9fdb7ec910bce5c10747d1415b1 TestAC89StageHandoff ./internal/indexer ac89_product_proof_test.go:893
+overlay mutant-stage-ignore-hut f20322779bc0d98c31af573a86172224811f5c33e8672d3eb028c25e0bd76433 TestAC89StageHandoff ./internal/indexer ac89_product_proof_test.go:893
+overlay mutant-stage-ignore-manifest 31bc191478ca0e3ed5a8f21edef11be0b0305db50514ab1c25b22d8e2d6d7f22 TestAC89StageHandoff ./internal/indexer ac89_product_proof_test.go:893
+overlay mutant-stage-ignore-setup 76fa6daf62203a405f45d8b4ef3ed38650e4959e6ea95384a4502ff26f84f7ea TestAC89StageHandoff ./internal/indexer ac89_product_proof_test.go:893
