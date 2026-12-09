@@ -836,28 +836,44 @@ func (cr *CrossRepoResolver) goModuleCandidate(importPath string, candidates []*
 }
 
 // bindGoModuleSaveEdge extends only the scoped save and source-recovery paths.
-// Exact same-repo matching needs clean manifest evidence from both files, as
-// in standalone resolution. Legacy replacement and foreign selection stay in
-// goModuleCandidate.
+// Legacy replacement and foreign selection stay in goModuleCandidate.
 func (cr *CrossRepoResolver) bindGoModuleSaveEdge(e *graph.Edge, importPath string, candidates []*graph.Node, source *graph.Node, caller string) *graph.Node {
 	workspace := candidateWorkspaceID(source)
-	match := cr.goModuleCandidate(importPath, candidates, caller, workspace)
-	if match == nil && source != nil && source.Language == "go" && cr.goSaveImporters[source.FilePath] != "" {
-		if _, replaced := goModuleReplacementFor(cr.goModuleReplacements, caller, importPath); !replaced {
-			for _, c := range candidates {
-				if c.RepoPrefix == caller && c.Language == "go" && cr.goSaveProviders[c.FilePath] == importPath && goExternPackageMember(c) &&
-					crossWorkspaceEligible(cr.crossWorkspaceLookup, workspace, candidateWorkspaceID(c), importPath) {
-					bindGoModuleEdge(e, c, caller, cr.goModules[caller], cr.goModuleReplacements)
-					// This binding does not depend on the tracked root module.
-					delete(e.Meta, "go_import")
-					return c
-				}
+	_, replaced := goModuleReplacementFor(cr.goModuleReplacements, caller, importPath)
+	canBindExact := source != nil && source.Language == "go" && cr.goSaveImporters[source.FilePath] != ""
+	var certified bool
+	if !replaced && len(cr.goSaveProviders) > 0 {
+		for _, c := range candidates {
+			pkg := cr.goSaveProviders[c.FilePath]
+			if pkg == "" || c.RepoPrefix != caller || c.Language != "go" || !goExternPackageMember(c) {
+				continue
+			}
+			certified = true
+			if canBindExact && pkg == importPath && crossWorkspaceEligible(cr.crossWorkspaceLookup, workspace, candidateWorkspaceID(c), importPath) {
+				bindGoModuleEdge(e, c, caller, cr.goModules[caller], cr.goModuleReplacements)
+				// This binding does not depend on the tracked root module.
+				delete(e.Meta, "go_import")
+				return c
 			}
 		}
 	}
-	if match != nil {
-		bindGoModuleEdge(e, match, caller, cr.goModules[caller], cr.goModuleReplacements)
+	match := cr.goModuleCandidate(importPath, candidates, caller, workspace)
+	if match == nil {
+		return nil
 	}
+	if certified && match.RepoPrefix == caller {
+		// A root-relative path can point into another nested module. If
+		// the legacy match was not edited, check its manifest once per save.
+		pkg, known := cr.goSaveProviders[match.FilePath]
+		if !known {
+			pkg = cr.loadGoSavePackages([]string{match.FilePath})[match.FilePath]
+			cr.goSaveProviders[match.FilePath] = pkg
+		}
+		if pkg != importPath {
+			return nil
+		}
+	}
+	bindGoModuleEdge(e, match, caller, cr.goModules[caller], cr.goModuleReplacements)
 	return match
 }
 

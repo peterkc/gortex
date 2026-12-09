@@ -284,3 +284,117 @@ func TestGoExternWorkspaceRestoresNestedProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestGoExternSaveOwnershipCollision(t *testing.T) {
+	const providerFile = "tools/store/store.go"
+	const caller = "repo/tools/app/use.go::Use"
+	const target = "repo/" + providerFile + "::Open"
+	const decoy = "repo/other/store/store.go::Open"
+	const provider = "package store\nfunc Open() {}\n"
+	const parked = "external-call::dep::example.test/root/other/store"
+	for _, route := range []string{"workspace", "standalone"} {
+		for _, backend := range []string{"memory", "sqlite"} {
+			t.Run(route+"/"+backend, func(t *testing.T) {
+				t.Setenv("GORTEX_MERKLE", "0")
+				root := t.TempDir()
+				builderWriteTree(t, root, map[string]string{
+					"go.mod":               "module example.test/root\n",
+					"tools/go.mod":         "module example.test/root/other\n",
+					"other/go.mod":         "module example.test/other\n",
+					"other/store/store.go": provider,
+					"tools/app/use.go":     "package app\nimport \"example.test/root/other/store\"\nfunc Use() { store.Open() }\n",
+					providerFile:           provider,
+				})
+				builderGit(t, root, "init", "-q")
+				var g graph.Store = graph.New()
+				var db *store_sqlite.Store
+				dbPath := filepath.Join(t.TempDir(), "graph.sqlite")
+				open := func() {
+					s, err := store_sqlite.Open(dbPath)
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, s.Close()) })
+					db, g = s, s
+				}
+				if backend == "sqlite" {
+					open()
+				}
+				entry := config.RepoEntry{Name: "repo", Path: root}
+				newWorkspace := func() *MultiIndexer {
+					cm := newTestConfigManager(t)
+					cm.Global().Repos = []config.RepoEntry{entry}
+					mi := NewMultiIndexer(g, newTestRegistry(), search.NewNull(), cm, zap.NewNop())
+					t.Cleanup(func() { require.NoError(t, mi.Close(context.WithoutCancel(t.Context()))) })
+					return mi
+				}
+				check := func(want, stage string) *graph.Edge {
+					t.Helper()
+					require.NotNil(t, g.GetNode(decoy), "indexed decoy at %s", stage)
+					var calls []*graph.Edge
+					for _, edge := range g.GetOutEdges(caller) {
+						if edge.Kind == graph.EdgeCalls {
+							calls = append(calls, edge)
+						}
+					}
+					require.Len(t, calls, 1, stage)
+					require.Equal(t, want, calls[0].To, stage)
+					return calls[0]
+				}
+				var mi *MultiIndexer
+				var saveFile func(string)
+				if route == "workspace" {
+					mi = newWorkspace()
+					result, err := mi.IndexAll()
+					require.NoError(t, err)
+					require.Empty(t, result["repo"].FailedFiles)
+					saveFile = func(path string) {
+						result, err := mi.IncrementalReindexRepo("repo", []string{path})
+						require.NoError(t, err)
+						require.Empty(t, result.FailedFiles)
+					}
+				} else {
+					idx := newTestIndexer(g)
+					t.Cleanup(idx.Close)
+					idx.SetRepoPrefix("repo")
+					result, err := idx.Index(root)
+					require.NoError(t, err)
+					require.Empty(t, result.FailedFiles)
+					saveFile = func(path string) { require.NoError(t, idx.IndexFile(path)) }
+				}
+				check(target, "cold bind")
+				path := filepath.Join(root, providerFile)
+				bumpMtime(t, path, "package store\n")
+				saveFile(path)
+				require.Nil(t, g.GetNode(target))
+				check(parked, "withdrawn")
+				if mi != nil && db != nil {
+					mtimes := mi.GetIndexer("repo").FileMtimes()
+					require.NoError(t, mi.Close(t.Context()))
+					require.NoError(t, db.Close())
+					open()
+					mi = newWorkspace()
+					_, err := mi.ReconcileRepoCtx(t.Context(), entry, mtimes)
+					require.NoError(t, err)
+					check(parked, "reopened")
+				}
+				bumpMtime(t, path, provider)
+				saveFile(path)
+				require.NotNil(t, g.GetNode(target))
+				restored := check(target, "provider-only restore")
+				require.False(t, restored.CrossRepo)
+				require.Equal(t, "unresolved::extern::example.test/root/other/store::Open", restored.Meta["go_extern_target"])
+				require.NotContains(t, restored.Meta, "go_import")
+
+				if mi != nil {
+					bumpMtime(t, path, "package store\n")
+					saveFile(path)
+					check(parked, "withdrawn again")
+					writeFile(t, filepath.Join(root, "tools/app/go.work"), "go 1.27\nuse ..\n")
+					bumpMtime(t, path, provider)
+					saveFile(path)
+					require.NotNil(t, g.GetNode(target))
+					check(parked, "caller go.work blocks exact bind, not a license to bind the decoy")
+				}
+			})
+		}
+	}
+}
