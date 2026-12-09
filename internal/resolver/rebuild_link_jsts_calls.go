@@ -61,9 +61,9 @@ func rebuildJSTSCallQuery(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	}
 	var key rebuildJSTSCallKey
 	switch fact[0] {
-	case "local", "ordinary":
+	case "local", "ordinary", "typed_member":
 		return rebuildMainQuery{}, false, nil
-	case "unbound", "shadow", "unknown":
+	case "unbound", "shadow", "unknown", "super":
 		return rebuildMainQuery{}, true, nil
 	case "oversize":
 		return rebuildMainQuery{}, true, fmt.Errorf("%w: JS/TS module capture in %q", store_pebble.ErrRebuildLinkInputSize, edge.FilePath)

@@ -37,6 +37,16 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		}
 	}
 	dir, receiver := filePathDir(edge.FilePath), edgeReceiverType(edge)
+	memberCall := IsJSTSMemberCall(edge)
+	hint, hasHint := edge.BuiltinReceiverHint()
+	fact, _ := edge.Meta[graph.RebuildJSTSCallMeta].([]string)
+	typedMemberFact := len(fact) == 4 && fact[0] == "typed_member"
+	scopedOwner := ""
+	if memberCall && receiver == "" && hasHint && hint.Form == "user" && typedMemberFact && fact[2] == hint.Name {
+		scopedOwner = hint.Name
+	}
+	var scopedMethod string
+	var scopedAmbiguous bool
 	fieldSite := edge.Kind == graph.EdgeReads || edge.Kind == graph.EdgeWrites
 	const sameDirField = 3
 	var fields [4]string
@@ -92,6 +102,12 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				return nil
 			}
 			candidateDir, recv := filePathDir(n.FilePath), nodeReceiverType(n)
+			if scopedOwner != "" && recv == scopedOwner && n.Kind == graph.KindMethod && n.Language == hint.Language && n.FilePath == edge.FilePath {
+				scopedAmbiguous = scopedAmbiguous || scopedMethod != "" && scopedMethod != n.ID
+				if scopedMethod == "" {
+					scopedMethod = n.ID
+				}
+			}
 			if fieldSite && n.Kind == graph.KindField {
 				if receiver != "" && recv == receiver {
 					if candidateDir == dir {
@@ -161,7 +177,15 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		// Otherwise scope (unlike the exact tiers) sees the filtered group.
 		reachMayNarrow := !selected && edge.FilePath != "" && mixedDirs
 		e := *edge
-		memberCall := IsJSTSMemberCall(edge)
+		language := langFromFilePath(edge.FilePath)
+		builtinReceiver := memberCall && hasHint && hint.Family != "" && (hint.Form == "instance" || hint.Form == "static") &&
+			(language == "js" && (hint.Language == "js" || hint.Language == "javascript") ||
+				language == "ts" && (hint.Language == "ts" || hint.Language == "typescript"))
+		// A builtin receiver cannot select a user method by name. Keep the
+		// wildcard rather than choosing either side of the collision.
+		if builtinReceiver && all.all.method {
+			return nil
+		}
 		picked := false
 		if raw.count != 0 {
 			if reachMayNarrow {
@@ -208,6 +232,13 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 						e.Meta = make(map[string]any, 1)
 					}
 					e.Meta["resolution"] = "useClass_binding"
+				case memberCall && !builtinReceiver && (receiver != "" || typedMemberFact || hasHint && (hint.Form == "user" || hint.Form == "import")):
+					// Only a unique method of the proved same-file owner can bind here.
+					if scopedMethod == "" || scopedAmbiguous {
+						return nil
+					}
+					picked = true
+					e.To, e.Confidence, e.Origin = scopedMethod, 0.95, graph.OriginASTResolved
 				case filtered.callerMethod && !selected:
 					return refuse("caller-receiver method fallback")
 				case selected && filtered.dirCallerMethod != "":
@@ -265,7 +296,6 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			}
 		}
 		if !picked {
-			language := langFromFilePath(e.FilePath)
 			if callerMissing {
 				repo = sourceSpellingRepoPrefix(e.From)
 			}

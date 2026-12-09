@@ -304,8 +304,9 @@ func (req rebuildBuildRequest) projectRecipe(cloneThreshold float64) store_pebbl
 	// v17 withholds JS/TS member-call matches based only on a free function name.
 	// v18 separates heads that projected weak guard scope onto exact relative calls.
 	// v19 withholds JS/TS imports when a held path alias precedes the live candidate.
+	// v20 withholds unproved typed member and super calls and builtin collisions in JS/TS.
 	// A head saved with an older linker requires a rebuild.
-	_, _ = h.Write([]byte("gortex/rebuild/project-name/v19\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
+	_, _ = h.Write([]byte("gortex/rebuild/project-name/v20\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
 	if req.SkipPlaceholderSources {
 		_, _ = h.Write([]byte{1})
 	} else {

@@ -15,6 +15,7 @@ type rebuildMemberTierWant struct {
 	confidence           float64
 	dispatch, resolution string
 	memberCall           bool
+	rebuildKeepsStub     bool
 }
 
 // Exercise the actual extraction shapes behind the promoted Go method and
@@ -116,7 +117,8 @@ export function Draw(view) {
 `},
 	}
 	want := map[string]rebuildMemberTierWant{
-		caller + "::Auth.choose": {to: near + "::UsersService.findOne", receiver: "UsersService", origin: graph.OriginTextMatched, memberCall: true},
+		// The two same-spelled owners make the receiver ambiguous. Reachability is not proof.
+		caller + "::Auth.choose": {to: near + "::UsersService.findOne", receiver: "UsersService", origin: graph.OriginTextMatched, memberCall: true, rebuildKeepsStub: true},
 		caller + "::Auth.render": {to: caller + "::Auth.displayList", confidence: 0.9, memberCall: true},
 		factory:                  {to: near + "::CacheModule.forRoot", origin: graph.OriginTextMatched, memberCall: true},
 		jsCaller + "::Draw":      {to: jsNear + "::Near.drawPicture", origin: graph.OriginTextMatched, memberCall: true},
@@ -214,7 +216,8 @@ func TestRebuildMainMemberOrderedTiers(t *testing.T) {
 		{"goDI", client, "Emit", "Abstract", graph.OriginTextMatched, rebuildMemberTierWant{to: "goDIWinner", receiver: "Abstract", origin: graph.OriginTextMatched, confidence: 0.9, resolution: "useClass_binding"}},
 		{"tsCallerExact", web, "ExactPick", "Hint", graph.OriginTextMatched, rebuildMemberTierWant{to: "a-raw-exact", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.85, memberCall: true}},
 		{"tsCallerLocalExact", web, "ExactLocal", "Hint", graph.OriginTextMatched, rebuildMemberTierWant{to: "z-local-exact", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.95, memberCall: true}},
-		{"tsCallerNoReach", "repo/unrelated/empty.ts", "EmptyPick", "Hint", graph.OriginASTResolved, rebuildMemberTierWant{to: "a-empty-tier", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.42, memberCall: true}},
+		// Neither candidate owns the recorded Hint receiver. Rebuild cannot use the locality fallback.
+		{"tsCallerNoReach", "repo/unrelated/empty.ts", "EmptyPick", "Hint", graph.OriginASTResolved, rebuildMemberTierWant{to: "a-empty-tier", receiver: "Hint", origin: graph.OriginASTResolved, confidence: 0.42, memberCall: true, rebuildKeepsStub: true}},
 		{"tsCallerAmbiguous", "repo/unrelated/empty.ts", "EmptyPick", "", graph.OriginASTResolved, rebuildMemberTierWant{to: "unresolved::*.EmptyPick", origin: graph.OriginASTResolved, confidence: 0.42}},
 	}
 	want := make(map[string]rebuildMemberTierWant, len(cases))
@@ -309,6 +312,26 @@ func checkRebuildMainMemberTiers(t *testing.T, nodes []*graph.Node, edges []*gra
 	rebuildFnPointerSortRows(nativeRows)
 	require.Len(t, nativeRows, len(edges))
 
+	var rebuildMoves []graph.EdgeReindex
+	for _, move := range nativeMoves {
+		if !want[move.Edge.From].rebuildKeepsStub {
+			rebuildMoves = append(rebuildMoves, move)
+		}
+	}
+	rebuildRows := nativeRows
+	for i, e := range rebuildRows {
+		if e.Kind != graph.EdgeCalls || !want[e.From].rebuildKeepsStub {
+			continue
+		}
+		for _, raw := range selected {
+			if raw.From == e.From {
+				rebuildRows[i] = raw
+				break
+			}
+		}
+	}
+	rebuildFnPointerSortRows(rebuildRows)
+
 	ctx, build, opts := frontierFixture(t, 0)
 	opts.SpillBytes = 1
 	build.AddBatch(nodes, edges)
@@ -331,10 +354,10 @@ func checkRebuildMainMemberTiers(t *testing.T, nodes []*graph.Node, edges []*gra
 		if err != nil {
 			return err
 		}
-		require.Equal(t, nativeMoves, moves)
+		require.Equal(t, rebuildMoves, moves)
 		require.Equal(t, selected, page, "tentative reduction must not mutate the borrowed page")
 		return build.ApplyLinkReindexes(ctx, moves)
 	}))
-	require.Equal(t, nativeRows, rebuildFnPointerSaved(t, build))
+	require.Equal(t, rebuildRows, rebuildFnPointerSaved(t, build))
 	checkFrontierScratch(t, opts.ScratchParent)
 }

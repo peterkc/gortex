@@ -54,3 +54,57 @@ func TestRebuildJSTSModuleCaptureLexicalShadowAndDuplicate(t *testing.T) {
 		require.Equal(t, []string{"unknown", "", "", ""}, e.Meta[graph.RebuildJSTSCallMeta])
 	}
 }
+
+func TestRebuildJSTSModuleCaptureSuper(t *testing.T) {
+	for _, tc := range []struct {
+		file      string
+		extractor parser.Extractor
+	}{
+		{"use.js", NewJavaScriptExtractor()},
+		{"use.ts", NewTypeScriptExtractor()},
+	} {
+		for _, prefix := range []string{"", "export "} {
+			for _, capture := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%q/capture=%v", tc.file, prefix, capture), func(t *testing.T) {
+					const body = `class Child extends Parent {
+  constructor() { super(); }
+  run() { super.parent(); super["other"](); this.mine(); }
+}
+`
+					res, err := parser.Extract(tc.extractor, tc.file, []byte(prefix+body), parser.ExtractionOptions{CaptureJSTSImportFacts: capture})
+					require.NoError(t, err)
+					defer res.ReleaseTree()
+					var marked []string
+					for _, e := range res.Edges {
+						if fact, _ := e.Meta[graph.RebuildJSTSCallMeta].([]string); len(fact) != 0 && fact[0] == "super" {
+							require.Equal(t, []string{"super", "", "", ""}, fact)
+							marked = append(marked, e.To)
+						}
+					}
+					if capture {
+						require.Equal(t, []string{"unresolved::*.parent"}, marked)
+					} else {
+						require.Empty(t, marked)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestRebuildJSTSModuleCaptureSuperKeepsOversizeRefusal(t *testing.T) {
+	const src = `class Child extends Parent { run() { super.run(); } }`
+	ext := NewTypeScriptExtractor()
+	lang, _ := ext.grammarFor("use.ts")
+	tree, err := parser.ParseFile([]byte(src), lang)
+	require.NoError(t, err)
+	defer tree.Close()
+	capture := rebuildJSTSModuleCapture{state: "oversize"}
+	var facts [][]string
+	walkNodes(tree.RootNode(), func(n *sitter.Node) {
+		if n.Type() == "call_expression" {
+			facts = append(facts, capture.callFact(n, graph.BuiltinReceiverHint{}))
+		}
+	})
+	require.Equal(t, [][]string{{"oversize", "", "", ""}}, facts)
+}

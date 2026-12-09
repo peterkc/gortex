@@ -19,6 +19,7 @@ type rebuildJSTSModuleCapture struct {
 	state       string
 	imports     map[string]rebuildJSImport
 	localLines  map[string]int
+	topTypes    map[string]bool
 	exports     []string
 	calls       map[graph.EdgeIdentity][]*graph.Edge
 	bytes       int
@@ -309,7 +310,8 @@ func (c *rebuildJSTSModuleCapture) stamp(edge *graph.Edge, expr *sitter.Node) {
 	if c == nil || !graph.IsUnresolvedTarget(edge.To) {
 		return
 	}
-	fact := c.callFact(expr)
+	hint, _ := edge.BuiltinReceiverHint()
+	fact := c.callFact(expr, hint)
 	if fact == nil {
 		return
 	}
@@ -328,8 +330,8 @@ func (c *rebuildJSTSModuleCapture) stamp(edge *graph.Edge, expr *sitter.Node) {
 	c.calls[key] = append(prior, edge)
 }
 
-func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node) []string {
-	if c.state == "script" || expr == nil {
+func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node, hint graph.BuiltinReceiverHint) []string {
+	if expr == nil {
 		return nil
 	}
 	fn := expr.ChildByFieldName("function")
@@ -342,10 +344,19 @@ func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node) []string {
 	var local, member string
 	switch fn.Type() {
 	case "identifier":
+		if c.state == "script" {
+			return nil
+		}
 		local = fn.Content(c.src)
 	case "member_expression":
 		obj, prop := fn.ChildByFieldName("object"), fn.ChildByFieldName("property")
-		if obj == nil || obj.Type() != "identifier" || prop == nil || prop.Type() != "property_identifier" {
+		if obj == nil || prop == nil || prop.Type() != "property_identifier" {
+			return nil
+		}
+		if obj.Type() == "super" {
+			return []string{"super", "", "", ""}
+		}
+		if obj.Type() != "identifier" {
 			return nil
 		}
 		local, member = obj.Content(c.src), prop.Content(c.src)
@@ -354,6 +365,25 @@ func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node) []string {
 	}
 	imported, exists := c.imports[local]
 	if !exists && member != "" {
+		if hint.Form == "user" && hint.Name != "" {
+			if c.topTypes == nil {
+				c.topTypes = rebuildJSTSTopTypes(expr, c.src)
+			}
+			if c.topTypes[hint.Name] {
+				return []string{"typed_member", "", hint.Name, ""}
+			}
+		}
+		// A qualified annotation is receiver evidence, but does not name a local owner.
+		if binding, ok := c.lexical.bindingAt(local, expr); ok && binding.decl != nil {
+			if t := binding.decl.ChildByFieldName("type"); t != nil {
+				if typ := t.NamedChild(0); typ != nil && typ.Type() == "nested_type_identifier" {
+					return []string{"typed_member", "", "", ""}
+				}
+			}
+		}
+		if c.state == "script" {
+			return nil
+		}
 		return []string{"ordinary", "", "", ""} // unrelated member path
 	}
 	if c.state == "unknown" || c.lexical.unsafe {
@@ -376,6 +406,45 @@ func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node) []string {
 		return []string{"unknown", "", "", ""}
 	}
 	return []string{"import", imported.module, imported.name, member}
+}
+
+// Receiver hints carry a spelling, not a declaration identity. Keep only
+// unique top-level class or interface names; another declaration with the
+// same spelling can shadow or merge, and graph owner IDs collapse scopes.
+func rebuildJSTSTopTypes(site *sitter.Node, src []byte) map[string]bool {
+	root := site
+	for root.Parent() != nil {
+		root = root.Parent()
+	}
+	out := make(map[string]bool)
+	walkNodes(root, func(n *sitter.Node) {
+		var owner bool
+		switch n.Type() {
+		case "class_declaration", "abstract_class_declaration", "interface_declaration":
+			owner = true
+		case "class", "type_alias_declaration", "type_parameter", "enum_declaration", "internal_module", "module", "infer_type":
+		default:
+			return
+		}
+		name := n.ChildByFieldName("name")
+		if n.Type() == "infer_type" {
+			name = n.NamedChild(0)
+		}
+		for name != nil && name.Type() == "nested_identifier" {
+			name = name.ChildByFieldName("object")
+		}
+		if name == nil {
+			return
+		}
+		spelling := name.Content(src)
+		parent := n.Parent()
+		if parent.Type() == "export_statement" {
+			parent = parent.Parent()
+		}
+		_, seen := out[spelling]
+		out[spelling] = owner && parent.Type() == "program" && !seen
+	})
+	return out
 }
 
 func (c *rebuildJSTSModuleCapture) finish(file *graph.Node) {

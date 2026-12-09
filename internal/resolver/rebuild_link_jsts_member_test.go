@@ -29,6 +29,15 @@ function namespace() { return ns.work(); }
 function renamed() { return Call(); }
 class Worker { perform() {} }
 function exact(w: Worker) { return w.perform(); }
+class Box { slice(n: number) { return n; } }
+function scopedUserOnly(b: Box) { return b.slice(0); }
+class Empty {}
+class Base { baseMethod() {} }
+class More extends Base {
+  baseMethod() { return super.baseMethod(); }
+  pick(w: Empty) { return w.pick(w); }
+  rec() { return this.rec(); }
+}
 `,
 				"app/use.js":      `function platform(obj) { return obj.filter(); }`,
 				"app/decoy.ts":    `export function work() {} export function map() {} export function perform() {}`,
@@ -58,6 +67,26 @@ function exact(w: Worker) { return w.perform(); }
 					return build.ApplyLinkReindexes(ctx, moves)
 				}))
 			}
+			withheld := map[string]string{
+				"app/use.ts::More.baseMethod": "baseMethod",
+				"app/use.ts::More.pick":       "pick",
+			}
+			before := make(map[string]*graph.Edge)
+			require.NoError(t, build.RebuildView().VisitEdges(ctx, func(e *graph.Edge) error {
+				if e.Kind == graph.EdgeCalls && e.From == "app/use.ts::scopedUserOnly" {
+					require.Empty(t, edgeReceiverType(e))
+					hint, ok := e.BuiltinReceiverHint()
+					require.True(t, ok)
+					require.Equal(t, graph.BuiltinReceiverHint{Language: "typescript", Form: "user", Name: "Box"}, hint)
+				}
+				if name, ok := withheld[e.From]; ok && e.Kind == graph.EdgeCalls {
+					require.Equal(t, "unresolved::*."+name, e.To)
+					require.NotContains(t, before, e.From)
+					before[e.From] = cloneFrameworkEdge(e)
+				}
+				return nil
+			}))
+			require.Len(t, before, len(withheld))
 			if strings.HasSuffix(mode, "settled") {
 				apply(reduceRebuildMainPage, true)
 			}
@@ -71,20 +100,27 @@ function exact(w: Worker) { return w.perform(); }
 			require.NoError(t, build.RebuildView().VisitEdges(ctx, func(e *graph.Edge) error {
 				if e.Kind == graph.EdgeCalls {
 					got[e.From] = append(got[e.From], e.To)
+					if raw := before[e.From]; raw != nil {
+						require.Equal(t, raw, e, "keep the original call row from %s", e.From)
+					}
 				}
 				return nil
 			}))
 			platform, status := graph.LookupPlatformCall(graph.PlatformCatalogRevision, "js", "filter", graph.BuiltinReceiverHint{})
 			require.Equal(t, graph.LinkStatusProbablePlatform, status)
 			require.Equal(t, map[string][]string{
-				"app/use.ts::member":    {"unresolved::*.work"},
-				"app/use.ts::nested":    {"unresolved::*.work"},
-				"app/use.ts::collision": {"unresolved::*.map"},
-				"app/use.ts::bare":      {"app/use.ts::work"},
-				"app/use.ts::namespace": {"lib/provider.ts::work"},
-				"app/use.ts::renamed":   {"lib/provider.ts::Real"},
-				"app/use.ts::exact":     {"app/use.ts::Worker.perform"},
-				"app/use.js::platform":  {platform.ID("")},
+				"app/use.ts::member":          {"unresolved::*.work"},
+				"app/use.ts::nested":          {"unresolved::*.work"},
+				"app/use.ts::collision":       {"unresolved::*.map"},
+				"app/use.ts::bare":            {"app/use.ts::work"},
+				"app/use.ts::namespace":       {"lib/provider.ts::work"},
+				"app/use.ts::renamed":         {"lib/provider.ts::Real"},
+				"app/use.ts::exact":           {"app/use.ts::Worker.perform"},
+				"app/use.ts::scopedUserOnly":  {"app/use.ts::Box.slice"},
+				"app/use.ts::More.baseMethod": {"unresolved::*.baseMethod"},
+				"app/use.ts::More.pick":       {"unresolved::*.pick"},
+				"app/use.ts::More.rec":        {"app/use.ts::More.rec"},
+				"app/use.js::platform":        {platform.ID("")},
 			}, got)
 		})
 	}

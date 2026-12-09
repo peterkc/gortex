@@ -289,6 +289,50 @@ func TestRebuildWebMemberCallSettlement(t *testing.T) {
 	}
 }
 
+func TestRebuildWebMemberBuiltinCollision(t *testing.T) {
+	const file = "src/caller.ts"
+	caller := &graph.Node{ID: "caller", Name: "caller", Kind: graph.KindFunction, FilePath: file, Language: "typescript"}
+	method := &graph.Node{ID: "box::slice", Name: "slice", Kind: graph.KindMethod, FilePath: file, Language: "typescript",
+		Meta: map[string]any{"receiver": "Box"}}
+	cases := []struct {
+		label, language, form, family, receiver string
+		withheld                                bool
+	}{
+		{"instance", "ts", "instance", "array", "", true},
+		{"static beats exact name", "typescript", "static", "array", "Box", true},
+		{"different language", "javascript", "instance", "array", "", false},
+		{"missing family", "typescript", "instance", "", "", false},
+		{"shadowed", "typescript", "shadowed", "array", "", false},
+		{"proved user owner", "typescript", "user", "", "Box", false},
+	}
+	ctx, build, opts := frontierFixture(t, 0)
+	var edges []*graph.Edge
+	for i, tc := range cases {
+		e := &graph.Edge{From: caller.ID, To: "unresolved::*.slice", Kind: graph.EdgeCalls, FilePath: file, Line: i + 1,
+			Confidence: 0.42, Origin: graph.OriginASTInferred, Meta: map[string]any{"payload": "kept"}}
+		if tc.receiver != "" {
+			e.Meta["receiver_type"] = tc.receiver
+		}
+		e.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: tc.language, Form: tc.form, Family: tc.family})
+		edges = append(edges, e)
+	}
+	build.AddBatch([]*graph.Node{caller, method}, edges)
+	before := rebuildFnPointerSaved(t, build)
+	require.NoError(t, runRebuildMain(ctx, build, opts, false, RebuildMainInputs{}))
+	rows := rebuildFnPointerSaved(t, build)
+	require.Len(t, rows, len(cases))
+	for i, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			got := rebuildFnPointerSavedAt(t, rows, graph.EdgeCalls, caller.ID, i+1)
+			if tc.withheld {
+				require.Equal(t, rebuildFnPointerSavedAt(t, before, graph.EdgeCalls, caller.ID, i+1), got)
+			} else {
+				require.Equal(t, method.ID, got.To)
+			}
+		})
+	}
+}
+
 func rebuildMemberNativeSaved(t *testing.T, nodes []*graph.Node, edges []*graph.Edge, moveCount int) []*graph.Edge {
 	t.Helper()
 	sql, err := store_sqlite.Open(filepath.Join(t.TempDir(), "native.sqlite"))

@@ -16,6 +16,7 @@ import (
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/indexer/source"
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 	"go.uber.org/zap"
@@ -246,6 +247,12 @@ func rebuildJSTSCheckoutCuts(t *testing.T, externalCalls bool, files map[string]
 	for file, data := range files {
 		writeRebuildTSAliasFixtureFile(t, root, file, data)
 	}
+	return rebuildJSTSCheckoutCutsAt(t, src, t.TempDir(), externalCalls, check)
+}
+
+func rebuildJSTSCheckoutCutsAt(t *testing.T, src *source.FilesystemSource, parseDir string, externalCalls bool, check func(*store_pebble.Snapshot, store_pebble.Stage)) *store_pebble.Snapshot {
+	t.Helper()
+	root := src.FrozenRoot().Name()
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
 	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", strconv.FormatBool(externalCalls))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -256,7 +263,7 @@ func rebuildJSTSCheckoutCuts(t *testing.T, externalCalls bool, files map[string]
 	idx := New(graph.New(), reg, cfg, zap.NewNop())
 	t.Cleanup(idx.Close)
 	req := rebuildBuildRequest{
-		Root: root, ParseDir: t.TempDir(), ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
+		Root: root, ParseDir: parseDir, ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
 		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"typescript": {1}, "javascript": {2}, "json": {3}},
 		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
 		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
