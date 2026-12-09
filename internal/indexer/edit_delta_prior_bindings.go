@@ -267,7 +267,8 @@ var reuseSemanticMetaKeys = []string{"confirmed_from_origin", "semantic_source"}
 // reuseCarriedMetaKeys are importer-owned binding markers a reused bind keeps
 // verbatim, even when its confirmation provenance is dropped. go_import lets a
 // parked cross-module Go call relink when its provider returns.
-var reuseCarriedMetaKeys = []string{"go_import"}
+// go_extern_target keeps the package selector on a reused local bind.
+var reuseCarriedMetaKeys = []string{"go_import", "go_extern_target"}
 
 // reuseSemanticMeta is the confirmation provenance and binding markers of a
 // captured bind, nil when it carries neither. A confirmed bind's origin is
@@ -276,11 +277,15 @@ var reuseCarriedMetaKeys = []string{"go_import"}
 // without this provenance would leave the edge different from the one a whole
 // index confirms.
 func reuseSemanticMeta(edge *graph.Edge) map[string]any {
+	return reuseMetaForKeys(edge, reuseSemanticMetaKeys, reuseCarriedMetaKeys)
+}
+
+func reuseMetaForKeys(edge *graph.Edge, keyGroups ...[]string) map[string]any {
 	if edge == nil || len(edge.Meta) == 0 {
 		return nil
 	}
 	var out map[string]any
-	for _, keys := range [][]string{reuseSemanticMetaKeys, reuseCarriedMetaKeys} {
+	for _, keys := range keyGroups {
 		for _, key := range keys {
 			if value, ok := edge.Meta[key]; ok {
 				if out == nil {

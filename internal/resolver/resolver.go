@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -4193,11 +4194,12 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 		stats.Unresolved++
 		return
 	}
+	goExtern := strings.HasSuffix(e.FilePath, ".go")
 	var modules map[string]string
-	if strings.HasSuffix(e.FilePath, ".go") {
+	if goExtern {
 		modules = r.goModules
 	}
-	trackedImport := strings.HasSuffix(e.FilePath, ".go") && trackedGoImport(r.goModulePaths, importPath)
+	trackedImport := goExtern && trackedGoImport(r.goModulePaths, importPath)
 	// A Go selector into a caller-local package must agree with resolveImport,
 	// which prefers the caller's own instance of a duplicated module. Keep the
 	// first eligible foreign candidate as a fallback instead of letting global
@@ -4210,10 +4212,15 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 		if crossRepo && (modules[c.RepoPrefix] != "" || trackedImport) {
 			continue // a cross-repo module identity cannot fall back to a directory guess
 		}
-		if c.Kind != graph.KindFunction && c.Kind != graph.KindMethod && c.Kind != graph.KindType && c.Kind != graph.KindInterface {
+		if goExtern {
+			if !goExternPackageMember(c) {
+				continue
+			}
+		} else if c.Kind != graph.KindFunction && c.Kind != graph.KindMethod && c.Kind != graph.KindType && c.Kind != graph.KindInterface {
 			continue
 		}
-		if !goOwnership.retainNode(c) {
+		ownership := goOwnership.ownership(c.ID, c.RepoPrefix, c.FilePath, c)
+		if ownership == GoPackageOwnershipDifferent {
 			continue
 		}
 		dir := r.dirFor(c.FilePath)
@@ -4227,6 +4234,11 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 			// (`*/go`) resolved every tree-sitter binding's
 			// `Language` to whichever repo sorted first.
 			matches = dirMatchesImport(dir, importPath)
+		} else if goExtern {
+			// Without exact ownership, match the entire package directory
+			// to the import, not just a shared basename.
+			rel := strings.TrimPrefix(dir, c.RepoPrefix+"/")
+			matches = ownership == GoPackageOwnershipExact || dirMatchesImport(rel, importPath)
 		} else {
 			matches = strings.HasSuffix(dir, "/"+lastPathComponent(importPath)) || dir == importPath || strings.HasSuffix(dir, importPath)
 		}
@@ -4237,8 +4249,16 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 				}
 				continue
 			}
+			if goExtern && !crossRepo && !hasGoExternTarget(e, spec) {
+				e.Meta = maps.Clone(e.Meta)
+				if e.Meta == nil {
+					e.Meta = make(map[string]any)
+				}
+				e.Meta["go_extern_target"] = goExternTargetPrefix + spec
+			}
 			e.To = c.ID
 			if crossRepo {
+				clearLocalGoExternTarget(e)
 				e.CrossRepo = true
 			} else if preferLocal {
 				// A restub can retain the prior target's foreign flag.
@@ -4251,6 +4271,7 @@ func (r *Resolver) resolveExtern(e *graph.Edge, spec string, stats *ResolveStats
 
 	if foreignFallback != nil {
 		e.To = foreignFallback.ID
+		clearLocalGoExternTarget(e)
 		e.CrossRepo = true
 		stats.Resolved++
 		return
@@ -6634,10 +6655,9 @@ func lastPathComponent(path string) string {
 // precision gate that stops a loose `*/go` match from resolving every
 // tree-sitter binding to whichever repo happens to sort first.
 //
-// Used only to authorise *cross-repo* candidates: a precise import-path
-// match is real evidence the caller depends on that repo. Same-repo
-// candidates don't need it — a same-repo match can't be the cross-repo
-// false positive this guards against.
+// Cross-repo directory fallback requires this evidence. Same-repo Go
+// candidates with unknown package ownership also require it, using their
+// whole repo-relative package directory.
 func dirMatchesImport(dir, importPath string) bool {
 	if dir == "" || importPath == "" {
 		return false

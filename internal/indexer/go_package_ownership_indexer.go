@@ -48,12 +48,13 @@ func buildGoPackageOwnership(ctx context.Context, fullTarget source.ContentSourc
 		}
 		goFiles[file.FilePath] = dir
 	}
-	return goPackageOwnershipFromFiles(ctx, fullTarget, repoPrefix, goFiles)
+	packages, err := goPackagePathsFromFiles(ctx, fullTarget, goFiles)
+	return goPackageOwnershipLookup(repoPrefix, goFiles, packages), err
 }
 
-// goPackageOwnershipFromFiles consumes only compact Go path metadata. The
-// source is borrowed for this call; only immutable strings escape the return.
-func goPackageOwnershipFromFiles(ctx context.Context, fullTarget source.ContentSource, repoPrefix string, goFiles map[string]string) (resolver.GoPackageOwnershipLookup, error) {
+// goPackagePathsFromFiles certifies import paths for the supplied directories
+// from the selected source. Only directory and ancestor manifests are read.
+func goPackagePathsFromFiles(ctx context.Context, fullTarget source.ContentSource, goFiles map[string]string) (map[string]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -178,6 +179,13 @@ func goPackageOwnershipFromFiles(ctx context.Context, fullTarget source.ContentS
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return packages, nil
+}
+
+func goPackageOwnershipLookup(repoPrefix string, goFiles, packages map[string]string) resolver.GoPackageOwnershipLookup {
+	if packages == nil {
+		return nil
+	}
 	return func(candidate resolver.GoImportCandidate) resolver.GoPackageOwnershipResult {
 		if candidate.ImporterRepoPrefix != repoPrefix || candidate.CandidateRepoPrefix != repoPrefix {
 			return resolver.GoPackageOwnershipUnknown
@@ -212,5 +220,5 @@ func goPackageOwnershipFromFiles(ctx context.Context, fullTarget source.ContentS
 			return resolver.GoPackageOwnershipExact
 		}
 		return resolver.GoPackageOwnershipDifferent
-	}, nil
+	}
 }

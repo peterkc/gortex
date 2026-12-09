@@ -2,12 +2,15 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/zzet/gortex/internal/graph"
+	"go.uber.org/zap"
 )
 
 func (cr *CrossRepoResolver) SetGoModules(modules map[string]string) {
@@ -200,7 +203,6 @@ func (cr *CrossRepoResolver) retryGoModuleDeps(ctx context.Context, stats *Cross
 			oldTo := e.To
 			bindGoModuleEdge(e, match, caller, cr.goModules[caller], cr.goModuleReplacements)
 			delete(e.Meta, "external_call")
-			delete(e.Meta, "go_extern_target")
 			batch = append(batch, graph.EdgeReindex{Edge: e, OldTo: oldTo})
 			stats.Resolved++
 			if e.CrossRepo {
@@ -225,15 +227,96 @@ func (cr *CrossRepoResolver) retryGoModuleDeps(ctx context.Context, stats *Cross
 	return nil
 }
 
+// ResolveGoModuleIncomingForFiles retries package-qualified calls into the
+// edited definitions. Standalone saves have no workspace Go module tail.
+func (r *Resolver) ResolveGoModuleIncomingForFiles(files []string, loadPackagePaths func([]string) (map[string]string, error)) []string {
+	var goFiles []string
+	for _, file := range files {
+		if strings.HasSuffix(file, ".go") {
+			goFiles = append(goFiles, file)
+		}
+	}
+	if len(goFiles) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refreshGoModules()
+	if len(r.goModules) == 0 {
+		return nil
+	}
+	var packages map[string]string
+	if loadPackagePaths != nil {
+		var err error
+		packages, err = loadPackagePaths(goFiles)
+		if err != nil {
+			r.logger.Warn("resolver: Go save package preparation failed", zap.Error(err))
+			return nil
+		}
+	}
+	cr := NewCrossRepo(r.graph)
+	cr.SetLogger(r.logger)
+	cr.SetGoModules(r.goModules)
+	edges, fact, err := cr.goModuleIncomingEdgesForDefinitions(r.graph.GetFileNodesByPaths(goFiles), goFiles, nil, true, packages)
+	logIncomingAdmissionRefusal(r.logger, "go_module_incoming", fact.Keys, fact, err)
+	if len(edges) == 0 {
+		return nil
+	}
+
+	var pending []*graph.Edge
+	var oldTargets []string
+	for _, edge := range edges {
+		if resolutionExempt(edge) || !strings.HasSuffix(edge.FilePath, ".go") {
+			continue
+		}
+		copy := *edge
+		copy.Meta = maps.Clone(edge.Meta)
+		delete(copy.Meta, "external_call")
+		copy.To = goExternTargetPrefix + goModuleEdgeSpec(edge)
+		copy.Confidence, copy.ConfidenceLabel, copy.Origin, copy.Tier = 0, "", "", ""
+		pending = append(pending, &copy)
+		oldTargets = append(oldTargets, edge.To)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	// Use the same ownership and package-member checks as cold resolution.
+	defer r.buildPassIndexesForPending(pending)()
+	defer r.clearLookupCache()
+	if err := r.warmLookupCache(pending); err != nil {
+		r.logger.Warn("resolver: Go package preparation failed", zap.Error(err))
+		return nil
+	}
+	var batch []graph.EdgeReindex
+	stats := &ResolveStats{}
+	for i, e := range pending {
+		r.resolveEdge(e, stats)
+		if graph.IsUnresolvedTarget(e.To) || isSyntheticResolveTarget(e.To) || e.To == oldTargets[i] {
+			continue
+		}
+		batch = append(batch, graph.EdgeReindex{Edge: e, OldTo: oldTargets[i]})
+	}
+	if !cr.applyGoModuleReindexes(batch, nil) {
+		r.logger.Warn("Go module incoming batch dropped", zap.Int("edges", len(batch)))
+		return nil
+	}
+	rebound := make(map[string]struct{}, len(batch))
+	for _, row := range batch {
+		r.noteRetargetedCall(row.Edge)
+		rebound[row.Edge.FilePath] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(rebound))
+}
+
 // goModuleIncomingEdges probes only package-qualified placeholders owned by the
 // changed Go definitions. Bare-name frontier keys cannot find these imports.
 func (cr *CrossRepoResolver) goModuleIncomingEdges(nodesByFile map[string][]*graph.Node, definitionFiles []string) []*graph.Edge {
-	edges, fact, err := cr.goModuleIncomingEdgesBounded(nodesByFile, definitionFiles, nil)
+	edges, fact, err := cr.goModuleIncomingEdgesForDefinitions(nodesByFile, definitionFiles, nil, false, nil)
 	logIncomingAdmissionRefusal(cr.logger, "go_module_incoming", fact.Keys, fact, err)
 	return edges
 }
 
-func (cr *CrossRepoResolver) goModuleIncomingEdgesBounded(nodesByFile map[string][]*graph.Node, definitionFiles []string, budget *graph.IncomingSourceBudget) ([]*graph.Edge, graph.IncomingSourceAdmission, error) {
+func (cr *CrossRepoResolver) goModuleIncomingEdgesForDefinitions(nodesByFile map[string][]*graph.Node, definitionFiles []string, budget *graph.IncomingSourceBudget, saveProbe bool, packages map[string]string) ([]*graph.Edge, graph.IncomingSourceAdmission, error) {
 	if len(cr.goModules) == 0 {
 		return nil, graph.IncomingSourceAdmission{}, nil
 	}
@@ -250,11 +333,16 @@ func (cr *CrossRepoResolver) goModuleIncomingEdgesBounded(nodesByFile map[string
 			if module == "" || (dir != n.RepoPrefix && !strings.HasPrefix(dir, n.RepoPrefix+"/")) {
 				continue
 			}
-			spec := module + strings.TrimPrefix(dir, n.RepoPrefix) + "::" + n.Name
+			importPath := packages[file]
+			if importPath == "" {
+				// Keep root-based evidence where exact ownership cannot be certified.
+				importPath = module + strings.TrimPrefix(dir, n.RepoPrefix)
+			}
+			spec := importPath + "::" + n.Name
 			providers[spec] = append(providers[spec], n)
 			keys[graph.UnresolvedMarker+"extern::"+spec] = struct{}{}
 			keys["dep::"+spec] = struct{}{}
-			terminal := externalCallPrefix + "dep::" + module + strings.TrimPrefix(dir, n.RepoPrefix)
+			terminal := externalCallPrefix + "dep::" + importPath
 			synthetic[terminal] = append(synthetic[terminal], n)
 		}
 	}
@@ -269,7 +357,13 @@ func (cr *CrossRepoResolver) goModuleIncomingEdgesBounded(nodesByFile map[string
 	sources := make(map[string]*graph.Node)
 	var incomingByID map[string][]*graph.Edge
 	var fact graph.IncomingSourceAdmission
-	if budget == nil {
+	if saveProbe {
+		var err error
+		incomingByID, fact, err = cr.readGoModuleSaveIncomingRows(ids, keys)
+		if err != nil {
+			return nil, fact, err
+		}
+	} else if budget == nil {
 		incomingByID = cr.graph.GetInEdgesByNodeIDs(ids)
 	} else {
 		var err error
@@ -315,6 +409,46 @@ func (cr *CrossRepoResolver) goModuleIncomingEdgesBounded(nodesByFile map[string
 	return edges, fact, nil
 }
 
+// readGoModuleSaveIncomingRows needs a complete physical read before it can
+// select the exact member. The stored package endpoint is shared by all members.
+func (cr *CrossRepoResolver) readGoModuleSaveIncomingRows(ids []string, exactKeys map[string]struct{}) (map[string][]*graph.Edge, graph.IncomingSourceAdmission, error) {
+	const limit = graph.MaxIncomingSourceCandidateRows
+	fact := graph.IncomingSourceAdmission{Keys: len(ids), Limit: limit}
+	if len(ids) == 0 {
+		return nil, fact, nil
+	}
+	reader, ok := cr.graph.(interface {
+		GetInEdgesByNodeIDsWithMetaContext(context.Context, []string, int) (map[string][]*graph.Edge, bool, error)
+	})
+	if !ok {
+		return nil, fact, errors.New("graph does not support bounded incoming edges with metadata")
+	}
+	rows, more, err := reader.GetInEdgesByNodeIDsWithMetaContext(context.Background(), ids, limit)
+	if err != nil {
+		return nil, fact, err
+	}
+	for _, batch := range rows {
+		fact.Inspected += len(batch)
+	}
+	if more {
+		fact.Inspected++ // The reader also saw one proof row.
+		fact.Refused = true
+		fact.Dropped = fact.Inspected // Lower bound; we do not read the rest.
+		return nil, fact, &graph.BoundedLocalizationLimitError{Resource: "Go save incoming rows", Limit: limit}
+	}
+	for id, batch := range rows {
+		if strings.HasPrefix(id, externalCallPrefix) {
+			rows[id] = slices.DeleteFunc(batch, func(edge *graph.Edge) bool {
+				target, _ := edge.Meta["go_extern_target"].(string)
+				_, wanted := exactKeys[target]
+				return !wanted || !strings.HasPrefix(target, "dep::")
+			})
+		}
+	}
+	// The bounded read already proves that the subset fits the admission cap.
+	return rows, fact, nil
+}
+
 // applyGoModuleReindexes never publishes derived work for a dropped batch.
 func (cr *CrossRepoResolver) applyGoModuleReindexes(batch []graph.EdgeReindex, stats *CrossRepoStats) bool {
 	if len(batch) == 0 {
@@ -333,26 +467,51 @@ func (cr *CrossRepoResolver) applyGoModuleReindexes(batch []graph.EdgeReindex, s
 	if _, err := DetectCrossRepoEdgesForReindexes(cr.graph, batch); err != nil {
 		cr.recordMaterializationRefusal(stats, err)
 	}
-	// Provider restubs park returned-value sources on the bare symbol,
-	// while the call retains its package-qualified import, even as a terminal.
-	sourceReindexes := slices.Clone(batch)
-	for _, row := range batch {
-		if row.Edge.Kind != graph.EdgeCalls || isSyntheticResolveTarget(row.Edge.To) {
-			continue
-		}
-		spec := goModuleEdgeSpec(row.Edge)
-		if sep := strings.LastIndex(spec, "::"); sep >= 0 {
-			sourceReindexes = append(sourceReindexes, graph.EdgeReindex{
-				Edge: row.Edge, OldTo: graph.UnresolvedMarker + spec[sep+2:],
-			})
-		}
+	if os.Getenv("GORTEX_RESOLVE_FROM_RECONCILE") != "0" {
+		cr.reconcileGoModuleSources(batch)
 	}
-	reconcilePlaceholderSources(cr.graph, nil, sourceReindexes)
 	for _, row := range batch {
 		cr.noteRetargetedCall(row.Edge)
 		cr.noteDemotedGoModuleCall(row.Edge)
 	}
 	return true
+}
+
+// Reconcile the source at the same file and line as its call. A parked
+// qualified source can outlive its stub and become a symbol-bearing dep ID,
+// even when the call itself has converged to a package-only terminal.
+func (cr *CrossRepoResolver) reconcileGoModuleSources(batch []graph.EdgeReindex) {
+	sourceReindexes := slices.Clone(batch)
+	var terminals []graph.PlaceholderRepoint
+	for _, row := range batch {
+		e := row.Edge
+		if e.Kind != graph.EdgeCalls || isSyntheticResolveTarget(e.To) {
+			continue
+		}
+		spec := goModuleEdgeSpec(e)
+		if sep := strings.LastIndex(spec, "::"); sep >= 0 {
+			// Keep the bare probe for legacy foreign restubs.
+			sourceReindexes = append(sourceReindexes, graph.EdgeReindex{
+				Edge: e, OldTo: graph.UnresolvedMarker + spec[sep+2:],
+			})
+		}
+		if spec == "" {
+			target, _ := e.Meta["go_extern_target"].(string)
+			spec, _ = strings.CutPrefix(target, goExternTargetPrefix)
+		}
+		sep := strings.LastIndex(spec, "::")
+		if sep < 0 {
+			continue
+		}
+		dep := "dep::" + spec
+		if row.OldTo == dep || row.OldTo == externalCallPrefix+"dep::"+spec[:sep] {
+			terminals = append(terminals, graph.PlaceholderRepoint{
+				OldFrom: dep, FilePath: e.FilePath, Line: e.Line, NewFrom: e.To,
+			})
+		}
+	}
+	repoints := graph.PlaceholderSourceRepoints(sourceReindexes)
+	graph.ReconcilePlaceholderSources(cr.graph, append(repoints, terminals...))
 }
 
 // ResolveDeferredGoModuleEdges needs no directory, dependency or whole-repo frontier.
@@ -437,12 +596,10 @@ func (cr *CrossRepoResolver) resolveGoModuleEdgesLocked(edges []*graph.Edge, sta
 			candidates = cr.cachedFindNodesByName(key[0])
 			names[key] = candidates
 		}
-		match := cr.goModuleCandidate(spec[:sep], candidates, caller, candidateWorkspaceID(source))
 		copy := *e
 		copy.Meta = maps.Clone(e.Meta)
-		if match != nil {
+		if match := cr.bindGoModuleSaveEdge(&copy, spec[:sep], candidates, source, caller); match != nil {
 			targetRepos[match.ID] = match.RepoPrefix
-			bindGoModuleEdge(&copy, match, caller, cr.goModules[caller], cr.goModuleReplacements)
 		} else {
 			if !graph.IsUnresolvedTarget(e.To) && e.Meta["go_import"] == nil {
 				continue
@@ -456,6 +613,7 @@ func (cr *CrossRepoResolver) resolveGoModuleEdgesLocked(edges []*graph.Edge, sta
 			}
 			graph.RestoreRestubProvenance(&copy)
 			delete(copy.Meta, "go_import")
+			delete(copy.Meta, "go_extern_target")
 			delete(copy.Meta, "npm_import")
 		}
 		if copy.To == e.To {
@@ -465,7 +623,6 @@ func (cr *CrossRepoResolver) resolveGoModuleEdgesLocked(edges []*graph.Edge, sta
 		original.Meta = maps.Clone(e.Meta)
 		originals[graph.EdgeIdentityFor(e)] = &original
 		delete(copy.Meta, "external_call")
-		delete(copy.Meta, "go_extern_target")
 		batch = append(batch, graph.EdgeReindex{Edge: &copy, OldTo: e.To, RefreshIdentity: true, OldFilePath: e.FilePath, OldLine: e.Line})
 	}
 	batch = cr.filterLiveReindex(batch)
@@ -617,6 +774,54 @@ func (cr *CrossRepoResolver) recheckGoModuleBindings(ctx context.Context, previo
 	return stats.MaterializationError
 }
 
+// SetGoSavePackagePaths supplies exact Go package paths for scoped workspace saves.
+func (cr *CrossRepoResolver) SetGoSavePackagePaths(load func([]string) (map[string]string, error)) {
+	cr.goSavePackagePaths = load
+}
+
+func (cr *CrossRepoResolver) loadGoSavePackages(files []string) map[string]string {
+	if cr.goSavePackagePaths == nil || len(files) == 0 {
+		return nil
+	}
+	packages, err := cr.goSavePackagePaths(files)
+	if err != nil {
+		cr.logger.Warn("cross-repo resolve: Go save package preparation failed", zap.Error(err))
+		return nil
+	}
+	return packages
+}
+
+func (cr *CrossRepoResolver) prepareGoSaveOwnership(providers map[string]string, edges []*graph.Edge) {
+	// Root-derived packages can also require proof from a legacy match.
+	// Only nested providers need caller proof from the bounded probe.
+	repos := make(map[string]struct{})
+	for file, pkg := range providers {
+		if pkg == "" {
+			continue
+		}
+		cr.goSaveProviders = providers
+		repo := graph.RepoPrefixOfID(file)
+		if pkg != cr.goModules[repo]+strings.TrimPrefix(filePathDir(file), repo) {
+			repos[repo] = struct{}{}
+		}
+	}
+	if len(repos) == 0 {
+		return
+	}
+	callers := make(map[string]struct{})
+	for _, e := range edges {
+		if _, ok := repos[graph.RepoPrefixOfID(e.FilePath)]; ok {
+			callers[e.FilePath] = struct{}{}
+		}
+	}
+	for file := range cr.goModuleSourceFiles {
+		if _, ok := repos[graph.RepoPrefixOfID(file)]; ok {
+			callers[file] = struct{}{}
+		}
+	}
+	cr.goSaveImporters = cr.loadGoSavePackages(slices.Collect(maps.Keys(callers)))
+}
+
 // SetGoModuleReplacements supplies caller-local replacement restrictions.
 func (cr *CrossRepoResolver) SetGoModuleReplacements(replacements map[string][]GoModuleReplacement) {
 	cr.goModuleReplacements = replacements
@@ -631,6 +836,48 @@ func (cr *CrossRepoResolver) goModuleCandidate(importPath string, candidates []*
 		return nil
 	}
 	return goModuleCandidate(cr.goModules, importPath, candidates, caller, workspace, cr.crossWorkspaceLookup)
+}
+
+// bindGoModuleSaveEdge extends only the scoped save and source-recovery paths.
+// Legacy replacement and foreign selection stay in goModuleCandidate.
+func (cr *CrossRepoResolver) bindGoModuleSaveEdge(e *graph.Edge, importPath string, candidates []*graph.Node, source *graph.Node, caller string) *graph.Node {
+	workspace := candidateWorkspaceID(source)
+	_, replaced := goModuleReplacementFor(cr.goModuleReplacements, caller, importPath)
+	canBindExact := source != nil && source.Language == "go" && cr.goSaveImporters[source.FilePath] != ""
+	var certified bool
+	if !replaced && len(cr.goSaveProviders) > 0 {
+		for _, c := range candidates {
+			pkg := cr.goSaveProviders[c.FilePath]
+			if pkg == "" || c.RepoPrefix != caller || c.Language != "go" || !goExternPackageMember(c) {
+				continue
+			}
+			certified = true
+			if canBindExact && pkg == importPath && crossWorkspaceEligible(cr.crossWorkspaceLookup, workspace, candidateWorkspaceID(c), importPath) {
+				bindGoModuleEdge(e, c, caller, cr.goModules[caller], cr.goModuleReplacements)
+				// This binding does not depend on the tracked root module.
+				delete(e.Meta, "go_import")
+				return c
+			}
+		}
+	}
+	match := cr.goModuleCandidate(importPath, candidates, caller, workspace)
+	if match == nil {
+		return nil
+	}
+	if certified && match.RepoPrefix == caller {
+		// A root-relative path can point into another nested module. If
+		// the legacy match was not edited, check its manifest once per save.
+		pkg, known := cr.goSaveProviders[match.FilePath]
+		if !known {
+			pkg = cr.loadGoSavePackages([]string{match.FilePath})[match.FilePath]
+			cr.goSaveProviders[match.FilePath] = pkg
+		}
+		if pkg != importPath {
+			return nil
+		}
+	}
+	bindGoModuleEdge(e, match, caller, cr.goModules[caller], cr.goModuleReplacements)
+	return match
 }
 
 // A module-map demotion does not evict either file, so its old parallel survives
@@ -834,7 +1081,7 @@ func (cr *CrossRepoResolver) RestoreGoModuleSourceCalls(edges []*graph.Edge) {
 			candidates = cr.graph.FindNodesByName(name)
 			names[name] = candidates
 		}
-		match := cr.goModuleCandidate(spec[:sep], candidates, source.RepoPrefix, candidateWorkspaceID(source))
+		match := cr.bindGoModuleSaveEdge(e, spec[:sep], candidates, source, source.RepoPrefix)
 		terminal := externalCallPrefix + "dep::" + spec[:sep]
 		if match == nil {
 			site := graph.EdgeSite{From: e.From, Line: e.Line, Kind: e.Kind}
@@ -842,8 +1089,6 @@ func (cr *CrossRepoResolver) RestoreGoModuleSourceCalls(edges []*graph.Edge) {
 				continue
 			}
 			e.To = "dep::" + spec
-		} else {
-			bindGoModuleEdge(e, match, source.RepoPrefix, cr.goModules[source.RepoPrefix], cr.goModuleReplacements)
 		}
 		live := identities[e.From]
 		if live == nil {

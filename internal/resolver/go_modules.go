@@ -123,6 +123,14 @@ func (r *Resolver) resolveGoModuleExtern(e *graph.Edge, importPath, callerRepo s
 	return true
 }
 
+// A package selector cannot refer to a receiver member or a declaration
+// compiled only into the package's test binary.
+func goExternPackageMember(c *graph.Node) bool {
+	receiver, _ := c.Meta["receiver"].(string)
+	return (c.Kind == graph.KindFunction || c.Kind == graph.KindType || c.Kind == graph.KindInterface) &&
+		receiver == "" && !strings.HasSuffix(c.FilePath, "_test.go")
+}
+
 func goModulePreciseLocal(modules map[string]string, importPath string, candidates []*graph.Node, callerRepo, replacementDir string) *graph.Node {
 	ownModule := modules[callerRepo]
 	ownDir := ""
@@ -132,7 +140,7 @@ func goModulePreciseLocal(modules map[string]string, importPath string, candidat
 	// Only precise same-repo forms outrank a tracked module identity.
 	for _, c := range candidates {
 		if c.RepoPrefix != callerRepo || (c.Language != "" && c.Language != "go") ||
-			(c.Kind != graph.KindFunction && c.Kind != graph.KindMethod && c.Kind != graph.KindType && c.Kind != graph.KindInterface) {
+			!goExternPackageMember(c) {
 			continue
 		}
 		dir := filePathDir(c.FilePath)
@@ -158,8 +166,8 @@ func goModuleCandidate(modules map[string]string, importPath string, candidates 
 	ambiguous := false
 	priority := -1
 	for _, c := range candidates {
-		if (c.Language != "" && c.Language != "go") || (c.Kind != graph.KindFunction && c.Kind != graph.KindType && c.Kind != graph.KindInterface) {
-			continue // a package selector does not name a receiver method
+		if (c.Language != "" && c.Language != "go") || !goExternPackageMember(c) {
+			continue
 		}
 		module := modules[c.RepoPrefix]
 		if module == "" || (importPath != module && !strings.HasPrefix(importPath, module+"/")) {
@@ -195,19 +203,39 @@ func goModuleCandidate(modules map[string]string, importPath string, candidates 
 	return match
 }
 
+const goExternTargetPrefix = graph.UnresolvedMarker + "extern::"
+
+func hasGoExternTarget(e *graph.Edge, spec string) bool {
+	target, _ := e.Meta["go_extern_target"].(string)
+	priorSpec, ok := strings.CutPrefix(target, goExternTargetPrefix)
+	return ok && priorSpec == spec
+}
+
+func clearLocalGoExternTarget(e *graph.Edge) {
+	if _, ok := e.Meta["go_extern_target"]; ok {
+		e.Meta = maps.Clone(e.Meta)
+		delete(e.Meta, "go_extern_target")
+	}
+}
+
 func bindGoModuleEdge(e *graph.Edge, match *graph.Node, callerRepo, ownModule string, replacements map[string][]GoModuleReplacement) {
 	e.CrossRepo = callerRepo != "" && match.RepoPrefix != "" && match.RepoPrefix != callerRepo
 	// Only foreign or replacement bindings depend on a module-map recheck.
 	spec := goModuleEdgeSpec(e)
 	if sep := strings.LastIndex(spec, "::"); sep >= 0 {
 		e.Meta = maps.Clone(e.Meta)
+		if e.Meta == nil {
+			e.Meta = make(map[string]any)
+		}
+		if e.CrossRepo {
+			delete(e.Meta, "go_extern_target")
+		} else if !hasGoExternTarget(e, spec) {
+			e.Meta["go_extern_target"] = goExternTargetPrefix + spec
+		}
 		importPath := spec[:sep]
 		_, replaced := goModuleReplacementFor(replacements, callerRepo, importPath)
 		own := ownModule != "" && (importPath == ownModule || strings.HasPrefix(importPath, ownModule+"/"))
 		if e.CrossRepo || replaced || !own {
-			if e.Meta == nil {
-				e.Meta = make(map[string]any)
-			}
 			e.Meta["go_import"] = spec
 		}
 	}

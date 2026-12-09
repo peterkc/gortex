@@ -409,7 +409,19 @@ func (idx *Indexer) incrementalWatcherPaths(root string, paths []string, mode in
 		})
 		names := mode.publication.beginPatchLap(patchResolve)
 		idx.resolveReceiptNamePendings(receipt)
+		var goCallers []string
+		if idx.repositoryMutationOwner == nil {
+			definitions := files
+			if receipt != nil && receipt.Complete {
+				definitions = receipt.DefinitionFiles
+			}
+			goCallers = idx.resolver.ResolveGoModuleIncomingForFiles(definitions, idx.goSavePackagePaths)
+		}
 		names.end()
+		if len(goCallers) > 0 {
+			idx.materializeDataflowParamsForFiles(goCallers)
+			idx.persistRefFactsForFiles(goCallers)
+		}
 	} else if needed && !exact {
 		idx.observeIncrementalCatchup("resolve", nil)
 		resolve := mode.publication.beginPatchLap(patchResolve)
@@ -677,7 +689,11 @@ func (mi *MultiIndexer) resolveIncrementalRepoMutationMode(
 		}
 		cross := batch.publicationStamps().beginPatchLap(patchResolve)
 		if len(crossRepoFiles) > 0 {
-			mi.runCrossRepoResolveMutationFrontiersObserved(crossRepoFiles, crossRepoFiles, crossRepoFiles, batch.publicationStamps().mutationResolveMutexObserver())
+			definitions := crossRepoFiles
+			if receipt != nil && receipt.Complete {
+				definitions = receipt.DefinitionFiles
+			}
+			mi.runCrossRepoResolveMutationFrontiersObserved(crossRepoFiles, crossRepoFiles, definitions, batch.publicationStamps().mutationResolveMutexObserver())
 		} else {
 			wide = true
 			mi.runCrossRepoResolve(false)

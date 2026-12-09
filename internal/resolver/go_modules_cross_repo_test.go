@@ -101,6 +101,7 @@ func TestGoModuleExternBindingBoundaries(t *testing.T) {
 			kind    graph.NodeKind
 			want    string
 		}{
+			{"test_only", map[string]string{"b": "example.org/library"}, []string{"b/lib_test.go::Hello"}, graph.KindFunction, "dep::example.org/library::Hello"},
 			{"missing", map[string]string{"b": "example.org/library"}, nil, graph.KindFunction, "dep::example.org/library::Hello"},
 			{"denied_workspace", map[string]string{"b": "example.org/library"}, []string{"b/lib.go::Hello"}, graph.KindFunction, "dep::example.org/library::Hello"},
 			{"variable", map[string]string{"b": "example.org/library"}, []string{"b/lib.go::Hello"}, graph.KindVariable, "dep::example.org/library::Hello"},
@@ -243,8 +244,8 @@ func TestGoModuleSameRepoFallback(t *testing.T) {
 					cr.SetGoModules(modules)
 					cr.ResolveAll()
 				}
-				if route == "cross_repo" && tc.name == "replace" {
-					// Loose directory guesses belong to the ownership-filtered master pass.
+				if tc.name == "replace" {
+					// No replacement mapping proves this third_party directory owns the import.
 					assert.Equal(t, "dep::"+tc.importPath+"::Serve", e.To)
 				} else {
 					assert.Equal(t, tc.target, e.To)
@@ -1152,4 +1153,28 @@ func TestGoModuleMaterializationRefusalFinishesTakenWork(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestGoModuleSaveBindsVerifiedLegacyPackage(t *testing.T) {
+	const importPath = "example.test/root/store"
+	legacy := &graph.Node{ID: "repo/store/store.go::Open", FilePath: "repo/store/store.go", RepoPrefix: "repo", Name: "Open", Language: "go", Kind: graph.KindFunction}
+	nested := &graph.Node{ID: "repo/tools/store/store.go::Open", FilePath: "repo/tools/store/store.go", RepoPrefix: "repo", Name: "Open", Language: "go", Kind: graph.KindFunction}
+	source := &graph.Node{ID: "repo/app/use.go::Use", FilePath: "repo/app/use.go", RepoPrefix: "repo", Name: "Use", Language: "go", Kind: graph.KindFunction}
+	cr := NewCrossRepo(graph.New())
+	cr.SetGoModules(map[string]string{"repo": "example.test/root"})
+	cr.goSaveProviders = map[string]string{nested.FilePath: "example.test/tools/store"}
+	cr.goSaveImporters = map[string]string{source.FilePath: "example.test/root/app"}
+	loads := 0
+	cr.SetGoSavePackagePaths(func(files []string) (map[string]string, error) {
+		loads++
+		require.Equal(t, []string{legacy.FilePath}, files, "verify only the unedited legacy match")
+		return map[string]string{legacy.FilePath: importPath}, nil
+	})
+	for range 2 {
+		e := &graph.Edge{From: source.ID, FilePath: source.FilePath, Kind: graph.EdgeCalls, To: "unresolved::extern::" + importPath + "::Open"}
+		match := cr.bindGoModuleSaveEdge(e, importPath, []*graph.Node{nested, legacy}, source, source.RepoPrefix)
+		require.Same(t, legacy, match)
+		require.Equal(t, legacy.ID, e.To)
+	}
+	require.Equal(t, 1, loads, "reuse the verified package on this save")
 }

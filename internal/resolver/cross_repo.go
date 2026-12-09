@@ -153,6 +153,9 @@ type CrossRepoResolver struct {
 	goModules            map[string]string
 	goModulePaths        goModulePathIndex
 	goModuleReplacements map[string][]GoModuleReplacement
+	goSavePackagePaths   func([]string) (map[string]string, error)
+	goSaveProviders      map[string]string
+	goSaveImporters      map[string]string
 	goModuleRetry        *GoModuleDepRetry
 	goModuleRevision     uint64
 	goModuleDemotedMu    sync.Mutex

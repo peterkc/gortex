@@ -3,7 +3,9 @@ package indexer
 import (
 	"context"
 	"iter"
+	"maps"
 	"path"
+	"strings"
 
 	"golang.org/x/mod/modfile"
 
@@ -106,20 +108,20 @@ func prepareGoPackageSources(ctx context.Context, targets map[string]goPackageSo
 		if len(goFiles) == 0 {
 			continue
 		}
-		lookup, err := target.prepare(ctx, prefix, goFiles)
+		packages, err := target.packagePaths(ctx, goFiles)
 		if err != nil {
 			return nil, err
 		}
-		lookups[prefix] = lookup
+		lookups[prefix] = goPackageOwnershipLookup(prefix, goFiles, packages)
 	}
 	return lookups, nil
 }
 
-func (target goPackageSource) prepare(ctx context.Context, prefix string, goFiles map[string]string) (resolver.GoPackageOwnershipLookup, error) {
+func (target goPackageSource) packagePaths(ctx context.Context, goFiles map[string]string) (map[string]string, error) {
 	if target.ref != nil {
 		// This is the decisive no-filesystem-fallback branch for Git/sparse
 		// snapshots. Parser admission and manifest authority share one ref.
-		return goPackageOwnershipFromFiles(ctx, target.ref.manifests, prefix, goFiles)
+		return goPackagePathsFromFiles(ctx, target.ref.manifests, goFiles)
 	}
 	if target.root == "" {
 		return nil, nil
@@ -129,7 +131,53 @@ func (target goPackageSource) prepare(ctx context.Context, prefix string, goFile
 		return nil, nil
 	}
 	defer fs.Close()
-	return goPackageOwnershipFromFiles(ctx, fs, prefix, goFiles)
+	return goPackagePathsFromFiles(ctx, fs, goFiles)
+}
+
+// goSavePackagePaths uses the same manifest authority as outgoing resolution,
+// but only for files in the edited definition frontier.
+func (idx *Indexer) goSavePackagePaths(files []string) (map[string]string, error) {
+	dirs := make(map[string]string, len(files))
+	for _, file := range files {
+		rel, owned := builderRelPath(idx.repoPrefix, file)
+		if owned && strings.HasSuffix(rel, ".go") {
+			dir := path.Dir(rel)
+			if dir == "." {
+				dir = ""
+			}
+			dirs[file] = dir
+		}
+	}
+	target := goPackageSource{ref: idx.contentSrc.Load(), root: idx.rootPath}
+	packages, err := target.packagePaths(context.Background(), dirs)
+	if err != nil {
+		return nil, err
+	}
+	for file, dir := range dirs {
+		dirs[file] = packages[dir]
+	}
+	return dirs, nil
+}
+
+func (mi *MultiIndexer) goSavePackagePaths(files []string) (map[string]string, error) {
+	byRepo := make(map[string][]string)
+	for _, file := range files {
+		if strings.HasSuffix(file, ".go") {
+			prefix := graph.RepoPrefixOfID(file)
+			byRepo[prefix] = append(byRepo[prefix], file)
+		}
+	}
+	packages := make(map[string]string)
+	for prefix, paths := range byRepo {
+		if idx := mi.GetIndexer(prefix); idx != nil {
+			owned, err := idx.goSavePackagePaths(paths)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(packages, owned)
+		}
+	}
+	return packages, nil
 }
 
 // Standalone builders have no MultiIndexer, but still own their root module.
