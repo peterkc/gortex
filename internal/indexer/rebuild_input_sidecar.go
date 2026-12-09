@@ -19,7 +19,7 @@ import (
 const (
 	// Old sidecars and saved rows are incompatible: rebuild required.
 	rebuildInputSidecarName  = "build-inputs"
-	rebuildInputSidecarMagic = "gortex/build-inputs/v2\n"
+	rebuildInputSidecarMagic = "gortex/build-inputs/v3\n"
 
 	rebuildInputEncodedLimit = 64 << 20
 	rebuildFollowedManifest  = rebuildCppHeuristicDir + 1
@@ -171,10 +171,25 @@ func writeRebuildInputSidecar(ctx context.Context, lease string, capture func(fu
 		return rebuildDigest{}, err
 	}
 	left := rebuildInputEncodedLimit - len(rebuildInputSidecarMagic)
+	var aliasProof *rebuildSidecarRow
 	if err := capture(func(row rebuildSidecarRow) error {
+		if row.Kind == rebuildTSAliasConfigFact && row.Config != nil && row.Config.CallAliases != nil {
+			// Only the root TS config can carry proof. Write it after the
+			// other rows so its optional bytes cannot crowd out mandatory ones.
+			if aliasProof != nil {
+				return fmt.Errorf("%w: duplicate call alias proof", errRebuildInputSidecar)
+			}
+			aliasProof = &row
+			return nil
+		}
 		return writeRebuildSidecarRow(ctx, w, &left, row)
 	}); err != nil {
 		return rebuildDigest{}, err
+	}
+	if aliasProof != nil {
+		if err := writeRebuildSidecarRow(ctx, w, &left, *aliasProof); err != nil {
+			return rebuildDigest{}, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return rebuildDigest{}, err
@@ -195,6 +210,15 @@ func writeRebuildSidecarRow(ctx context.Context, w *bufio.Writer, left *int, row
 	b, err := json.Marshal(row)
 	if err != nil {
 		return err
+	}
+	if len(b)+1 > min(rebuildCppEntryLimit, *left) && row.Config != nil && row.Config.CallAliases != nil {
+		payload := *row.Config
+		payload.CallAliases = nil
+		row.Config = &payload
+		b, err = json.Marshal(row)
+		if err != nil {
+			return err
+		}
 	}
 	lineSize := len(b) + 1
 	if lineSize > rebuildCppEntryLimit || lineSize > *left {

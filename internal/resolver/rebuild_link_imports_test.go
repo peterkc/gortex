@@ -1,6 +1,8 @@
 package resolver
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -805,6 +807,79 @@ func TestRebuildImportPostDirectoryRefusals(t *testing.T) {
 	}
 }
 
+func TestRebuildImportStopsAtHeldAlias(t *testing.T) {
+	const caller, decoy = "app/main.ts", "keep/entry.ts"
+	const module, binding = "pkg", "::Value"
+	inputErr := errors.New("alias input denied")
+	for _, tc := range []struct {
+		name, aliasModule string
+		err               error
+	}{
+		{"direct", module, nil},
+		{"post-npm", "rewritten", nil},
+		{"alias-error-with-hold", module, inputErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for mode, reduce := range map[string]func(context.Context, *rebuildLinkFrontier, []*graph.Edge) ([]graph.EdgeReindex, error){
+				"scalar": scalarRebuildBatchFixture, "batch": reduceRebuildMainPage,
+			} {
+				t.Run(mode, func(t *testing.T) {
+					ctx, b, opts := frontierFixture(t, 0)
+					edge := rebuildImportTestEdge(caller, caller, module+binding, 1)
+					b.AddBatch([]*graph.Node{
+						rebuildImportTestNode(caller, "", "", "", "typescript", graph.KindFile),
+						rebuildImportTestNode(decoy, "", "", "", "typescript", graph.KindFile),
+						rebuildImportTestNode(decoy+binding, "", "", "", "typescript", graph.KindFunction),
+					}, []*graph.Edge{edge})
+					var marks [][5]string
+					npmLookups := 0
+					err := runRebuildLinkFrontier(ctx, b, opts, nil, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
+						f.imports.jsts.pathAlias = func(file, spec string) (string, string, error) {
+							require.Equal(t, caller, file)
+							if spec == tc.aliasModule {
+								return "keep/entry", "json", tc.err
+							}
+							require.Equal(t, module, spec)
+							return "", "", nil
+						}
+						f.imports.jsts.rewriteNpm = func(file, raw string) (string, string, error) {
+							require.Equal(t, caller, file)
+							require.Equal(t, module+binding, raw)
+							npmLookups++
+							return "rewritten" + binding, "", nil
+						}
+						f.imports.markImportIsolation = func(file, event, target, language, cause string) error {
+							marks = append(marks, [5]string{file, event, target, language, cause})
+							return nil
+						}
+						moves, err := reduce(ctx, f, page)
+						if err != nil {
+							return err
+						}
+						return b.ApplyLinkReindexes(ctx, moves)
+					})
+					if tc.err != nil {
+						require.ErrorIs(t, err, tc.err)
+						require.Empty(t, marks)
+					} else {
+						require.NoError(t, err)
+						require.Len(t, marks, 1)
+						require.Contains(t, marks[0][1], `"unresolved::import::pkg::Value"`)
+						require.Equal(t, [5]string{caller, marks[0][1], "", "json", "ts-alias"}, marks[0])
+					}
+					require.Equal(t, []*graph.Edge{edge}, rebuildFnPointerSaved(t, b))
+					if tc.aliasModule == module {
+						require.Zero(t, npmLookups)
+					} else {
+						require.Equal(t, 1, npmLookups)
+					}
+					checkFrontierScratch(t, opts.ScratchParent)
+				})
+			}
+		})
+	}
+}
+
 func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 	const caller = "app/main.ts"
 	const unrelated = "other.ts"
@@ -816,7 +891,7 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 		destination                           string // non-file outcome; empty uses target
 		pointHeld, ambiguous                  bool
 	}{
-		{name: "alias to npm point", spec: "pkg", npm: "./target", target: "app/target.ts", cause: "ts-alias"},
+		{name: "alias to npm point", spec: "pkg", npm: "./target", target: "app/target.ts", destination: "unresolved::import::pkg", cause: "ts-alias"},
 		{name: "alias to directory", spec: "pkg", alias: "held/pkg.vue", target: "lib/pkg/index.ts", cause: "ts-alias", pointHeld: true},
 		{name: "relative to qualified name", spec: "./missing.vue", target: "lib/answer.ts", cause: "held-endpoint", pointHeld: true},
 		{name: "npm to directory", spec: "pkg", npm: "real", target: "lib/real/index.ts", cause: "npm-candidate"},
@@ -897,6 +972,10 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 				b.AddNode(&graph.Node{ID: dependency, Name: dependency, QualName: dependency, Kind: graph.KindContract, Language: "contract"})
 			}
 			var events []string
+			wantTarget := tc.target
+			if tc.name == "alias to npm point" {
+				wantTarget = ""
+			}
 			in := RebuildMainInputs{
 				PathAlias: func(_, module string) (string, string, error) {
 					if module == tc.spec && tc.cause == "ts-alias" {
@@ -908,6 +987,7 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 					return "", "", nil
 				},
 				RewriteNpm: func(_, raw string) (string, string, error) {
+					require.NotEqual(t, "alias to npm point", tc.name, "held PathAlias must stop before npm")
 					if tc.cause == "npm-candidate" {
 						return tc.npm, "vue", nil
 					}
@@ -922,7 +1002,7 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 				},
 				MarkImportIsolation: func(recordingFile, event, targetFile, held, cause string) error {
 					require.Equal(t, caller, recordingFile)
-					require.Equal(t, tc.target, targetFile)
+					require.Equal(t, wantTarget, targetFile)
 					events = append(events, event)
 					for _, file := range []string{recordingFile, targetFile} {
 						if file == "" {
@@ -961,7 +1041,7 @@ func TestRebuildImportHeldObservationFollowsFinalBinding(t *testing.T) {
 			snap := head.OpenSnapshot()
 			defer func() { require.NoError(t, snap.Close()) }()
 			var want []store_pebble.RebuildIsolationAffectedScope
-			for _, file := range []string{caller, tc.target} {
+			for _, file := range []string{caller, wantTarget} {
 				if file == "" {
 					continue
 				}

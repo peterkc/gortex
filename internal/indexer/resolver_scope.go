@@ -165,6 +165,13 @@ func (idx *Indexer) logResolvePass(stats *resolver.ResolveStats, elapsed time.Du
 			zap.Int("external", stats.External),
 			zap.Int("pending_scanned", stats.PendingBefore),
 			zap.Int("pending_admitted", stats.PendingAfter))
+		logJSTSMemberCallsWithheld(idx.logger, len(stats.JSTSMemberCallsWithheld))
 	}
 	idx.logger.Info("indexer: resolve pass", fields...)
+}
+
+func logJSTSMemberCallsWithheld(logger *zap.Logger, count int) {
+	if count > 0 {
+		logger.Warn("JS/TS member-call rule withheld name-only matches", zap.Int("count", count))
+	}
 }

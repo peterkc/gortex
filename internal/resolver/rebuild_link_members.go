@@ -129,6 +129,10 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 	query.finish = func() error {
 		for i, id := range fields {
 			if id != "" {
+				// Directory locality is not JS/TS receiver ownership.
+				if i == sameDirField && rebuildJSTSSource(edge.FilePath) {
+					return nil
+				}
 				// A directory match alone cannot choose a Go field owner.
 				if i == sameDirField && ambiguousLocalField && lang == "go" {
 					return nil
@@ -157,6 +161,7 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 		// Otherwise scope (unlike the exact tiers) sees the filtered group.
 		reachMayNarrow := !selected && edge.FilePath != "" && mixedDirs
 		e := *edge
+		memberCall := IsJSTSMemberCall(edge)
 		picked := false
 		if raw.count != 0 {
 			if reachMayNarrow {
@@ -215,6 +220,10 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 					return refuse("C# extension visibility and hierarchy evidence")
 				case receiver == "" && filtered.methodCount > 1:
 					return nil // native leaves an untyped ambiguous member unresolved
+				case filtered.firstMethod == "" && filtered.firstFunc != "" && memberCall:
+					// A free function cannot identify the receiver. Do not
+					// substitute a builtin name guess for the refused match.
+					return nil
 				case filtered.locality && !selected:
 					return refuse("method locality or interface dispatch fallback")
 				case filtered.locality:
@@ -225,6 +234,10 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 							return err
 						}
 						if isInterface {
+							// An interface name does not identify the implementation.
+							if rebuildJSTSSource(edge.FilePath) {
+								return nil
+							}
 							e.Meta = maps.Clone(e.Meta)
 							if e.Meta == nil {
 								e.Meta = make(map[string]any, 1)
@@ -261,6 +274,10 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 			} else if category, ok := classifyBuiltin(name, language); ok {
 				e.To = graph.StubID(repo, graph.StubKindBuiltin, language, category, name)
 			}
+		}
+		if memberCall && e.To != edge.To {
+			e.Meta = maps.Clone(e.Meta)
+			keepJSTSMemberCall(&e)
 		}
 		if e.Kind == graph.EdgeReads && e.To != edge.To {
 			e.Kind = graph.EdgeReferences
