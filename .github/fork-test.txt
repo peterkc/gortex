@@ -1,0 +1,8 @@
+# AC-89 driver rebased on r3 (stage split) head 42229bb0 on f1c8c0cd PRE GREEN (race): rebase-r3/SELECTORS.txt (TestAC89StageHandoff, TestAC89StreamCompare) + ./internal/graph whole (fence) + ./internal/graph/store_pebble/... whole (pebbletest helper)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^(TestAC89StageHandoff|TestAC89StreamCompare)$
+pkg ./internal/graph .
+pkg ./internal/graph/store_pebble/... .
