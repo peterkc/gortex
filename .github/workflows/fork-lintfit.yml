@@ -1,0 +1,98 @@
+# Fork-only measurement: time the workspace preflight helper, as the guest
+# session will run it, on a GitHub Arm runner with cold build and lint caches,
+# offline from the sealed module cache. Push a wrapper
+# commit to lintfit/** whose sole parent is the exact head. The wrapper adds
+# this file and a byte copy of the helper; the helper then runs on a clean
+# checkout of the head itself. A measurement only; it proves nothing about
+# the head beyond the helper's own result.
+name: fork-lintfit
+on:
+  push:
+    branches: ['lintfit/**']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: fork-lintfit-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  lintfit:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      LINT_VERSION: '2.14.0'
+      HELPER_SHA256: 01219984709f3eadc4b6d42a596fb938f0b9257021cd61379f9f4a11e9d119bf
+      AC61_BASE: a213167c34e5ecf8d0ba39a891c5521160682820
+      MODCACHE_RUN: '48398851517'
+      MODCACHE_SHA256: 4fea503288545c18dcac11fd65615a829e47d93d1c6c9f67ea1117e6618fee2d
+      GOPROXY: 'off'
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Head under test and runner
+        run: |
+          set -euo pipefail
+          h=$(git rev-parse HEAD^)
+          echo "Head under test (H): $h tree $(git rev-parse HEAD^^{tree})"
+          echo "Wrapper: $(git rev-parse HEAD); changed: $(git diff-tree --no-commit-id --name-only -r HEAD | tr '\n' ' ')"
+          echo "nproc: $(nproc); arch: $(uname -m)"; free -g | head -2
+          echo "$HELPER_SHA256  .github/fork-evidence/preflight.py" | sha256sum -c
+          cp .github/fork-evidence/preflight.py "$RUNNER_TEMP/preflight.py"
+          git worktree add --detach "$RUNNER_TEMP/h" "$h"
+          git -C "$RUNNER_TEMP/h" status --porcelain | wc -l
+          echo "merge base: $(git merge-base "$h" "$AC61_BASE")"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install golangci-lint (release archive, checksum checked)
+        run: |
+          set -euo pipefail
+          a=$(go env GOARCH)
+          f="golangci-lint-${LINT_VERSION}-linux-${a}.tar.gz"
+          u="https://github.com/golangci/golangci-lint/releases/download/v${LINT_VERSION}"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$u/$f"
+          curl -fsSLO "$u/golangci-lint-${LINT_VERSION}-checksums.txt"
+          grep " $f\$" "golangci-lint-${LINT_VERSION}-checksums.txt" | sha256sum -c
+          tar -xzf "$f"
+          echo "$RUNNER_TEMP/golangci-lint-${LINT_VERSION}-linux-${a}" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: d174-gomodcache
+          run-id: ${{ env.MODCACHE_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/mc
+      - name: Unpack the sealed module cache (offline from here on)
+        working-directory: ${{ runner.temp }}/h
+        run: |
+          set -euo pipefail
+          echo "$MODCACHE_SHA256  $RUNNER_TEMP/mc/gomodcache.tar" | sha256sum -c
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/mc/gomodcache.tar"
+          echo "GOMODCACHE=$RUNNER_TEMP/gomodcache" >> "$GITHUB_ENV"
+          export GOMODCACHE="$RUNNER_TEMP/gomodcache"
+          golangci-lint version
+          go version
+          go mod verify
+          go mod tidy -diff
+          go env GOCACHE GOMODCACHE
+          ls "$(go env GOCACHE)" 2>/dev/null | wc -l
+      - name: Warm-up, go build ./... (timed)
+        working-directory: ${{ runner.temp }}/h
+        run: |
+          set -euo pipefail
+          s=$(date +%s)
+          go build ./...
+          echo "warm-up go build ./... took $(( $(date +%s) - s )) s"
+      - name: Preflight helper (timed)
+        working-directory: ${{ runner.temp }}/h
+        run: |
+          set -uo pipefail
+          s=$(date +%s)
+          /usr/bin/python3 "$RUNNER_TEMP/preflight.py" --repo "$PWD" --base "$AC61_BASE"
+          rc=$?
+          echo "preflight exit $rc, took $(( $(date +%s) - s )) s"
+          exit $rc
