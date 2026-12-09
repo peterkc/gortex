@@ -398,3 +398,96 @@ func TestGoExternSaveOwnershipCollision(t *testing.T) {
 		}
 	}
 }
+
+func TestGoExternSaveKeepsCallParkedWithRootOnlyEvidence(t *testing.T) {
+	const providerFile = "tools/store/store.go"
+	const decoyFile = "other/store/store.go"
+	const alternateFile = "alternate/store/store.go"
+	const caller = "repo/tools/app/use.go::Use"
+	const target = "repo/" + providerFile + "::Open"
+	const provider = "package store\nfunc Open() {}\n"
+	const parked = "external-call::dep::example.test/root/other/store"
+	for _, backend := range []string{"memory", "sqlite_reopened"} {
+		t.Run(backend, func(t *testing.T) {
+			t.Setenv("GORTEX_MERKLE", "0")
+			root := t.TempDir()
+			builderWriteTree(t, root, map[string]string{
+				"go.mod":           "module example.test/root\n",
+				"tools/go.mod":     "module example.test/root/other\n",
+				"other/go.mod":     "module example.test/other\n",
+				"tools/app/use.go": "package app\nimport \"example.test/root/other/store\"\nfunc Use() { store.Open() }\n",
+				providerFile:       provider,
+				decoyFile:          provider,
+				alternateFile:      provider,
+			})
+			builderGit(t, root, "init", "-q")
+			var g graph.Store = graph.New()
+			dbPath := filepath.Join(t.TempDir(), "graph.sqlite")
+			open := func() *store_sqlite.Store {
+				s, err := store_sqlite.Open(dbPath)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, s.Close()) })
+				g = s
+				return s
+			}
+			var db *store_sqlite.Store
+			if backend == "sqlite_reopened" {
+				db = open()
+			}
+			entry := config.RepoEntry{Name: "repo", Path: root}
+			cm := newTestConfigManager(t)
+			cm.Global().Repos = []config.RepoEntry{entry}
+			newWorkspace := func() *MultiIndexer {
+				mi := NewMultiIndexer(g, newTestRegistry(), search.NewNull(), cm, zap.NewNop())
+				t.Cleanup(func() { require.NoError(t, mi.Close(context.WithoutCancel(t.Context()))) })
+				return mi
+			}
+			mi := newWorkspace()
+			check := func(want, stage string) {
+				t.Helper()
+				require.NotNil(t, g.GetNode("repo/"+decoyFile+"::Open"), stage)
+				require.NotNil(t, g.GetNode("repo/"+alternateFile+"::Open"), stage)
+				var targets []string
+				for _, edge := range g.GetOutEdges(caller) {
+					if edge.Kind == graph.EdgeCalls {
+						targets = append(targets, edge.To)
+					}
+				}
+				require.Equal(t, []string{want}, targets, stage)
+			}
+			result, err := mi.IndexAll()
+			require.NoError(t, err)
+			require.Empty(t, result["repo"].FailedFiles)
+			check(target, "cold bind")
+
+			providerPath := filepath.Join(root, providerFile)
+			bumpMtime(t, providerPath, "package store\n")
+			withdrawn, err := mi.IncrementalReindexRepo("repo", []string{providerPath})
+			require.NoError(t, err)
+			require.Empty(t, withdrawn.FailedFiles)
+			require.Nil(t, g.GetNode(target))
+			check(parked, "withdrawn")
+			if db != nil {
+				mtimes := mi.GetIndexer("repo").FileMtimes()
+				require.NoError(t, mi.Close(t.Context()))
+				require.NoError(t, db.Close())
+				open()
+				mi = newWorkspace()
+				_, err = mi.ReconcileRepoCtx(t.Context(), entry, mtimes)
+				require.NoError(t, err)
+				check(parked, "reopened")
+			}
+
+			writeFile(t, filepath.Join(root, "other/go.mod"), "module example.test/other\nreplace example.test/dependency => ../local\n")
+			decoyPath := filepath.Join(root, decoyFile)
+			alternatePath := filepath.Join(root, alternateFile)
+			bumpMtime(t, decoyPath, provider+"// Saved decoy.\n")
+			bumpMtime(t, alternatePath, provider+"// Saved root package.\n")
+			saved, err := mi.IncrementalReindexRepo("repo", []string{decoyPath, alternatePath})
+			require.NoError(t, err)
+			require.Empty(t, saved.FailedFiles)
+			require.Nil(t, g.GetNode(target))
+			check(parked, "saved both remaining Open files")
+		})
+	}
+}

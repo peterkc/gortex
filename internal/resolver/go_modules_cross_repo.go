@@ -792,12 +792,16 @@ func (cr *CrossRepoResolver) loadGoSavePackages(files []string) map[string]strin
 }
 
 func (cr *CrossRepoResolver) prepareGoSaveOwnership(providers map[string]string, edges []*graph.Edge) {
-	// Only a nested provider needs the extra proof. Use callers already found
-	// by the bounded probe, including sources of converged package terminals.
+	// Root-derived packages can also require proof from a legacy match.
+	// Only nested providers need caller proof from the bounded probe.
 	repos := make(map[string]struct{})
 	for file, pkg := range providers {
+		if pkg == "" {
+			continue
+		}
+		cr.goSaveProviders = providers
 		repo := graph.RepoPrefixOfID(file)
-		if pkg != "" && pkg != cr.goModules[repo]+strings.TrimPrefix(filePathDir(file), repo) {
+		if pkg != cr.goModules[repo]+strings.TrimPrefix(filePathDir(file), repo) {
 			repos[repo] = struct{}{}
 		}
 	}
@@ -815,7 +819,6 @@ func (cr *CrossRepoResolver) prepareGoSaveOwnership(providers map[string]string,
 			callers[file] = struct{}{}
 		}
 	}
-	cr.goSaveProviders = providers
 	cr.goSaveImporters = cr.loadGoSavePackages(slices.Collect(maps.Keys(callers)))
 }
 
