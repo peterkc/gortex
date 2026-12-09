@@ -61,7 +61,8 @@ Advisory findings **Nit** at most, and mark Pre-existing findings
 
 ## What to skip
 
-- Generated output and testdata, except goldens changed by the PR.
+- Generated output and testdata the PR does not change. Review changed goldens
+  and fixtures: a fixture edit can drop a case while the test still passes.
 - Formatting that `gofmt` or the linter in [.golangci.yaml](.golangci.yaml)
   already checks.
 - History already on the base.
