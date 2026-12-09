@@ -47,6 +47,59 @@ func ReadRows(ctx context.Context, dir string, lower, upper []byte) (rows []stru
 	return rows, nil
 }
 
+// VisitRows visits the rows of a closed database in strictly increasing key
+// order. Bounds are [lower, upper), with nil leaving an end open. The visitor
+// must not modify or retain key or value after returning.
+func VisitRows(ctx context.Context, dir string, lower, upper []byte, visit func(key, value []byte) error) (err error) {
+	db, err := pebble.Open(dir, &pebble.Options{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	it, err := db.NewIterWithContext(ctx, &pebble.IterOptions{LowerBound: lower, UpperBound: upper})
+	if err != nil {
+		return fmt.Errorf("open iterator: %w", err)
+	}
+	defer func() { err = errors.Join(err, it.Close()) }()
+	var previous []byte
+	for ok, first := it.First(), true; ok; ok, first = it.Next(), false {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		key := it.Key()
+		if !first && bytes.Compare(previous, key) >= 0 {
+			return fmt.Errorf("iterator non-increasing key %x", key)
+		}
+		previous = append(previous[:0], key...)
+		value, err := it.ValueAndErr()
+		if err != nil {
+			return fmt.Errorf("iterator value for %x: %w", key, err)
+		}
+		if err := visit(key, value); err != nil {
+			return err
+		}
+	}
+	if err := errors.Join(ctx.Err(), it.Error()); err != nil {
+		return fmt.Errorf("iterator terminal: %w", err)
+	}
+	return nil
+}
+
+// WriteRows writes a small fixture into a fresh directory and closes it.
+func WriteRows(dir string, rows map[string]string) (err error) {
+	db, err := pebble.Open(dir, &pebble.Options{})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	for key, value := range rows {
+		if err := db.Set([]byte(key), []byte(value), pebble.Sync); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // OpenHeadWithCorruptOutgoingEdgeKey changes the key (not the value) of
 // the one outgoing edge in a private, closed test checkpoint and reopens it.
 func OpenHeadWithCorruptOutgoingEdgeKey(path, incarnation string, profile store_pebble.Profile) (*store_pebble.Head, error) {
