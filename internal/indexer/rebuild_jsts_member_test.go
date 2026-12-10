@@ -137,6 +137,16 @@ export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
 		{"static is not instance", `class Base { perform() {} }
 class Worker extends Base { static perform() {} }
 export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
+		{"getter is not a direct method", `function impl() {}
+class Worker { get perform() { return impl; } }
+export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
+		{"setter is not a direct method", `class Worker { set perform(fn: () => void) {} }
+export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
+		{"method named get", `class Worker { get() {} }
+export function call(w: Worker) { w.get(); }`, "use.ts::Worker.get"},
+		{"object method is not a class member", `class Base { perform() {} }
+class Worker extends Base { field = { perform() {} }; }
+export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
 		{"duplicate methods", `class Worker {
 perform() {}
 perform() {}

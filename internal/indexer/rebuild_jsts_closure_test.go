@@ -60,7 +60,7 @@ func TestRebuildJSTSModuleCaptureFingerprintAndReceipt(t *testing.T) {
 	}{
 		{"use.ts", `import { F as Alias } from './f';
 export function use() { Alias(); [1].slice(0); }
-export class Worker { perform() {} static staticMethod() {} }`, languages.NewTypeScriptExtractor()},
+export class Worker { perform() {} static staticMethod() {} get getter() { return () => {}; } set setter(fn: () => void) {} }`, languages.NewTypeScriptExtractor()},
 		{"use.js", "import { F as Alias } from './f'; export function use() { Alias(); [1].slice(0); }", languages.NewJavaScriptExtractor()},
 		{"use.go", "package p; func use(xs []int) { _ = len(xs) }", languages.NewGoExtractor()},
 		{"use.py", "def run():\n    return 1\n", languages.NewPythonExtractor()},

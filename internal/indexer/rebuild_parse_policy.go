@@ -86,7 +86,8 @@ const rebuildBuiltinReceiverCaptureVersion = 9
 // 2: Export rows carry the local declaration line used to prove binding.
 // 3: Capture super dot calls and scoped local member owner evidence.
 // 4: Prove non-static method definitions and veto unproved owner spellings.
-const rebuildJSTSModuleCaptureVersion = 4
+// 5: Do not attest getters or setters as direct call targets.
+const rebuildJSTSModuleCaptureVersion = 5
 
 func capturesRebuildJSTSModuleFacts(lang string) bool {
 	return lang == "javascript" || lang == "typescript"

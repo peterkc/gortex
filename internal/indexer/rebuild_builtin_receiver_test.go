@@ -453,8 +453,8 @@ func TestRebuildOlderCaptureVersionReceiptsAreStale(t *testing.T) {
 
 			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+4)
 			if moduleVersion != 0 {
-				// Versions 2 and 3 lack the current member facts, even for identical bytes.
-				for _, version := range []uint64{0, 2, 3} {
+				// Older receipt keys cannot supply the current member evidence.
+				for _, version := range []uint64{0, 2, 3, 4} {
 					old := keyForVersions(rebuildBuiltinReceiverCaptureVersion, rebuildContractCaptureVersion, version)
 					require.NotEqual(t, currentKey, old)
 					require.NoError(t, store.write(old, payload))

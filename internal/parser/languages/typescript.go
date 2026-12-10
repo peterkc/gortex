@@ -1372,8 +1372,8 @@ func (e *TypeScriptExtractor) emitMethod(m parser.QueryResult, filePath string, 
 		Language: "typescript",
 		Meta:     map[string]any{"receiver": className},
 	}
-	if captureOwnerFacts && def.Node.Type() == "method_definition" &&
-		def.Node.Parent().Equal(classNode.ChildByFieldName("body")) && !methodIsStatic(def.Node) {
+	if captureOwnerFacts && def.Node.Parent().Equal(classNode.ChildByFieldName("body")) &&
+		rebuildTSInstanceMethod(def.Node) {
 		node.Meta[graph.RebuildJSTSInstanceMethodMeta] = true
 	}
 	if rt := extractTSMethodReturnType(def.Node, src); rt != "" {
@@ -1857,6 +1857,23 @@ func findReturnedConfigObject(body *sitter.Node) *sitter.Node {
 		}
 	})
 	return cfg
+}
+
+// Accessing an accessor can return a callable value, but the accessor
+// itself is not the target of a call through that property.
+func rebuildTSInstanceMethod(m *sitter.Node) bool {
+	if m.Type() != "method_definition" {
+		return false
+	}
+	for i := range int(m.ChildCount()) {
+		if child := m.Child(i); child != nil {
+			switch child.Type() {
+			case "static", "get", "set":
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func methodIsStatic(m *sitter.Node) bool {
