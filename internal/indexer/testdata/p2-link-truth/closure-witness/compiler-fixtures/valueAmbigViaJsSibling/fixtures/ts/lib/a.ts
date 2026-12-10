@@ -1,0 +1,1 @@
+const impl = () => 1; export const x = impl as () => number;

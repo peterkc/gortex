@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "lib/f.ts::F", "diagnostic_codes": [], "name": "defaultReexport", "policy_basis": "compiler declaration", "want": "lib/f.ts::F"}

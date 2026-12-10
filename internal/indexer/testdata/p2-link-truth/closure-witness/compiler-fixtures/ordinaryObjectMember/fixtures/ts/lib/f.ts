@@ -1,0 +1,1 @@
+export const api = { F() {} }; export function F() {}

@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "app/use.ts::local", "diagnostic_codes": [], "name": "evalLocal", "policy_basis": "compiler declaration", "want": "app/use.ts::local"}

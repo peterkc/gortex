@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "lib/f.ts::F", "diagnostic_codes": [], "name": "localAlias", "policy_basis": "Compiler resolves the wildcard path. The Gortex call closure withholds all paths aliases.", "want": "unresolved::F"}

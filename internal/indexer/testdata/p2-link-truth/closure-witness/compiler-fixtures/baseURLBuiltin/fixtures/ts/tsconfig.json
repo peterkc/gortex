@@ -1,0 +1,1 @@
+{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","baseUrl":"./lib","ignoreDeprecations":"6.0","noEmit":true,"types":[]},"files":["app/use.ts"]}

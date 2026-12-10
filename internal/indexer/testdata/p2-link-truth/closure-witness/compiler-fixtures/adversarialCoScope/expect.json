@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "lib/real.ts::F", "compiler_target_start_byte": 16, "diagnostic_codes": [], "name": "adversarialCoScope", "policy_basis": "Round 5 tsc selected lib/real.ts with tsconfig. Gortex keeps the native jsconfig import row, but withholds the call.", "want": "unresolved::F"}
