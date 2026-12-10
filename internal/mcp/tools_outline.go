@@ -26,6 +26,7 @@ import (
 // follows up with smart_context, find_usages, etc. on specific symbols
 // surfaced here.
 func (s *Server) handleGetRepoOutline(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+
 	// Bound sessions aggregate the request reader's scope in the backend.
 	// Keep unbound sessions on the cached Stats / EdgeCount path.
 	opts, bound := s.sessionScopeOptions(ctx)
