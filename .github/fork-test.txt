@@ -1,0 +1,8 @@
+# test driver rebased on r5 head b9c96822 on 9f1b29cd PRE GREEN (race): SELECTORS.txt (TestAC89StageHandoff, TestAC89StreamCompare) + ./internal/graph whole (fence) + ./internal/graph/store_pebble/... whole (pebbletest helper)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^(TestAC89StageHandoff|TestAC89StreamCompare)$
+pkg ./internal/graph .
+pkg ./internal/graph/store_pebble/... .
