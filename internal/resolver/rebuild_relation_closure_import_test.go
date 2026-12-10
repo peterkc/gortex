@@ -128,3 +128,47 @@ func TestRebuildRelationClosureMethodSet(t *testing.T) {
 	requireFrameworkClosure(t, snap, typ, "python")
 	requireFrameworkClosure(t, snap, noRole, "")
 }
+
+func TestRebuildRelationClosureWorkspaceAlternatePoints(t *testing.T) {
+	selection, err := NewFrameworkSynthesizerSelection(nil)
+	require.NoError(t, err)
+	for _, prefix := range []string{"", "repo/"} {
+		t.Run("prefix="+prefix, func(t *testing.T) {
+			const callerPath = "packages/app/src/x/caller.ts"
+			const rewrite = "../../../pkg/mod"
+			caller := &graph.Node{ID: prefix + callerPath, FilePath: prefix + callerPath, Kind: graph.KindFile, Language: "typescript"}
+			held := &graph.Node{ID: prefix + "packages/pkg/mod.tsx", FilePath: prefix + "packages/pkg/mod.tsx", Kind: graph.KindFile, Language: "python"}
+			live := &graph.Node{ID: prefix + "packages/pkg/mod.ts", FilePath: prefix + "packages/pkg/mod.ts", Kind: graph.KindFile, Language: "typescript"}
+			e := &graph.Edge{From: caller.ID, To: "unresolved::import::@scope/pkg/mod", Kind: graph.EdgeImports, FilePath: caller.FilePath, Line: 1}
+			rules := RebuildRelationClosureRules(selection, func(file, spec string) (RebuildRelationImportVariants, []string, bool, error) {
+				require.Equal(t, caller.FilePath, file)
+				v := RebuildRelationImportVariants{NpmRewrites: []string{rewrite}}
+				require.True(t, v.AddRelativeNpmPath(callerPath, prefix, rewrite))
+				// The held suffix is not the first workspace probe hit, so no
+				// held language is known from the observer itself.
+				return v, nil, true, nil
+			})
+			snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(caller, e), closureFrameworkFacts(held), closureFrameworkFacts(live))
+			requireFrameworkClosure(t, snap, caller, "python")
+			requireFrameworkClosure(t, snap, live, "python")
+		})
+	}
+}
+
+func TestRebuildRelationClosureRelativeRewriteUnproved(t *testing.T) {
+	const rewrite = "../outside::F"
+	const caller = "main.ts"
+	e := &graph.Edge{From: "repo/" + caller, To: "unresolved::import::pkg::F", Kind: graph.EdgeImports, FilePath: "repo/" + caller}
+	keys, deferred, unproved, err := rebuildRelationImportKeys(e, func(file, spec string) (RebuildRelationImportVariants, []string, bool, error) {
+		v := RebuildRelationImportVariants{NpmRewrites: []string{rewrite}}
+		proved := v.AddRelativeNpmPath(caller, "repo", rewrite)
+		require.False(t, proved, "the repository prefix must not absorb an escaping rewrite")
+		return v, []string{"vue"}, proved, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "unproved-import-path", unproved)
+	require.Equal(t, []string{"vue"}, deferred)
+	for _, wrong := range []string{"../outside.ts", "outside.ts", "repo/outside.ts"} {
+		require.NotContains(t, keys, "spec\x00"+wrong)
+	}
+}

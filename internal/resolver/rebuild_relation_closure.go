@@ -10,10 +10,33 @@ import (
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
-// RebuildRelationImportVariants separates point/directory paths from actual
-// npm rewrites, which alone enter the package-prefix qualified retry.
+// RebuildRelationImportVariants keeps path evidence separate from actual npm
+// rewrites, which alone enter the package-prefix qualified retry. Relative npm
+// paths retain their raw spelling in Paths and their point paths separately.
 type RebuildRelationImportVariants struct {
 	Paths, NpmRewrites []string
+	relativePaths      []string
+}
+
+// AddRelativeNpmPath records an importer-relative rewrite separately from
+// root-relative alias stems. Project against the checkout caller before adding
+// the graph prefix so an escaping path cannot consume the repository prefix.
+// False means the caller-relative point could not be proved.
+func (v *RebuildRelationImportVariants) AddRelativeNpmPath(caller, repoPrefix, rewrite string) bool {
+	v.Paths = append(v.Paths, rewrite)
+	module, symbol := splitImportSpecSymbol(rewrite)
+	stem := expandJSTSSpecifier(nil, caller, module)
+	if stem == "" {
+		return false
+	}
+	if symbol != "" {
+		stem += "::" + symbol
+	}
+	v.relativePaths = append(v.relativePaths, stem)
+	if repoPrefix != "" {
+		v.relativePaths = append(v.relativePaths, path.Join(repoPrefix, stem))
+	}
+	return true
 }
 
 type rebuildRelationImportObserver func(file, spec string) (RebuildRelationImportVariants, []string, bool, error)
@@ -429,8 +452,15 @@ func rebuildRelationImportKeys(e *graph.Edge, observedImport rebuildRelationImpo
 		for _, rewrite := range variants.NpmRewrites {
 			keys = append(keys, rebuildRelationPathKey("spec", npmPackagePrefix(rewrite)))
 		}
-		for _, variant := range variants.Paths {
+		paths := variants.Paths
+		if len(variants.relativePaths) != 0 {
+			paths = slices.Concat(paths, variants.relativePaths)
+		}
+		for _, variant := range paths {
 			module, _ := splitImportSpecSymbol(variant)
+			if strings.HasPrefix(module, "./") || strings.HasPrefix(module, "../") {
+				continue // raw rewrites are not checkout-relative point keys
+			}
 			keys = rebuildRelationPointKeys(keys, module)
 			keys = append(keys,
 				rebuildRelationPathKey("spec", variant),

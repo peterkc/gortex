@@ -307,8 +307,9 @@ func (req rebuildBuildRequest) projectRecipe(cloneThreshold float64) store_pebbl
 	// v20 withholds unproved typed member and super calls and builtin collisions in JS/TS.
 	// v21 requires unshadowed owner and instance-method proof for scoped JS/TS receivers.
 	// v22 excludes accessors from direct JS/TS instance-method proof.
+	// v23 projects npm workspace rewrite closure points from the importing file.
 	// A head saved with an older linker requires a rebuild.
-	_, _ = h.Write([]byte("gortex/rebuild/project-name/v22\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
+	_, _ = h.Write([]byte("gortex/rebuild/project-name/v23\x00tracked-set:0\x00dependency-exports:ABSENT\x00"))
 	if req.SkipPlaceholderSources {
 		_, _ = h.Write([]byte{1})
 	} else {
