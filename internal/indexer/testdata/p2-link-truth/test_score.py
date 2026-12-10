@@ -1,8 +1,11 @@
 """Independent synthetic inputs for scorer regressions, not Product evidence."""
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+import io
 import json
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -127,6 +130,53 @@ class ScorerTest(unittest.TestCase):
             x, r = label("typed", kind), row(kind)
             x["meta"], r["meta"] = {k: wanted}, {k: wrong}
             self.assertEqual(score.score_cut(cut(r), [x])["label_verdicts"], {"typed": "W"})
+
+    def test_member_of_scores_only_rows_from_the_label_source(self):
+        # A receiver parameter's member_of row at the method's line is another
+        # node's correct membership, not a claim about the method's owner.
+        param = row("member_of", "x.go::F")
+        param["from"] = "x.go::F#param:owner"
+        result = score.score_cut(cut(row("member_of"), param), [label("owner", "member_of")])
+        self.assertEqual(result["label_verdicts"], {"owner": "C"})
+        self.assertEqual(result["contradictions"], [])
+        self.assertEqual(result["unscored_rows"], {"member_of": 1})
+        # The label's own source pointing at a phantom owner stays wrong.
+        phantom = score.score_cut(cut(row("member_of", "x.go::Owner"), param),
+                                  [label("phantom", "member_of")])
+        self.assertEqual(phantom["label_verdicts"], {"phantom": "W"})
+        # Other relations keep counting an unattributable row against the bucket.
+        other = row()
+        other["from"] = "x.go::F#param:owner"
+        self.assertEqual(score.score_cut(cut(row(), other), [label("calls")])
+                         ["label_verdicts"], {"calls": "W"})
+
+    def test_member_of_origins_ignore_receiver_row(self):
+        owner = row("member_of")
+        receiver = row("member_of", "x.go::F")
+        receiver["from"] = "x.go::F#param:owner"
+        receiver["origin"] = "ast"
+        for edges, verdict, origin in (
+            ((owner, receiver), "C", "ast_resolved"),
+            ((receiver,), "U", "<no-row>"),
+        ):
+            with self.subTest(verdict=verdict):
+                observed = cut(*edges)
+                observed["nodes"][receiver["from"]] = {
+                    "kind": "param", "file_path": "x.go", "name": "owner",
+                }
+                result = score.score_cut(
+                    observed, [label("owner", "member_of")]
+                )
+                self.assertEqual(result["label_verdicts"], {"owner": verdict})
+                self.assertEqual(result["unscored_rows"], {"member_of": 1})
+                self.assertEqual(result["raw_row_origins"]["ast"], 1)
+                self.assertEqual(
+                    result["label_origin_sets"], {"owner": [origin]}
+                )
+                self.assertEqual(
+                    [(s["origin_set"], s[verdict]) for s in result["strata"]],
+                    [((origin,), 1)],
+                )
 
     def test_fallback_includes_unlabelled_rows_outside_selected_files(self):
         other = row("annotated")
@@ -311,6 +361,226 @@ class ScorerTest(unittest.TestCase):
         self.assertFalse(result["mandatory_failures"])
 
 
+class ClosureReceiptTest(unittest.TestCase):
+    def run_closure_score(self, change=None):
+        roster = Path(__file__).parent / "roster"
+        variants, labels = score.load_roster(roster, "all")
+        roots = {v for v in variants if v.startswith("closure-")}
+        cases = {v.removeprefix("closure-"): v for v in roots}
+        custody = {"schema": "p2-run-custody/v2", "identity": {
+            "P2_REPOSITORY": "fork/gortex", "P2_RUN": "12", "P2_ATTEMPT": "1",
+            "P2_JOB": "capture (ubuntu-24.04)", "P2_H": "a" * 40,
+            "P2_TREE": "b" * 40, "P2_EXECUTION": "c" * 40,
+            "P2_RECIPE_SHA": "d" * 64}, "product_sha256": {}, "go_facts_sha256": {}}
+        identity = custody["identity"]
+        publication = {"Version": [1] * 32, "WitnessDigest": [1] * 32,
+                       "Incarnation": "test"}
+        witness = {"Stage": 3, "Input": [1] * 32, "Recipe": [1] * 32,
+                   "FrozenInputs": [1] * 32, "Profile": 1,
+                   "Relations": {"IsolationChecked": True}}
+        tools = score.read_json(roster / "ts-toolchain.json")
+        libs = tools["compiler_and_lib_sha256"]
+        runtime = {"platform": "linux", "arch": "x64", "node": "v" + tools["node"]["version"],
+                   "node_sha256": "e" * 64, "compiler": tools["version"],
+                   "compiler_sha256": libs["package/lib/typescript.js"],
+                   "libs": {"package/lib/lib.d.ts": libs["package/lib/lib.d.ts"]}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            product = root / "files" / "product"
+            product.mkdir(parents=True)
+            facts_dir = product.parent / "closure-facts"
+            facts_dir.mkdir()
+            go = product.parent / "go-facts"
+            go.mkdir()
+
+            def write(path, doc):
+                data = score.canonical(doc)
+                path.write_bytes(data)
+                return score.digest(data)
+
+            for v in score.GO_ROOTS:
+                file = go / f"{v}.json"
+                doc = {"schema": "p2-go-facts/v2", "identity": identity, "version": "go1.27.3",
+                       "os": "linux", "arch": "amd64", "diagnostics": [],
+                       "loader": "go/importer:source", "facts": [{"site": {"path": "x.go",
+                                                                         "start": 0, "end": 1}}],
+                       "files": {p: f["sha256"] for p, f in variants[v]["files"].items()}}
+                custody["go_facts_sha256"][file.name] = write(file, doc)
+            ts = product.parent / "ts-facts.json"
+            ts_files = variants["ts"]["files"]
+            legacy_receipt = {**runtime, "schema": "p2-ts-facts/v2",
+                              "identity": identity, "files": ts_files,
+                              "config": ts_files["tsconfig.json"]["sha256"],
+                              "diagnostics": [], "facts": [
+                                  {"site": {"path": "x.ts", "start": 0, "end": 1}}]}
+            if change == "unknown legacy library":
+                legacy_receipt["libs"] = {"unknown.d.ts": None}
+            custody["ts_facts_sha256"] = write(ts, legacy_receipt)
+            for case, v in sorted(cases.items()):
+                x, = labels[v]
+                files = variants[v]["files"]
+                site = x["site"]
+                caller = site["path"]
+                expect = score.read_json(roster.parent / "closure-witness" /
+                                         "compiler-fixtures" / case / "expect.json")
+                calls = [{"role": "call", "site": site, "objects": [
+                    {"declaration": target} for target in x["targets"]]}]
+                diagnostics = []
+                if not x["targets"]:
+                    literal = {"relativeRootMissDecoy": b"'../lib/u'",
+                               "primeNodePrefix": b"'node:fs'"}[case]
+                    start = (roster / "fixtures" / v / caller).read_bytes().index(literal)
+                    calls.append({"role": "module", "target": None,
+                                  "site": {"path": caller, "start": start,
+                                           "end": start + len(literal)}})
+                    code, = expect["diagnostic_codes"]
+                    diagnostics = [{"code": code, "path": caller, "start": start,
+                                    "length": len(literal)}]
+                write(facts_dir / f"{case}.json", {**runtime, "schema": "p2-ts-facts/v1",
+                    "files": files, "config": files["tsconfig.json"]["sha256"],
+                    "expectation": expect, "facts": calls, "diagnostics": diagnostics})
+                f = files[caller]
+                chosen = {"stage": "relations", "files": [{"Path": caller, "Language": "typescript",
+                    "Size": f["bytes"], "Kind": ord("f"), "Content": [1] * 32, "Extractor": [1] * 32}],
+                    "source_sha256": {caller: f["sha256"]}, "coverage": {caller: None},
+                    "publication": publication, "witness": witness, "edges": [], "nodes": {}}
+                if x["mandatory"]:
+                    target, = x["targets"]
+                    dst = f'{target["path"]}::{target["text"]}'
+                    chosen["edges"] = [{**row(target=dst, line=site["line"]),
+                                         "file_path": caller, "from": caller}]
+                    chosen["nodes"] = {caller: {"id": caller, "kind": "file"}, dst: {
+                        "id": dst, "name": target["text"], "kind": "function",
+                        "file_path": target["path"], "start_line": target["line"]}}
+                reopened = {**chosen, "stage": "search",
+                            "publication": {**publication, "WitnessDigest": [2] * 32},
+                            "witness": {**witness, "Stage": 5}}
+                path = product / f"{v}.json"
+                custody["product_sha256"][path.name] = write(path, {"schema": "p2-product/v1",
+                    "variant": v, "identity": identity, "manifest": variants[v]["manifest_sha256"],
+                    "product_selector": "^TestP2ProductCapture$", "child_selector": "^TestRebuildBuildChildEntry$",
+                    "platform": "linux/amd64", "compiler": "go1.27.3", "binary_sha256": "b" * 64,
+                    "stages": list(score.STAGES), "cuts": [chosen, reopened], "raw_first_offer": None})
+            victim = facts_dir / "directNamed.json"
+            if change == "swap":
+                victim.write_bytes((facts_dir / "barrel.json").read_bytes())
+            if change in {"unknown library", "declaration"}:
+                doc = score.read_json(victim)
+                if change == "unknown library":
+                    doc["libs"] = {"unknown.d.ts": None}
+                else:
+                    doc["facts"][0]["objects"][0]["declaration"]["start"] += 1
+                write(victim, doc)
+            if change == "module fact":
+                path = facts_dir / "primeNodePrefix.json"
+                doc = score.read_json(path)
+                module, = (f for f in doc["facts"] if f["role"] == "module")
+                module["site"]["start"] += 1
+                module["site"]["end"] += 1
+                write(path, doc)
+            if change in {"relative import code", "node import code"}:
+                case, code = ("relativeRootMissDecoy", 2591) if change == "relative import code" else ("primeNodePrefix", 2307)
+                path = facts_dir / f"{case}.json"
+                doc = score.read_json(path)
+                doc["diagnostics"][0]["code"] = code
+                write(path, doc)
+            if change == "diagnostic":
+                path = facts_dir / "primeNodePrefix.json"
+                doc = score.read_json(path)
+                doc["diagnostics"][0]["start"] += 1
+                write(path, doc)
+            manifest = root / "MANIFEST.json"
+            members = [{"path": p.relative_to(product.parent).as_posix(), "size": p.stat().st_size,
+                        "sha256": score.digest(p.read_bytes())}
+                       for p in sorted([ts, *product.iterdir(), *facts_dir.iterdir(), *go.iterdir()])]
+            custody["artifact_manifest_sha256"] = write(manifest, {
+                "schema": "fork-p2-evidence/v1", "slice": "all", "recipe_outcome": "success",
+                "repository": "fork/gortex", "run_id": 13 if change == "run" else 12,
+                "run_attempt": 1, "job": identity["P2_JOB"],
+                "head_under_test": identity["P2_H"], "tree_under_test": identity["P2_TREE"],
+                "workflow_commit": identity["P2_EXECUTION"], "recipe_sha256": identity["P2_RECIPE_SHA"],
+                "files": members})
+            if change == "missing":
+                victim.unlink()
+            cust = root / "custody.json"
+            args = ["score.py", str(roster), str(go), "--ts-file", str(ts), "--product", str(product),
+                    "--artifact-manifest", str(manifest), "--custody", str(cust),
+                    "--custody-sha256", write(cust, custody)]
+            # Use the real legacy validator with synthetic compiler receipts only.
+            # Select the closure Product cohort separately so no unrelated truth facts are invented.
+            legacy_labels = {v: [] for v in variants}
+            check_legacy = score.check_truth
+
+            def validate_legacy(root, _selected, _labels, go_dir, ts_file,
+                                run_custody):
+                return check_legacy(root, variants, legacy_labels, go_dir,
+                                    ts_file, run_custody)
+
+            selected = {v: variants[v] for v in roots}
+            selected_labels = {v: labels[v] for v in roots}
+            report = score.score(selected, selected_labels, product, custody, {"source_variant": "gp"})
+            self.assertTrue(report["mandatory_pass"])
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(sys, "argv", args), \
+                 patch.object(score, "load_roster", return_value=(selected, selected_labels)), \
+                 patch.object(score, "check_truth", side_effect=validate_legacy), \
+                 redirect_stdout(stdout), redirect_stderr(stderr):
+                try:
+                    status = score.main()
+                except SystemExit as error:
+                    status = error.code
+            return status, stdout.getvalue(), stderr.getvalue()
+
+    def test_missing_closure_receipt_refuses(self):
+        self.assertEqual(self.run_closure_score("missing"),
+                         (2, "", "P2 evidence refused: missing directNamed.json\n"))
+
+    def test_swapped_closure_receipt_refuses(self):
+        self.assertEqual(self.run_closure_score("swap"),
+                         (2, "", "P2 evidence refused: closure case/expectation directNamed\n"))
+
+    def test_unknown_closure_library_refuses(self):
+        self.assertEqual(self.run_closure_score("unknown library"),
+                         (2, "", "P2 evidence refused: closure compiler "
+                                 "runtime/library hashes directNamed\n"))
+
+    def test_unknown_legacy_ts_library_refuses(self):
+        self.assertEqual(self.run_closure_score("unknown legacy library"),
+                         (2, "", "P2 evidence refused: TS compiler inputs\n"))
+
+    def test_shifted_closure_declaration_refuses(self):
+        self.assertEqual(self.run_closure_score("declaration"),
+                         (2, "", "P2 evidence refused: closure declaration span "
+                                 "directNamed\n"))
+
+    def test_wrong_closure_diagnostic_code_refuses(self):
+        for change, case in [("relative import code", "relativeRootMissDecoy"),
+                             ("node import code", "primeNodePrefix")]:
+            with self.subTest(case=case):
+                self.assertEqual(self.run_closure_score(change),
+                                 (2, "", f"P2 evidence refused: closure diagnostic codes {case}\n"))
+
+    def test_shifted_closure_diagnostic_refuses(self):
+        self.assertEqual(self.run_closure_score("diagnostic"),
+                         (2, "", "P2 evidence refused: closure unresolved "
+                                 "import diagnostic primeNodePrefix\n"))
+
+    def test_shifted_closure_module_fact_refuses(self):
+        self.assertEqual(self.run_closure_score("module fact"),
+                         (2, "", "P2 evidence refused: closure unresolved "
+                                 "import diagnostic primeNodePrefix\n"))
+
+    def test_wrong_closure_run_refuses(self):
+        self.assertEqual(self.run_closure_score("run"),
+                         (2, "", "P2 evidence refused: closure artifact "
+                                 "run/head identity\n"))
+
+    def test_matching_closure_receipts_score(self):
+        status, stdout, stderr = self.run_closure_score()
+        self.assertEqual((status, stderr), (0, ""))
+        self.assertTrue(json.loads(stdout)["compiler_truth_verified"])
+
+
 class ReviewGuardTest(unittest.TestCase):
     def test_partial_identifier_rejected(self):
         source = {"x.go": b"type Runner interface { Run() }"}
@@ -341,7 +611,7 @@ class ReviewGuardTest(unittest.TestCase):
             {"kind": "process", "name": "os"}
         ]}, calls))
 
-    def test_worker_refusal_is_local_to_variant(self):
+    def test_worker_refusal_invalidates_evidence(self):
         identity = {"P2_REPOSITORY": "fork/gortex", "P2_RUN": "12",
                     "P2_ATTEMPT": "1", "P2_JOB": "34", "P2_H": "a" * 40,
                     "P2_TREE": "b" * 40, "P2_EXECUTION": "c" * 40,
@@ -391,23 +661,15 @@ class ReviewGuardTest(unittest.TestCase):
                 pins[name] = score.digest(data)
             custody = {"schema": "p2-run-custody/v2", "identity": identity,
                        "product_sha256": pins}
-            out = score.score(dict.fromkeys(sites, spec), sites, root, custody,
-                              {"source_variant": "gp"})
-        self.assertFalse(out["mandatory_pass"])
-        for unavailable, observed in zip(out["variants"]["mixed-clear"],
-                                         out["variants"]["z-healthy"]):
-            self.assertFalse(unavailable["stage_available"])
-            self.assertEqual(unavailable["worker_refusal"], refusal)
-            self.assertEqual(unavailable["label_verdicts"], {"unrun": "U", "optional": "U"})
-            self.assertEqual([x["id"] for x in unavailable["mandatory_failures"]], ["unrun"])
-            self.assertEqual(observed["label_verdicts"], {"observed": "C"})
-        self.assertEqual(out["totals"]["search"]["U"], 2)
-        self.assertEqual(out["totals"]["search"]["C"], 1)
-        for malformed in ({**bad, "stages": list(score.STAGES[:3])},
+            with self.assertRaisesRegex(score.Refuse, "unexpected worker refusal"):
+                score.score(dict.fromkeys(sites, spec), sites, root, custody,
+                            {"source_variant": "gp"})
+        for malformed in ({**healthy, "worker_refusal": refusal},
+                          {**bad, "stages": list(score.STAGES[:3])},
                           {**bad, "worker_refusal": {**refusal, "detail": "timeout"}},
                           {**bad, "cuts": [rel]}):
             with self.assertRaisesRegex(score.Refuse, "unexpected worker refusal"):
-                score.check_identity(malformed, "mixed-clear", spec, identity)
+                score.check_identity(malformed, malformed["variant"], spec, identity)
 
     def test_fixture_envelope_materializes_exact_go_bytes(self):
         roster = Path(__file__).parent / "roster"

@@ -1,0 +1,1 @@
+declare module 'fs' { const fs: { readFile(): void }; export default fs; }

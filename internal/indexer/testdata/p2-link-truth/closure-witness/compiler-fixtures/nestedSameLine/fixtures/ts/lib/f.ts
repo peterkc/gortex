@@ -1,0 +1,1 @@
+function outer() { function F() {} } export function F() {}

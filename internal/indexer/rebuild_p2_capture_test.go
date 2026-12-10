@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,7 +15,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +28,7 @@ import (
 	"go.uber.org/zap"
 )
 
-const p2SourceManifestSHA = "86c6a108ce088b3be915cad80d2a5be63c168258bea2461decf8fdfcc30701ce"
+const p2SourceManifestSHA = "74aba2712509ed616e90b9823de0ff77acfd3e18458db42da159168375ea1a85"
 const p2ProductSelector = "^TestP2ProductCapture$"
 const p2ChildSelector = "^TestRebuildBuildChildEntry$"
 
@@ -102,7 +100,7 @@ func TestP2ProductCapture(t *testing.T) {
 			continue
 		}
 		t.Run(variant, func(t *testing.T) {
-			stages, cuts, raw, refusal := p2CaptureCheckout(t, filepath.Join(fixtures, variant), exe, variant, v)
+			stages, cuts, raw := p2CaptureCheckout(t, filepath.Join(fixtures, variant), exe, variant, v)
 			b, err := json.Marshal(struct {
 				Schema          string            `json:"schema"`
 				Variant         string            `json:"variant"`
@@ -116,8 +114,7 @@ func TestP2ProductCapture(t *testing.T) {
 				Passes          []string          `json:"stages"`
 				Cuts            []p2Stage         `json:"cuts"`
 				Raw             *p2Raw            `json:"raw_first_offer"`
-				Refusal         *p2WorkerRefusal  `json:"worker_refusal,omitempty"`
-			}{"p2-product/v1", variant, v.Manifest, identity, runtime.GOOS + "/" + runtime.GOARCH, runtime.Version(), binary, p2ProductSelector, p2ChildSelector, stages, cuts, raw, refusal})
+			}{"p2-product/v1", variant, v.Manifest, identity, runtime.GOOS + "/" + runtime.GOARCH, runtime.Version(), binary, p2ProductSelector, p2ChildSelector, stages, cuts, raw})
 			require.NoError(t, err)
 			require.LessOrEqual(t, len(b)+1, 10<<20, "P2 evidence member too large")
 			file, err := os.OpenFile(filepath.Join(out, variant+".json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -141,12 +138,7 @@ func p2ExecutableSHA(t *testing.T, exe string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-type p2WorkerRefusal struct {
-	Code   string `json:"code"`
-	Detail string `json:"detail"`
-}
-
-func p2CaptureCheckout(t *testing.T, sourceRoot, exe, variant string, v p2Variant) ([]string, []p2Stage, *p2Raw, *p2WorkerRefusal) {
+func p2CaptureCheckout(t *testing.T, sourceRoot, exe, variant string, v p2Variant) ([]string, []p2Stage, *p2Raw) {
 	t.Helper()
 	root, src := rebuildInputFixture(t)
 	files := map[string][]byte{}
@@ -199,7 +191,6 @@ func p2CaptureCheckout(t *testing.T, sourceRoot, exe, variant string, v p2Varian
 	var stageNames []string
 	var cuts []p2Stage
 	var raw *p2Raw
-	var refusal *p2WorkerRefusal
 	var searchWitnessDigest store_pebble.HeadDigest
 	func() {
 		h, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
@@ -255,15 +246,6 @@ func p2CaptureCheckout(t *testing.T, sourceRoot, exe, variant string, v p2Varian
 				}
 				return nil
 			})
-		// Record only the known typed worker refusal. A transport error, a
-		// refusal after Relations, or an unexpected variant still fails the test.
-		if (variant == "mixed-clear" || variant == "mixed-held") &&
-			errors.Is(err, ErrRebuildWorker) && ctx.Err() == nil &&
-			slices.Equal(stages, []store_pebble.Stage{store_pebble.StageManifest, store_pebble.StageFileGraph}) &&
-			strings.Contains(err.Error(), `rebuild main resolution rule not implemented: JS/TS import closure for "neutral" in "unrelated.ts"`) {
-			refusal = &p2WorkerRefusal{Code: "jsts-import-closure", Detail: err.Error()}
-			return
-		}
 		require.NoError(t, err)
 		order := store_pebble.CoreStages()
 		require.Equal(t, order[:], stages)
@@ -276,9 +258,6 @@ func p2CaptureCheckout(t *testing.T, sourceRoot, exe, variant string, v p2Varian
 			raw = p2ReadFirstOffer(t, first, rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit})
 		}
 	}()
-	if refusal != nil {
-		return stageNames, nil, nil, refusal
-	}
 	func() {
 		h, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
 		require.NoError(t, err)
@@ -290,7 +269,7 @@ func p2CaptureCheckout(t *testing.T, sourceRoot, exe, variant string, v p2Varian
 		cuts = append(cuts, p2ReadCut(t, ctx, s, store_pebble.StageSearch, searchWitnessDigest,
 			w, publication, files, v.Recording))
 	}()
-	return stageNames, cuts, raw, nil
+	return stageNames, cuts, raw
 }
 
 func p2ReadCut(t *testing.T, ctx context.Context, s *store_pebble.Snapshot,

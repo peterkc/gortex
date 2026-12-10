@@ -1,0 +1,1 @@
+<script lang="ts">export function F() {}</script>
