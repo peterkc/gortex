@@ -19,7 +19,7 @@ type rebuildJSTSModuleCapture struct {
 	state       string
 	imports     map[string]rebuildJSImport
 	localLines  map[string]int
-	topTypes    map[string]bool
+	topTypes    map[string]uintptr
 	exports     []string
 	calls       map[graph.EdgeIdentity][]*graph.Edge
 	bytes       int
@@ -369,7 +369,7 @@ func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node, hint graph.Builti
 			if c.topTypes == nil {
 				c.topTypes = rebuildJSTSTopTypes(expr, c.src)
 			}
-			if c.topTypes[hint.Name] {
+			if c.topTypes[hint.Name] != 0 {
 				return []string{"typed_member", "", hint.Name, ""}
 			}
 		}
@@ -408,41 +408,47 @@ func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node, hint graph.Builti
 	return []string{"import", imported.module, imported.name, member}
 }
 
-// Receiver hints carry a spelling, not a declaration identity. Keep only
-// unique top-level class or interface names; another declaration with the
-// same spelling can shadow or merge, and graph owner IDs collapse scopes.
-func rebuildJSTSTopTypes(site *sitter.Node, src []byte) map[string]bool {
+// A receiver hint carries a spelling, not a declaration identity. Veto
+// every same-spelled identifier except the owner's name and explicit type
+// references. Do not try to enumerate all forms that can bind a name.
+func rebuildJSTSTopTypes(site *sitter.Node, src []byte) map[string]uintptr {
 	root := site
 	for root.Parent() != nil {
 		root = root.Parent()
 	}
-	out := make(map[string]bool)
-	walkNodes(root, func(n *sitter.Node) {
-		var owner bool
-		switch n.Type() {
+	out := make(map[string]uintptr)
+	for decl := range root.NamedChildren() {
+		if decl.Type() == "export_statement" {
+			decl = decl.ChildByFieldName("declaration")
+		}
+		if decl == nil {
+			continue
+		}
+		switch decl.Type() {
 		case "class_declaration", "abstract_class_declaration", "interface_declaration":
-			owner = true
-		case "class", "type_alias_declaration", "type_parameter", "enum_declaration", "internal_module", "module", "infer_type":
+			if name := decl.ChildByFieldName("name"); name != nil {
+				out[name.Content(src)] = name.Id()
+			}
+		}
+	}
+	walkNodes(root, func(n *sitter.Node) {
+		switch n.Type() {
+		case "identifier", "type_identifier", "property_identifier", "shorthand_property_identifier_pattern":
 		default:
 			return
 		}
-		name := n.ChildByFieldName("name")
-		if n.Type() == "infer_type" {
-			name = n.NamedChild(0)
-		}
-		for name != nil && name.Type() == "nested_identifier" {
-			name = name.ChildByFieldName("object")
-		}
-		if name == nil {
+		spelling := n.Content(src)
+		if owner := out[spelling]; owner == 0 || owner == n.Id() {
 			return
 		}
-		spelling := name.Content(src)
 		parent := n.Parent()
-		if parent.Type() == "export_statement" {
-			parent = parent.Parent()
+		switch {
+		case n.Type() == "type_identifier" && parent.Type() == "type_annotation":
+		case n.Type() == "type_identifier" && parent.Type() == "generic_type" && n.Equal(parent.ChildByFieldName("name")):
+		case parent.Type() == "extends_clause" && n.Equal(parent.ChildByFieldName("value")):
+		default:
+			delete(out, spelling)
 		}
-		_, seen := out[spelling]
-		out[spelling] = owner && parent.Type() == "program" && !seen
 	})
 	return out
 }

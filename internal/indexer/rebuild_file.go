@@ -175,14 +175,13 @@ func possibleRebuildLanguageRefinements(path string) []string {
 	}
 }
 
-// Stamp the native-compatible graph without the rebuild-only receiver facts.
-// The projection shares the nodes (the fingerprint stamps belong on them) but
-// copies hinted edges, so the raw receipt retains the original evidence.
+// Stamp the native-compatible graph without rebuild-only receiver facts.
+// Copy only affected rows so the raw receipt keeps the original evidence.
 func stampRebuildExtractionGraphFingerprint(result *parser.ExtractionResult) {
 	projection := parser.ExtractionResult{Nodes: result.Nodes, Edges: result.Edges}
 	copiedNodes := false
 	for i, node := range result.Nodes {
-		if node == nil || node.Meta[graph.RebuildJSTSModuleMeta] == nil {
+		if node == nil || node.Meta[graph.RebuildJSTSModuleMeta] == nil && node.Meta[graph.RebuildJSTSInstanceMethodMeta] == nil {
 			continue
 		}
 		if !copiedNodes {
@@ -192,6 +191,7 @@ func stampRebuildExtractionGraphFingerprint(result *parser.ExtractionResult) {
 		copy := *node
 		copy.Meta = maps.Clone(node.Meta)
 		delete(copy.Meta, graph.RebuildJSTSModuleMeta)
+		delete(copy.Meta, graph.RebuildJSTSInstanceMethodMeta)
 		projection.Nodes[i] = &copy
 	}
 	copied := false

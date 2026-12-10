@@ -485,7 +485,7 @@ func p1PhysicalInputRoot(files []p1PhysicalSource) store_pebble.HeadDigest {
 }
 
 func p1PhysicalRecipe(frozen store_pebble.HeadDigest) store_pebble.HeadDigest {
-	blob := []byte("gortex/rebuild/project-name/v20\x00tracked-set:0\x00dependency-exports:ABSENT\x00")
+	blob := []byte("gortex/rebuild/project-name/v21\x00tracked-set:0\x00dependency-exports:ABSENT\x00")
 	blob = append(blob, 0, 0) // placeholder sources kept; external calls off
 	blob = append(blob, "semantic:off\x00resolver-lsp:off\x00"...)
 	blob = binary.BigEndian.AppendUint64(blob, math.Float64bits(0.95))
@@ -946,7 +946,7 @@ func p1PhysicalExtractor(language string) [32]byte {
 		b = binary.AppendUvarint(b, rebuildBuiltinReceiverCaptureVersion)
 	}
 	if language == "typescript" {
-		b = binary.AppendUvarint(b, 3) // JS/TS module capture
+		b = binary.AppendUvarint(b, 4) // JS/TS module capture
 	}
 	b = binary.AppendUvarint(b, rebuildContractCaptureVersion)
 	b = binary.AppendUvarint(b, postExtractionPolicyVersion)

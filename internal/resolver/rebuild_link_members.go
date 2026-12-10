@@ -102,7 +102,8 @@ func prepareRebuildMember(ctx context.Context, f *rebuildLinkFrontier, edge *gra
 				return nil
 			}
 			candidateDir, recv := filePathDir(n.FilePath), nodeReceiverType(n)
-			if scopedOwner != "" && recv == scopedOwner && n.Kind == graph.KindMethod && n.Language == hint.Language && n.FilePath == edge.FilePath {
+			if scopedOwner != "" && recv == scopedOwner && n.Kind == graph.KindMethod && n.Language == hint.Language &&
+				n.FilePath == edge.FilePath && n.Meta[graph.RebuildJSTSInstanceMethodMeta] == true {
 				scopedAmbiguous = scopedAmbiguous || scopedMethod != "" && scopedMethod != n.ID
 				if scopedMethod == "" {
 					scopedMethod = n.ID

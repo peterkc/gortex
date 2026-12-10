@@ -309,7 +309,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 			e.emitReExport(m, filePath, fileID, src, result)
 
 		case m.Captures["method.def"] != nil:
-			registerObjMember(e.emitMethod(m, filePath, src, result, annotationSeen, seenIDs))
+			registerObjMember(e.emitMethod(m, filePath, src, result, annotationSeen, seenIDs, opts.CaptureJSTSImportFacts))
 
 		case m.Captures["prop.def"] != nil:
 			e.emitClassProperty(m, filePath, src, result, annotationSeen)
@@ -1346,7 +1346,7 @@ func (e *TypeScriptExtractor) emitReExport(m parser.QueryResult, filePath, fileI
 // The returned (owner, member, id) triple is non-empty only for an
 // object-literal shorthand and lets Extract register the member so a
 // later `owner.method()` call resolves to it directly.
-func (e *TypeScriptExtractor) emitMethod(m parser.QueryResult, filePath string, src []byte, result *parser.ExtractionResult, annotationSeen map[string]bool, seenIDs map[string]bool) (owner, member, id string) {
+func (e *TypeScriptExtractor) emitMethod(m parser.QueryResult, filePath string, src []byte, result *parser.ExtractionResult, annotationSeen map[string]bool, seenIDs map[string]bool, captureOwnerFacts bool) (owner, member, id string) {
 	def := m.Captures["method.def"]
 	if def.Node == nil {
 		return "", "", ""
@@ -1371,6 +1371,10 @@ func (e *TypeScriptExtractor) emitMethod(m parser.QueryResult, filePath string, 
 		FilePath: filePath, StartLine: def.StartLine + 1, EndLine: def.EndLine + 1,
 		Language: "typescript",
 		Meta:     map[string]any{"receiver": className},
+	}
+	if captureOwnerFacts && def.Node.Type() == "method_definition" &&
+		def.Node.Parent().Equal(classNode.ChildByFieldName("body")) && !methodIsStatic(def.Node) {
+		node.Meta[graph.RebuildJSTSInstanceMethodMeta] = true
 	}
 	if rt := extractTSMethodReturnType(def.Node, src); rt != "" {
 		node.Meta["return_type"] = rt

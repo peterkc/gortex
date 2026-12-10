@@ -31,6 +31,8 @@ var metaKeysRestatedOutsideTheFingerprint = map[string]string{
 	graph.MetaLinkStatus:         "rebuild platform Call settlement",
 	graph.RebuildJSTSModuleMeta:  "rebuild ES module capture",
 	graph.RebuildJSTSCallMeta:    "rebuild ES module capture",
+
+	graph.RebuildJSTSInstanceMethodMeta: "rebuild member owner capture",
 	// The body's signature: the clone pass, or the delta's clone carry.
 	"clone_sig": "clone pass (finaliseCloneSignatures) / delta clone carry",
 	// Contract nodes and owner edges: the contract pass of every re-derived file.

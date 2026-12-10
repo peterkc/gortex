@@ -31,8 +31,8 @@ func TestRebuildJSTSMemberReceiverCheckoutCuts(t *testing.T) {
 	const ts = "app/members.ts"
 	const js = "app/script.js"
 	rebuildJSTSCheckoutCuts(t, false, map[string]string{
-		ts: `import { Worker as Local } from '../lib/real';
-import { Worker as Other } from '../lib/other';
+		ts: `import { ExportedWorker as Local } from '../lib/real';
+import { ExportedWorker as Other } from '../lib/other';
 import * as ns from '../lib/real';
 import { named as renamed } from '../lib/real';
 class Worker { perform() {} }
@@ -42,7 +42,7 @@ export function uncapturedUnion(w: Local | Other) { return w.run(); }
 export function platform(xs: string[]) { return xs.slice(0); }
 class Box { slice(n: number) { return n; } }
 export function scopedUserOnly(b: Box) { return b.slice(0); }
-export function provedUser() { const exactBox: Box = new Box(); return exactBox.slice(0); }
+export function provedUser(input: Box) { const exactBox: Box = input; return exactBox.slice(0); }
 export class More extends Local {
   run() { return super.run(); }
   rec() { return this.rec(); }
@@ -53,8 +53,8 @@ export function imports() { ns.callable(); renamed(); }
 		js: `class Parent { go() {} }
 class Child extends Parent { go() { return super.go(); } }
 `,
-		"lib/real.ts":  `export class Worker { run() {} } export function callable() {} export function named() {}`,
-		"lib/other.ts": `export class Worker { run() {} }`,
+		"lib/real.ts":  `export class ExportedWorker { run() {} } export function callable() {} export function named() {}`,
+		"lib/other.ts": `export class ExportedWorker { run() {} }`,
 	}, func(s *store_pebble.Snapshot, stage store_pebble.Stage) {
 		for _, tc := range []struct {
 			from string
@@ -66,7 +66,6 @@ class Child extends Parent { go() { return super.go(); } }
 			// This parameter has no captured receiver evidence. Keep the existing fallback.
 			{ts + "::uncapturedUnion", 8, []string{ts + "::More.run"}},
 			{ts + "::platform", 9, []string{"unresolved::*.slice"}},
-			{ts + "::scopedUserOnly", 11, []string{ts + "::Box.slice"}},
 			{ts + "::provedUser", 12, []string{ts + "::Box.slice"}},
 			{ts + "::More.run", 14, []string{"unresolved::*.run"}},
 			{ts + "::More.rec", 15, []string{ts + "::More.rec"}},
@@ -75,6 +74,9 @@ class Child extends Parent { go() { return super.go(); } }
 			{js + "::Child.go", 2, []string{"unresolved::*.go"}},
 		} {
 			checkRebuildJSTSCheckoutCallSite(t, s, stage, tc.from, tc.line, tc.want...)
+		}
+		for _, e := range checkRebuildJSTSCheckoutCallSite(t, s, stage, ts+"::scopedUserOnly", 11, ts+"::Box.slice") {
+			assertRebuildJSTSScopedOwnerPayload(t, stage, e)
 		}
 	})
 }
@@ -86,7 +88,9 @@ func TestRebuildJSTSMemberCapturedUnionCheckoutCuts(t *testing.T) {
 		checkRebuildJSTSCheckoutCallSite(t, s, stage, "consumer.ts::use", 6, "unresolved::*.run")
 		checkRebuildJSTSCheckoutCallSite(t, s, stage, "consumer.ts::dynamic", 11, "unresolved::*.run")
 		checkRebuildJSTSCheckoutCallSite(t, s, stage, "consumer.ts::platform", 12, "unresolved::*.slice")
-		checkRebuildJSTSCheckoutCallSite(t, s, stage, "consumer.ts::shadow", 14, "consumer.ts::Box.slice")
+		for _, e := range checkRebuildJSTSCheckoutCallSite(t, s, stage, "consumer.ts::shadow", 14, "consumer.ts::Box.slice") {
+			assertRebuildJSTSScopedOwnerPayload(t, stage, e)
+		}
 		checkRebuildJSTSCheckoutCallSite(t, s, stage, "consumer.ts::local", 16, "unresolved::*.run")
 		checkRebuildJSTSCheckoutCallSite(t, s, stage, "consumer.ts::More.run", 18, "unresolved::*.run")
 	})
@@ -116,6 +120,23 @@ class Worker extends Base { perform() {} }
 export function call(b: Base) { b.perform(); }`, "use.ts::Base.perform"},
 		{"cross-file", `export interface Box { slice(n: number): void }
 export function call(b: Box) { b.slice(0); }`, "unresolved::*.slice"},
+		{"namespace import alias", `class Worker { perform() {} }
+namespace Model { export interface Other { perform(): void } }
+namespace Use { import Worker = Model.Other;
+export function call(w: Worker) { w.perform(); } }`, "unresolved::*.perform"},
+		{"top-level import alias", `class Worker { perform() {} }
+namespace Model { export interface Other { perform(): void } }
+import Worker = Model.Other;
+export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
+		{"enum binder", `class Worker { toString() {} }
+namespace Use { enum Worker { One }
+export function call(w: Worker) { w.toString(); } }`, "unresolved::*.toString"},
+		{"namespace binder", `class Worker { perform() {} }
+namespace Worker { export const unrelated = 1; }
+export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
+		{"static is not instance", `class Base { perform() {} }
+class Worker extends Base { static perform() {} }
+export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
 		{"duplicate methods", `class Worker {
 perform() {}
 perform() {}
@@ -134,6 +155,9 @@ export function call(w: Worker) { w.perform(); }`, "unresolved::*.perform"},
 				for _, e := range s.AllEdges() {
 					if e.Kind == graph.EdgeCalls && e.FilePath == "use.ts" && e.Line == line {
 						targets = append(targets, e.To)
+						if !graph.IsUnresolvedTarget(tc.target) {
+							assertRebuildJSTSScopedOwnerPayload(t, stage, e)
+						}
 					}
 				}
 				require.NoError(t, s.ReadError())
@@ -185,16 +209,25 @@ func TestRebuildJSTSMemberUseClassCheckoutCuts(t *testing.T) {
 	}
 }
 
-func checkRebuildJSTSCheckoutCallSite(t *testing.T, s *store_pebble.Snapshot, stage store_pebble.Stage, from string, line int, want ...string) {
+func assertRebuildJSTSScopedOwnerPayload(t *testing.T, stage store_pebble.Stage, e *graph.Edge) {
+	t.Helper()
+	assert.Equal(t, graph.OriginASTResolved, e.Origin, "%v: call origin", stage)
+	assert.Equal(t, 0.95, e.Confidence, "%v: call confidence", stage)
+}
+
+func checkRebuildJSTSCheckoutCallSite(t *testing.T, s *store_pebble.Snapshot, stage store_pebble.Stage, from string, line int, want ...string) []*graph.Edge {
 	t.Helper()
 	var targets []string
+	var found []*graph.Edge
 	file, _, _ := strings.Cut(from, "::")
 	for _, e := range s.GetOutEdges(from) {
 		if e.Kind == graph.EdgeCalls && e.Line == line {
 			assert.Equal(t, file, e.FilePath)
 			targets = append(targets, e.To)
+			found = append(found, e)
 		}
 	}
 	require.NoError(t, s.ReadError())
 	assert.ElementsMatch(t, want, targets, "%v: %s at line %d", stage, from, line)
+	return found
 }

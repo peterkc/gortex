@@ -12,3 +12,6 @@ const RebuildJSTSModuleMeta = "rebuild_jsts_module"
 // verdict uses the binding field for a proved local type name, if any.
 // It is raw evidence, not a resolved link or an input to the native edit resolver.
 const RebuildJSTSCallMeta = "rebuild_jsts_call"
+
+// RebuildJSTSInstanceMethodMeta is true only for a proved non-static class method definition.
+const RebuildJSTSInstanceMethodMeta = "rebuild_jsts_instance_method"

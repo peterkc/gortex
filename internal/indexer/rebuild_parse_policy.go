@@ -85,7 +85,8 @@ const rebuildBuiltinReceiverCaptureVersion = 9
 // ES module capture is independent of builtin receivers and held script hosts.
 // 2: Export rows carry the local declaration line used to prove binding.
 // 3: Capture super dot calls and scoped local member owner evidence.
-const rebuildJSTSModuleCaptureVersion = 3
+// 4: Prove non-static method definitions and veto unproved owner spellings.
+const rebuildJSTSModuleCaptureVersion = 4
 
 func capturesRebuildJSTSModuleFacts(lang string) bool {
 	return lang == "javascript" || lang == "typescript"
