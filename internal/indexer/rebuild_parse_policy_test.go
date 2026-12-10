@@ -142,8 +142,8 @@ func TestRebuildContractRecipeElixirEdgeOrder(t *testing.T) {
 	}{
 		{"x.ex", "elixir", "657cb49deaaea8d58acb5c6cd75edb667ea5b23f497427a2c59068429b339c78"},
 		{"x.go", "go", "ed84572c024197f70f2a45f3cdd3269af019821052d8aae7d6634b3bfca39500"},
-		// TypeScript includes the separate JS/TS module capture domain and version.
-		{"x.ts", "typescript", "76044464a41d55f4342b714ff7cc059499679c8b45b184f29ce8eaaa5866b49b"},
+		// TypeScript capture excludes accessors from direct method evidence.
+		{"x.ts", "typescript", "d6fbaf48e916a7dd51377f907ca9ea3541a60797cfe34d327dcd0267170b20f2"},
 	} {
 		t.Run(tc.lang, func(t *testing.T) {
 			got := idx.rebuildExtractorRecipe(base, rebuildInput{Path: tc.path, Language: tc.lang})

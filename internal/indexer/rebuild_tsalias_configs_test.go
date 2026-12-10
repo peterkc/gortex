@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/excludes"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/indexer/source"
 	"github.com/zzet/gortex/internal/parser/tsalias"
 )
 
@@ -284,4 +285,64 @@ func TestRebuildTSAliasConfigsNormalizedCap(t *testing.T) {
 	require.ErrorIs(t, err, errRebuildTSAliasCaptureLimit)
 	require.ErrorContains(t, err, `retained normalized config "tsconfig.json"`)
 	require.Zero(t, raw) // each checked body fit the separate raw allowance
+}
+
+func TestRebuildTSAliasConfigsCaptureCallProof(t *testing.T) {
+	const valid = `{"compilerOptions":{"paths":{"x":["./lib/f.ts"]}}}`
+	for _, tc := range []struct {
+		name, key, data string
+		want            bool
+	}{
+		{"root", "tsconfig.json", valid, true},
+		{"nested", "app/tsconfig.json", valid, false},
+		{"jsconfig", "jsconfig.json", valid, false},
+		{"noNativeEntries", "tsconfig.json", `{"compilerOptions":{"paths":{"x":["./lib/*.ts"]}}}`, false},
+		{"noScope", "tsconfig.json", `{"compilerOptions":{}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			src, identities := newRebuildTSAliasFixture(t, t.TempDir(), map[string]string{tc.key: tc.data})
+			in := identities[tc.key]
+			row := rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: tc.key}
+			var obs source.FrozenRootPath
+			raw := int64(rebuildCppRawLimit)
+			require.NoError(t, readRebuildTSAliasConfig(ctx, src.FrozenRoot(), &in, obs, &raw, &row))
+			require.True(t, row.Present)
+			require.Equal(t, tc.want, row.CallAliases != nil)
+		})
+	}
+}
+
+func TestRebuildTSAliasConfigsOptionalProofDoesNotRefuseCapture(t *testing.T) {
+	const rootConfig = `{"compilerOptions":{"paths":{"x":["./lib/f.ts"]}}}`
+	rootNative, err := tsalias.ParseFrozenAliasConfig([]byte(rootConfig))
+	require.NoError(t, err)
+	// Tune the last Native config's baseUrl so mandatory rows use the whole
+	// retained budget. All raw configs are well below the per-config limit.
+	prefix := `{"compilerOptions":{"paths":{"y":[`
+	targets := strings.Repeat(`"a",`, 106000) + `"a"]},"baseUrl":"`
+	config := func(padding string) string { return prefix + targets + padding + `"}}` }
+	wide, err := tsalias.ParseFrozenAliasConfig([]byte(config("x")))
+	require.NoError(t, err)
+	const ts, js, nested = "tsconfig.json", "jsconfig.json", "app/tsconfig.json"
+	left := rebuildTSAliasConfigRetainedLimit - len(".") - len("app") - 2*len(ts) - 2*len(js) - 2*len("app/") -
+		rebuildTSAliasConfigRowCharge - rebuildTSAliasConfigCharge(rootNative) - 2*rebuildTSAliasConfigCharge(wide)
+	require.Positive(t, left)
+	require.Less(t, left+len(config("x")), tsalias.MaxFrozenAliasConfigBytes)
+	src, frozen := newRebuildTSAliasFixture(t, t.TempDir(), map[string]string{ts: rootConfig, js: config("x"), nested: config("x" + strings.Repeat("x", left))})
+	var ns rebuildResolverNamespace
+	require.NoError(t, ns.add(rebuildNamespaceRow{"app", rebuildNamespaceDirectory}))
+	ids := make(map[string]*rebuildInput)
+	for key, in := range frozen {
+		require.NoError(t, ns.add(rebuildNamespaceRow{key, rebuildNamespaceRegular}))
+		ids[key] = &in
+	}
+	require.NoError(t, ns.add(rebuildNamespaceRow{"app", rebuildNamespaceCloseExact}))
+	require.NoError(t, ns.add(rebuildNamespaceRow{".", rebuildNamespaceCloseExact}))
+	require.NoError(t, ns.freeze())
+	raw := int64(rebuildCppRawLimit)
+	rows, err := captureRebuildTSAliasConfigs(t.Context(), src.FrozenRoot(), true, &ns, []rebuildInput{{Path: "app/main.ts", Language: "typescript"}}, ids, nil, &raw)
+	require.NoError(t, err, "Native config capture must stay admitted")
+	require.Equal(t, rootNative, rows[ts].Config)
+	require.Nil(t, rows[ts].CallAliases)
 }

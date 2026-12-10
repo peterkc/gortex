@@ -8,6 +8,10 @@ package graph
 const RebuildJSTSModuleMeta = "rebuild_jsts_module"
 
 // RebuildJSTSCallMeta records a call-site binding verdict followed by the
-// module, upstream binding and optional namespace member. It is raw evidence,
-// not a resolved link or an input to the native edit resolver.
+// module, upstream binding and optional namespace member. A typed_member
+// verdict uses the binding field for a proved local type name, if any.
+// It is raw evidence, not a resolved link or an input to the native edit resolver.
 const RebuildJSTSCallMeta = "rebuild_jsts_call"
+
+// RebuildJSTSInstanceMethodMeta is true only for a proved non-static class method definition.
+const RebuildJSTSInstanceMethodMeta = "rebuild_jsts_instance_method"

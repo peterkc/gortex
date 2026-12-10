@@ -143,7 +143,7 @@ export function caller() { directoryCall(); }`,
 				{"lib/pkg/helper.ts", "typescript", "json"},
 			},
 			outcomes: []edgeOutcome{
-				{graph.EdgeImports, "app/importer.ts", "lib/pkg/index.ts", "keep/entry.ts"},
+				{graph.EdgeImports, "app/importer.ts", "lib/pkg/index.ts", "unresolved::import::pkg"},
 				// The native-only bare method bind: accepted known-wrong for now; a later
 				// link-accuracy change must fix or withhold it.
 				{graph.EdgeCalls, "app/importer.ts::caller", "lib/pkg/helper.ts::DirectoryHelper.directoryCall", "unresolved::directoryCall"},

@@ -19,6 +19,7 @@ type rebuildJSTSModuleCapture struct {
 	state       string
 	imports     map[string]rebuildJSImport
 	localLines  map[string]int
+	topTypes    map[string]uintptr
 	exports     []string
 	calls       map[graph.EdgeIdentity][]*graph.Edge
 	bytes       int
@@ -309,7 +310,8 @@ func (c *rebuildJSTSModuleCapture) stamp(edge *graph.Edge, expr *sitter.Node) {
 	if c == nil || !graph.IsUnresolvedTarget(edge.To) {
 		return
 	}
-	fact := c.callFact(expr)
+	hint, _ := edge.BuiltinReceiverHint()
+	fact := c.callFact(expr, hint)
 	if fact == nil {
 		return
 	}
@@ -328,8 +330,8 @@ func (c *rebuildJSTSModuleCapture) stamp(edge *graph.Edge, expr *sitter.Node) {
 	c.calls[key] = append(prior, edge)
 }
 
-func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node) []string {
-	if c.state == "script" || expr == nil {
+func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node, hint graph.BuiltinReceiverHint) []string {
+	if expr == nil {
 		return nil
 	}
 	fn := expr.ChildByFieldName("function")
@@ -342,10 +344,19 @@ func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node) []string {
 	var local, member string
 	switch fn.Type() {
 	case "identifier":
+		if c.state == "script" {
+			return nil
+		}
 		local = fn.Content(c.src)
 	case "member_expression":
 		obj, prop := fn.ChildByFieldName("object"), fn.ChildByFieldName("property")
-		if obj == nil || obj.Type() != "identifier" || prop == nil || prop.Type() != "property_identifier" {
+		if obj == nil || prop == nil || prop.Type() != "property_identifier" {
+			return nil
+		}
+		if obj.Type() == "super" {
+			return []string{"super", "", "", ""}
+		}
+		if obj.Type() != "identifier" {
 			return nil
 		}
 		local, member = obj.Content(c.src), prop.Content(c.src)
@@ -354,6 +365,25 @@ func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node) []string {
 	}
 	imported, exists := c.imports[local]
 	if !exists && member != "" {
+		if hint.Form == "user" && hint.Name != "" {
+			if c.topTypes == nil {
+				c.topTypes = rebuildJSTSTopTypes(expr, c.src)
+			}
+			if c.topTypes[hint.Name] != 0 {
+				return []string{"typed_member", "", hint.Name, ""}
+			}
+		}
+		// A qualified annotation is receiver evidence, but does not name a local owner.
+		if binding, ok := c.lexical.bindingAt(local, expr); ok && binding.decl != nil {
+			if t := binding.decl.ChildByFieldName("type"); t != nil {
+				if typ := t.NamedChild(0); typ != nil && typ.Type() == "nested_type_identifier" {
+					return []string{"typed_member", "", "", ""}
+				}
+			}
+		}
+		if c.state == "script" {
+			return nil
+		}
 		return []string{"ordinary", "", "", ""} // unrelated member path
 	}
 	if c.state == "unknown" || c.lexical.unsafe {
@@ -376,6 +406,51 @@ func (c *rebuildJSTSModuleCapture) callFact(expr *sitter.Node) []string {
 		return []string{"unknown", "", "", ""}
 	}
 	return []string{"import", imported.module, imported.name, member}
+}
+
+// A receiver hint carries a spelling, not a declaration identity. Veto
+// every same-spelled identifier except the owner's name and explicit type
+// references. Do not try to enumerate all forms that can bind a name.
+func rebuildJSTSTopTypes(site *sitter.Node, src []byte) map[string]uintptr {
+	root := site
+	for root.Parent() != nil {
+		root = root.Parent()
+	}
+	out := make(map[string]uintptr)
+	for decl := range root.NamedChildren() {
+		if decl.Type() == "export_statement" {
+			decl = decl.ChildByFieldName("declaration")
+		}
+		if decl == nil {
+			continue
+		}
+		switch decl.Type() {
+		case "class_declaration", "abstract_class_declaration", "interface_declaration":
+			if name := decl.ChildByFieldName("name"); name != nil {
+				out[name.Content(src)] = name.Id()
+			}
+		}
+	}
+	walkNodes(root, func(n *sitter.Node) {
+		switch n.Type() {
+		case "identifier", "type_identifier", "property_identifier", "shorthand_property_identifier_pattern":
+		default:
+			return
+		}
+		spelling := n.Content(src)
+		if owner := out[spelling]; owner == 0 || owner == n.Id() {
+			return
+		}
+		parent := n.Parent()
+		switch {
+		case n.Type() == "type_identifier" && parent.Type() == "type_annotation":
+		case n.Type() == "type_identifier" && parent.Type() == "generic_type" && n.Equal(parent.ChildByFieldName("name")):
+		case parent.Type() == "extends_clause" && n.Equal(parent.ChildByFieldName("value")):
+		default:
+			delete(out, spelling)
+		}
+	})
+	return out
 }
 
 func (c *rebuildJSTSModuleCapture) finish(file *graph.Node) {

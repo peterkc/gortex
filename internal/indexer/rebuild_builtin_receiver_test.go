@@ -453,10 +453,13 @@ func TestRebuildOlderCaptureVersionReceiptsAreStale(t *testing.T) {
 
 			oldKeys := make([]rebuildDigest, 0, len(tc.versions)+4)
 			if moduleVersion != 0 {
-				old := keyForVersions(rebuildBuiltinReceiverCaptureVersion, rebuildContractCaptureVersion, 0)
-				require.NotEqual(t, currentKey, old)
-				require.NoError(t, store.write(old, payload))
-				oldKeys = append(oldKeys, old)
+				// Older receipt keys cannot supply the current member evidence.
+				for _, version := range []uint64{0, 2, 3, 4} {
+					old := keyForVersions(rebuildBuiltinReceiverCaptureVersion, rebuildContractCaptureVersion, version)
+					require.NotEqual(t, currentKey, old)
+					require.NoError(t, store.write(old, payload))
+					oldKeys = append(oldKeys, old)
+				}
 			}
 			for _, version := range tc.versions {
 				key := keyForVersions(version, rebuildContractCaptureVersion, moduleVersion)

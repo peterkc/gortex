@@ -58,7 +58,9 @@ func TestRebuildJSTSModuleCaptureFingerprintAndReceipt(t *testing.T) {
 		path, source string
 		ext          parser.Extractor
 	}{
-		{"use.ts", "import { F as Alias } from './f'; export function use() { Alias(); [1].slice(0); }", languages.NewTypeScriptExtractor()},
+		{"use.ts", `import { F as Alias } from './f';
+export function use() { Alias(); [1].slice(0); }
+export class Worker { perform() {} static staticMethod() {} get getter() { return () => {}; } set setter(fn: () => void) {} }`, languages.NewTypeScriptExtractor()},
 		{"use.js", "import { F as Alias } from './f'; export function use() { Alias(); [1].slice(0); }", languages.NewJavaScriptExtractor()},
 		{"use.go", "package p; func use(xs []int) { _ = len(xs) }", languages.NewGoExtractor()},
 		{"use.py", "def run():\n    return 1\n", languages.NewPythonExtractor()},
@@ -95,7 +97,12 @@ func TestRebuildJSTSModuleCaptureFingerprintAndReceipt(t *testing.T) {
 			require.Equal(t, current.Nodes, read.Nodes)
 			require.Equal(t, current.Edges, read.Edges)
 			var module, call bool
+			var instanceMethods []string
 			for _, n := range current.Nodes {
+				if n.Meta[graph.RebuildJSTSInstanceMethodMeta] == true {
+					instanceMethods = append(instanceMethods, n.ID)
+					delete(n.Meta, graph.RebuildJSTSInstanceMethodMeta)
+				}
 				if _, ok := n.Meta[graph.RebuildJSTSModuleMeta].([]string); ok {
 					module = true
 					delete(n.Meta, graph.RebuildJSTSModuleMeta)
@@ -114,6 +121,11 @@ func TestRebuildJSTSModuleCaptureFingerprintAndReceipt(t *testing.T) {
 				}
 			}
 			require.True(t, module && call)
+			if tc.path == "use.ts" {
+				require.Equal(t, []string{"use.ts::Worker.perform"}, instanceMethods)
+			} else {
+				require.Empty(t, instanceMethods)
+			}
 			require.Equal(t, before, encode(current), "removing capture-only keys restores exact prior raw bytes")
 		})
 	}

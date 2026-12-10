@@ -156,15 +156,15 @@ func TestRebuildGoFieldReadAmbiguity(t *testing.T) {
 		{"known-receiver", "go-caller", goFile, "Lane", "Config", "z-config", reads, 0.95},
 		{"ambiguous-go-read-unmatched-receiver", "go-caller", goFile, "Lane", "Missing", "unresolved::*.Lane", reads, 0.42},
 		{"method-receiver-tier", "go-method", goFile, "Lane", "", "z-config", reads, 0.85},
-		// The Only, Solo and non-Go Lane directory fallbacks: accepted known-wrong
-		// for now; a later link-accuracy change must fix or withhold it.
+		// The Go Only and Solo directory fallbacks are accepted known-wrong
+		// for now. JS/TS directory-only field picks stay pending.
 		{"unique-field", "go-caller", goFile, "Only", "", "only-go", reads, 0.6},
 		// A Go caller's lookup family is go plus "" (resolverCompatibleLanguages),
 		// so a Language "" field beside one Go field is still a second owner.
 		{"blank-language-sibling-withholds", "go-caller", goFile, "Mixed", "", "unresolved::*.Mixed", reads, 0.42},
 		// A "" field in another directory does not touch the directory tier.
 		{"single-go-field-binds", "go-caller", goFile, "Solo", "", "z-go-solo", reads, 0.6},
-		{"non-go-read", "ts-caller", tsFile, "Lane", "", "a-ts", reads, 0.6},
+		{"typescript-directory-read", "ts-caller", tsFile, "Lane", "", "unresolved::*.Lane", reads, 0.42},
 		{"ambiguous-go-write", "go-caller", goFile, "Lane", "", "unresolved::*.Lane", writes, 0.42},
 	}
 	var edges []*graph.Edge
@@ -270,14 +270,64 @@ func TestRebuildWebMemberCallSettlement(t *testing.T) {
 				want := cloneFrameworkEdge(control)
 				want.To = tc.rebuild
 				maps.Copy(want.Meta, hinted[i].Meta)
+				if graph.IsBuiltinStub(control.To) {
+					require.Equal(t, true, control.Meta["js_member_call"])
+				}
 				if graph.IsBuiltinStub(want.To) {
 					want.Meta[graph.MetaLinkStatus] = string(tc.status)
+				} else if graph.IsUnresolvedTarget(want.To) {
+					// Unlike the unhinted Native control, Product never retargeted these sites.
+					delete(want.Meta, "js_member_call")
 				}
 				got := rebuildFnPointerSavedAt(t, rows, graph.EdgeCalls, caller.ID, i+1)
 				require.Equal(t, want, got, "line %d", i+1)
 				status, ok := got.LinkStatus()
 				require.True(t, ok)
 				require.Equal(t, tc.status, status)
+			}
+		})
+	}
+}
+
+func TestRebuildWebMemberBuiltinCollision(t *testing.T) {
+	const file = "src/caller.ts"
+	caller := &graph.Node{ID: "caller", Name: "caller", Kind: graph.KindFunction, FilePath: file, Language: "typescript"}
+	method := &graph.Node{ID: "box::slice", Name: "slice", Kind: graph.KindMethod, FilePath: file, Language: "typescript",
+		Meta: map[string]any{"receiver": "Box"}}
+	cases := []struct {
+		label, language, form, family, receiver string
+		withheld                                bool
+	}{
+		{"instance", "ts", "instance", "array", "", true},
+		{"static beats exact name", "typescript", "static", "array", "Box", true},
+		{"different language", "javascript", "instance", "array", "", false},
+		{"missing family", "typescript", "instance", "", "", false},
+		{"shadowed", "typescript", "shadowed", "array", "", false},
+		{"proved user owner", "typescript", "user", "", "Box", false},
+	}
+	ctx, build, opts := frontierFixture(t, 0)
+	var edges []*graph.Edge
+	for i, tc := range cases {
+		e := &graph.Edge{From: caller.ID, To: "unresolved::*.slice", Kind: graph.EdgeCalls, FilePath: file, Line: i + 1,
+			Confidence: 0.42, Origin: graph.OriginASTInferred, Meta: map[string]any{"payload": "kept"}}
+		if tc.receiver != "" {
+			e.Meta["receiver_type"] = tc.receiver
+		}
+		e.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: tc.language, Form: tc.form, Family: tc.family})
+		edges = append(edges, e)
+	}
+	build.AddBatch([]*graph.Node{caller, method}, edges)
+	before := rebuildFnPointerSaved(t, build)
+	require.NoError(t, runRebuildMain(ctx, build, opts, false, RebuildMainInputs{}))
+	rows := rebuildFnPointerSaved(t, build)
+	require.Len(t, rows, len(cases))
+	for i, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			got := rebuildFnPointerSavedAt(t, rows, graph.EdgeCalls, caller.ID, i+1)
+			if tc.withheld {
+				require.Equal(t, rebuildFnPointerSavedAt(t, before, graph.EdgeCalls, caller.ID, i+1), got)
+			} else {
+				require.Equal(t, method.ID, got.To)
 			}
 		})
 	}
