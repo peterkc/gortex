@@ -1,0 +1,3 @@
+slice all
+recipe-sha256 b198b6e0ee44f807e37667d688cf084c14b3d38b2b257c4dfd577b89d35ae893
+os ubuntu-24.04
