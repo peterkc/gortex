@@ -255,6 +255,105 @@ func TestRebuildPlatformWebCallRefusals(t *testing.T) {
 	require.ErrorContains(t, worker.validateRebuildPlatformEdge(worker.pending, &invalidRole, revision, js), "link_status outside a builtin Call")
 }
 
+func TestRebuildPlatformBuiltinTestsRequireSameSiteCall(t *testing.T) {
+	const revision = graph.PlatformCatalogRevision
+	for _, lang := range []struct {
+		language, valid, other, legacy, malformed, unknown string
+	}{
+		{"javascript", "js::array::slice", "js::string::slice", "js::array/string::slice", "js::slice", "js::array::gortexUnknown"},
+		{"typescript", "ts::array::slice", "ts::string::slice", "ts::array/string::slice", "ts::slice", "ts::array::gortexUnknown"},
+		{"go", "go::len", "go::cap", "", "go::bogus::len", "go::gortexUnknown"},
+	} {
+		t.Run(lang.language, func(t *testing.T) {
+			const prefix = "old::builtin::"
+			const path = "site"
+			const owner = path + "::helper"
+			const otherOwner = path + "::other"
+			extractor := func(string) string { return lang.language }
+			for _, tc := range []struct {
+				name string
+				edit func(call, tests *graph.Edge)
+				want bool
+			}{
+				{"exact clone", func(*graph.Edge, *graph.Edge) {}, true},
+				{"missing Call", func(c, _ *graph.Edge) { c.Kind = graph.EdgeReferences }, false},
+				{"another line", func(c, _ *graph.Edge) { c.Line++ }, false},
+				{"another file", func(c, _ *graph.Edge) { c.FilePath = "other" }, false},
+				{"another owner", func(c, _ *graph.Edge) { c.From = otherOwner }, false},
+				{"different target", func(_, e *graph.Edge) { e.To = prefix + lang.other }, false},
+				{"Tests status", func(_, e *graph.Edge) { e.Meta = map[string]any{graph.MetaLinkStatus: ""} }, false},
+				{"wrong role", func(_, e *graph.Edge) { e.Kind = graph.EdgeSpawns }, false},
+				{"unsettled Call", func(c, _ *graph.Edge) { delete(c.Meta, graph.MetaLinkStatus) }, false},
+				{"wrong Call status", func(c, _ *graph.Edge) { c.Meta[graph.MetaLinkStatus] = string(graph.LinkStatusPlatform) }, false},
+				{"foreign repo", func(c, e *graph.Edge) { c.To = "foreign::builtin::" + lang.valid; e.To = c.To }, false},
+				{"missing recording file", func(c, e *graph.Edge) { c.FilePath = "missing"; e.FilePath = c.FilePath }, false},
+				{"unknown ID", func(c, e *graph.Edge) { c.To = prefix + lang.unknown; e.To = c.To }, false},
+				{"malformed ID", func(c, e *graph.Edge) { c.To = prefix + lang.malformed; e.To = c.To }, false},
+				{"legacy settled clone", func(c, e *graph.Edge) {
+					c.To = prefix + lang.legacy
+					e.To = c.To
+					c.Meta = map[string]any{graph.MetaLinkStatus: string(graph.LinkStatusProbablePlatform)}
+				}, true},
+				{"legacy Tests target", func(_, e *graph.Edge) { e.To = prefix + lang.legacy }, false},
+				{"legacy Call and Tests target with member evidence", func(c, e *graph.Edge) { c.To = prefix + lang.legacy; e.To = c.To }, false},
+			} {
+				if lang.legacy == "" && strings.HasPrefix(tc.name, "legacy") {
+					continue // Go has no separate name-only category.
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					worker := newBuild(t, FullProfile)
+					worker.AddBatch([]*graph.Node{
+						{ID: path, FilePath: path, Kind: graph.KindFile, Language: lang.language, RepoPrefix: "old"},
+						{ID: "other", FilePath: "other", Kind: graph.KindFile, Language: lang.language, RepoPrefix: "old"},
+						{ID: owner, FilePath: path, Kind: graph.KindFunction, Language: lang.language, RepoPrefix: "old"},
+						{ID: otherOwner, FilePath: path, Kind: graph.KindFunction, Language: lang.language, RepoPrefix: "old"},
+					}, nil)
+					call := &graph.Edge{From: owner, To: prefix + lang.valid, Kind: graph.EdgeCalls, FilePath: path, Line: 7,
+						Meta: map[string]any{graph.MetaLinkStatus: string(graph.LinkStatusProbablePlatform)}}
+					if lang.legacy != "" {
+						call.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: lang.language, Form: "instance", Family: "array"})
+					}
+					tests := &graph.Edge{From: owner, To: call.To, Kind: graph.EdgeTests, FilePath: path, Line: 7, Origin: graph.OriginASTInferred}
+					require.NoError(t, worker.ValidateRebuildCallDelta(t.Context(), call, revision, extractor))
+					tc.edit(call, tests)
+					worker.AddBatch(nil, []*graph.Edge{call, tests})
+					// Check the Tests row itself: a separate bad Call must not mask
+					// a validator that admits an unproved Tests edge.
+					err := worker.validateRebuildPlatformEdge(worker.pending, tests, revision, extractor)
+					if tc.want {
+						require.NoError(t, err)
+					} else {
+						require.ErrorIs(t, err, errInvalidRecord)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestRebuildPlatformBuiltinTestsRefuseMismatchedCallRecord(t *testing.T) {
+	worker := newBuild(t, FullProfile)
+	const path = "site.ts"
+	const owner = path + "::helper"
+	worker.AddBatch([]*graph.Node{
+		{ID: path, FilePath: path, Kind: graph.KindFile, Language: "typescript", RepoPrefix: "old"},
+		{ID: owner, FilePath: path, Kind: graph.KindFunction, Language: "typescript", RepoPrefix: "old"},
+	}, nil)
+	call := &graph.Edge{From: owner, To: "old::builtin::ts::array::slice", Kind: graph.EdgeCalls, FilePath: path, Line: 7}
+	tests := *call
+	tests.Kind, tests.Origin = graph.EdgeTests, graph.OriginASTInferred
+	key := pendingEdgeKey(call)
+	call.To = "old::builtin::ts::string::slice"
+	call.Meta = map[string]any{graph.MetaLinkStatus: string(graph.LinkStatusProbablePlatform)}
+	call.SetBuiltinReceiverHint(graph.BuiltinReceiverHint{Language: "typescript", Form: "instance", Family: "string"})
+	extractor := func(string) string { return "typescript" }
+	require.NoError(t, worker.ValidateRebuildCallDelta(t.Context(), call, graph.PlatformCatalogRevision, extractor))
+	value, err := encodeEdge(call)
+	require.NoError(t, err)
+	require.NoError(t, worker.pending.Set(key, value, pebble.NoSync))
+	require.ErrorIs(t, worker.validateRebuildPlatformEdge(worker.pending, &tests, graph.PlatformCatalogRevision, extractor), errInvalidRecord)
+}
+
 func TestRebuildPlatformGoFixtureRelations(t *testing.T) {
 	ctx := t.Context()
 	const revision = graph.PlatformCatalogRevision

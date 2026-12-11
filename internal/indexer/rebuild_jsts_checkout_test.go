@@ -7,7 +7,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,6 +228,188 @@ func TestRebuildJSTSCheckoutCallAlias(t *testing.T) {
 	}
 }
 
+func TestRebuildJSTSCheckoutPromiseSpawns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(errRebuildBuildUnsupported.Error())
+	}
+	// Given real Promise calls in each TS function-owner shape.
+	const file = "packages/agent/src/agent-loop.ts"
+	root, src := rebuildInputFixture(t)
+	writeRebuildTSAliasFixtureFile(t, root, file, `export function raceWithAbort(operation) {
+    return Promise.reject(operation);
+}
+export function maybePromiseWithAbort(operation) {
+    Promise.all([operation]);
+    Promise.race([operation]);
+    Promise.allSettled([operation]);
+    Promise.reject(operation);
+    return raceWithAbort(Promise.resolve(operation));
+}
+export class Agent {
+    async run(operation) {
+        Promise.resolve(operation);
+        await Promise.all([operation]);
+        Promise.race([operation]);
+        Promise.allSettled([operation]);
+        Promise.reject(operation);
+    }
+}
+export const runArrow = (operation) => {
+    Promise.resolve(operation);
+    Promise.all([operation]);
+    Promise.race([operation]);
+    Promise.allSettled([operation]);
+    Promise.reject(operation);
+};`)
+	writeRebuildTSAliasFixtureFile(t, root, "held.json", `{"held":true}`)
+	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", "false")
+	native := builderOpenStore(t, "native")
+	builderIndex(t, native, root)
+	rows := func(r graph.Reader, prefix string) []string {
+		var edges []*graph.Edge
+		for _, owner := range []string{"raceWithAbort", "maybePromiseWithAbort", "Agent.run", "runArrow"} {
+			from := file + "::" + owner
+			require.NotNil(t, r.GetNode(prefix+from))
+			var promiseTargets, asyncTargets []string
+			outgoing := r.GetOutEdges(prefix + from)
+			for _, e := range outgoing {
+				if e.Kind != graph.EdgeSpawns {
+					continue
+				}
+				require.Equal(t, graph.OriginASTInferred, e.Origin)
+				switch e.Meta["mode"] {
+				case "promise":
+					promiseTargets = append(promiseTargets, e.To)
+					// The independent member Call at this same site keeps its
+					// platform target; the Spawn must not inherit that target.
+					member := strings.TrimPrefix(e.To, "unresolved::Promise.")
+					entry := graph.PlatformBuiltin{Language: "ts", Category: "promise.static", Name: member}
+					var calls []*graph.Edge
+					for _, call := range outgoing {
+						if call.Kind == graph.EdgeCalls && call.Line == e.Line && call.To == entry.ID(strings.TrimSuffix(prefix, "/")) {
+							calls = append(calls, call)
+						}
+					}
+					require.Len(t, calls, 1, "%s:%d independent Call for %s", from, e.Line, e.To)
+					if prefix == "" {
+						status, ok := calls[0].LinkStatus()
+						require.True(t, ok)
+						require.Equal(t, graph.LinkStatusProbablePlatform, status)
+					}
+				case "async":
+					asyncTargets = append(asyncTargets, e.To)
+				default:
+					t.Fatalf("unexpected spawn: %+v", e)
+				}
+				row := *e
+				row.From = strings.TrimPrefix(row.From, prefix)
+				row.FilePath = strings.TrimPrefix(row.FilePath, prefix)
+				edges = append(edges, &row)
+			}
+			wantTargets := []string{"unresolved::Promise.resolve", "unresolved::Promise.all", "unresolved::Promise.race", "unresolved::Promise.allSettled", "unresolved::Promise.reject"}
+			if owner == "raceWithAbort" {
+				wantTargets = []string{"unresolved::Promise.reject"}
+			}
+			require.ElementsMatch(t, wantTargets, promiseTargets, owner)
+			if owner == "Agent.run" {
+				require.Equal(t, []string{"unresolved::all"}, asyncTargets)
+			} else {
+				require.Empty(t, asyncTargets)
+			}
+		}
+		return builderRenderEdges(edges)
+	}
+	want := rows(native, builderRepoPrefix+"/")
+	// When Full rebuilds the same checkout, then both published cuts retain
+	// every unresolved Spawn with its Native payload, including the await.
+	// The separate member Calls keep their targets and rebuild platform status.
+	rebuildJSTSCheckoutCutsAt(t, src, t.TempDir(), false, func(s *store_pebble.Snapshot, stage store_pebble.Stage) {
+		require.Equal(t, want, rows(s, ""), "%v", stage)
+	})
+}
+
+func TestRebuildJSTSCheckoutBuiltinTestEdges(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(errRebuildBuildUnsupported.Error())
+	}
+	root, src := rebuildInputFixture(t)
+	const copilot = "packages/ai/test/github-copilot-oauth.test.ts"
+	const mcp = "packages/ai/test/mcp-oauth.test.ts"
+	writeRebuildTSAliasFixtureFile(t, root, copilot, `function jsonResponse(body: unknown, status: number = 200): Response {
+	return new Response(JSON.stringify(body), { status });
+}
+function arrayPush() {
+	const arr = [1, 2];
+	return arr.push(3);
+}`)
+	writeRebuildTSAliasFixtureFile(t, root, mcp, `function jsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
+	return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+}`)
+	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", "false")
+	native := builderOpenStore(t, "native")
+	builderIndex(t, native, root)
+	want := []*graph.Edge{
+		{From: copilot + "::jsonResponse", To: "builtin::ts::json::stringify", Kind: graph.EdgeTests, FilePath: copilot, Line: 2, Origin: graph.OriginASTInferred},
+		{From: copilot + "::arrayPush", To: "builtin::ts::array::push", Kind: graph.EdgeTests, FilePath: copilot, Line: 6, Origin: graph.OriginASTInferred},
+		{From: mcp + "::jsonResponse", To: "builtin::ts::json::stringify", Kind: graph.EdgeTests, FilePath: mcp, Line: 2, Origin: graph.OriginASTInferred},
+	}
+	require.Equal(t, builderRenderEdges(want), rebuildCheckoutTestRows(t, native, builderRepoPrefix), "Native Tests rows")
+	rebuildJSTSCheckoutCutsAt(t, src, t.TempDir(), false, func(s *store_pebble.Snapshot, stage store_pebble.Stage) {
+		require.Equal(t, builderRenderEdges(want), rebuildCheckoutTestRows(t, s, ""), "%v Tests rows", stage)
+		for _, e := range want {
+			require.Nil(t, s.GetNode(e.To))
+			var calls []*graph.Edge
+			for _, call := range s.GetOutEdges(e.From) {
+				if call.Kind == graph.EdgeCalls && call.To == e.To && call.FilePath == e.FilePath && call.Line == e.Line {
+					calls = append(calls, call)
+				}
+			}
+			require.Len(t, calls, 1)
+			status, ok := calls[0].LinkStatus()
+			require.True(t, ok)
+			require.Equal(t, graph.LinkStatusProbablePlatform, status)
+		}
+	})
+}
+
+func TestRebuildGoCheckoutBuiltinTestEdges(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(errRebuildBuildUnsupported.Error())
+	}
+	const file = "subject_test.go"
+	root, src := rebuildInputFixture(t)
+	writeRebuildTSAliasFixtureFile(t, root, file, "package p\nfunc count(xs []int) int { return len(xs) }\n")
+	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", "false")
+	native := builderOpenStore(t, "native")
+	builderIndex(t, native, root)
+	want := &graph.Edge{From: file + "::count", To: "builtin::go::len", Kind: graph.EdgeTests, FilePath: file, Line: 2, Origin: graph.OriginASTInferred}
+	require.Equal(t, builderRenderEdges([]*graph.Edge{want}), rebuildCheckoutTestRows(t, native, builderRepoPrefix), "Native Tests rows")
+	rebuildJSTSCheckoutCutsAt(t, src, t.TempDir(), false, func(s *store_pebble.Snapshot, stage store_pebble.Stage) {
+		require.Equal(t, builderRenderEdges([]*graph.Edge{want}), rebuildCheckoutTestRows(t, s, ""), "%v Tests rows", stage)
+	})
+}
+
+func rebuildCheckoutTestRows(t *testing.T, r graph.Reader, repo string) []string {
+	t.Helper()
+	var got []*graph.Edge
+	var prefix, stubPrefix string
+	if repo != "" {
+		prefix, stubPrefix = repo+"/", repo+"::"
+	}
+	for _, edge := range r.AllEdges() {
+		if edge.Kind != graph.EdgeTests {
+			continue
+		}
+		require.NotContains(t, edge.Meta, graph.MetaLinkStatus)
+		row := *edge
+		row.From = strings.TrimPrefix(row.From, prefix)
+		row.To = strings.TrimPrefix(row.To, stubPrefix)
+		row.FilePath = strings.TrimPrefix(row.FilePath, prefix)
+		got = append(got, &row)
+	}
+	return builderRenderEdges(got)
+}
+
 func rebuildJSTSCheckoutTargets(edges []*graph.Edge, kind graph.EdgeKind) []string {
 	var targets []string
 	for _, edge := range edges {
@@ -264,7 +448,7 @@ func rebuildJSTSCheckoutCutsAt(t *testing.T, src *source.FilesystemSource, parse
 	t.Cleanup(idx.Close)
 	req := rebuildBuildRequest{
 		Root: root, ParseDir: parseDir, ParseLimit: 1 << 20, Incarnation: rebuildTestIncarnation,
-		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"typescript": {1}, "javascript": {2}, "json": {3}},
+		Policy: freezeRebuildParsePolicy(root, cfg), Recipes: map[string]rebuildDigest{"typescript": {1}, "javascript": {2}, "json": {3}, "go": {4}},
 		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 64 << 10},
 		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
 	}

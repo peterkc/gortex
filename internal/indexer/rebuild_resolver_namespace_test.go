@@ -188,6 +188,73 @@ func TestRebuildResolverNamespaceFileProbe(t *testing.T) {
 	require.ErrorIs(t, err, errRebuildCallerAttribution)
 }
 
+func TestRebuildResolverNamespaceColonProbe(t *testing.T) {
+	// Given exact, opaque, and incomplete directory evidence.
+	var n rebuildResolverNamespace
+	for _, row := range []rebuildNamespaceRow{
+		{"exact", rebuildNamespaceDirectory}, {"exact/mod.ts", rebuildNamespaceRegular},
+		{"exact/link", rebuildNamespaceUnsupported}, {"exact/denied", rebuildNamespaceDenied},
+		{"exact", rebuildNamespaceCloseExact},
+		{"open", rebuildNamespaceDirectory}, {"open/child", rebuildNamespaceDirectory},
+		{"open/child", rebuildNamespaceCloseExact},
+		{"listed", rebuildNamespaceDirectory}, {"listed", rebuildNamespaceClose},
+		{".", rebuildNamespaceCloseExact},
+	} {
+		require.NoError(t, n.add(row))
+	}
+	const qualified = "mod::Member.ts"
+	_, err := n.probeFile("exact/" + qualified)
+	require.ErrorIs(t, err, errRebuildResolverNamespace, "an unfrozen namespace proves nothing")
+	require.NoError(t, n.freeze())
+
+	// When the raw path is probed, then only checked traversal can prove absence.
+	for _, tc := range []struct {
+		name, key string
+		cause     error
+	}{
+		{"exact parent", "exact/" + qualified, nil},
+		{"exact root parent", qualified, nil},
+		{"colon before leaf", "exact/" + qualified + "/index.ts", nil},
+		{"absent ancestor", "exact/absent/" + qualified, nil},
+		{"regular ancestor", "exact/mod.ts/" + qualified, nil},
+		{"open parent", "open/" + qualified, errRebuildResolverNamespace},
+		{"open ancestor", "open/child/" + qualified, errRebuildResolverNamespace},
+		{"listing only", "listed/" + qualified, errRebuildResolverNamespace},
+		{"unsupported ancestor", "exact/link/" + qualified, errRebuildResolverNamespace},
+		{"denied ancestor", "exact/denied/" + qualified, errRebuildResolverInputDenied},
+		{"non-colon NUL", "exact/mod\x00.ts", errRebuildResolverNamespace},
+		{"colon with NUL", "exact/" + qualified + "\x00", errRebuildResolverNamespace},
+		{"overlong", "exact/" + qualified + strings.Repeat("a", rebuildNamespaceKeyLimit), errRebuildResolverNamespace},
+		{"drive-relative", "c:" + qualified, errRebuildResolverNamespace},
+		{"drive-absolute", "C:/" + qualified, errRebuildResolverNamespace},
+		{"backslash", `exact\` + qualified, errRebuildResolverNamespace},
+		{"absolute", "/exact/" + qualified, errRebuildResolverNamespace},
+		{"escape", "../" + qualified, errRebuildResolverNamespace},
+		{"dot dot through denied", "exact/denied/../" + qualified, errRebuildResolverNamespace},
+		{"empty component", "exact//" + qualified, errRebuildResolverNamespace},
+		{"dot component", "exact/./" + qualified, errRebuildResolverNamespace},
+		{"trailing slash", "exact/" + qualified + "/", errRebuildResolverNamespace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			present, err := n.probeFile(tc.key)
+			require.False(t, present)
+			if tc.cause == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.cause)
+			var unproved rebuildNamespaceNoAnswer
+			require.NotErrorAs(t, err, &unproved)
+		})
+	}
+	// The exception is probe-only; colon-bearing rows and exact lookups stay invalid.
+	_, err = n.lookup("exact/" + qualified)
+	require.ErrorIs(t, err, errRebuildResolverNamespace)
+	var capture rebuildResolverNamespace
+	require.ErrorIs(t, capture.add(rebuildNamespaceRow{qualified, rebuildNamespaceRegular}), errRebuildResolverNamespace)
+	require.ErrorIs(t, capture.freeze(), errRebuildResolverNamespace)
+}
+
 func TestRebuildResolverNamespaceRejectsRows(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

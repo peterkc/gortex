@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"maps"
 	"strings"
+	"unicode"
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
@@ -39,6 +40,9 @@ func prepareRebuildFunction(ctx context.Context, f *rebuildLinkFrontier, edge *g
 			checkedMiss = rebuildFrameworkFullNameMissFamily(edge, target)
 			if checkedMiss == "" {
 				checkedMiss = rebuildGoFullNameMissFamily(edge, target)
+			}
+			if checkedMiss == "" {
+				checkedMiss = rebuildJSTSPromiseFullNameMissFamily(edge, target)
 			}
 		}
 		if checkedMiss == "" {
@@ -320,6 +324,30 @@ func rebuildFrameworkFullNameMissFamily(edge *graph.Edge, target string) string 
 		}
 	}
 	return ""
+}
+
+// Promise spawns are extractor markers, not member Calls. Native looks up
+// the entire Promise.<property> name; a hit still needs a binding rule.
+func rebuildJSTSPromiseFullNameMissFamily(edge *graph.Edge, target string) string {
+	if !isJSTSPath(edge.FilePath) || edge.Kind != graph.EdgeSpawns ||
+		edge.Origin != graph.OriginASTInferred || edge.Meta["mode"] != "promise" {
+		return ""
+	}
+	name, ok := strings.CutPrefix(target, "Promise.")
+	if !ok || name == "" {
+		return ""
+	}
+	// Accept an unescaped JS identifier name, including $ and Unicode.
+	for i, r := range name {
+		switch {
+		case r == '$' || r == '_':
+		case unicode.In(r, unicode.L, unicode.Nl, unicode.Other_ID_Start) && !unicode.Is(unicode.Pattern_Syntax, r):
+		case i > 0 && (unicode.In(r, unicode.Mn, unicode.Mc, unicode.Nd, unicode.Pc, unicode.Other_ID_Continue) || r == '\u200c' || r == '\u200d'):
+		default:
+			return ""
+		}
+	}
+	return "Promise spawn"
 }
 
 type rebuildFunctionPick struct {

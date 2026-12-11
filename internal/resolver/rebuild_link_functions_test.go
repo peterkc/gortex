@@ -639,6 +639,146 @@ func TestRebuildFunctionFrameworkMarkersRefuseOtherRows(t *testing.T) {
 	}
 }
 
+func TestRebuildFunctionPromiseSpawnFullNameMiss(t *testing.T) {
+	const file, target = "src/dispatch.ts", "Promise.resolve"
+	for _, tc := range []struct {
+		name, declaration, candidateName string
+		hit                              bool
+	}{
+		{"suffix-only", "export function resolve() {}", "resolve", false},
+		{"exact-name-hit", "export const Promise = { resolve: () => 0 };", target, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Given an actual extractor spawn and a live suffix or full-name candidate.
+			facts, err := languages.NewTypeScriptExtractor().Extract(file, []byte(tc.declaration+"\nexport function run(operation) { return Promise.resolve(operation); }"))
+			require.NoError(t, err)
+			defer facts.ReleaseTree()
+			var candidate *graph.Node
+			for _, n := range facts.Nodes {
+				n.RepoPrefix = "repo"
+				if n.Name == tc.candidateName && n.Kind == graph.KindFunction {
+					candidate = n
+				}
+			}
+			require.NotNil(t, candidate)
+			var selected []*graph.Edge
+			for _, e := range facts.Edges {
+				if e.Kind == graph.EdgeSpawns {
+					selected = append(selected, e)
+				}
+			}
+			require.Len(t, selected, 1)
+			row := selected[0]
+			require.Equal(t, "unresolved::"+target, row.To)
+			require.Equal(t, graph.OriginASTInferred, row.Origin)
+			require.Equal(t, "promise", row.Meta["mode"])
+			setEdgeTerminal(row, terminalReasonNoDefinition)
+			before := cloneFrameworkEdge(row)
+			nodes := append(slices.Clone(facts.Nodes),
+				&graph.Node{ID: "longer-name", Name: target + ".extra", RepoPrefix: "repo", Language: "typescript", FilePath: file, Kind: graph.KindFunction},
+				&graph.Node{ID: "other-repo", Name: target, RepoPrefix: "other", Language: "typescript", FilePath: file, Kind: graph.KindFunction},
+				&graph.Node{ID: "other-language", Name: target, RepoPrefix: "repo", Language: "python", FilePath: file, Kind: graph.KindFunction},
+			)
+			// Native looks up the complete name, not a prefix or suffix.
+			// Other repos and incompatible languages are excluded too.
+			g := graph.New()
+			g.AddBatch(nodes, selected)
+			native := New(g)
+			native.bulkMode = true
+			require.NoError(t, native.warmLookupCache(selected))
+			defer native.clearLookupCache()
+			want := cloneFrameworkEdge(row)
+			_, changed := native.resolveEdge(want, &ResolveStats{})
+			require.Equal(t, tc.hit, changed)
+			if tc.hit {
+				require.Equal(t, candidate.ID, want.To)
+			} else {
+				require.Equal(t, before, want)
+			}
+			ctx, build, opts := frontierFixture(t, 0)
+			build.AddBatch(nodes, selected)
+			// When rebuild runs its main page, then an exact miss keeps the
+			// entire row. An eligible hit still lacks a binding rule and refuses.
+			err = runRebuildLinkFrontier(ctx, build, opts, nil, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
+				require.Equal(t, []*graph.Edge{before}, page)
+				moves, err := reduceRebuildMainPage(ctx, f, page)
+				require.Empty(t, moves)
+				require.Equal(t, []*graph.Edge{before}, page)
+				require.Equal(t, store_pebble.LinkRequestProgress{CandidateCalls: 1, CandidatePositions: 1}, f.link.RequestProgress())
+				return err
+			})
+			if tc.hit {
+				require.ErrorIs(t, err, errRebuildMainRule)
+				require.ErrorContains(t, err, "non-bare Promise spawn candidate")
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, []*graph.Edge{before}, rebuildFnPointerSaved(t, build))
+		})
+	}
+}
+
+func TestRebuildFunctionPromiseSpawnFamily(t *testing.T) {
+	// Given a typed Promise spawn, change one part of the receipt at a time.
+	base := &graph.Edge{From: "caller", To: "unresolved::Promise.resolve", FilePath: "caller.ts", Kind: graph.EdgeSpawns,
+		Origin: graph.OriginASTInferred, Meta: map[string]any{"mode": "promise"}}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*graph.Edge)
+		valid  bool
+	}{
+		{"typescript", func(e *graph.Edge) {}, true},
+		{"javascript", func(e *graph.Edge) { e.FilePath = "caller.js" }, true},
+		{"dollar", func(e *graph.Edge) { e.To = "unresolved::Promise.$custom2" }, true},
+		{"unicode", func(e *graph.Edge) { e.To = "unresolved::Promise.π2\u0301" }, true},
+		{"unicode-id", func(e *graph.Edge) { e.To = "unresolved::Promise.℘·\u200c\u200d" }, true},
+		{"underscore", func(e *graph.Edge) { e.To = "unresolved::Promise._custom" }, true},
+		{"unicode-nl-mc-pc", func(e *graph.Edge) { e.To = "unresolved::Promise.\u216b\u0903\u203f" }, true},
+		{"keyword", func(e *graph.Edge) { e.To = "unresolved::Promise.default" }, true},
+		{"wrong-mode", func(e *graph.Edge) { e.Meta["mode"] = "async" }, false},
+		{"missing-mode", func(e *graph.Edge) { delete(e.Meta, "mode") }, false},
+		{"wrong-kind", func(e *graph.Edge) { e.Kind = graph.EdgeCalls }, false},
+		{"wrong-origin", func(e *graph.Edge) { e.Origin = graph.OriginASTResolved }, false},
+		{"wrong-path", func(e *graph.Edge) { e.FilePath = "caller.go" }, false},
+		{"wrong-prefix", func(e *graph.Edge) { e.To = "unresolved::Other.resolve" }, false},
+		{"empty-property", func(e *graph.Edge) { e.To = "unresolved::Promise." }, false},
+		{"nested-property", func(e *graph.Edge) { e.To = "unresolved::Promise.a.b" }, false},
+		{"colon", func(e *graph.Edge) { e.To = "unresolved::Promise.a:b" }, false},
+		{"escaped", func(e *graph.Edge) { e.To = `unresolved::Promise.\u0061` }, false},
+		{"hyphen", func(e *graph.Edge) { e.To = "unresolved::Promise.a-b" }, false},
+		{"leading-digit", func(e *graph.Edge) { e.To = "unresolved::Promise.2a" }, false},
+		{"leading-mark", func(e *graph.Edge) { e.To = "unresolved::Promise.\u0301a" }, false},
+		{"pattern-syntax", func(e *graph.Edge) { e.To = "unresolved::Promise.\u2e2f" }, false},
+		{"whitespace", func(e *graph.Edge) { e.To = "unresolved::Promise.a " }, false},
+		{"private-property", func(e *graph.Edge) { e.To = "unresolved::Promise.#a" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := cloneFrameworkEdge(base)
+			tc.mutate(e)
+			before := cloneFrameworkEdge(e)
+			target := graph.UnresolvedName(e.To)
+			ctx, build, opts := frontierFixture(t, 0)
+			build.AddBatch([]*graph.Node{{ID: e.From, Name: "caller", RepoPrefix: "repo", Language: "typescript", FilePath: e.FilePath, Kind: graph.KindFunction}}, []*graph.Edge{e})
+			// When the real reducer sees the row, then only the typed family
+			// can proceed on a miss. Every other non-bare shape still refuses.
+			err := runRebuildLinkFrontier(ctx, build, opts, nil, func(f *rebuildLinkFrontier, page []*graph.Edge) error {
+				moves, err := reduceRebuildMainPage(ctx, f, page)
+				require.Empty(t, moves)
+				return err
+			})
+			if tc.valid {
+				require.NoError(t, err)
+				require.Equal(t, "Promise spawn", rebuildJSTSPromiseFullNameMissFamily(e, target))
+			} else {
+				require.ErrorIs(t, err, errRebuildMainRule)
+				require.ErrorContains(t, err, "non-bare call")
+				require.Empty(t, rebuildJSTSPromiseFullNameMissFamily(e, target))
+			}
+			require.Equal(t, []*graph.Edge{before}, rebuildFnPointerSaved(t, build))
+		})
+	}
+}
+
 func TestRebuildFunctionSQLCallsiteFullNameMiss(t *testing.T) {
 	const target = "unresolved::sqlfn::charge"
 	for _, tc := range []struct {
