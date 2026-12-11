@@ -1,0 +1,144 @@
+# Fork-only diagnostic, no proof credit. Do not merge this workflow upstream.
+# On peterkc/gortex, push a commit to ac89pre/** with the product head as its
+# sole parent. Add only .github files: this workflow and, in
+# .github/fork-evidence/, ac89-arm1.sh with its reviewed driver patch, stage
+# wrapper and corpus manifest. This runs the first Full build alone.
+name: fork-ac89-arm1
+"on":
+  push:
+    branches: ['ac89pre/**']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: fork-ac89-arm1-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: github.repository == 'peterkc/gortex'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOFLAGS: -mod=readonly
+      CGO_ENABLED: '1'
+      CGO_CFLAGS: -O2 -g -fno-strict-aliasing
+      CGO_CXXFLAGS: -O2 -g -fno-strict-aliasing
+      MODCACHE_RUN: '48398851517'
+      MODCACHE_SHA256: 4fea503288545c18dcac11fd65615a829e47d93d1c6c9f67ea1117e6618fee2d
+      ENTRY_SHA256: cae0bb33eeebd18a96017f4431c2eaf22e1401a117c7ce4f1cb200a4f7342025
+    steps:
+      - name: Runner baseline
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/arm1-logs"
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          {
+            printf 'diagnostic, no proof credit: runner image %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          } | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/arm1-logs/runner.log"
+          {
+            free -b
+            nproc
+            df -B1 "$RUNNER_TEMP"
+          } | tee -a "$RUNNER_TEMP/arm1-logs/runner.log"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify the product head and prepare the checkout
+        run: |
+          set -euo pipefail
+          w=$(git rev-parse HEAD)
+          [[ $w == "$GITHUB_SHA" ]]
+          [[ $(git rev-list --parents -n1 "$w" | wc -w) -eq 2 ]] || { echo 'Wrapper must have one parent'; exit 1; }
+          h=$(git rev-parse HEAD^)
+          [[ $(git rev-list --parents -n1 "$h" | wc -w) -le 2 ]] || { echo 'Product head must not be a merge'; exit 1; }
+          git diff --exit-code --no-renames "$h" "$w" -- . ':(exclude).github/**'
+          {
+            printf 'diagnostic, no proof credit: H %s tree %s\n' "$h" "$(git rev-parse "$h^{tree}")"
+            printf 'diagnostic, no proof credit: W %s tree %s\n' "$w" "$(git rev-parse "$w^{tree}")"
+          } | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/arm1-logs/runner.log"
+          git worktree add --detach "$RUNNER_TEMP/h" "$h"
+          echo "HEAD_UNDER_TEST=$h" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: d174-gomodcache
+          run-id: ${{ env.MODCACHE_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/mc
+      - name: Verify and unpack the offline module cache
+        working-directory: ${{ runner.temp }}/h
+        run: |
+          set -euo pipefail
+          go_version=$(go version)
+          printf 'diagnostic, no proof credit: %s\n' "$go_version" | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/arm1-logs/runner.log"
+          [[ $go_version == 'go version go1.27.3 linux/arm64' ]]
+          echo "$MODCACHE_SHA256  $RUNNER_TEMP/mc/gomodcache.tar" | sha256sum -c
+          printf 'diagnostic, no proof credit: verified module cache tar SHA-256 %s\n' "$MODCACHE_SHA256" | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/arm1-logs/runner.log"
+          work="$RUNNER_TEMP/work"
+          mkdir -p "$work/stage"
+          tar -C "$work/stage" -xf "$RUNNER_TEMP/mc/gomodcache.tar"
+          GOMODCACHE="$work/stage/gomodcache" go mod verify
+          echo "WORK=$work" >> "$GITHUB_ENV"
+      - name: Check the entry script
+        run: |
+          set -euo pipefail
+          echo "$ENTRY_SHA256  .github/fork-evidence/ac89-arm1.sh" | sha256sum --strict -c
+      - name: Run the first Full build and sample resources
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/arm1-logs"
+          (
+            while :; do
+              date -Is
+              awk '/^MemAvailable:/ {print}' /proc/meminfo
+              ps -eo comm=,rss= | awk '($1 == "go" || $1 ~ /\.test$/) && $2 > max {max=$2} END {printf "MaxGoTestRSSKiB: %d\n", max}'
+              df -B1 "$RUNNER_TEMP"
+              sleep 5
+            done
+          ) > "$logs/sampler.log" 2>&1 &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" || true' EXIT
+          remaining=$(( JOB_START_EPOCH + 292 * 60 - $(date +%s) ))
+          (( remaining > 0 )) || { echo 'No time for the diagnostic run'; exit 1; }
+          start=$(date +%s)
+          if GOPROXY=off timeout --kill-after=30s "${remaining}s" bash .github/fork-evidence/ac89-arm1.sh "$RUNNER_TEMP/h" "$WORK" "$HEAD_UNDER_TEST" 2>&1 | tee "$logs/entry.log"; then
+            rc=0
+          else
+            rc=$?
+          fi
+          printf 'diagnostic, no proof credit: entry exit %s; elapsed seconds %s\n' "$rc" "$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY" "$logs/elapsed.log"
+          exit "$rc"
+      - name: Report and collect diagnostic files
+        if: always()
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/arm1-upload"
+          mkdir -p "$out"
+          cp -R "$RUNNER_TEMP/arm1-logs" "$out/"
+          for f in result.json compile.log product.log stage/output/PRODUCT/seal.json stage/output/PRODUCT/output/arm.json stage/output/PRODUCT/output/worker.json; do
+            if [[ -f "${WORK:-/nonexistent}/$f" ]]; then
+              mkdir -p "$out/$(dirname "$f")"
+              cp "$WORK/$f" "$out/$f"
+            fi
+          done
+          if [[ -f "$out/result.json" ]]; then
+            {
+              echo '```json'
+              cat "$out/result.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          find "$out" -type f -printf '%s %p\n'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: arm1-diagnostic-no-proof-credit
+          path: ${{ runner.temp }}/arm1-upload/
+          if-no-files-found: warn
+          retention-days: 7
