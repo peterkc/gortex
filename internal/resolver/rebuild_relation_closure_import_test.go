@@ -155,6 +155,26 @@ func TestRebuildRelationClosureWorkspaceAlternatePoints(t *testing.T) {
 	}
 }
 
+func TestRebuildRelationClosureWorkspaceAlternateQualName(t *testing.T) {
+	selection, err := NewFrameworkSynthesizerSelection(nil)
+	require.NoError(t, err)
+	const callerPath, spec, rewrite = "packages/pkg/caller.ts", "@scope/pkg/mod", "./mod"
+	caller := &graph.Node{ID: callerPath, FilePath: callerPath, Kind: graph.KindFile, Language: "typescript"}
+	held := closureFrameworkNode("foreign/decoy.py", "stub", "python", graph.KindPackage)
+	held.QualName = rewrite
+	e := &graph.Edge{From: caller.ID, To: "unresolved::import::" + spec, Kind: graph.EdgeImports, FilePath: caller.FilePath, Line: 1}
+	rules := RebuildRelationClosureRules(selection, func(file, raw string) (RebuildRelationImportVariants, []string, bool, error) {
+		require.Equal(t, callerPath, file)
+		require.Equal(t, spec, raw)
+		v := RebuildRelationImportVariants{NpmRewrites: []string{rewrite}}
+		require.True(t, v.AddRelativeNpmPath(callerPath, "", rewrite))
+		return v, nil, true, nil
+	})
+	// No indexed file matches the projected point, but the exact qualified-name retry can match the held node.
+	snap := sealFrameworkClosure(t, rules, closureFrameworkFacts(caller, e), closureFrameworkFacts(held))
+	requireFrameworkClosure(t, snap, caller, "python")
+}
+
 func TestRebuildRelationClosureRelativeRewriteUnproved(t *testing.T) {
 	const rewrite = "../outside::F"
 	const caller = "main.ts"

@@ -450,7 +450,7 @@ func rebuildRelationImportKeys(e *graph.Edge, observedImport rebuildRelationImpo
 		}
 		deferred = languages
 		for _, rewrite := range variants.NpmRewrites {
-			keys = append(keys, rebuildRelationPathKey("spec", npmPackagePrefix(rewrite)))
+			keys = append(keys, rebuildRelationPathKey("spec", rewrite), rebuildRelationPathKey("spec", npmPackagePrefix(rewrite)))
 		}
 		paths := variants.Paths
 		if len(variants.relativePaths) != 0 {

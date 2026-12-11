@@ -247,7 +247,7 @@ func TestRebuildRelationWorkspaceRewritePaths(t *testing.T) {
 		{"original-alias-hit", "packages/app/src/x/caller.ts", "../../../pkg/mod", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			paths := `"*": ["./*"], "@esc/*": ["../outside/*"], "real": ["./alias/live.ts"]`
+			paths := `"*": ["./*"], "@esc/*": ["../outside/*"], "real": ["./alias/live.ts"], "..x": ["./alias/live.ts"]`
 			if tc.aliasHit {
 				paths += `, "@scope/pkg/mod": ["./alias/live.ts"]`
 			}
@@ -278,11 +278,12 @@ func TestRebuildRelationWorkspaceRewritePaths(t *testing.T) {
 				{"packages/app/src", rebuildNamespaceCloseExact}, {"packages/app", rebuildNamespaceCloseExact},
 				{"packages/pkg", rebuildNamespaceDirectory}, {"packages/pkg/package.json", rebuildNamespaceRegular},
 				{target, rebuildNamespaceRegular}, {held, rebuildNamespaceRegular}, {"packages/pkg/caller.ts", rebuildNamespaceRegular},
+				{"packages/pkg/..x.ts", rebuildNamespaceRegular},
 				{"packages/pkg", rebuildNamespaceCloseExact}, {"packages", rebuildNamespaceCloseExact}, {".", rebuildNamespaceCloseExact},
 			}
 			lease, digest := writeRebuildNpmCodecTestSidecar(t, boundary, rows...)
 			job := rebuildFileStages{workDir: lease, witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest(digest)}}
-			byPath := map[string]string{tc.caller: "typescript", target: "typescript", held: "custom", "mod.ts": "typescript", "alias/live.ts": "typescript"}
+			byPath := map[string]string{tc.caller: "typescript", target: "typescript", held: "custom", "mod.ts": "typescript", "alias/live.ts": "typescript", "packages/pkg/..x.ts": "typescript"}
 			file := "repo/" + tc.caller
 			census := &rebuildExtractorCensus{admitted: uint64(len(byPath)), byPath: byPath, originByGraphPath: map[string]string{file: tc.caller}}
 			observe := rebuildRelationImportObserver(t.Context(), job, census, []string{"custom"}, "repo")
@@ -311,7 +312,8 @@ func TestRebuildRelationWorkspaceRewritePaths(t *testing.T) {
 					require.Contains(t, keys, "spec\x00"+stem+suffix)
 				}
 			}
-			for _, wrong := range []string{tc.rewrite, tc.rewrite + ".ts", "mod.ts", "repo/mod.ts", "packages/mod.ts"} {
+			require.Contains(t, keys, "spec\x00"+tc.rewrite)
+			for _, wrong := range []string{tc.rewrite + ".ts", tc.rewrite + ".tsx", "mod.ts", "repo/mod.ts", "packages/mod.ts"} {
 				require.NotContains(t, keys, "spec\x00"+wrong)
 			}
 			variants, _, proved, err = observe(file, "other")
@@ -319,6 +321,13 @@ func TestRebuildRelationWorkspaceRewritePaths(t *testing.T) {
 			require.True(t, proved)
 			require.Equal(t, []string{"real", "real"}, variants.NpmRewrites)
 			require.Contains(t, variants.Paths, "repo/alias/live", "still-bare rewrite must consult aliases")
+			if tc.name == "same-directory" {
+				variants, _, proved, err = observe(file, "@scope/pkg/..x")
+				require.NoError(t, err)
+				require.Contains(t, variants.Paths, "repo/alias/live", "dot-prefixed bare rewrite must consult aliases")
+				require.True(t, proved)
+				require.Equal(t, []string{"..x", "..x"}, variants.NpmRewrites)
+			}
 			_, _, proved, err = observe(file, "@esc/mod")
 			require.ErrorIs(t, err, tsalias.ErrFrozenAliasPath)
 			require.False(t, proved)
