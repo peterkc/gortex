@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "app/use.ts::local", "diagnostic_codes": [1109], "name": "parseErrorNoImport", "policy_basis": "independent compiler diagnostic", "want": "app/use.ts::local"}

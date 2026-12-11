@@ -1,0 +1,1 @@
+declare module '*.vue' { const comp: unknown; export default comp; }

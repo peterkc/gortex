@@ -1,0 +1,1 @@
+{"compilerOptions": {"allowJs": true, "checkJs": true, "jsx": "preserve", "module": "ESNext", "moduleResolution": "Bundler", "noEmit": true, "paths": {"@lib/exact": ["./lib/real.ts"]}, "strict": true, "target": "ES2022", "types": []}, "files": ["app/use.ts"]}

@@ -11,12 +11,15 @@ export P2_SLICE="${P2_SLICE:?core or all}"
 [[ "$(uname -s)" = Linux ]]
 [[ "$(git rev-parse HEAD)" = "${P2_EXECUTION:?}" ]]
 [[ "$(git rev-parse "${P2_H:?}^{tree}")" = "${P2_TREE:?}" ]]
-[[ "$P2_H" = "$P2_EXECUTION" || "$(git rev-list --parents -n1 "$P2_EXECUTION")" = "$P2_EXECUTION $P2_H" ]]
-git diff --exit-code "$P2_H" "$P2_EXECUTION" -- internal go.mod go.sum
+[[ "$(git rev-list --parents -n1 "$P2_EXECUTION")" = "$P2_EXECUTION ${P2_HARNESS:?}" ]]
+[[ "$(git rev-list --parents -n1 "$P2_HARNESS")" = "$P2_HARNESS $P2_H" ]]
+git diff --exit-code "$P2_HARNESS" "$P2_EXECUTION" -- internal go.mod go.sum
 [[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]]
 python3 -B -c 'import sys; sys.exit(sys.version_info < (3, 10))'
 [[ "$(sha256sum "$P2_DIR/fork-job.sh" | cut -d' ' -f1)" = "${P2_RECIPE_SHA:?}" ]]
 (cd "$P2_ROSTER" && sha256sum --strict --check SHA256SUMS)
+# Exact project recipe and build-input format sources for this probe.
+printf '%s\n' '290a5b94bdb4f5baa1faabf57c27b51424dba71d96661acb0320647675aba397  internal/indexer/rebuild_project_name.go' 'df906fd8cc8567f850735ea3c73af7a3d00c1780433b7f4c974e917ab8734293  internal/indexer/rebuild_input_sidecar.go' | sha256sum --strict --check
 
 export GOTOOLCHAIN=local GOENV=off GOWORK=off GOMAXPROCS=2 PYTHONDONTWRITEBYTECODE=1
 [[ "$(go env GOVERSION)" = go1.27.3 ]]
@@ -83,8 +86,41 @@ with open(sys.argv[2], "x") as result:
     result.write("\n")
 ' "$tools/ts-facts.raw.json" "$P2_OUTPUT/ts-facts.json"
     truth_args+=(--ts-file "$P2_OUTPUT/ts-facts.json")
+    witness="$PWD/$P2_DIR/closure-witness"
+    [[ "$(sha256sum "$witness/SHA256SUMS" | cut -d' ' -f1)" == "0c9a6ff384bbbc4b5d3fc7e364302dfd30f33a7babf1e3f8fd6974ed864fec79" ]]
+    (cd "$witness" && sha256sum --strict --check SHA256SUMS)
+    [[ "$(sha256sum internal/resolver/rebuild_link_jsts_calls_test.go | cut -d' ' -f1)" == "dbcace6de87a47c4c5199a626be34eb147bc5dbc3731cd5265b78362aa4c293b" ]]
+    [[ "$(sha256sum internal/indexer/rebuild_jsts_checkout_test.go | cut -d' ' -f1)" == "223188b0384d94f4ec9ef67fd640c9324e8fb1ac3a36a36c9115552fe15e204a" ]]
+    python3 -B -c '
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    index = json.load(source)
+names = [case["name"] for case in index["cases"]]
+if len(names) != 67 or len(set(names)) != 67 or not all(
+    re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names
+):
+    sys.exit("invalid closure compiler case index")
+print(*sorted(names), sep="\n")
+' "$witness/compiler-case-index.json" > "$tools/cases.txt"
+    mkdir "$P2_OUTPUT/closure-facts"
+    while IFS= read -r name; do
+        env -u NODE_OPTIONS -u NODE_PATH "$tools/verified/node" \
+            "$witness/typescript-binding-facts.cjs" "$witness/compiler-fixtures/$name" \
+            "$tools/verified" "$P2_OUTPUT/closure-facts/$name.json"
+    done < "$tools/cases.txt"
 fi
 python3 -B "$P2_DIR/score.py" "${truth_args[@]}" > "$P2_OUTPUT/truth-check.json"
 # This local consistency check precedes Product output. It is not verified
 # evidence until the independent custody record pins the compiler receipts.
 go test -p=1 -count=1 -v -timeout=30m -run '^TestP2ProductCapture$' ./internal/indexer
+
+# Keep focused controls in job logs, separate from the staged roster score.
+go test -p=1 -count=1 -v -timeout=3m -run '^TestRebuild(Lane209FieldTargets|MissingReceiverProduct(Controls|RetainsOwnerEdge|RemoveAndReadd))$' ./internal/indexer
+if [[ "$P2_SLICE" == all ]]; then
+    go test -p=1 -count=1 -v -timeout=3m -run '^TestRebuild(JSTSCheckout(CoScope|RelativeMiss|RelativeRootMiss|BuiltinReceiverScope|WildcardAlias)|FrozenBuiltinReceiverAncestry|RelationImportObserverAliasProof|JSTSRecipeIdentity|ProjectRecipeIsolationVersion|InputSidecar)' ./internal/indexer
+    go test -p=1 -count=1 -v -timeout=3m -run '^TestRebuild(JSTSBindings|JSTSClosureHeldHop|JSTSValueCacheOrder)$' ./internal/resolver
+    go test -p=1 -count=1 -v -timeout=3m -run '^TestFrozenAlias(ProbeOrder|ProbeSpecifiers|UnrepresentableCandidate)$' ./internal/parser/tsalias
+fi
