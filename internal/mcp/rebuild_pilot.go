@@ -156,7 +156,9 @@ func (s *Server) tryRebuildRead(ctx context.Context, req mcp.CallToolRequest, fi
 	if pin.Snapshot != nil {
 		defer pin.Snapshot.Close()
 	}
-	if !fixture && !pin.pilot {
+	// An empty successful pin selects Native, even for a tool with a fixture
+	// renderer. A marked pin owns the request even when its open failed.
+	if !pin.pilot && (!fixture || pin.Snapshot == nil && err == nil) {
 		return nil, nil, false
 	}
 	res, serveErr := s.serveRebuildRead(ctx, req, pin, err, unsupported, capabilities, h)

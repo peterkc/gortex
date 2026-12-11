@@ -3,14 +3,22 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/graphview"
 	"github.com/zzet/gortex/internal/query"
 )
 
@@ -336,4 +344,283 @@ func TestRebuildMVPPilotHeadFormats(t *testing.T) {
 	want := `{"_truncated_by_budget":true,"freshness":{"head_id":"` + head + `","pending":[],"stage":"search"},"index":{"profile":"default"}}`
 	res := read.decorate(makeReq("find_files", map[string]any{"max_bytes": len(want), "format": "dot"}), mcp.NewToolResultText(strings.Repeat("row\n", 100)), true, false, "")
 	require.Equal(t, want, toolResultText(res), "the minimal fallback keeps the pilot head identity")
+}
+
+func TestRebuildPilotRefusesStaleBase(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.FullProfile, 1, store_pebble.StageSearch, nil)
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildAllowsPilot = true
+	for _, tc := range []struct {
+		name, tool string
+		args       map[string]any
+	}{
+		{"search_symbols", "search_symbols", map[string]any{"query": "path", "limit": 1, "assist": "off"}},
+		{"explore_task", "explore", map[string]any{"operation": "task", "task": "ctx path"}},
+		{"explore_localize", "explore", map[string]any{"operation": "localize", "task": "ctx path"}},
+		{"get_callers", "get_callers", map[string]any{"id": "tail"}},
+		{"find_usages", "find_usages", map[string]any{"id": "tail"}},
+		{"get_file_summary", "get_file_summary", map[string]any{"path": "repo/src/a.go"}},
+		{"trace_path", "trace_path", map[string]any{"source_id": "seed", "sink_id": "tail"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithSessionID(t.Context(), t.Name())
+			if tc.tool == "explore" {
+				srv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+			}
+			for _, fault := range []error{store_pebble.ErrStaleBase, fmt.Errorf("checked open: %w", store_pebble.ErrStaleBase)} {
+				var opens atomic.Int32
+				srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+					opens.Add(1)
+					// The old head is readable. The fault, not an absent snapshot,
+					// must stop it from reaching the handler.
+					return (RebuildSnapshotPin{Snapshot: f.head.OpenSnapshotWithPublicationID(), RepoPrefix: "repo"}).WithPilotAdmission(), fault
+				}
+				var dispatched atomic.Bool
+				handler := srv.wrapToolHandler(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					dispatched.Store(true)
+					return mcp.NewToolResultText(strings.Repeat("wrong answer", minCapturedResponseBytes)), nil
+				})
+				_, err := handler(ctx, makeReq(tc.tool, maps.Clone(tc.args)))
+				require.NoError(t, err)
+				require.False(t, dispatched.Load(), "neither the Native nor the pinned leaf may run")
+				got := rebuildWireJSONContext(t, ctx, srv, tc.tool, tc.args, true)
+				require.Equal(t, map[string]any{"error_code": "stale_base", "message": fault.Error()}, got)
+				require.EqualValues(t, 2, opens.Load(), "each call must check the selected pin")
+				cache := srv.symbolPages(ctx)
+				cache.mu.Lock()
+				pages := len(cache.entries)
+				cache.mu.Unlock()
+				require.Zero(t, pages)
+				require.Empty(t, srv.responseBufferFor(ctx).list())
+			}
+		})
+	}
+}
+
+func TestRebuildPilotStalenessPrecedesSummaryValidator(t *testing.T) {
+	srv := rebuildSummaryTestPilot(t)
+	ctx := WithSessionID(t.Context(), t.Name())
+	args := map[string]any{"path": summaryWirePath, "format": "json", "max_bytes": 0}
+	const tool = "get_file_summary"
+	warm := rebuildWireJSONContext(t, ctx, srv, tool, args, false)
+	require.Regexp(t, `^summary-v1-[0-9a-f]{64}$`, warm["etag"])
+	args["if_none_match"] = warm["etag"]
+	hit := rebuildWireJSONContext(t, ctx, srv, tool, args, false)
+	require.Equal(t, true, hit["not_modified"])
+
+	fault := fmt.Errorf("recipe changed: %w", store_pebble.ErrStaleBase)
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		return (RebuildSnapshotPin{}).WithPilotAdmission(), fault
+	}
+	refusal := rebuildWireJSONContext(t, ctx, srv, tool, args, true)
+	require.Equal(t, map[string]any{"error_code": "stale_base", "message": fault.Error()}, refusal)
+}
+
+func TestRebuildPilotKeepsNonStaleRefusals(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.FullProfile, 1, store_pebble.StageSearch, nil)
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildAllowsPilot = true
+	for _, tc := range []struct {
+		code string
+		err  error
+		data map[string]any
+	}{
+		{"read_error", io.ErrUnexpectedEOF, nil},
+		{"stage_pending", &store_pebble.ErrStagePending{Need: store_pebble.StageSearch, Published: store_pebble.StageDerived}, map[string]any{"need": "search", "published": "derived"}},
+		{"links_not_available", &store_pebble.ErrLinksNotAvailable{Languages: []string{"python"}}, map[string]any{"languages": []any{"python"}}},
+		{"contract_coverage_incomplete", contracts.ErrContractCoverageIncomplete, nil},
+		{"group_off", store_pebble.ErrGroupOff, nil},
+		{"not_published", store_pebble.ErrNotPublished, nil},
+		{"unsupported", errors.ErrUnsupported, nil},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+				return (RebuildSnapshotPin{}).WithPilotAdmission(), tc.err
+			}
+			want := map[string]any{"error_code": tc.code, "message": tc.err.Error()}
+			if tc.data != nil {
+				want["data"] = tc.data
+			}
+			got := rebuildWireJSON(t, srv, "search_symbols", map[string]any{"query": "path", "assist": "off"}, true)
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+func TestRebuildPilotNoSelectionKeepsNativeBytes(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil)
+	srv := rebuildFixtureServer(t, f, nil)
+	for _, tc := range []struct {
+		tool, contains string
+		args           map[string]any
+	}{
+		{"walk_graph", `"seed"`, map[string]any{"id": "seed", "edge_kinds": "calls", "format": "json"}},
+		{"export_graph", "CREATE ", nil},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			srv.pinRebuildSnapshot = nil
+			want := callToolFrame(t, srv, WithSessionID(t.Context(), t.Name()+"-before"), tc.tool, tc.args)
+			require.Contains(t, rebuildWireText(t, want, false), tc.contains)
+			var checks atomic.Int32
+			srv.pinRebuildAllowsPilot = true
+			srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+				checks.Add(1)
+				return RebuildSnapshotPin{}, nil
+			}
+			got := callToolFrame(t, srv, WithSessionID(t.Context(), t.Name()+"-after"), tc.tool, tc.args)
+			require.Equal(t, want, got)
+			require.EqualValues(t, 1, checks.Load(), "the opener explicitly selected Native")
+		})
+	}
+}
+
+func TestRebuildPilotMissingSnapshotRefusesWithoutDispatch(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.DefaultProfile, 1, store_pebble.StageSearch, nil)
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildAllowsPilot = true
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		return (RebuildSnapshotPin{}).WithPilotAdmission(), nil
+	}
+	const name = "search_symbols"
+	tool := srv.MCPServer().GetTool(name)
+	require.NotNil(t, tool)
+	var dispatched atomic.Bool
+	srv.MCPServer().AddTool(tool.Tool, srv.wrapToolHandler(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		dispatched.Store(true)
+		return mcp.NewToolResultText("unexpected leaf dispatch"), nil
+	}))
+	args := map[string]any{"query": "path", "assist": "off"}
+	got := rebuildWireText(t, callToolFrame(t, srv, t.Context(), name, args), true)
+	require.False(t, dispatched.Load())
+	require.Equal(t, `{"error_code":"not_published","message":"no head has been published"}`, got)
+}
+
+func TestRebuildPilotExportChecksPinBeforeViewRefusal(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.FullProfile, 1, store_pebble.StageSearch, nil)
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildAllowsPilot = true
+	const name = "edit"
+	tool := srv.MCPServer().GetTool(name)
+	require.NotNil(t, tool)
+	var dispatched atomic.Bool
+	srv.MCPServer().AddTool(tool.Tool, srv.wrapControlToolHandler(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		dispatched.Store(true)
+		return mcp.NewToolResultText("unexpected leaf dispatch"), nil
+	}))
+	wantHead, _ := readPilotPublicationSidecar(t, f.path)
+	args := map[string]any{"operation": "export_graph", "arguments": map[string]any{"format": "cypher"}}
+	for _, tc := range []struct {
+		name    string
+		pilot   bool
+		openErr error
+	}{
+		{"marked_success", true, nil},
+		{"marked_error", true, store_pebble.ErrStaleBase},
+		{"fixture_success", false, nil},
+		{"fixture_error", false, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithSessionID(t.Context(), t.Name())
+			srv.NoteSessionToolPolicy(t.Name(), FacadeSurfaceVersion, "hide")
+			ctx = withRequestView(ctx, &requestView{rider: &graphview.ViewRider{Exact: false}})
+			dispatched.Store(false)
+			srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+				var pin RebuildSnapshotPin
+				if tc.openErr == nil {
+					pin.Snapshot = f.head.OpenSnapshotWithPublicationID()
+				}
+				if tc.pilot {
+					pin = pin.WithPilotAdmission()
+				}
+				return pin, tc.openErr
+			}
+			got := rebuildWireText(t, callToolFrame(t, srv, ctx, name, args), true)
+			require.False(t, dispatched.Load())
+			if !tc.pilot {
+				require.Contains(t, got, string(graphview.CodeViewReadOnly))
+				return
+			}
+			var body map[string]any
+			require.NoError(t, json.Unmarshal([]byte(got), &body), got)
+			if tc.openErr != nil {
+				require.Equal(t, map[string]any{"error_code": "stale_base", "message": tc.openErr.Error()}, body)
+				return
+			}
+			requirePilotAllowlistRefusal(t, body, "export_graph not served on the pilot pin", wantHead)
+		})
+	}
+}
+
+// Pause inside refusal rendering, after the handler has checked its context.
+// This lets the client leave while the handler still owns the pin.
+type blockedStaleRefusal struct {
+	entered chan<- struct{}
+	resume  <-chan struct{}
+}
+
+func (e blockedStaleRefusal) Error() string {
+	close(e.entered)
+	<-e.resume
+	return "checked open: " + store_pebble.ErrStaleBase.Error()
+}
+
+func (blockedStaleRefusal) Unwrap() error { return store_pebble.ErrStaleBase }
+
+func TestRebuildPilotStaleBaseDrainsAfterCancellation(t *testing.T) {
+	f := stageRebuildProfile(t, store_pebble.FullProfile, 1, store_pebble.StageSearch, nil)
+	srv := rebuildFixtureServer(t, f, nil)
+	srv.pinRebuildAllowsPilot = true
+	guard, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(guard)
+	defer cancel()
+	entered, resume := make(chan struct{}), make(chan struct{})
+	released, done := make(chan error, 1), make(chan error, 1)
+	head := f.head
+	var opens, releases atomic.Int32
+	srv.pinRebuildSnapshot = func(context.Context) (RebuildSnapshotPin, error) {
+		opens.Add(1)
+		return (RebuildSnapshotPin{Snapshot: head.OpenSnapshotWithPublicationID(), Release: func() {
+			if releases.Add(1) == 1 {
+				// The snapshot must be closed before the owner drains the head.
+				released <- head.Close()
+			}
+		}}).WithPilotAdmission(), blockedStaleRefusal{entered: entered, resume: resume}
+	}
+	defer func() {
+		close(resume)
+		if opens.Load() == 0 {
+			return
+		}
+		select {
+		case err := <-released:
+			f.head = nil // Release closed the head.
+			require.NoError(t, err)
+			require.EqualValues(t, 1, releases.Load())
+		case <-guard.Done():
+			t.Error("the handler did not release its stale pin")
+		}
+	}()
+	tool := srv.MCPServer().GetTool("search_symbols")
+	require.NotNil(t, tool)
+	go func() {
+		_, err := tool.Handler(ctx, makeReq("search_symbols", map[string]any{"query": "path", "assist": "off"}))
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the handler returned before rendering its stale refusal: %v", err)
+	case <-guard.Done():
+		t.Fatal("the handler did not start rendering its stale refusal")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-guard.Done():
+		t.Fatal("the client did not receive cancellation")
+	}
+	require.EqualValues(t, 1, opens.Load())
+	require.Zero(t, releases.Load(), "the client left while the handler was still rendering")
 }

@@ -71,10 +71,20 @@ func rebuildReadFromContext(ctx context.Context) *rebuildRead {
 // return to the client before this worker finishes reading it.
 func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, pin RebuildSnapshotPin, pinErr error, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error) {
 	leaf := s.contractConsumerRequest(req)
+	// The legacy view guard applies to fixture exports. Selected pins use
+	// their own open faults and admission rules.
+	if !pin.pilot && leaf.Params.Name == "export_graph" && rebuildInlineCypher(leaf.GetArguments()) {
+		if refused := s.refuseRoutedViewMutation(ctx, req.Params.Name); refused != nil {
+			return refused, nil
+		}
+	}
 	if pinErr != nil {
 		return finishRebuildRead(ctx, leaf, nil, nil, pinErr)
 	}
 	snap := pin.Snapshot
+	if snap == nil {
+		return finishRebuildRead(ctx, leaf, nil, nil, store_pebble.ErrNotPublished)
+	}
 	var witness store_pebble.Witness
 	var head store_pebble.PublicationID
 	var err error
@@ -289,6 +299,8 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 		var links *store_pebble.ErrLinksNotAvailable
 		refusal := StructuredError{Message: err.Error()}
 		switch {
+		case errors.Is(err, store_pebble.ErrStaleBase):
+			refusal.ErrorCode = "stale_base"
 		case errors.As(err, &pending):
 			refusal.ErrorCode = "stage_pending"
 			refusal.Data = map[string]any{"need": pending.Need.String(), "published": pending.Published.String()}

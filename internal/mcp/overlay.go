@@ -241,11 +241,6 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		if s.pinRebuildSnapshot != nil && legacyName == "export_graph" {
 			leaf := s.contractConsumerRequest(req)
 			inlineCypher = rebuildInlineCypher(leaf.GetArguments())
-			if inlineCypher {
-				if refused := s.refuseRoutedViewMutation(ctx, req.Params.Name); refused != nil {
-					return refused, nil
-				}
-			}
 		}
 		fixtureRead := countRead || inlineCypher || legacyName == "trace_path" || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief"
 		held := rebuildReadFromContext(ctx)
