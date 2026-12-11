@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "lib/a.ts::F", "diagnostic_codes": [], "name": "nativeValueAmbiguity", "policy_basis": "The resolver withholds or preserves the existing representation; compare independent declaration", "want": "unresolved::F"}

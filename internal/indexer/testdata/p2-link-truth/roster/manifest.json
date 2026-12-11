@@ -4,6 +4,211 @@
   "d26_commit": "bac1db5d89d0b8fa2fa4a73628cefa98293e1e69",
   "schema": "p2-source-roster/v2",
   "variants": {
+    "closure-barrel": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/use.ts": {
+          "bytes": 41,
+          "sha256": "a568ec52b958eb7e65ac075ac046398beb5b8942d6620e175667c9427a2d387d"
+        },
+        "lib/a.ts": {
+          "bytes": 24,
+          "sha256": "558983eba08798b5e92498c648f657be9461fa11e95dc9812a5b9fca6726cb7a"
+        },
+        "lib/b.ts": {
+          "bytes": 20,
+          "sha256": "da3567ac0f6f25b57acf4fb454c8b61419cf7be6c81552d1d2d849af95c5d593"
+        },
+        "lib/f.ts": {
+          "bytes": 22,
+          "sha256": "957165d8829d031be2084de37e1e79b998f666e2087f96d7f4481b70d72232ac"
+        },
+        "lib/index.ts": {
+          "bytes": 41,
+          "sha256": "bf0aa16c41273b27d569e62f4a1a3067b97ee78da5a49b37283d5233c3980ce5"
+        },
+        "tsconfig.json": {
+          "bytes": 240,
+          "sha256": "9873472ba805e50f3757bacad05c60a318a90d26c1d9020bd09c6133de01c2d2"
+        }
+      },
+      "manifest_sha256": "13df0709726613ba70b40a19229da7e063176cdfe953bbe6e1bf2cf5fa093538",
+      "slice": "ts-compiler"
+    },
+    "closure-baseURLBuiltin": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/use.ts": {
+          "bytes": 77,
+          "sha256": "7664841eb0c449b6d22b96148d29083080a4a0fd6d027a20144a4d42d11f424d"
+        },
+        "lib/fs.ts": {
+          "bytes": 42,
+          "sha256": "377ed4bbcee8d359821f0c7ccc884253867d5352bf508fe306a30bfa33ccc37d"
+        },
+        "tsconfig.json": {
+          "bytes": 161,
+          "sha256": "27b38df52344190aec8e350858404897a55763a94da0f3934b7800630898e327"
+        }
+      },
+      "manifest_sha256": "c6508ff80a95212b207a6c652ff8735f589e6c4d5aaee87617de7e8a32f8925c",
+      "slice": "ts-compiler"
+    },
+    "closure-default": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/use.ts": {
+          "bytes": 36,
+          "sha256": "097ffe016855912325f05a189af8c630eaa469bc1fb8b99d83d9f70c7fdb67a4"
+        },
+        "lib/f.ts": {
+          "bytes": 30,
+          "sha256": "7edfc3f7411e237dbe385e272f495e066594b0e1bcbf0d9f1a9e1ba107ec5a13"
+        },
+        "tsconfig.json": {
+          "bytes": 240,
+          "sha256": "9873472ba805e50f3757bacad05c60a318a90d26c1d9020bd09c6133de01c2d2"
+        }
+      },
+      "manifest_sha256": "d89e5b12e5204582103665a6843a5b8d6826a5a2f585056349b4527a0ee9cce5",
+      "slice": "ts-compiler"
+    },
+    "closure-directNamed": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/decoy.ts": {
+          "bytes": 22,
+          "sha256": "957165d8829d031be2084de37e1e79b998f666e2087f96d7f4481b70d72232ac"
+        },
+        "app/use.ts": {
+          "bytes": 37,
+          "sha256": "b44861e6f26656fbdf4a7da36c9116f546af045db935d5d09035f8fab548eadc"
+        },
+        "lib/f.ts": {
+          "bytes": 22,
+          "sha256": "957165d8829d031be2084de37e1e79b998f666e2087f96d7f4481b70d72232ac"
+        },
+        "tsconfig.json": {
+          "bytes": 240,
+          "sha256": "9873472ba805e50f3757bacad05c60a318a90d26c1d9020bd09c6133de01c2d2"
+        }
+      },
+      "manifest_sha256": "a4b411800349369d2de5d19e470ce27c6405efd038ceba73ea97df90aef98e9c",
+      "slice": "ts-compiler"
+    },
+    "closure-localAlias": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/use.ts": {
+          "bytes": 32,
+          "sha256": "38f622f04d5573c0520e702ad7675dc55b361c50a4411c14400dc9041da00792"
+        },
+        "lib/f.ts": {
+          "bytes": 22,
+          "sha256": "957165d8829d031be2084de37e1e79b998f666e2087f96d7f4481b70d72232ac"
+        },
+        "tsconfig.json": {
+          "bytes": 240,
+          "sha256": "9873472ba805e50f3757bacad05c60a318a90d26c1d9020bd09c6133de01c2d2"
+        }
+      },
+      "manifest_sha256": "1b83e1202efd0513e777f3007de1b151d5077f6818bcecc077ca7ef9909eb63d",
+      "slice": "ts-compiler"
+    },
+    "closure-namespaceTS": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/use.ts": {
+          "bytes": 39,
+          "sha256": "80a7c1ffa8aa64a609877b4eae9442b08e7feed4a2865df9f7a9cb1f1999fa73"
+        },
+        "lib/f.ts": {
+          "bytes": 22,
+          "sha256": "957165d8829d031be2084de37e1e79b998f666e2087f96d7f4481b70d72232ac"
+        },
+        "tsconfig.json": {
+          "bytes": 240,
+          "sha256": "9873472ba805e50f3757bacad05c60a318a90d26c1d9020bd09c6133de01c2d2"
+        }
+      },
+      "manifest_sha256": "7985db6197d2428a5b64877d08de73175552771257e6c4b35f2f8e1036e195a2",
+      "slice": "ts-compiler"
+    },
+    "closure-primeNodePrefix": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/use.ts": {
+          "bytes": 82,
+          "sha256": "cca9c59f2812b8bbd7155c3a0e38c5717c43525480d4b5f7e3b49b4142ca2830"
+        },
+        "tsconfig.json": {
+          "bytes": 134,
+          "sha256": "bc4bdbcab208b91e3d1bdb2301727ac7856c512180b4fc4376b9ca8e87d1ac21"
+        }
+      },
+      "manifest_sha256": "b7bf0982b63c0a5d271800cdeaaf4e0113e8cf420b6f10136c41477f2cc413a7",
+      "slice": "ts-compiler"
+    },
+    "closure-relativeRootMissDecoy": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/use.ts": {
+          "bytes": 39,
+          "sha256": "e5a441cef9f5c3361ad32ef6d20675751d5c7cc1f0725e8d615ac7c880bc8855"
+        },
+        "decoys/u/rogue.ts": {
+          "bytes": 22,
+          "sha256": "957165d8829d031be2084de37e1e79b998f666e2087f96d7f4481b70d72232ac"
+        },
+        "tsconfig.json": {
+          "bytes": 136,
+          "sha256": "0aa9f65005ff7a4ef012870265955b3eb5bedeecb5ce3513ed25e2d1cc64af16"
+        }
+      },
+      "manifest_sha256": "1e3184fed950781e2e9f9e8f2dc47b281f93657dabf07f85a8837bcf837a24ae",
+      "slice": "ts-compiler"
+    },
+    "closure-relativeStemCollision": {
+      "expected_recording_files": [
+        "app/use.ts"
+      ],
+      "files": {
+        "app/lib/f.ts": {
+          "bytes": 22,
+          "sha256": "957165d8829d031be2084de37e1e79b998f666e2087f96d7f4481b70d72232ac"
+        },
+        "app/lib/f.tsx": {
+          "bytes": 33,
+          "sha256": "bb1b20baa5ab14518bc50f918e494302e9711974c2400cf33f367be87b24b077"
+        },
+        "app/use.ts": {
+          "bytes": 33,
+          "sha256": "a192e51d5e3349f451cfae5beafd9b958d2dbb3e20e267a1bb784b8e68590ca4"
+        },
+        "tsconfig.json": {
+          "bytes": 191,
+          "sha256": "2f82eff65772cf88e8a6ff0f2609f82045f060abeef3bc503dffcf3ea25401c4"
+        }
+      },
+      "manifest_sha256": "45e62efd45773b7ff9c970f0e95ddeabb3c32a77ed2423bf3435a25b2790d346",
+      "slice": "ts-compiler"
+    },
     "codegen": {
       "expected_recording_files": [
         "generated.go",

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 
-PINS = {'README.md': '178938846c994479bc2f3ab97a74f7072e5d7a46c35c6442a302b3ea4aa510f8', 'SHA256SUMS': '219c0dfa07b76aff0028d8a3ec38c2401fd9de35002500656648b5dbe31d534b', 'family-inventory.json': '4c371757b4b7003a1f2625acf5b867bbc6ae6c4338caf4a70821eff697392e3f', 'labels-core.json': '0441ad33b210e46f7ad1f90d95a8431866d2423fefc88d79220c9595f4b39224', 'labels-ts-compiler.json': '457e93a18ea452b7462182eb8b38473957f363611e9fe6e076987bdf8ab6448d', 'manifest.json': '86c6a108ce088b3be915cad80d2a5be63c168258bea2461decf8fdfcc30701ce', 'node-SHASUMS256.txt': '41f4c8ff7c0634558469d6f6c8744cecf417d3fd0aed5c57b3c2c571335a62dc', 'p0-authority.json': '85921b9d131c642d8066aa9d8bdb9ea2c629bc9f08e9185112162e944e6cab06', 'repeat-key-truth.json': '3fd0ce26ca1f31d9a405112fd833e08f696a7a66d59c3e1ca16a5d16f8ed5a0d', 'ts-toolchain.json': '4c2272fb9ff7ca19a791cb9126108ee070d7ba1a221a68f6d25006ca52f59813'}
+PINS = {'README.md': '178938846c994479bc2f3ab97a74f7072e5d7a46c35c6442a302b3ea4aa510f8', 'SHA256SUMS': '51cc5240a1cd0258301f87b4e6536130c8190fa6c580489b74a5991d1bb9d902', 'family-inventory.json': '4c371757b4b7003a1f2625acf5b867bbc6ae6c4338caf4a70821eff697392e3f', 'labels-core.json': 'afb28da40a7d63d5f45bd27bb6457b12c239b49d53c2ad8ccf9be53fc0e20870', 'labels-ts-compiler.json': 'b64871e261e6abf0cb33395ad332b45859bd7b4b6702905438e3a11774961014', 'manifest.json': '74aba2712509ed616e90b9823de0ff77acfd3e18458db42da159168375ea1a85', 'node-SHASUMS256.txt': '41f4c8ff7c0634558469d6f6c8744cecf417d3fd0aed5c57b3c2c571335a62dc', 'p0-authority.json': '85921b9d131c642d8066aa9d8bdb9ea2c629bc9f08e9185112162e944e6cab06', 'repeat-key-truth.json': '3fd0ce26ca1f31d9a405112fd833e08f696a7a66d59c3e1ca16a5d16f8ed5a0d', 'ts-toolchain.json': '4c2272fb9ff7ca19a791cb9126108ee070d7ba1a221a68f6d25006ca52f59813'}
 STAGES = ("manifest", "file_graph", "relations", "contracts", "derived", "search")
 GO_ROOTS = {"gp", "gp-extra", "lane-mini", "d131-valid", "d131-go-no-pending"}
 OUTSIDE = {
@@ -128,7 +128,7 @@ def load_roster(root: Path, selection: str) -> tuple:
     for subset in slices:
         name = f"labels-{subset}.json"
         doc = read_json(root / name, PINS[name])
-        n = {"core": 167, "ts-compiler": 20}[subset]
+        n = {"core": 169, "ts-compiler": 29}[subset]
         require(doc["schema"] == "p2-link-labels/v2" and doc["slice"] == subset
                 and n == doc["count"] == len(doc["labels"]), "roster count")
         for label in doc["labels"]:
@@ -182,16 +182,7 @@ def check_identity(doc: dict, variant: str, spec: dict, identity: dict) -> None:
     require(doc["platform"] in {"linux/amd64", "linux/arm64"}
             and doc["compiler"] == "go1.27.3"
             and is_hex(doc["binary_sha256"], 64), "wrong Product toolchain")
-    refused = doc.get("worker_refusal")
-    if refused is not None:
-        require(variant in {"mixed-clear", "mixed-held"}
-                and refused["code"] == "jsts-import-closure"
-                and 'rebuild main resolution rule not implemented: JS/TS import closure '
-                    'for "neutral" in "unrelated.ts"' in refused["detail"]
-                and tuple(doc["stages"]) == STAGES[:2]
-                and doc["cuts"] is None and doc["raw_first_offer"] is None,
-                "unexpected worker refusal or published cut")
-        return
+    require("worker_refusal" not in doc, "unexpected worker refusal")
     require(tuple(doc["stages"]) == STAGES, "missing/failed Product stage")
     stages = ["relations", "search"]
     if variant == "contract-match":
@@ -380,17 +371,22 @@ def withheld(row: dict, label: dict, nodes: dict) -> bool:
 def bucket_results(labels: list, rows: list, nodes: dict) -> tuple:
     digits = {label["id"]: "U" for label in labels}
     eligible = {label["id"]: [] for label in labels}
-    wrong = []
+    wrong, unscored = [], Counter()
     for row in rows:
         candidates = [x for x in labels if matches(row, x, nodes)]
         if candidates:
             for x in candidates:
                 eligible[x["id"]].append(row_key(row))
         elif not any(withheld(row, x, nodes) for x in labels):
-            wrong.append(row_key(row))
             attributable = [x for x in labels if endpoint(
                 row["from"], x["source"], nodes, x["language"]
             )]
+            # A member_of row names its own source's owner; at a method's line
+            # a receiver parameter's membership says nothing about the method.
+            if not attributable and row["kind"] == "member_of":
+                unscored[row["kind"]] += 1
+                continue
+            wrong.append(row_key(row))
             for x in attributable or labels:
                 digits[x["id"]] = "W"
     # Without a column/slot witness, assignment is unknown if more than one
@@ -403,7 +399,7 @@ def bucket_results(labels: list, rows: list, nodes: dict) -> tuple:
                 digits[eid] = "C"
         elif options:
             unknown.append({"id": eid, "candidate_row_keys": options})
-    return digits, wrong, unknown
+    return digits, wrong, unknown, unscored
 
 
 def summarize(labels: list, results: dict) -> dict:
@@ -481,7 +477,8 @@ def score_cut(cut: dict, labels: list) -> dict:
         ):
             tripwire.append(row)
     for key, cohort in scoped.items():
-        digits, wrong, unknown = bucket_results(cohort, rows[key], cut["nodes"])
+        digits, wrong, unknown, unscored = bucket_results(cohort, rows[key], cut["nodes"])
+        unjudged.update(unscored)
         require(not results.keys() & digits.keys(), "duplicate scored occurrence")
         results.update(digits)
         contradictions.extend(wrong)
@@ -492,7 +489,12 @@ def score_cut(cut: dict, labels: list) -> dict:
                               "minimum_multiplicity_deficit": max(0, len(unknown) - len(possible))})
         for x in cohort:
             eid = x["id"]
-            origins[eid].update(r.get("origin", "<absent>") for r in rows[key])
+            origins[eid].update(
+                r.get("origin", "<absent>") for r in rows[key]
+                if r["kind"] != "member_of" or endpoint(
+                    r["from"], x["source"], cut["nodes"], x["language"]
+                )
+            )
             verdict = digits[eid]
             if verdict == "W" or (x["mandatory"] and x["mode"] == "positive"
                                   and verdict != "C"):
@@ -722,14 +724,121 @@ def check_truth(roster: Path, variants: dict, labels: dict,
                 "TS compiler runtime or diagnostics")
         require(ts["files"] == variants["ts"]["files"] and
                 ts["config"] == variants["ts"]["files"]["tsconfig.json"]["sha256"]
-                and bool(ts["libs"]) and all(libs.get(k) == h
-                for k, h in ts["libs"].items()), "TS compiler inputs")
+                and bool(ts["libs"])
+                and all(k in libs and libs[k] == h
+                        for k, h in ts["libs"].items()), "TS compiler inputs")
         index = compiler_index(ts["facts"])
         for x in labels["ts"]:
             if x["mode"] != "outside":
                 require(ts_truth(x, index), f"TS truth mismatch {x['id']} {x['site']}")
         facts_count["ts"] = len(ts["facts"])
     return facts_count
+
+
+def check_closure_truth(roster: Path, variants: dict, labels: dict,
+                        product: Path, custody: dict, ts_file: Path | None,
+                        artifact_manifest: Path | None) -> None:
+    cohort = {v: xs for v, xs in labels.items() if v.startswith("closure-")}
+    if not cohort:
+        return
+    require(len(cohort) == 9, "closure label inventory")
+    identity = check_custody(custody)
+    pin = custody.get("artifact_manifest_sha256")
+    require(artifact_manifest is not None and is_hex(pin, 64),
+            "missing verified closure artifact manifest pin")
+    manifest = read_json(artifact_manifest, pin)
+    fields = {"P2_REPOSITORY": "repository", "P2_RUN": "run_id",
+              "P2_ATTEMPT": "run_attempt", "P2_JOB": "job",
+              "P2_H": "head_under_test", "P2_TREE": "tree_under_test",
+              "P2_EXECUTION": "workflow_commit", "P2_RECIPE_SHA": "recipe_sha256"}
+    require(manifest["schema"] == "fork-p2-evidence/v1" and manifest["slice"] == "all"
+            and manifest["recipe_outcome"] == "success"
+            and all(str(manifest[field]) == identity[key] for key, field in fields.items()),
+            "closure artifact run/head identity")
+    members = {item["path"]: item for item in manifest["files"]}
+    require(len(members) == len(manifest["files"]), "duplicate artifact member")
+    ts_pin = custody["ts_facts_sha256"]
+    require(members["ts-facts.json"]["sha256"] == ts_pin,
+            "closure and legacy TS artifact mismatch")
+    legacy = compiler_receipt(ts_file, ts_pin, identity)
+    toolchain = read_json(roster / "ts-toolchain.json", PINS["ts-toolchain.json"])
+    witness = roster.parent / "closure-witness"
+    index = read_json(witness / "compiler-case-index.json",
+                      "2cc78ab564879908dc05c6f1342f60a086af83a4edb0841641a03994fccea298")
+    cases = {entry["name"]: entry for entry in index["cases"]}
+    imports = {"relativeRootMissDecoy": b"'../lib/u'", "primeNodePrefix": b"'node:fs'"}
+
+    for variant, xs in sorted(cohort.items()):
+        case = variant.removeprefix("closure-")
+        require(len(xs) == 1 and xs[0]["basis"] == "ts-compiler-closure-witness"
+                and xs[0]["relation"] == "calls" and xs[0]["language"] == "ts",
+                f"closure label {case}")
+        label = xs[0]
+        case_dir = witness / "compiler-fixtures" / case
+        entry = cases[case]
+        expectation = read_json(case_dir / "expect.json", entry["expect_sha256"])
+        sealed = read_json(case_dir / "manifest.json", entry["manifest_sha256"])
+        name = f"closure-facts/{case}.json"
+        require(name in members and is_hex(members[name]["sha256"], 64),
+                f"missing closure artifact member pin {case}")
+        receipt = compiler_receipt(artifact_manifest.parent / "files" / name,
+                                   members[name]["sha256"], None)
+        require(receipt["schema"] == "p2-ts-facts/v1"
+                and receipt["expectation"] == expectation
+                and expectation["name"] == case
+                and expectation["caller"] == label["site"]["path"],
+                f"closure case/expectation {case}")
+        runtime = ("platform", "arch", "node", "node_sha256", "compiler",
+                   "compiler_sha256")
+        libs = {name: pin for name, pin in
+                toolchain["compiler_and_lib_sha256"].items()
+                if name.endswith(".d.ts")}
+        require(all(receipt[k] == legacy[k] for k in runtime)
+                and receipt["libs"]
+                and all(name in libs and libs[name] == pin
+                        for name, pin in receipt["libs"].items()),
+                f"closure compiler runtime/library hashes {case}")
+        spec = variants[variant]
+        files = spec["files"]
+        require(receipt["files"] == sealed["variants"]["ts"]["files"] == files
+                and receipt["config"] == files["tsconfig.json"]["sha256"],
+                f"closure fixture/config map {case}")
+        product_name = f"{variant}.json"
+        product_pin = custody["product_sha256"][product_name]
+        require(is_hex(product_pin, 64)
+                and members[f"product/{product_name}"]["sha256"] == product_pin,
+                f"closure Product artifact member {case}")
+        check_identity(read_json(product / product_name, product_pin),
+                       variant, spec, identity)
+        caller = expectation["caller"]
+        facts = receipt["facts"]
+        calls = [f for f in facts if f["role"] == "call" and f["site"]["path"] == caller]
+        require(len(calls) == 1 and span_key(calls[0]["site"]) == span_key(label["site"]),
+                f"closure caller span {case}")
+        diagnostics = receipt["diagnostics"]
+        expected_codes = expectation["diagnostic_codes"]
+        require({d["code"] for d in diagnostics} == set(expected_codes),
+                f"closure diagnostic codes {case}")
+        if label["mode"] == "positive":
+            target, = label["targets"]
+            require(expectation["compiler_target"] == f'{target["path"]}::{target["text"]}'
+                    and any(span_key(o["declaration"]) == span_key(target)
+                            for o in calls[0]["objects"]),
+                    f"closure declaration span {case}")
+        else:
+            literal = imports[case]
+            data = (roster / "fixtures" / variant / caller).read_bytes()
+            data.decode("ascii")  # These sealed diagnostic positions are also UTF-8 offsets.
+            start = data.index(literal)
+            end = start + len(literal)
+            require(len(expected_codes) == 1, f"closure unresolved import code {case}")
+            expected_code, = expected_codes
+            require(label["mode"] == "ambiguous" and expectation["compiler_target"] is None
+                    and any(f["role"] == "module" and f["target"] is None
+                            and span_key(f["site"]) == (caller, start, end) for f in facts)
+                    and any(d["code"] == expected_code and d["path"] == caller
+                            and d["start"] == start and d["length"] == end - start
+                            for d in diagnostics), f"closure unresolved import diagnostic {case}")
 
 
 def first_offer(receipt: dict, spec: dict, cut: dict, labels: list) -> dict:
@@ -787,21 +896,6 @@ def check_custody(custody: dict) -> dict:
 
 def score_variant(doc: dict, variant: str, spec: dict, labels: list,
                   repeat: dict) -> list:
-    refused = doc.get("worker_refusal")
-    if refused is not None:
-        cuts = []
-        for stage in ("relations", "search"):
-            result = score_cut({"stage": stage, "edges": [], "nodes": {}}, labels)
-            require(all(v == "U" for v in result["label_verdicts"].values()),
-                    "unexpected non-U label for refused worker")
-            result["stage_available"] = False
-            result["worker_refusal"] = refused
-            result["mandatory_failures"] = [
-                {"id": x["id"], "verdict": "U", "reason": refused["code"]}
-                for x in labels if x["mandatory"]
-            ]
-            cuts.append(result)
-        return cuts
     raw = doc.get("raw_first_offer")
     require((variant == repeat["source_variant"]) == (raw is not None),
             "unexpected or missing first-offer evidence")
@@ -899,6 +993,7 @@ def main() -> int:
     cli.add_argument("--product", type=Path)
     cli.add_argument("--custody", type=Path)
     cli.add_argument("--custody-sha256")
+    cli.add_argument("--artifact-manifest", type=Path)
     args = cli.parse_args()
     try:
         variants, labels = load_roster(args.roster, args.slice)
@@ -914,6 +1009,8 @@ def main() -> int:
         custody = read_json(args.custody, args.custody_sha256)
         truth = check_truth(args.roster, variants, labels, args.go_dir,
                             args.ts_file, custody)
+        check_closure_truth(args.roster, variants, labels, args.product, custody,
+                            args.ts_file, args.artifact_manifest)
         repeat = read_json(args.roster / "repeat-key-truth.json",
                            PINS["repeat-key-truth.json"])
         report = score(variants, labels, args.product, custody, repeat)

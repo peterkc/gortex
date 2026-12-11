@@ -1,0 +1,1 @@
+{"allow_ambient_module": false, "caller": "app/use.ts", "compiler_target": "packages/pkg/src/index.ts::F", "diagnostic_codes": [], "name": "workspace", "policy_basis": "Compiler resolves its configured fixture path. The Gortex call closure now withholds non-relative workspace imports.", "want": "unresolved::F"}

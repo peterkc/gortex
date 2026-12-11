@@ -1,0 +1,1 @@
+{"compilerOptions": {"allowJs": true, "baseUrl": "./lib/local", "checkJs": true, "ignoreDeprecations": "6.0", "jsx": "preserve", "module": "ESNext", "moduleResolution": "Bundler", "noEmit": true, "strict": true, "target": "ES2022", "types": []}}
