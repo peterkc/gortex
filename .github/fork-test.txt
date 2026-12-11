@@ -1,0 +1,6 @@
+# b4 lifecycle commit 1 fix bb623464 on J 3e732a08: focused GREEN (race) from impl c1/SELECTORS.txt 771fc62a (7 new + 12 existing internal/mcp read controls, one package per job) + ./internal/graph whole (fence)
+race true
+timeout 40
+pkg ./internal/mcp ^(TestRebuildPilotRefusesStaleBase|TestRebuildPilotStalenessPrecedesSummaryValidator|TestRebuildPilotKeepsNonStaleRefusals|TestRebuildPilotNoSelectionKeepsNativeBytes|TestRebuildPilotMissingSnapshotRefusesWithoutDispatch|TestRebuildPilotExportChecksPinBeforeViewRefusal|TestRebuildPilotStaleBaseDrainsAfterCancellation)$
+pkg ./internal/mcp/ ^(TestRebuildMCPExportCypherFacade|TestRebuildMCPExportCypherWire|TestRebuildMCPFindFilesScopeAndRefusal|TestRebuildMCPReadPinAcrossPublish|TestRebuildMCPReadRefusals|TestRebuildMCPTracePathMixedAndCapabilities|TestRebuildMCPTracePathStagesAndLease|TestRebuildMVPFileSummaryTaggedFormats|TestRebuildMVPPilotCursorReplaySameWitness|TestRebuildMVPPilotRefusalPrecedence|TestRebuildMVPPilotRegistryAllowlist|TestRebuildMVPPilotSymbolModesRefuse)$
+pkg ./internal/graph .
