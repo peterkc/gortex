@@ -1,0 +1,19 @@
+# candidate r7 fd375a05 = r6 f90a8670 + one commit carrying the reviewed fix chain 57274f81..35f18e34 (frozen colon-probe miss, Promise spawn miss, builtin Tests seal proof), joined stack CI set (race): same 14 lines as r6's 6f4d45b1
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/graph .
+pkg ./internal/query .
+pkg ./internal/graph/store_pebble .
+pkg ./internal/resolver .
+pkg ./internal/parser .
+pkg ./internal/parser/languages .
+pkg ./internal/parser/tsalias .
+pkg ./internal/pathkey .
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
