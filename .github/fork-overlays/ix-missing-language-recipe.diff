@@ -1,0 +1,11 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -78,6 +78,7 @@
+ 				bound.Incarnation = incarnation
+ 				bound.ParseDir = filepath.Join(lease, "parse")
+ 				bound.Recipes = rebuildRouteLanguageRecipes(bound.BaseRecipe, inputs)
++				delete(bound.Recipes, "javascript")
+ 				return runRebuildBuildOffers(ctx, exe, args, lease, headDir, bound, cfg, inputs, offer, process)
+ 			})
+ 		})

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -552,7 +552,7 @@
+ 	}
+ 	prior := r.serving
+ 	r.serving = next
+-	if ready {
++	if false && ready {
+ 		r.refusal = nil
+ 	}
+ 	next.refs++

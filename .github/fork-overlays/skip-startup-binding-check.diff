@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -426,7 +426,7 @@
+ 	if digest != saved.WitnessDigest || w.Version() != saved.Version {
+ 		return Witness{}, ErrStaleBase
+ 	}
+-	if snap.publicationBinding.id == (PublicationID{}) || snap.publicationBinding.digest != digest {
++	if false && (snap.publicationBinding.id == (PublicationID{}) || snap.publicationBinding.digest != digest) {
+ 		return Witness{}, ErrPublicationWitness
+ 	}
+ 	if w.Profile != FullProfile {

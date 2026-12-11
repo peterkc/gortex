@@ -1,0 +1,18 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -515,13 +515,9 @@
+ 		return nil, nil, ErrNotPublished
+ 	}
+ 	h.refs++
+-	r.joined.Add(1)
+ 	r.mu.Unlock()
+ 
+-	release := sync.OnceFunc(func() {
+-		r.drop(h)
+-		r.joined.Done()
+-	})
++	release := sync.OnceFunc(func() { r.drop(h) })
+ 	snap := h.head.OpenSnapshotWithPublicationID()
+ 	_, id, err := snap.PublicationWithID()
+ 	if err == nil && id == (PublicationID{}) {

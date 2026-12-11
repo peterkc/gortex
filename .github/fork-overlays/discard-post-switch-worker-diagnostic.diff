@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -325,7 +325,7 @@
+ 		// faults after this point are diagnostics, not failed publications.
+ 		r.mu.Lock()
+ 		if r.active == activation {
+-			r.workerErr = err
++			r.workerErr = nil
+ 		}
+ 		r.mu.Unlock()
+ 		return true, nil

@@ -1,0 +1,15 @@
+diff --git a/internal/graph/store_pebble/route_owner.go b/internal/graph/store_pebble/route_owner.go
+--- a/internal/graph/store_pebble/route_owner.go
++++ b/internal/graph/store_pebble/route_owner.go
+@@ -146,10 +146,7 @@
+ 		return ErrStaleBase
+ 	}
+ 	if checkComplete != nil {
+-		if w.Stage != StageSearch {
+-			return nil
+-		}
+-		if err := checkComplete(w, receipt); err != nil {
++		if err := checkComplete(w, receipt); w.Stage == StageSearch && err != nil {
+ 			return err
+ 		}
+ 	}

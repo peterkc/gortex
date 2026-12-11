@@ -1,0 +1,21 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -8,7 +8,6 @@
+ 	"io"
+ 	"os"
+ 	"path/filepath"
+-	"runtime"
+ 	"strconv"
+ 
+ 	"github.com/zeebo/blake3"
+@@ -38,9 +37,6 @@
+ 	logger *zap.Logger, exe string, args []string, leases string,
+ 	seed func(store_pebble.HeadDigest) store_pebble.HeadDigest, process func(pid int, started bool),
+ ) error {
+-	if runtime.GOOS == "windows" {
+-		return errRebuildBuildUnsupported
+-	}
+ 	err := owner.Start(ctx, func(ctx context.Context) (store_pebble.RouteCheckoutIdentity, error) {
+ 		return ObserveRebuildCheckout(ctx, root)
+ 	}, func(ctx context.Context, consume func(store_pebble.Witness, store_pebble.RouteWorker) error) (err error) {

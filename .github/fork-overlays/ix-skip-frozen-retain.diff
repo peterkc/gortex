@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_build_worker.go b/internal/indexer/rebuild_build_worker.go
+--- a/internal/indexer/rebuild_build_worker.go
++++ b/internal/indexer/rebuild_build_worker.go
+@@ -126,7 +126,7 @@
+ 	defer stop()
+ 	err = receiveRebuildStageOffers(ctx, lease, req, out, acks, func(ctx context.Context, tables store_pebble.StageTables, ack func() error) error {
+ 		return offer(ctx, tables, func() error {
+-			if tables.Witness.Stage == store_pebble.StageManifest {
++			if tables.Witness.Stage == 0 {
+ 				if err := retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(tables.Witness.FrozenInputs)); err != nil {
+ 					return fmt.Errorf("%w: retain the manifest's frozen inputs: %w", ErrRebuildWorker, err)
+ 				}

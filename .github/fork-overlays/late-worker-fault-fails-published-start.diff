@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -328,7 +328,7 @@
+ 			r.workerErr = err
+ 		}
+ 		r.mu.Unlock()
+-		return true, nil
++		return false, err
+ 	}
+ 	if err == nil {
+ 		err = ErrNotPublished

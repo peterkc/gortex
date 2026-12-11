@@ -1,0 +1,22 @@
+diff --git a/internal/indexer/rebuild_build_worker.go b/internal/indexer/rebuild_build_worker.go
+--- a/internal/indexer/rebuild_build_worker.go
++++ b/internal/indexer/rebuild_build_worker.go
+@@ -259,13 +259,11 @@
+ 			return fmt.Errorf("%w: invalid stage directory", errRebuildBuildWire)
+ 		}
+ 		tables := store_pebble.StageTables{Dir: dir, Files: r.Files, Base: r.Base, Witness: r.Witness, Incarnation: req.Incarnation}
+-		if err := offer(ctx, tables, func() error {
+-			if _, err := acks.Write([]byte{rebuildStageAck}); err != nil {
+-				return fmt.Errorf("%w: acknowledge %s: %w", ErrRebuildWorker, want, err)
+-			}
+-			return nil
+-		}); err != nil {
+-			return err
++		if err := offer(ctx, tables, func() error { return nil }); err != nil {
++			return err
++		}
++		if _, err := acks.Write([]byte{rebuildStageAck}); err != nil {
++			return fmt.Errorf("%w: acknowledge %s: %w", ErrRebuildWorker, want, err)
+ 		}
+ 		next++
+ 	}

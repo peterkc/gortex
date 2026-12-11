@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -126,7 +126,7 @@
+ 		if current.Profile != FullProfile {
+ 			return ErrStaleBase
+ 		}
+-		if reusableRoute(checked) && current.Version() == checked.Version() && current.FrozenInputs == checked.FrozenInputs {
++		if false && reusableRoute(checked) && current.Version() == checked.Version() && current.FrozenInputs == checked.FrozenInputs {
+ 			return nil
+ 		}
+ 		stale = checked.Stage != 0
