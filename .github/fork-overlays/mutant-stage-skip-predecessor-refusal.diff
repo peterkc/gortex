@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -264,7 +264,7 @@
+ 		}
+ 	case "product-1", "compare":
+ 		left, err = ac89ReadArmSeal(out, "product", os.Getenv("AC89_PRODUCT_SEAL_SHA256"), binding)
+-		if err != nil {
++		if err != nil && stage == "compare" {
+ 			return err
+ 		}
+ 		if stage == "compare" {

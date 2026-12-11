@@ -1,0 +1,13 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -329,9 +329,6 @@
+ 	got := seal.Binding
+ 	if got.HUT != binding.HUT || got.HUTTree != binding.HUTTree {
+ 		return seal, fmt.Errorf("%s seal HUT or tree differs", stage)
+-	}
+-	if got.ManifestSHA256 != binding.ManifestSHA256 {
+-		return seal, fmt.Errorf("%s seal manifest SHA-256 differs", stage)
+ 	}
+ 	if got.SetupSHA256 != binding.SetupSHA256 {
+ 		return seal, fmt.Errorf("%s seal setup SHA-256 differs", stage)

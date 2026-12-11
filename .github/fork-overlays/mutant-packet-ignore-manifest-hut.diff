@@ -1,0 +1,13 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -167,9 +167,6 @@
+ }
+ 
+ func ac89CheckPacketH(manifest ac89Manifest, driver string, git func(...string) ([]byte, error)) error {
+-	if manifest.HUT != ac89H {
+-		return fmt.Errorf("AC-89 manifest HUT differs: got %q, want %s", manifest.HUT, ac89H)
+-	}
+ 	lineage, err := git("rev-list", "--parents", "-n1", "HEAD")
+ 	if err != nil {
+ 		return fmt.Errorf("read driver checkout lineage: %w", err)
