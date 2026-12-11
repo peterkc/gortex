@@ -732,6 +732,8 @@ func TestRebuildFunctionPromiseSpawnFamily(t *testing.T) {
 		{"dollar", func(e *graph.Edge) { e.To = "unresolved::Promise.$custom2" }, true},
 		{"unicode", func(e *graph.Edge) { e.To = "unresolved::Promise.π2\u0301" }, true},
 		{"unicode-id", func(e *graph.Edge) { e.To = "unresolved::Promise.℘·\u200c\u200d" }, true},
+		{"underscore", func(e *graph.Edge) { e.To = "unresolved::Promise._custom" }, true},
+		{"unicode-nl-mc-pc", func(e *graph.Edge) { e.To = "unresolved::Promise.\u216b\u0903\u203f" }, true},
 		{"keyword", func(e *graph.Edge) { e.To = "unresolved::Promise.default" }, true},
 		{"wrong-mode", func(e *graph.Edge) { e.Meta["mode"] = "async" }, false},
 		{"missing-mode", func(e *graph.Edge) { delete(e.Meta, "mode") }, false},
