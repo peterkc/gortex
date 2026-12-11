@@ -12,12 +12,12 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 )
 
-// routeCatalog is the store-level switch. One owner opens it and pins both
-// heads through the switch. Startup path checks and cleanup belong to the
-// daemon lifecycle; this store is not wired to the live catalog.
+// routeCatalog is the store-level switch. LiveRoute opens it and pins both
+// heads through the switch; the daemon owns the route's lifetime.
 type routeCatalog struct {
-	db *pebble.DB
-	mu sync.Mutex // serializes catalog read/check/write
+	db  *pebble.DB
+	set func([]byte, []byte, *pebble.WriteOptions) error
+	mu  sync.Mutex // serializes catalog read/check/write
 }
 
 type routeLocator struct {
@@ -37,6 +37,7 @@ func (r routeLocator) conflicts(other routeLocator) bool {
 }
 
 type routeCheckout struct {
+	Identity           *RouteCheckoutIdentity `json:",omitempty"`
 	Incarnation        string
 	Serving, Candidate routeLocator
 	Publication        LocalPublicationRecord
@@ -54,7 +55,7 @@ func openRouteCatalog(path string) (*routeCatalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &routeCatalog{db: db}, nil
+	return &routeCatalog{db: db, set: db.Set}, nil
 }
 
 func (c *routeCatalog) Close() error { return c.db.Close() }
@@ -99,7 +100,7 @@ func (c *routeCatalog) save(ctx context.Context, checkout string, row routeCheck
 	if err != nil {
 		return err
 	}
-	return c.db.Set(routeCatalogKey(checkout), raw, pebble.Sync)
+	return c.set(routeCatalogKey(checkout), raw, pebble.Sync)
 }
 
 // initCheckout stands in for the future track transaction. It never replaces
@@ -191,8 +192,19 @@ func (c *routeCatalog) switchHead(ctx context.Context, checkout, incarnation str
 	}
 	row.Serving, row.Candidate, row.Publication = candidate, routeLocator{}, publication
 	row.LastGood = false
-	return c.save(ctx, checkout, row)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.save(ctx, checkout, row); err != nil {
+		return &routeSwitchWriteError{err}
+	}
+	return nil
 }
+
+// A failed synced write does not prove that the candidate was unselected.
+type routeSwitchWriteError struct{ error }
+
+func (e *routeSwitchWriteError) Unwrap() error { return e.error }
 
 func headMatchesLocator(h *Head, incarnation string, locator routeLocator) bool {
 	return h != nil && h.incarnation == incarnation && h.directory == locator.Directory

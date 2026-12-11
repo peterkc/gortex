@@ -49,8 +49,27 @@ func runRebuildBuild(
 func runRebuildBuildProcess(
 	ctx context.Context, exe string, args []string, lease, headDir string, req rebuildBuildRequest,
 	cfg config.IndexConfig, inputs []rebuildInput, publish func(context.Context, store_pebble.StageTables) error,
+) error {
+	var offer store_pebble.RouteOffer
+	if publish != nil {
+		offer = func(ctx context.Context, tables store_pebble.StageTables, retain, ack func() error) error {
+			if err := retain(); err != nil {
+				return err
+			}
+			if err := publish(ctx, tables); err != nil {
+				return err
+			}
+			return ack()
+		}
+	}
+	return runRebuildBuildOffers(ctx, exe, args, lease, headDir, req, cfg, inputs, offer, nil)
+}
+
+func runRebuildBuildOffers(
+	ctx context.Context, exe string, args []string, lease, headDir string, req rebuildBuildRequest,
+	cfg config.IndexConfig, inputs []rebuildInput, offer store_pebble.RouteOffer, process func(pid int, started bool),
 ) (err error) {
-	if !filepath.IsAbs(exe) || !filepath.IsAbs(lease) || !filepath.IsAbs(headDir) || publish == nil {
+	if !filepath.IsAbs(exe) || !filepath.IsAbs(lease) || !filepath.IsAbs(headDir) || offer == nil {
 		return fmt.Errorf("%w: binary, build lease, head directory or publisher", errRebuildBuildWire)
 	}
 	if err := writeRebuildBuildRequest(ctx, lease, req, cfg, inputs); err != nil {
@@ -76,6 +95,7 @@ func runRebuildBuildProcess(
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("%w: start process: %w", ErrRebuildWorker, errors.Join(err, childOut.Close()))
 	}
+	pid := cmd.Process.Pid
 	completed := false
 	defer func() {
 		// On panic or Goexit, the named error may still be nil while the
@@ -83,7 +103,11 @@ func runRebuildBuildProcess(
 		if !completed {
 			cancel()
 		}
-		if waitErr := cmd.Wait(); waitErr != nil {
+		waitErr := cmd.Wait()
+		if process != nil {
+			process(pid, false)
+		}
+		if waitErr != nil {
 			exit := fmt.Errorf("%w: child exit: %w", ErrRebuildWorker, waitErr)
 			if last := diagnostic.lastLine(); last != "" {
 				exit = fmt.Errorf("%w; last stderr line: %q", exit, last)
@@ -91,18 +115,24 @@ func runRebuildBuildProcess(
 			err = errors.Join(err, exit)
 		}
 	}()
-	if err := childOut.Close(); err != nil {
-		return err
+	closeErr := childOut.Close()
+	if process != nil {
+		process(pid, true)
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	stop := context.AfterFunc(ctx, func() { _ = out.Close() })
 	defer stop()
-	err = receiveRebuildStages(ctx, lease, req, out, acks, func(ctx context.Context, tables store_pebble.StageTables) error {
-		if tables.Witness.Stage == store_pebble.StageManifest {
-			if err := retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(tables.Witness.FrozenInputs)); err != nil {
-				return fmt.Errorf("%w: retain the manifest's frozen inputs: %w", ErrRebuildWorker, err)
+	err = receiveRebuildStageOffers(ctx, lease, req, out, acks, func(ctx context.Context, tables store_pebble.StageTables, ack func() error) error {
+		return offer(ctx, tables, func() error {
+			if tables.Witness.Stage == store_pebble.StageManifest {
+				if err := retainRebuildInputSidecar(ctx, headDir, lease, rebuildDigest(tables.Witness.FrozenInputs)); err != nil {
+					return fmt.Errorf("%w: retain the manifest's frozen inputs: %w", ErrRebuildWorker, err)
+				}
 			}
-		}
-		return publish(ctx, tables)
+			return nil
+		}, ack)
 	})
 	completed = err == nil
 	return err
@@ -143,6 +173,18 @@ func (d *rebuildWorkerDiagnostic) lastLine() string {
 func receiveRebuildStages(
 	ctx context.Context, lease string, req rebuildBuildRequest, in io.Reader, acks io.Writer,
 	publish func(context.Context, store_pebble.StageTables) error,
+) error {
+	return receiveRebuildStageOffers(ctx, lease, req, in, acks, func(ctx context.Context, tables store_pebble.StageTables, ack func() error) error {
+		if err := publish(ctx, tables); err != nil {
+			return err
+		}
+		return ack()
+	})
+}
+
+func receiveRebuildStageOffers(
+	ctx context.Context, lease string, req rebuildBuildRequest, in io.Reader, acks io.Writer,
+	offer func(context.Context, store_pebble.StageTables, func() error) error,
 ) error {
 	order := store_pebble.CoreStages()
 	relations := slices.Index(order[:], store_pebble.StageRelations)
@@ -217,11 +259,13 @@ func receiveRebuildStages(
 			return fmt.Errorf("%w: invalid stage directory", errRebuildBuildWire)
 		}
 		tables := store_pebble.StageTables{Dir: dir, Files: r.Files, Base: r.Base, Witness: r.Witness, Incarnation: req.Incarnation}
-		if err := publish(ctx, tables); err != nil {
+		if err := offer(ctx, tables, func() error {
+			if _, err := acks.Write([]byte{rebuildStageAck}); err != nil {
+				return fmt.Errorf("%w: acknowledge %s: %w", ErrRebuildWorker, want, err)
+			}
+			return nil
+		}); err != nil {
 			return err
-		}
-		if _, err := acks.Write([]byte{rebuildStageAck}); err != nil {
-			return fmt.Errorf("%w: acknowledge %s: %w", ErrRebuildWorker, want, err)
 		}
 		next++
 	}

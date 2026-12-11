@@ -1,0 +1,365 @@
+package indexer
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+)
+
+func TestRebuildRouteCheckedRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the live rebuild route is not supported on Windows")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	root := t.TempDir()
+	builderGit(t, root, "init", "-b", "trial")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "main.ts"), []byte("export function LifecycleTarget() { return 7; }\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "extra.js"), []byte("export function LifecycleJS() { return 9; }\n"), 0o600))
+	builderGit(t, root, "add", "--", "extra.js", "main.ts")
+	builderGit(t, root, "-c", "user.name=Gortex", "-c", "user.email=gortex@example.invalid", "commit", "-qm", "source")
+	identity, err := ObserveRebuildCheckout(ctx, root)
+	require.NoError(t, err)
+	require.Equal(t, "refs/heads/trial", identity.Ref)
+	require.Equal(t, builderGit(t, root, "rev-parse", "HEAD"), identity.Commit)
+	root = identity.Root
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(root, alias))
+	aliased, err := ObserveRebuildCheckout(ctx, alias)
+	require.NoError(t, err)
+	require.Equal(t, identity, aliased)
+	nested := filepath.Join(root, "nested")
+	require.NoError(t, os.Mkdir(nested, 0o700))
+	_, err = ObserveRebuildCheckout(ctx, nested)
+	require.ErrorIs(t, err, store_pebble.ErrStaleBase)
+	require.NoError(t, os.Remove(nested))
+	state, leases := t.TempDir(), t.TempDir()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
+	args := []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}
+	logger, cfg := zap.NewNop(), config.Default().Index
+	t.Setenv(config.LocalTemporalOptInEnv, "true")
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".gortex"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".gortex", "temporal-allowlist.yaml"), []byte("env_helpers: [CheckoutHelper]\n"), 0o600))
+	cfg.Grammars = []config.GrammarSpec{{}} // ignored, with a warning during registration
+
+	var checkedDir string
+	checks := 0
+	open := func(t *testing.T) *store_pebble.LiveRoute {
+		t.Helper()
+		r, err := store_pebble.OpenLiveRoute(state, identity, func(ctx context.Context, dir string, w store_pebble.Witness) error {
+			checkedDir = dir
+			checks++
+			return VerifyRebuildFrozenInputs(ctx, dir, w)
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, r.Stop()) })
+		return r
+	}
+	read := func(r *store_pebble.LiveRoute) (store_pebble.Witness, store_pebble.PublicationID) {
+		t.Helper()
+		snap, release, err := r.Pin(identity)
+		require.NoError(t, err)
+		defer release()
+		defer func() { require.NoError(t, snap.Close()) }()
+		w, id, err := snap.PublicationWithID()
+		require.NoError(t, err)
+		require.NotZero(t, id)
+		require.Equal(t, store_pebble.FullProfile, w.Profile)
+		require.Equal(t, store_pebble.StageSearch, w.Stage)
+		require.NotNil(t, w.Contracts)
+		require.NotNil(t, w.Relations)
+		require.True(t, w.UsesGitIgnorePolicy)
+		require.NotZero(t, w.FrozenInputs)
+		require.Len(t, snap.FindNodesByName("LifecycleTarget"), 1)
+		require.Len(t, snap.FindNodesByName("LifecycleJS"), 1)
+		require.NoError(t, snap.ReadError())
+		return w, id
+	}
+	assertNoLease := func() {
+		t.Helper()
+		entries, err := os.ReadDir(leases)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+	}
+	assertRefused := func(t *testing.T, r *store_pebble.LiveRoute, observed store_pebble.RouteCheckoutIdentity, cause error) {
+		t.Helper()
+		snap, release, err := r.Pin(observed)
+		if release != nil {
+			defer release()
+		}
+		if snap != nil {
+			defer snap.Close()
+		}
+		require.ErrorIs(t, err, cause)
+		require.Nil(t, snap)
+		require.Nil(t, release)
+	}
+	earlier := func(seed store_pebble.HeadDigest) store_pebble.HeadDigest {
+		seed[0] ^= 1
+		return seed
+	}
+	var events []int
+	observeProcess := func(pid int, started bool) {
+		if !started {
+			pid = -pid
+		}
+		events = append(events, pid)
+	}
+	r := open(t)
+	require.NoError(t, startRebuildRoute(ctx, r, root, cfg, logger, exe, args, leases, earlier, observeProcess))
+	require.Len(t, events, 2)
+	require.Positive(t, events[0])
+	require.Equal(t, -events[0], events[1], "wait reaped the started process")
+	old, oldID := read(r)
+	require.NoError(t, r.Stop())
+	oldDir := checkedDir
+	oldSidecar := retainedRebuildInputPath(oldDir, rebuildDigest(old.FrozenInputs))
+	oldBytes, err := os.ReadFile(oldSidecar)
+	require.NoError(t, err)
+	assertNoLease()
+
+	// Replay the same earlier build policy. Capture is needed to compare it,
+	// but the worker offer and creation of a new publication are forbidden.
+	events = nil
+	checks = 0
+	r = open(t)
+	require.NoError(t, startRebuildRoute(ctx, r, alias, cfg, logger, exe, args, leases, earlier, observeProcess))
+	require.Empty(t, events)
+	require.Equal(t, 1, checks, "the persisted checked publication was verified on reopen")
+	warm, warmID := read(r)
+	require.Equal(t, old, warm)
+	require.Equal(t, oldID, warmID)
+	assertNoLease()
+	require.NoError(t, r.Stop())
+
+	// Registration runs after opening the source but before freezing policy.
+	// Repoint the alias only across that read, then restore it for later observations.
+	redirect, restore := alias+".redirect", alias+".restore"
+	require.NoError(t, os.Symlink(t.TempDir(), redirect))
+	require.NoError(t, os.Symlink(root, restore))
+	core, _ := observer.New(zap.WarnLevel)
+	aliasedLogger := zap.New(core, zap.Hooks(func(entry zapcore.Entry) error {
+		if entry.Message == "custom grammar: skipped — language, library and extensions are all required" {
+			return os.Rename(redirect, alias)
+		}
+		return nil
+	}))
+	restoreAlias := func(seed store_pebble.HeadDigest) store_pebble.HeadDigest {
+		if err := os.Rename(restore, alias); err != nil {
+			t.Error(err)
+		}
+		return seed
+	}
+
+	// The current recipe starts an actual subprocess. Hold its parent before
+	// receiving any offers, while a read tries to pin the earlier head.
+	r = open(t)
+	started, exited := make(chan int, 1), make(chan int, 1)
+	resume := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- startRebuildRoute(ctx, r, alias, cfg, aliasedLogger, exe, args, leases, restoreAlias, func(pid int, start bool) {
+			if !start {
+				exited <- pid
+				return
+			}
+			started <- pid
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	var pid int
+	select {
+	case pid = <-started:
+	case err := <-done:
+		t.Fatalf("startup returned before the new process started: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Positive(t, pid)
+	require.NoFileExists(t, redirect, "registration must have repointed the alias before policy capture")
+	assertRefused(t, r, identity, store_pebble.ErrStaleBase)
+	entries, err := os.ReadDir(leases)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	request, inputs, err := readRebuildBuildRequest(ctx, filepath.Join(leases, entries[0].Name()))
+	require.NoError(t, err)
+	require.Equal(t, []string{"CheckoutHelper"}, request.Policy.TemporalEnvHelpers)
+	require.Len(t, inputs, 2)
+	require.Len(t, request.Recipes, 2)
+	require.NotZero(t, request.Recipes["javascript"])
+	require.NotZero(t, request.Recipes["typescript"])
+	require.NotEqual(t, request.Recipes["javascript"], request.Recipes["typescript"])
+	require.Equal(t, old.Input, request.Witness.Input)
+	require.NotEqual(t, old.Recipe, request.Witness.Recipe)
+	gotBytes, err := os.ReadFile(oldSidecar)
+	require.NoError(t, err)
+	require.Equal(t, oldBytes, gotBytes)
+	close(resume)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case got := <-exited:
+		require.Equal(t, pid, got, "startup returned after waiting for the current worker")
+	default:
+		t.Fatal("worker exit not observed")
+	}
+	current, currentID := read(r)
+	require.Equal(t, request.Witness.Recipe, current.Recipe)
+	require.NotEqual(t, old.Recipe, current.Recipe)
+	require.NotEqual(t, old.Version(), current.Version())
+	require.NotEqual(t, oldID, currentID)
+	require.Equal(t, old.Input, current.Input)
+	require.Equal(t, old.FrozenInputs, current.FrozenInputs)
+	t.Logf("same source %x frozen %x; earlier recipe %x version %x publication %x; current recipe %x version %x publication %x",
+		old.Input, old.FrozenInputs, old.Recipe, old.Version(), oldID, current.Recipe, current.Version(), currentID)
+	gotBytes, err = os.ReadFile(oldSidecar)
+	require.NoError(t, err)
+	require.Equal(t, oldBytes, gotBytes)
+	assertNoLease()
+
+	// Change the ref without changing the captured source or commit.
+	builderGit(t, root, "switch", "-c", "moved")
+	moved, err := ObserveRebuildCheckout(ctx, root)
+	require.NoError(t, err)
+	require.Equal(t, "refs/heads/moved", moved.Ref)
+	require.Equal(t, identity.Commit, moved.Commit)
+	assertRefused(t, r, moved, store_pebble.ErrStaleBase)
+	builderGit(t, root, "switch", "trial")
+	require.NoError(t, r.Stop())
+
+	currentSidecar := retainedRebuildInputPath(checkedDir, rebuildDigest(current.FrozenInputs))
+	currentBytes, err := os.ReadFile(currentSidecar)
+	require.NoError(t, err)
+	t.Run("input_lease", func(t *testing.T) {
+		r := open(t)
+		events = nil
+		checks = 0
+		missing := filepath.Join(leases, "missing")
+		err := startRebuildRoute(ctx, r, root, cfg, logger, exe, args, missing, nil, observeProcess)
+		require.ErrorIs(t, err, os.ErrNotExist)
+		require.NotErrorIs(t, err, store_pebble.ErrStaleBase)
+		assertRefused(t, r, identity, os.ErrNotExist)
+		require.Equal(t, 1, checks)
+		require.Empty(t, events)
+		require.NoError(t, r.Stop())
+	})
+	t.Run("retained_sidecar", func(t *testing.T) {
+		corrupt := bytes.Clone(currentBytes)
+		corrupt[len(corrupt)-1] ^= 1
+		require.NoError(t, os.WriteFile(currentSidecar, corrupt, 0o600))
+		t.Cleanup(func() { require.NoError(t, os.WriteFile(currentSidecar, currentBytes, 0o600)) })
+		r := open(t)
+		events = nil
+		err := startRebuildRoute(ctx, r, root, cfg, logger, exe, args, leases, nil, observeProcess)
+		require.ErrorIs(t, err, errRebuildInputSidecar)
+		require.ErrorContains(t, err, "sidecar byte digest")
+		assertRefused(t, r, identity, errRebuildInputSidecar)
+		require.Empty(t, events)
+		stillCorrupt, err := os.ReadFile(currentSidecar)
+		require.NoError(t, err)
+		require.Equal(t, corrupt, stillCorrupt)
+		require.NoError(t, r.Stop())
+	})
+	gotBytes, err = os.ReadFile(currentSidecar)
+	require.NoError(t, err)
+	require.Equal(t, currentBytes, gotBytes)
+	r = open(t)
+	require.NoError(t, StartRebuildRoute(ctx, r, root, cfg, logger, exe, args, leases))
+	afterFaults, afterFaultsID := read(r)
+	require.Equal(t, current, afterFaults)
+	require.Equal(t, currentID, afterFaultsID)
+	assertNoLease()
+}
+
+func TestRebuildRouteRecipeUsesCurrentVersionsAndFrozenPolicy(t *testing.T) {
+	idx := &Indexer{config: config.Default().Index}
+	policy := rebuildParsePolicy{}
+	before, err := idx.rebuildRouteRecipe(policy)
+	require.NoError(t, err)
+
+	lang := "typescript"
+	version := extractorVersionForLang(lang)
+	extractorVersions[lang] = version + 1
+	t.Cleanup(func() { extractorVersions[lang] = version })
+	after, err := idx.rebuildRouteRecipe(policy)
+	require.NoError(t, err)
+	require.NotEqual(t, before, after, "effective TypeScript extractor version must change the project seed")
+	changed, err := idx.rebuildRouteRecipe(rebuildParsePolicy{TemporalEnvHelpers: []string{"example.env"}})
+	require.NoError(t, err)
+	require.NotEqual(t, after, changed, "frozen parse policy must change the project seed")
+
+	idx.config.Workers++
+	workers, err := idx.rebuildRouteRecipe(policy)
+	require.NoError(t, err)
+	require.Equal(t, after, workers, "worker count does not change output")
+	idx.config.FallbackChunkers = []config.FallbackChunkerSpec{{Language: "custom", Extensions: []string{".fixture"}}}
+	chunker, err := idx.rebuildRouteRecipe(policy)
+	require.NoError(t, err)
+	require.NotEqual(t, after, chunker, "output settings must change the project seed")
+}
+
+func TestRebuildRouteOfferOwnsAck(t *testing.T) {
+	for _, accept := range []bool{false, true} {
+		name := "refused"
+		if accept {
+			name = "accepted"
+		}
+		t.Run(name, func(t *testing.T) {
+			lease := t.TempDir()
+			w := store_pebble.Witness{Stage: store_pebble.StageManifest, Profile: store_pebble.FullProfile}
+			req := rebuildBuildRequest{Witness: w, Incarnation: rebuildTestIncarnation}
+			require.NoError(t, os.Mkdir(filepath.Join(lease, w.Stage.String()), 0o700))
+			var in, acks bytes.Buffer
+			require.NoError(t, writeRebuildBuildReply(&in, rebuildBuildReply{Witness: w}))
+			stop := errors.New("end transport probe after manifest")
+			err := receiveRebuildStageOffers(t.Context(), lease, req, &in, &acks,
+				func(_ context.Context, tables store_pebble.StageTables, ack func() error) error {
+					require.Equal(t, req.Incarnation, tables.Incarnation)
+					require.Empty(t, acks.Bytes(), "no acknowledgement before admission")
+					if !accept {
+						return store_pebble.ErrStaleBase
+					}
+					require.NoError(t, ack())
+					require.Equal(t, []byte{rebuildStageAck}, acks.Bytes(), "ACK is sent inside the accepted offer")
+					return stop
+				})
+			if accept {
+				require.ErrorIs(t, err, stop)
+			} else {
+				require.ErrorIs(t, err, store_pebble.ErrStaleBase)
+				require.Empty(t, acks.Bytes())
+			}
+		})
+	}
+}
+
+func TestRebuildRouteWindowsRefusesBeforeOwner(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("tests the Windows entry point")
+	}
+	// A missing root would fail identity observation if Start were reached.
+	root := filepath.Join(t.TempDir(), "missing")
+	route := &store_pebble.LiveRoute{}
+	require.ErrorIs(t, StartRebuildRoute(t.Context(), route, root, config.IndexConfig{}, nil, "", nil, ""), errors.ErrUnsupported)
+}
