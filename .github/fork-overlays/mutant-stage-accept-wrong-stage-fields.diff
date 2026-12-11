@@ -1,0 +1,13 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -322,9 +322,6 @@
+ 	}
+ 	if err := json.Unmarshal(raw, &seal); err != nil {
+ 		return seal, err
+-	}
+-	if seal.Stage != stage || !seal.Complete || seal.Arm.Root != filepath.Join(arm, "output") {
+-		return seal, fmt.Errorf("%s seal does not identify a completed arm at the expected path", stage)
+ 	}
+ 	got := seal.Binding
+ 	if got.HUT != binding.HUT || got.HUTTree != binding.HUTTree {

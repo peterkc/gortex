@@ -1,0 +1,14 @@
+diff --git a/internal/indexer/ac89_product_proof_test.go b/internal/indexer/ac89_product_proof_test.go
+--- a/internal/indexer/ac89_product_proof_test.go
++++ b/internal/indexer/ac89_product_proof_test.go
+@@ -338,10 +338,6 @@
+ 	}
+ 	if got.Driver != binding.Driver || got.BinarySHA256 != binding.BinarySHA256 || got.Commit != binding.Commit || got.Tree != binding.Tree {
+ 		return seal, fmt.Errorf("%s seal driver, binary or corpus pin differs", stage)
+-	}
+-	info, err := os.Lstat(seal.Arm.Root)
+-	if err != nil || !info.IsDir() {
+-		return seal, fmt.Errorf("%s sealed arm output directory unavailable", stage)
+ 	}
+ 	return seal, nil
+ }
