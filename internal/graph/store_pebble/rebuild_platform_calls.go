@@ -107,6 +107,19 @@ func (b *BuildStore) validateRebuildPlatformEdge(reader rebuildPlatformReader, e
 			return nil
 		}
 	}
+	if e.Kind == graph.EdgeTests {
+		// Tests copies the exact settled Call key, including its selected member
+		// category. Prove the Call in the same working graph before admitting it.
+		key := *e
+		key.Kind = graph.EdgeCalls
+		call, err := pendingGet(reader, pendingEdgeKey(&key), decodeEdge)
+		if err != nil {
+			return err
+		}
+		if graph.EdgeIdentityFor(call) == graph.EdgeIdentityFor(&key) {
+			return b.validateRebuildPlatformEdge(reader, call, revision, extractorOf)
+		}
+	}
 	entry, exact := graph.LookupPlatformBuiltin(revision, e.To)
 	if exact && entry.Language == "go" {
 		if e.Kind != graph.EdgeCalls {
