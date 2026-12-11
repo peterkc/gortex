@@ -1,0 +1,8 @@
+# test driver resealed on r7 head e7f76931 on fd375a05 PRE GREEN (race): SELECTORS.txt (TestAC89StageHandoff, TestAC89StreamCompare) + ./internal/graph whole (fence) + ./internal/graph/store_pebble/... whole (pebbletest helper)
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/indexer ^(TestAC89StageHandoff|TestAC89StreamCompare)$
+pkg ./internal/graph .
+pkg ./internal/graph/store_pebble/... .
