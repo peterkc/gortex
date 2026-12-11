@@ -1,0 +1,18 @@
+# advance-1 stack TEST on 35f18e34 (range f90a8670..35f18e34: frozen colon-probe miss, Promise spawn miss, builtin Tests seal proof; recipe v25): resolver, parser, parser/languages, parser/tsalias, pathkey, graph whole, indexer 4 groups, mcp 2 groups, graph/store_pebble/... whole, race
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/resolver .
+pkg ./internal/parser .
+pkg ./internal/parser/languages .
+pkg ./internal/parser/tsalias .
+pkg ./internal/pathkey .
+pkg ./internal/graph .
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/graph/store_pebble/... .
