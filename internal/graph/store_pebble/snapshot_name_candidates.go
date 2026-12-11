@@ -33,6 +33,36 @@ func (s *Snapshot) scanIndexedNodes(ctx context.Context, prefix []byte, decode d
 	})
 }
 
+// VisitExactNameContext streams exact-name index rows in symbol ID order.
+func (s *Snapshot) VisitExactNameContext(ctx context.Context, name string, visit func(*graph.Node) error) error {
+	prefix := keyStrings([]byte{familyName, nameExact}, name)
+	return s.scanIndexedNodes(ctx, prefix, decodeNode, func(n *graph.Node) (bool, error) {
+		if n.Name != name {
+			return false, invalid("exact-name node differs from its key")
+		}
+		return true, visit(n)
+	})
+}
+
+// VisitOwnedFileNodesContext streams one literal owner and file key in ID
+// order. The empty owner is an exact namespace, not a wildcard.
+func (s *Snapshot) VisitOwnedFileNodesContext(ctx context.Context, owner, path string, visit func(*graph.Node) error) error {
+	return scan(ctx, s, keyStrings([]byte{familyFile}, owner, path), func(key, raw []byte) (bool, error) {
+		id := string(raw)
+		if id == "" || !bytes.Equal(key, keyStrings([]byte{familyFile}, owner, path, id)) {
+			return false, invalid("file index identity differs from its key")
+		}
+		n, err := s.GetNodeContext(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if n == nil || n.ID != id || n.RepoPrefix != owner || n.FilePath != path {
+			return false, invalid("file index identity differs from its node")
+		}
+		return true, visit(n)
+	})
+}
+
 func asciiNameFold(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' {

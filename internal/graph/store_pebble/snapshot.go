@@ -23,6 +23,8 @@ type Snapshot struct {
 	mu         sync.Mutex
 	first      error
 	searchMemo []searchMemoEntry
+
+	publicationBinding publicationBinding
 }
 
 // snapshotReader keeps the read seam at the published snapshot. Tests can

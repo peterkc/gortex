@@ -125,7 +125,7 @@ func parseReExportTarget(to string) (spec, orig string) {
 // node16` / `nodenext` — is probed verbatim and then against the sources
 // that compile to it; appending extensions alone would only ever look for
 // `impl.js.ts` (issue #304).
-func probeRelativeModuleFile(g graph.Reader, fromFile, spec string) string {
+func probeRelativeModuleFile(g graph.NodeGetter, fromFile, spec string) string {
 	stem := path.Clean(path.Join(path.Dir(fromFile), spec))
 	isFile := func(id string) bool {
 		n := g.GetNode(id)

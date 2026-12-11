@@ -514,7 +514,7 @@ func (e *Engine) FindUsagesScoped(nodeID string, opts QueryOptions) *SubGraph {
 	fromIDs := make([]string, 0, len(edges)+1)
 	seenFrom := make(map[string]struct{}, len(edges))
 	for _, edge := range edges {
-		if !isUsageEdgeKind(edge.Kind) {
+		if !IsUsageEdgeKind(edge.Kind) {
 			continue
 		}
 		if _, dup := seenFrom[edge.From]; dup {
@@ -552,7 +552,7 @@ func (e *Engine) FindUsagesScoped(nodeID string, opts QueryOptions) *SubGraph {
 		// callers via the legacy reads_config path; find_usages on a
 		// Service returns Ingresses routing to it (EdgeDependsOn);
 		// find_usages on an Image returns workloads pulling it.
-		if isUsageEdgeKind(edge.Kind) {
+		if IsUsageEdgeKind(edge.Kind) {
 			if dropContractOnCode && isFrameworkContractEdgeKind(edge.Kind) {
 				continue
 			}
@@ -1599,8 +1599,7 @@ func (e *Engine) bfs(nodeID string, opts QueryOptions, forward bool, edgeKinds [
 	// implements the same capability, so both backends take this path and
 	// agree by construction; a backend without it (or a capability error)
 	// falls through to the Go walk, which stays the correctness oracle.
-	if capStore, ok := e.g.(graph.BFSCapable); ok && !selectedAdmission && !bidir && len(edgeKinds) > 0 &&
-		!opts.hasScopeFilter() && !opts.ExcludeTests && !opts.IncludeDispatch {
+	if capStore := e.hopSetReader(opts, len(edgeKinds) > 0); capStore != nil {
 		if sg, ok := e.bfsViaCapability(capStore, nodeID, opts, forward, edgeKinds, kindSet); ok {
 			return sg
 		}
@@ -1931,6 +1930,23 @@ func stripMeta(sg *SubGraph) {
 // expanded frontier, reused for the callee-boundary scan on forward call
 // walks). Node / edge selection mirrors the layer walk's admit(): the
 // seed always enters, unresolved / external-prefixed targets never do.
+// CallerUsesHopSet reports whether a Native caller walk would try the
+// canonical hop-set reader. It does not probe the store or run the walk.
+func (e *Engine) CallerUsesHopSet(opts QueryOptions) bool {
+	return e.hopSetReader(opts, true) != nil // GetCallers always supplies edge kinds.
+}
+
+func (e *Engine) hopSetReader(opts QueryOptions, hasKinds bool) graph.BFSCapable {
+	if !hasKinds || opts.hasScopeFilter() || opts.ExcludeTests || opts.IncludeDispatch {
+		return nil
+	}
+	if _, selected := e.g.(graph.BFSAdmissionReader); selected {
+		return nil
+	}
+	reader, _ := e.g.(graph.BFSCapable)
+	return reader
+}
+
 func (e *Engine) bfsViaCapability(
 	capStore graph.BFSCapable,
 	nodeID string,
@@ -2151,12 +2167,12 @@ func expandCallSites(edges []*graph.Edge) []*graph.Edge {
 	return out
 }
 
-// isUsageEdgeKind reports whether an edge kind counts as a "usage"
+// IsUsageEdgeKind reports whether an edge kind counts as a "usage"
 // for FindUsages — the same predicate the legacy inline if-chain
 // evaluated. Hoisted into a function so the kind set can be reused
 // across the pre-filter pass and the materialisation pass without
 // drifting.
-func isUsageEdgeKind(k graph.EdgeKind) bool {
+func IsUsageEdgeKind(k graph.EdgeKind) bool {
 	switch k {
 	case graph.EdgeCalls, graph.EdgeReferences,
 		graph.EdgeInstantiates,

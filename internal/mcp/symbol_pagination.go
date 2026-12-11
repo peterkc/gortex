@@ -241,6 +241,10 @@ func (s *Server) symbolPageIdentity(ctx context.Context, req mcplib.CallToolRequ
 		identity["publication"] = read.witness
 		identity["checkout_root"] = read.checkout.CheckoutRoot
 		identity["checkout_repo"] = read.checkout.RepoPrefix
+		if read.checkout.pilot {
+			// Cached pages already carry this checked publication's rider.
+			identity["pilot_publication_id"] = read.headID
+		}
 		known = true
 	} else if revision, ok := s.readerFor(ctx).(interface{ SearchMutationRevision() (uint64, bool) }); ok {
 		v, hasRevision := revision.SearchMutationRevision()
@@ -261,6 +265,11 @@ func (s *Server) symbolPageIdentity(ctx context.Context, req mcplib.CallToolRequ
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func pilotSymbolPageUnproven(ctx context.Context) bool {
+	read := rebuildReadFromContext(ctx)
+	return read != nil && read.checkout.pilot && read.headID == unavailableRebuildHeadID
 }
 
 func symbolPageRevisionKnown(reader graph.Reader) bool {
@@ -341,6 +350,9 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 	scope, refusal := s.resolveScope(ctx, requestWithInlineScopeClauses(req, fq), IntentLocate)
 	if refusal != nil {
 		return refusal, nil, true
+	}
+	if pilotSymbolPageUnproven(ctx) {
+		return symbolPageError("publication identity is unavailable"), nil, true
 	}
 	identity, err := s.symbolPageIdentity(ctx, req, scope)
 	if err != nil {
@@ -478,7 +490,8 @@ func (s *Server) publishSymbolPage(ctx context.Context, req mcplib.CallToolReque
 	if err = json.Unmarshal(rawTemplate, &copiedTemplate); err != nil {
 		return nil, err
 	}
-	if refill == nil {
+	// A fresh read can report an unavailable ID, but must not reuse page zero.
+	if refill == nil && !pilotSymbolPageUnproven(ctx) {
 		entry.firstSeed = symbolFirstPageSeed(entry.identity, rawTemplate, candidates, horizon, more)
 	}
 	stage, err := entry.storage.begin(ctx, candidates)

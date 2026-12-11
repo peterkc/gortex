@@ -403,7 +403,39 @@ func decodeWitness(encodedWitness []byte) (Witness, error) {
 
 // Publication reads the witness inside this request's point-in-time view.
 func (s *Snapshot) Publication() (Witness, error) {
-	w, err := point(s, publicationWitnessKey, decodeWitness)
+	return s.publication(decodeWitness)
+}
+
+// PublicationWithID checks the captured sidecar against the pinned witness.
+// A missing or mismatched binding leaves the ID unavailable, not the witness.
+func (s *Snapshot) PublicationWithID() (Witness, PublicationID, error) {
+	if s.publicationBinding.id == (PublicationID{}) {
+		w, err := s.Publication()
+		return w, PublicationID{}, err
+	}
+	w, digest, err := s.PublicationWithDigest()
+	if err != nil || digest != s.publicationBinding.digest {
+		return w, PublicationID{}, err
+	}
+	return w, s.publicationBinding.id, nil
+}
+
+// PublicationWithDigest returns the checked witness and its content digest
+// from the same witness read. It does not read the current head or catalog.
+func (s *Snapshot) PublicationWithDigest() (Witness, HeadDigest, error) {
+	var digest HeadDigest
+	w, err := s.publication(func(raw []byte) (Witness, error) {
+		digest = blake3.Sum256(raw)
+		return decodeWitness(raw)
+	})
+	if err != nil {
+		return Witness{}, HeadDigest{}, err
+	}
+	return w, digest, nil
+}
+
+func (s *Snapshot) publication(decode decodeRow[Witness]) (Witness, error) {
+	w, err := point(s, publicationWitnessKey, decode)
 	if err == nil && w.Stage == 0 {
 		err = ErrNotPublished
 	}

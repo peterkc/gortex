@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,19 +32,24 @@ type RebuildSnapshotPin struct {
 
 	// CheckoutRoot is the absolute root of this lease, not the live indexer root.
 	CheckoutRoot string
+	pilot        bool
 }
 
 type rebuildReadKey struct{}
+
+const unavailableRebuildHeadID = "unavailable"
 
 type rebuildRead struct {
 	snapshot           *store_pebble.Snapshot
 	engine             *query.Engine
 	witness            store_pebble.Witness
 	checkout           RebuildSnapshotPin
+	headID             string
 	nameOnly           bool
 	manifestOnly       bool
 	budgetTOON         bool
 	symbolPageRendered bool
+	graphReplyRendered bool
 
 	exploreRankRequired      bool
 	exploreRelationsRequired bool
@@ -63,56 +69,36 @@ func rebuildReadFromContext(ctx context.Context) *rebuildRead {
 
 // Only the handler worker owns the snapshot. The deadline firewall may
 // return to the client before this worker finishes reading it.
-func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error) {
-	if rebuildReadFromContext(ctx) != nil {
-		return s.invokeAcknowledgedLeaf(ctx, req, h)
-	}
+func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, pin RebuildSnapshotPin, pinErr error, unsupported bool, capabilities capabilityRequest, h server.ToolHandlerFunc) (*mcp.CallToolResult, error) {
 	leaf := s.contractConsumerRequest(req)
-	pin, err := s.pinRebuildSnapshot(ctx)
-	if err != nil {
-		return finishRebuildRead(ctx, leaf, nil, nil, err)
+	if pinErr != nil {
+		return finishRebuildRead(ctx, leaf, nil, nil, pinErr)
 	}
 	snap := pin.Snapshot
-	defer pin.Release()
-	defer snap.Close()
-	witness, err := snap.Publication()
+	var witness store_pebble.Witness
+	var head store_pebble.PublicationID
+	var err error
+	if pin.pilot {
+		witness, head, err = snap.PublicationWithID()
+	} else {
+		witness, err = snap.Publication()
+	}
 	if err != nil {
 		return finishRebuildRead(ctx, leaf, nil, nil, err)
 	}
 	read := &rebuildRead{snapshot: snap, witness: witness, checkout: pin}
-	// Outer controls were removed. Read controls lowered from a facade
-	// envelope even if the facade and leaf share a name, as Explore does.
-	if leaf.Params.Name != req.Params.Name || isFacadeToolName(req.Params.Name) {
-		nested, err := takeCapabilityRequest(&leaf)
-		if err != nil {
-			return finishRebuildRead(ctx, leaf, read, mcp.NewToolResultError(err.Error()), nil)
-		}
-		capabilities.required = append(capabilities.required, nested.required...)
-		capabilities.optional = append(capabilities.optional, nested.optional...)
-		capabilities.requireComplete = capabilities.requireComplete || nested.requireComplete
-	}
-	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline" || leaf.Params.Name == "explore") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
-		if err := snap.RequireStage(store_pebble.StageContracts); err != nil {
-			return finishRebuildRead(ctx, leaf, read, nil, err)
-		}
-		// Contract reads are not part of this pinned reader slice.
-		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("pinned contract reads: %w", errors.ErrUnsupported))
-	}
-	read.exploreRankRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapSearchSymbols)
-	if read.exploreRankRequired {
-		if err := snap.RequireStage(store_pebble.StageSearch); err != nil {
-			return finishRebuildRead(ctx, leaf, read, nil, err)
+	if pin.pilot {
+		read.headID = unavailableRebuildHeadID
+		if head != (store_pebble.PublicationID{}) {
+			read.headID = hex.EncodeToString(head[:])
 		}
 	}
-	read.exploreRelationsRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapIncomingEdges)
-	read.architectureContractsRequired = leaf.Params.Name == "get_architecture" && slices.Contains(capabilities.required, graphview.CapContracts)
-	otherRequired := slices.ContainsFunc(capabilities.required, func(id graphview.CapabilityID) bool {
-		return (!read.exploreRelationsRequired || id != graphview.CapIncomingEdges) &&
-			(!read.exploreRankRequired || id != graphview.CapSearchSymbols) &&
-			(!read.architectureContractsRequired || id != graphview.CapContracts)
-	})
-	if unsupported || capabilities.requireComplete || len(capabilities.optional) != 0 || otherRequired || OverlayViewFromContext(ctx) != nil {
-		return finishRebuildRead(ctx, leaf, read, nil, fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported))
+	leaf, capabilities, invalid, err := s.prepareRebuildLeaf(req, leaf, read, capabilities)
+	if invalid != nil || err != nil {
+		return finishRebuildRead(ctx, leaf, read, invalid, err)
+	}
+	if err := checkRebuildReadCapabilities(ctx, leaf, read, capabilities, unsupported); err != nil {
+		return finishRebuildRead(ctx, leaf, read, nil, err)
 	}
 	overlay, err := s.snapshotOverlayRequestForCtx(ctx)
 	if err != nil {
@@ -126,9 +112,41 @@ func (s *Server) serveRebuildRead(ctx context.Context, req mcp.CallToolRequest, 
 	// The fixed Explore and Cypher renderers do not negotiate either format.
 	read.budgetTOON = leaf.Params.Name != "explore" && leaf.Params.Name != "export_graph" &&
 		!isCompact(leaf) && (s.isTOON(ctx, leaf) || s.isGCX(ctx, leaf))
+	if pin.pilot && leaf.Params.Name == "get_file_summary" {
+		if summary, _ := ctx.Value(rebuildSummaryResultKey{}).(*rebuildSummaryResult); summary != nil {
+			summary.leaf, summary.read = leaf, read
+		}
+	}
 	ctx = context.WithValue(ctx, rebuildReadKey{}, read)
 	res, err := s.invokeAcknowledgedLeaf(ctx, req, h)
 	return finishRebuildRead(ctx, leaf, read, res, err)
+}
+
+func checkRebuildReadCapabilities(ctx context.Context, leaf mcp.CallToolRequest, read *rebuildRead, capabilities capabilityRequest, unsupported bool) error {
+	if (leaf.Params.Name == "search_symbols" || leaf.Params.Name == "walk_graph" || leaf.Params.Name == "get_symbol" || leaf.Params.Name == "get_repo_outline" || leaf.Params.Name == "explore") && contractConsumerForRequest(leaf, capabilities) == contractConsumerRequired {
+		if err := read.snapshot.RequireStage(store_pebble.StageContracts); err != nil {
+			return err
+		}
+		// Contract reads are not part of this pinned reader slice.
+		return fmt.Errorf("pinned contract reads: %w", errors.ErrUnsupported)
+	}
+	read.exploreRankRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapSearchSymbols)
+	if read.exploreRankRequired {
+		if err := read.snapshot.RequireStage(store_pebble.StageSearch); err != nil {
+			return err
+		}
+	}
+	read.exploreRelationsRequired = leaf.Params.Name == "explore" && slices.Contains(capabilities.required, graphview.CapIncomingEdges)
+	read.architectureContractsRequired = leaf.Params.Name == "get_architecture" && slices.Contains(capabilities.required, graphview.CapContracts)
+	otherRequired := slices.ContainsFunc(capabilities.required, func(id graphview.CapabilityID) bool {
+		return (!read.exploreRelationsRequired || id != graphview.CapIncomingEdges) &&
+			(!read.exploreRankRequired || id != graphview.CapSearchSymbols) &&
+			(!read.architectureContractsRequired || id != graphview.CapContracts)
+	})
+	if unsupported || capabilities.requireComplete || len(capabilities.optional) != 0 || otherRequired || OverlayViewFromContext(ctx) != nil {
+		return fmt.Errorf("view, overlay or freshness capability: %w", errors.ErrUnsupported)
+	}
+	return nil
 }
 
 func (s *Server) handleRebuildSymbol(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead) (*mcp.CallToolResult, error) {
@@ -157,8 +175,7 @@ func (s *Server) handleRebuildSymbol(ctx context.Context, req mcp.CallToolReques
 		})
 	}
 	session, bound := s.sessionScopeOptions(ctx)
-	if !rebuildFileScopeAllows(queryOptionsForResolvedScope(resolved), read.checkout) ||
-		(bound && !rebuildFileScopeAllows(session, read.checkout)) {
+	if !read.allowsScopes(queryOptionsForResolvedScope(resolved), session, bound) {
 		return miss(), nil
 	}
 	for _, candidate := range read.symbolIDs(id) {
@@ -178,6 +195,12 @@ func (s *Server) handleRebuildSymbol(ctx context.Context, req mcp.CallToolReques
 		return s.respondScopedJSONOrTOON(ctx, req, brief, resolved)
 	}
 	return miss(), nil
+}
+
+// allowsScopes intersects the request and session predicates with the one
+// checked owner. A literal empty owner is not a wildcard for a named owner.
+func (r *rebuildRead) allowsScopes(request, session query.QueryOptions, sessionBound bool) bool {
+	return rebuildFileScopeAllows(request, r.checkout) && (!sessionBound || rebuildFileScopeAllows(session, r.checkout))
 }
 
 func (r *rebuildRead) symbolIDs(id string) []string {
@@ -292,9 +315,9 @@ func finishRebuildRead(ctx context.Context, req mcp.CallToolRequest, read *rebui
 	if read == nil || res == nil {
 		return res, nil
 	}
-	// Pinned symbol pages have already fitted the rider against the rows
-	// committed to the cursor. Errors still go through normal decoration.
-	if profile && !res.IsError && req.Params.Name == "search_symbols" && read.symbolPageRendered {
+	// Pinned symbol pages and graph replies can already include a fitted
+	// rider. Errors still go through normal decoration.
+	if profile && !res.IsError && (req.Params.Name == "search_symbols" && read.symbolPageRendered || (req.Params.Name == "get_callers" || req.Params.Name == "find_usages" || req.Params.Name == "get_file_summary") && read.graphReplyRendered) {
 		return res, nil
 	}
 	return read.decorate(req, res, profile, incomplete || read.nameOnly || read.manifestOnly, coverage), nil
@@ -314,6 +337,9 @@ func (r *rebuildRead) pendingStages() []string {
 
 func (r *rebuildRead) freshnessFields(incomplete bool, coverage string) map[string]any {
 	fields := map[string]any{"stage": r.witness.Stage.String(), "pending": r.pendingStages()}
+	if r.headID != "" {
+		fields["head_id"] = r.headID
+	}
 	// TODO(b2M build_failed): render the failure marker from this same checkout lease.
 	if incomplete {
 		fields["complete"] = false
@@ -389,6 +415,9 @@ func (r *rebuildRead) decorate(req mcp.CallToolRequest, res *mcp.CallToolResult,
 func (r *rebuildRead) textPrefix(req mcp.CallToolRequest, profile, incomplete bool, coverage string) string {
 	pendingJSON, _ := json.Marshal(r.pendingStages())
 	line := "stage=" + r.witness.Stage.String() + " pending=" + string(pendingJSON)
+	if r.headID != "" {
+		line += " head_id=" + r.headID
+	}
 	if incomplete {
 		line += " complete=false"
 	}

@@ -74,17 +74,17 @@ func TestRebuildMCPCountToolsLease(t *testing.T) {
 	require.Equal(t, map[string]any{"go": float64(3)}, stats["by_language"])
 	require.NotContains(t, stats, "per_repo_counts")
 	require.NotContains(t, stats, "edge_identity_revisions")
-	connectivity := rebuildWireJSONContext(t, WithSessionID(t.Context(), "connectivity"), srv, "analyze", map[string]any{"kind": "connectivity_health"}, false)
-	require.Equal(t, float64(3), connectivity["nominal_nodes"])
-	require.Equal(t, float64(0), connectivity["isolated"])
+	// Full primary reply literals derived from checkpoint 1 (623370d08467).
+	const wantConnectivity = `{"by_kind":[{"isolated":0,"kind":"function","leaf":0,"total":3}],"dead_weight_by_file":[],"effective_nodes":3,"effective_ratio":1,"freshness":{"pending":["derived","search"],"stage":"contracts"},"index":{"profile":"default"},"isolated":0,"leaf":0,"nominal_nodes":3,"note":"Connectivity health is a graph-EXTRACTION diagnostic, not a code-quality finding. Isolated nodes have zero edges of ANY kind (structural ` + "`defines`/`member_of`" + ` included) — a normally extracted symbol always has at least a structural edge, so an isolated node signals the indexer mis-extracted the symbol, NOT that the code is unused. This is distinct from dead code (analyze kind=dead_code), which reports symbols with zero INCOMING usage edges. That is a narrower signal, not a removal verdict: a call site the resolver left unresolved — an ambiguous member call, a name-only match — leaves the same zero-incoming shape as genuinely unused code, so confirm a dead_code row against the source before removing anything.","sink_only":0,"source_only":0}`
+	connectivity := callToolFrame(t, srv, WithSessionID(t.Context(), "connectivity"), "analyze", map[string]any{"kind": "connectivity_health"})
+	require.Equal(t, wantConnectivity, rebuildWireText(t, connectivity, false))
 
 	wcc := map[string]any{"kind": "wcc"}
 	require.Equal(t, rebuildCountWCC, rebuildWireText(t, callToolFrame(t, srv, t.Context(), "analyze", wcc), false))
-	kcore := rebuildWireJSONContext(t, WithSessionID(t.Context(), "kcore"), srv, "analyze", map[string]any{"kind": "kcore"}, false)
-	require.Equal(t, []string{"middle", "seed", "tail"}, rebuildResultIDs(t, kcore, "kcore"))
-	for _, row := range kcore["kcore"].([]any) {
-		require.Equal(t, float64(2), row.(map[string]any)["k_degree"])
-	}
+	const wantKCore = `{"count":3,"freshness":{"pending":["derived","search"],"stage":"contracts"},"index":{"profile":"default"},"kcore":[{"file_path":"repo/src/a.go","id":"middle","k_degree":2,"kind":"function","line":2,"name":"middle"},{"file_path":"repo/src/a.go","id":"seed","k_degree":2,"kind":"function","line":1,"name":"seed"},{"file_path":"repo/src/a.go","id":"tail","k_degree":2,"kind":"function","line":3,"name":"tail"}]}`
+	kcore := callToolFrame(t, srv, WithSessionID(t.Context(), "kcore"), "analyze", map[string]any{"kind": "kcore"})
+	require.Equal(t, wantKCore, rebuildWireText(t, kcore, false))
+	const wantAudit = `{"freshness":{"pending":["derived","search"],"stage":"contracts"},"grade":"A","grade_counts":{"A":3},"index":{"profile":"default"},"mean_score":87,"symbol_count":3,"worst_symbols":[{"file":"repo/src/a.go","grade":"A","id":"seed","line":1,"score":85.1},{"file":"repo/src/a.go","grade":"A","id":"middle","line":2,"score":85.1},{"file":"repo/src/a.go","grade":"A","id":"tail","line":3,"score":90.9}]}`
 	for _, call := range []struct {
 		tool string
 		args map[string]any
@@ -92,9 +92,8 @@ func TestRebuildMCPCountToolsLease(t *testing.T) {
 		{"audit_health", nil},
 		{"analyze", map[string]any{"kind": "health"}},
 	} {
-		audit := rebuildWireJSONContext(t, WithSessionID(t.Context(), "audit-"+call.tool), srv, call.tool, call.args, false)
-		require.Equal(t, float64(3), audit["symbol_count"])
-		require.Equal(t, float64(87), audit["mean_score"])
+		audit := callToolFrame(t, srv, WithSessionID(t.Context(), "audit-"+call.tool), call.tool, call.args)
+		require.Equal(t, wantAudit, rebuildWireText(t, audit, false), call.tool)
 	}
 
 	unavailable := rebuildWireJSON(t, srv, "analyze", map[string]any{"kind": "kcore", "node_kinds": "param"}, true)
