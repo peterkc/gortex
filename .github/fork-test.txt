@@ -1,0 +1,19 @@
+# candidate r6 f90a8670 = r5 9f1b29cd + one commit carrying the reviewed relative TS alias rewrite fix (1ca333fd, 93969b84), joined stack CI set (race): same 14 lines as r5's 329130db
+os ubuntu-24.04
+race true
+timeout 40
+count 1
+pkg ./internal/mcp ^Test[A-L]
+pkg ./internal/mcp/ ^(Test([M-Z_a-z0-9]|$)|Example|Fuzz)
+pkg ./internal/graph .
+pkg ./internal/query .
+pkg ./internal/graph/store_pebble .
+pkg ./internal/resolver .
+pkg ./internal/parser .
+pkg ./internal/parser/languages .
+pkg ./internal/parser/tsalias .
+pkg ./internal/pathkey .
+pkg ./internal/indexer ^Test(A|B|C[a-n])
+pkg ./internal/indexer/./ ^TestC([^a-n]|$)
+pkg ./internal/indexer/ ^Test[D-M]
+pkg ./internal/indexer/. ^(Test[N-Z_a-z0-9]|Example|Fuzz)
