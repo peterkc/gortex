@@ -93,12 +93,14 @@ func TestRebuildNpmInputsNative(t *testing.T) {
 				require.Empty(t, fresh.Resolve("packages/app/src/use.ts", "@demo/lib"))
 				frozen := newRebuildNpmLookup(t.Context(), facts)
 				for _, tc := range cases {
-					got, err := frozen.rewrite(tc.caller, tc.spec)
 					if tc.spec == "@demo/lib/root::Run" && !filepath.IsLocal(filepath.FromSlash("packages/lib/root::Run.ts")) {
 						// The upstream npm check rejects Windows colon paths before the namespace probe.
+						// A lookup keeps its first probe error, so use a separate one here.
+						_, err := newRebuildNpmLookup(t.Context(), facts).rewrite(tc.caller, tc.spec)
 						require.ErrorIs(t, err, errRebuildNpmInput)
 						continue
 					}
+					got, err := frozen.rewrite(tc.caller, tc.spec)
 					require.NoError(t, err, "%#v", tc)
 					require.Equal(t, tc.rewrite, got, "%#v", tc)
 					external, err := frozen.declaresExternal(tc.caller, tc.spec)
