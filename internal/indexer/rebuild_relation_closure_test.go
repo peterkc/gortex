@@ -1,9 +1,11 @@
 package indexer
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -359,5 +361,93 @@ func TestRebuildRelationWorkspaceRewriteCheckout(t *testing.T) {
 		var partial *store_pebble.ErrLinksNotAvailable
 		require.ErrorAs(t, s.RequireRelationCoverageContext(t.Context(), []string{"json"}, []string{"held.json"}), &partial)
 		require.Equal(t, []string{"json"}, partial.Languages)
+	})
+}
+
+func TestRebuildRelationWorkspaceRewriteCheckoutNamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(errRebuildBuildUnsupported.Error())
+	}
+	const caller = "packages/coding-agent/src/use.ts"
+	const pkg = "@earendil-works/pi-ai"
+	for _, family := range []struct{ subpath, member string }{
+		{"bedrock-provider", "bedrockProviderModule"},
+		{"oauth", "getOAuthApiKey"},
+		{"mcp", "getCatalogEntry"},
+	} {
+		for _, syntax := range []struct{ name, declaration string }{
+			{"named import", `import { %s } from %q;`},
+			{"named re-export", `export { %s } from %q;`},
+			{"multiline named import", "import {\n  %s,\n} from %q;"},
+		} {
+			t.Run(family.subpath+"/"+syntax.name, func(t *testing.T) {
+				// Given a workspace with package-root shims and source path aliases.
+				root, src := rebuildInputFixture(t)
+				for file, data := range map[string]string{
+					"package.json":                        `{"name":"pi-workspace","private":true,"workspaces":["packages/*"]}`,
+					"tsconfig.json":                       `{"extends":"./tsconfig.base.json","compilerOptions":{"paths":{"*":["./*"],"@earendil-works/pi-ai/bedrock-provider":["./packages/ai/src/bedrock-provider.ts"],"@earendil-works/pi-ai/oauth":["./packages/ai/src/oauth.ts"],"@earendil-works/pi-ai/mcp":["./packages/ai/src/mcp.ts"]}}}`,
+					"tsconfig.base.json":                  `{"compilerOptions":{"module":"NodeNext","moduleResolution":"NodeNext"}}`,
+					"packages/ai/package.json":            `{"name":"@earendil-works/pi-ai","type":"module","exports":{"./bedrock-provider":"./dist/bedrock-provider.js","./oauth":"./dist/oauth.js","./mcp":"./dist/mcp.js"}}`,
+					"packages/ai/bedrock-provider.d.ts":   `export * from "./dist/bedrock-provider.js";`,
+					"packages/ai/bedrock-provider.js":     `export * from "./dist/bedrock-provider.js";`,
+					"packages/ai/src/bedrock-provider.ts": `export function bedrockProviderModule() { return 1; }`,
+					"packages/ai/src/oauth.ts":            `export function getOAuthApiKey() { return 2; }`,
+					"packages/ai/src/mcp.ts":              `export { getCatalogEntry } from "./mcp/index.js";`,
+					"packages/ai/src/mcp/index.ts":        `export function getCatalogEntry() { return 3; }`,
+					"held.json":                           `{"held":true}`,
+					caller:                                fmt.Sprintf(syntax.declaration, family.member, pkg+"/"+family.subpath),
+				} {
+					writeRebuildTSAliasFixtureFile(t, root, file, data)
+				}
+				t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", "false")
+				native := builderOpenStore(t, "native")
+				builderIndex(t, native, root)
+				bindingEdges := func(r graph.Reader, prefix string) []string {
+					var edges []*graph.Edge
+					for _, from := range []string{caller, caller + "::" + family.member} {
+						for _, e := range r.GetOutEdges(prefix + from) {
+							if e.Kind != graph.EdgeImports && e.Kind != graph.EdgeReExports {
+								continue
+							}
+							row := *e
+							row.From = strings.TrimPrefix(row.From, prefix)
+							row.To = strings.TrimPrefix(row.To, prefix)
+							row.FilePath = strings.TrimPrefix(row.FilePath, prefix)
+							edges = append(edges, &row)
+						}
+					}
+					return builderRenderEdges(edges)
+				}
+				want := bindingEdges(native, builderRepoPrefix+"/")
+				require.Len(t, want, 2, "Native must emit both binding-related edges")
+				// When Full rebuilds the same checkout, then Relations and
+				// reopened Search have the native import and re-export edges.
+				rebuildJSTSCheckoutCutsAt(t, src, t.TempDir(), false, func(s *store_pebble.Snapshot, stage store_pebble.Stage) {
+					require.Equal(t, want, bindingEdges(s, ""), "%v", stage)
+				})
+			})
+		}
+	}
+}
+
+func TestRebuildRelationWorkspaceRewriteCheckoutPointMiss(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(errRebuildBuildUnsupported.Error())
+	}
+	const caller = "packages/app/use.ts"
+	const target = "packages/ai/bedrock-provider.js"
+	// Given a package-root module but no original graph point for its bare spec.
+	rebuildJSTSCheckoutCuts(t, false, map[string]string{
+		"package.json":             `{"workspaces":["packages/*"]}`,
+		"packages/ai/package.json": `{"name":"@earendil-works/pi-ai"}`,
+		"tsconfig.json":            `{"compilerOptions":{"paths":{"*":["./*"]}}}`,
+		caller:                     `import { bedrockProviderModule } from "@earendil-works/pi-ai/bedrock-provider";`,
+		target:                     `export function bedrockProviderModule() { return 1; }`,
+	}, func(s *store_pebble.Snapshot, stage store_pebble.Stage) {
+		// When selected main falls through to workspace lookup, then only
+		// the module edge can reach the shim. The raw binding probe misses.
+		require.NotNil(t, s.GetNode(target+"::bedrockProviderModule"))
+		require.ElementsMatch(t, []string{target, "external::@earendil-works/pi-ai/bedrock-provider::bedrockProviderModule"},
+			rebuildJSTSCheckoutTargets(s.GetOutEdges(caller), graph.EdgeImports), "%v", stage)
 	})
 }

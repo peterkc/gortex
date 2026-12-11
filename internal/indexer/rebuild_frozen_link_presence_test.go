@@ -474,6 +474,7 @@ func TestRebuildHeldHostMissingIncoming(t *testing.T) {
 }
 
 func TestRebuildHeldHostFrozenNpmGuards(t *testing.T) {
+	const binding = "unresolved::import::pkg/entry::Run"
 	const workspaceFile = "packages/member/entry.ts"
 	const undeclared = "local/index.ts"
 	const declared = "vendor/remote/index.ts"
@@ -504,6 +505,16 @@ func TestRebuildHeldHostFrozenNpmGuards(t *testing.T) {
 			exact: []string{workspaceFile, undeclared, contract, prefix, scoped},
 		},
 		{
+			// Given a held caller with a bare binding point miss, the raw workspace
+			// probes must miss without widening coverage or poisoning the next site.
+			name: "qualified workspace miss preserves held scope", host: "custom.ts",
+			sites: []graph.Edge{
+				{Kind: graph.EdgeImports, To: binding},
+				{Kind: graph.EdgeImports, To: "unresolved::import::local"},
+			},
+			exact: []string{undeclared},
+		},
+		{
 			name: "unproved rewrite marks one coarse scope including Go", host: "app/custom.ts",
 			sites: []graph.Edge{
 				{Kind: graph.EdgeImports, To: "unresolved::import::unknown-one"},
@@ -518,6 +529,9 @@ func TestRebuildHeldHostFrozenNpmGuards(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.sites[0].To == binding && !filepath.IsLocal(filepath.FromSlash("packages/member/entry::Run.ts")) {
+				t.Skip("the npm query rejects this colon path before the namespace probe")
+			}
 			ctx := t.Context()
 			build, _ := openRebuildTestFileStore(t)
 			boundary := []rebuildNamespaceRow{

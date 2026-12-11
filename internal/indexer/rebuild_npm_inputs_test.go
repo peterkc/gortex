@@ -11,6 +11,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 func TestRebuildNpmInputsNative(t *testing.T) {
@@ -35,6 +38,7 @@ func TestRebuildNpmInputsNative(t *testing.T) {
 				"packages/app/src/package.json": `{malformed`,
 				"packages/lib/package.json":     libManifest,
 				"packages/lib/index.ts":         "export {}",
+				"packages/lib/root.js":          "export function Run() {}",
 				"packages/lib/feature/.keep":    "",
 				"packages/lib/blocked/.keep":    "",
 				"packages/lib/junk/.keep":       "",
@@ -52,6 +56,8 @@ func TestRebuildNpmInputsNative(t *testing.T) {
 				external              bool
 			}{
 				{"packages/app/src/use.ts", "@demo/lib", "../../lib", false},
+				{"packages/lib/use.ts", "@demo/lib/root", "./root", false},
+				{"packages/lib/use.ts", "@demo/lib/root::Run", "@demo/lib/wild/root::Run.js", false},
 				{"packages/app/src/use.js", "foo/sub", "two/sub", false},
 				{"packages/app/src/use.js", "bar/sub", "two/sub", true},
 				{"packages/lib/use.ts", "@demo/lib/feature", "@demo/lib/src/feature.js", false},
@@ -88,6 +94,11 @@ func TestRebuildNpmInputsNative(t *testing.T) {
 				frozen := newRebuildNpmLookup(t.Context(), facts)
 				for _, tc := range cases {
 					got, err := frozen.rewrite(tc.caller, tc.spec)
+					if tc.spec == "@demo/lib/root::Run" && !filepath.IsLocal(filepath.FromSlash("packages/lib/root::Run.ts")) {
+						// The upstream npm check rejects Windows colon paths before the namespace probe.
+						require.ErrorIs(t, err, errRebuildNpmInput)
+						continue
+					}
 					require.NoError(t, err, "%#v", tc)
 					require.Equal(t, tc.rewrite, got, "%#v", tc)
 					external, err := frozen.declaresExternal(tc.caller, tc.spec)
@@ -236,4 +247,55 @@ func TestRebuildNpmInputsManifestAuthority(t *testing.T) {
 			require.ErrorIs(t, err, tc.err)
 		})
 	}
+}
+
+func TestRebuildExternalCallQualifiedWorkspaceProbe(t *testing.T) {
+	if !filepath.IsLocal(filepath.FromSlash("pkg/entry::Run.ts")) {
+		t.Skip("the npm query rejects this colon path before the namespace probe")
+	}
+	// Given a deferred receipt recording a qualified call at a TS edge path.
+	ctx := t.Context()
+	const file = "recording.ts"
+	const spec = "pkg/entry::Run"
+	left := int64(rebuildCppRawLimit)
+	lease, digest := writeRebuildNpmCodecTestSidecar(t, []rebuildNamespaceRow{
+		{"package.json", rebuildNamespaceRegular},
+		{"pkg", rebuildNamespaceDirectory},
+		{"pkg/package.json", rebuildNamespaceRegular},
+		{"pkg/entry.js", rebuildNamespaceRegular},
+		{"pkg", rebuildNamespaceCloseExact},
+		{".", rebuildNamespaceCloseExact},
+	},
+		rebuildNpmCodecTestRow(t, "package.json", `{"workspaces":["pkg"],"dependencies":{"pkg":"npm:remote@1"}}`, &left),
+		rebuildNpmCodecTestRow(t, "pkg/package.json", `{"name":"pkg"}`, &left),
+	)
+	build, _ := openRebuildTestFileStore(t)
+	caller := &graph.Node{ID: "host.custom::Run", FilePath: "host.custom", Language: "custom", Kind: graph.KindFunction, Name: "Run"}
+	facts := store_pebble.ParseFacts{
+		File: graph.FileMetaRow{FilePath: caller.FilePath, NodeCount: 1}, EffectiveLanguage: caller.Language,
+		Nodes: []*graph.Node{caller},
+		Edges: []*graph.Edge{{From: caller.ID, To: "unresolved::import::" + spec, Kind: graph.EdgeCalls, FilePath: file, Line: 1}},
+	}
+	require.NoError(t, build.AddParsedFile("", facts))
+	receipts := func(yield func(store_pebble.ParseFacts, error) bool) { yield(facts, nil) }
+	selection, err := resolver.NewFrameworkSynthesizerSelection(nil)
+	require.NoError(t, err)
+	census := &rebuildExtractorCensus{admitted: 1, byPath: map[string]string{caller.FilePath: caller.Language}}
+	rewrite := rebuildExternalNpmRewrite(ctx, lease, digest, census, nil, build)
+	calls := 0
+
+	// When synthesis checks the deferred call, then the raw probe misses
+	// the shim and the manifest alias retains the binding suffix.
+	_, err = resolver.RunRebuildExternalCallSynthesis(ctx, build, receipts, true, selection, selection, func(path, raw string) (string, error) {
+		calls++
+		require.Equal(t, file, path)
+		require.Equal(t, spec, raw)
+		got, err := rewrite(path, raw)
+		if err == nil {
+			require.Equal(t, "remote/entry::Run", got)
+		}
+		return got, err
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
 }

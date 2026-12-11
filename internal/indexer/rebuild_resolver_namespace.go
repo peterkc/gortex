@@ -169,16 +169,38 @@ func (n *rebuildResolverNamespace) probeFile(key string) (bool, error) {
 	if n != nil && n.frozen && n.entries["."].close != rebuildNamespaceUnknown && key == "." {
 		return false, nil // the held checkout root is a directory
 	}
-	if n == nil || !n.frozen || !validRebuildNamespaceKey(key) {
+	if n == nil || !n.frozen {
 		return false, fmt.Errorf("%w: invalid frozen file probe %q", errRebuildResolverNamespace, key)
 	}
-	for start := 0; ; {
+	colon := -1
+	if !validRebuildNamespaceKey(key) {
+		colon = strings.IndexByte(key, ':')
+		drive := colon == 1 && (key[0] >= 'A' && key[0] <= 'Z' || key[0] >= 'a' && key[0] <= 'z')
+		// Substitute only for validation; the checked walk uses the raw key.
+		if colon < 0 || drive || len(key) > rebuildNamespaceKeyLimit || !validRebuildNamespaceKey(strings.ReplaceAll(key, ":", "_")) {
+			return false, fmt.Errorf("%w: invalid frozen file probe %q", errRebuildResolverNamespace, key)
+		}
+	}
+	for start, parent := 0, "."; ; {
 		end := len(key)
 		if i := strings.IndexByte(key[start:], '/'); i >= 0 {
 			end = start + i
 		}
+		if colon >= 0 {
+			if n.entries[parent].close != rebuildNamespaceCloseExact {
+				return false, fmt.Errorf("%w: invalid frozen file probe %q", errRebuildResolverNamespace, key)
+			}
+			if colon < end {
+				// Exact closure validated every child key, so this name is absent.
+				return false, nil
+			}
+		}
 		kind, err := n.lookup(key[:end])
 		if err != nil {
+			if colon >= 0 && n.entries[key[:end]].kind == rebuildNamespaceUnsupported {
+				// Keep the refusal hard rather than widening closure on NoAnswer.
+				return false, fmt.Errorf("%w: invalid frozen file probe %q", errRebuildResolverNamespace, key)
+			}
 			return false, fmt.Errorf("file probe %q: %w", key, err)
 		}
 		if end == len(key) {
@@ -187,7 +209,7 @@ func (n *rebuildResolverNamespace) probeFile(key string) (bool, error) {
 		if kind != rebuildNamespaceDirectory {
 			return false, nil
 		}
-		start = end + 1
+		start, parent = end+1, key[:end]
 	}
 }
 
