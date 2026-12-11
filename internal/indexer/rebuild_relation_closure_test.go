@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/parser/tsalias"
+	"github.com/zzet/gortex/internal/resolver"
 )
 
 func TestRebuildRelationImportObserverInputErrors(t *testing.T) {
@@ -230,4 +232,132 @@ func TestRebuildRelationImportObserverNpmBoundaries(t *testing.T) {
 			require.ErrorContains(t, err, tc.detail)
 		})
 	}
+}
+
+func TestRebuildRelationWorkspaceRewritePaths(t *testing.T) {
+	const spec = "@scope/pkg/mod"
+	const target = "packages/pkg/mod.ts"
+	const held = "packages/pkg/mod.tsx"
+	for _, tc := range []struct {
+		name, caller, rewrite string
+		aliasHit              bool
+	}{
+		{"parent-relative", "packages/app/src/x/caller.ts", "../../../pkg/mod", false},
+		{"same-directory", "packages/pkg/caller.ts", "./mod", false},
+		{"original-alias-hit", "packages/app/src/x/caller.ts", "../../../pkg/mod", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := `"*": ["./*"], "@esc/*": ["../outside/*"], "real": ["./alias/live.ts"], "..x": ["./alias/live.ts"]`
+			if tc.aliasHit {
+				paths += `, "@scope/pkg/mod": ["./alias/live.ts"]`
+			}
+			config, err := tsalias.ParseFrozenAliasConfig([]byte(`{"compilerOptions":{"paths":{` + paths + `}}}`))
+			require.NoError(t, err)
+			left := int64(rebuildCppRawLimit)
+			rows := []rebuildSidecarRow{
+				rebuildNpmCodecTestRow(t, "package.json", `{"workspaces":["packages/*"], "dependencies":{"other":"npm:real@1"}}`, &left),
+				rebuildNpmCodecTestRow(t, "packages/pkg/package.json", `{"name":"@scope/pkg"}`, &left),
+			}
+			for _, dir := range []string{"", "packages/", "packages/pkg/", "packages/app/", "packages/app/src/", "packages/app/src/x/"} {
+				for _, name := range []string{"jsconfig.json", "tsconfig.json"} {
+					fact := rebuildTSAliasFact{Kind: rebuildTSAliasConfig, Path: dir + name}
+					if fact.Path == "tsconfig.json" {
+						fact.Present, fact.Digest, fact.Config = true, rebuildDigest{1}, config
+					}
+					row, err := rebuildTSAliasConfigSidecarRow(fact)
+					require.NoError(t, err)
+					rows = append(rows, row)
+				}
+			}
+			boundary := []rebuildNamespaceRow{
+				{"package.json", rebuildNamespaceRegular}, {"tsconfig.json", rebuildNamespaceRegular}, {"mod.ts", rebuildNamespaceRegular},
+				{"alias", rebuildNamespaceDirectory}, {"alias/live.ts", rebuildNamespaceRegular}, {"alias", rebuildNamespaceCloseExact},
+				{"packages", rebuildNamespaceDirectory},
+				{"packages/app", rebuildNamespaceDirectory}, {"packages/app/src", rebuildNamespaceDirectory}, {"packages/app/src/x", rebuildNamespaceDirectory},
+				{"packages/app/src/x/caller.ts", rebuildNamespaceRegular}, {"packages/app/src/x", rebuildNamespaceCloseExact},
+				{"packages/app/src", rebuildNamespaceCloseExact}, {"packages/app", rebuildNamespaceCloseExact},
+				{"packages/pkg", rebuildNamespaceDirectory}, {"packages/pkg/package.json", rebuildNamespaceRegular},
+				{target, rebuildNamespaceRegular}, {held, rebuildNamespaceRegular}, {"packages/pkg/caller.ts", rebuildNamespaceRegular},
+				{"packages/pkg/..x.ts", rebuildNamespaceRegular},
+				{"packages/pkg", rebuildNamespaceCloseExact}, {"packages", rebuildNamespaceCloseExact}, {".", rebuildNamespaceCloseExact},
+			}
+			lease, digest := writeRebuildNpmCodecTestSidecar(t, boundary, rows...)
+			job := rebuildFileStages{workDir: lease, witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest(digest)}}
+			byPath := map[string]string{tc.caller: "typescript", target: "typescript", held: "custom", "mod.ts": "typescript", "alias/live.ts": "typescript", "packages/pkg/..x.ts": "typescript"}
+			file := "repo/" + tc.caller
+			census := &rebuildExtractorCensus{admitted: uint64(len(byPath)), byPath: byPath, originByGraphPath: map[string]string{file: tc.caller}}
+			observe := rebuildRelationImportObserver(t.Context(), job, census, []string{"custom"}, "repo")
+			variants, _, proved, err := observe(file, spec)
+			require.NoError(t, err)
+			require.True(t, proved)
+			require.Equal(t, []string{tc.rewrite, tc.rewrite}, variants.NpmRewrites)
+			if tc.aliasHit {
+				require.Contains(t, variants.Paths, "repo/alias/live")
+			} else {
+				require.Contains(t, variants.Paths, "repo/@scope/pkg/mod")
+			}
+			selection, err := resolver.NewFrameworkSynthesizerSelection(nil)
+			require.NoError(t, err)
+			rules := resolver.RebuildRelationClosureRules(selection, observe)
+			e := &graph.Edge{From: file, To: "unresolved::import::" + spec, Kind: graph.EdgeImports, FilePath: file}
+			var keys []string
+			require.NoError(t, rules.Edge(e, nil, nil, false, func(kind store_pebble.RebuildRelationClosure, key string) error {
+				if kind == store_pebble.RebuildRelationPath {
+					keys = append(keys, key)
+				}
+				return nil
+			}, func(store_pebble.RebuildRelationClosure, string, string) error { return nil }))
+			for _, stem := range []string{"packages/pkg/mod", "repo/packages/pkg/mod"} {
+				for _, suffix := range []string{"", ".ts", ".tsx"} {
+					require.Contains(t, keys, "spec\x00"+stem+suffix)
+				}
+			}
+			require.Contains(t, keys, "spec\x00"+tc.rewrite)
+			for _, wrong := range []string{tc.rewrite + ".ts", tc.rewrite + ".tsx", "mod.ts", "repo/mod.ts", "packages/mod.ts"} {
+				require.NotContains(t, keys, "spec\x00"+wrong)
+			}
+			variants, _, proved, err = observe(file, "other")
+			require.NoError(t, err)
+			require.True(t, proved)
+			require.Equal(t, []string{"real", "real"}, variants.NpmRewrites)
+			require.Contains(t, variants.Paths, "repo/alias/live", "still-bare rewrite must consult aliases")
+			if tc.name == "same-directory" {
+				variants, _, proved, err = observe(file, "@scope/pkg/..x")
+				require.NoError(t, err)
+				require.Contains(t, variants.Paths, "repo/alias/live", "dot-prefixed bare rewrite must consult aliases")
+				require.True(t, proved)
+				require.Equal(t, []string{"..x", "..x"}, variants.NpmRewrites)
+			}
+			_, _, proved, err = observe(file, "@esc/mod")
+			require.ErrorIs(t, err, tsalias.ErrFrozenAliasPath)
+			require.False(t, proved)
+		})
+	}
+}
+
+func TestRebuildRelationWorkspaceRewriteCheckout(t *testing.T) {
+	const caller = "packages/app/src/x/caller.ts"
+	const target = "packages/pkg/mod.ts"
+	rebuildJSTSCheckoutCuts(t, false, map[string]string{
+		"package.json":              `{"workspaces":["packages/*"]}`,
+		"packages/pkg/package.json": `{"name":"@scope/pkg"}`,
+		"tsconfig.json":             `{"compilerOptions":{"paths":{"*":["./*"]}}}`,
+		caller:                      `import '@scope/pkg/mod';`,
+		target:                      `export const real = 1;`,
+		"mod.ts":                    `export const decoy = 2;`,
+		"held.json":                 `{"held":true}`,
+	}, func(s *store_pebble.Snapshot, _ store_pebble.Stage) {
+		require.NotNil(t, s.GetNode(target))
+		require.NotNil(t, s.GetNode("mod.ts"))
+		require.Equal(t, []string{target}, rebuildJSTSCheckoutTargets(s.GetOutEdges(caller), graph.EdgeImports))
+		checkRebuildHeldScope(t, s, caller, "")
+		checkRebuildHeldScope(t, s, "mod.ts", "")
+		// The deferred package manifest shares the target directory. That
+		// conservative scope is independent of the elected import endpoint.
+		require.NotNil(t, s.GetNode("packages/pkg/package.json"))
+		checkRebuildHeldScope(t, s, target, "held-scope")
+		var partial *store_pebble.ErrLinksNotAvailable
+		require.ErrorAs(t, s.RequireRelationCoverageContext(t.Context(), []string{"json"}, []string{"held.json"}), &partial)
+		require.Equal(t, []string{"json"}, partial.Languages)
+	})
 }

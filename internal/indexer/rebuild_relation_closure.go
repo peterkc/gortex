@@ -157,8 +157,14 @@ func rebuildRelationImportObserver(ctx context.Context, job rebuildFileStages, c
 					continue
 				}
 				variants.NpmRewrites = append(variants.NpmRewrites, rewrite)
-				add(rewrite)
 				module, _, _ := strings.Cut(rewrite, "::")
+				if strings.HasPrefix(module, "./") || strings.HasPrefix(module, "../") {
+					if !variants.AddRelativeNpmPath(caller, repoPrefix, rewrite) {
+						return variants, unknown, false, ctx.Err()
+					}
+					continue
+				}
+				add(rewrite)
 				if known, err := alias(module); err != nil || !known {
 					return variants, unknown, false, errors.Join(err, ctx.Err())
 				}
