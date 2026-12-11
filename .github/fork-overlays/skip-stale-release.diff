@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -150,7 +150,7 @@
+ 		return nil, nil, false
+ 	}
+ 	pin, err := s.pinRebuildSnapshot(ctx)
+-	if pin.Release != nil {
++	if pin.Release != nil && !errors.Is(err, store_pebble.ErrStaleBase) {
+ 		defer pin.Release()
+ 	}
+ 	if pin.Snapshot != nil {

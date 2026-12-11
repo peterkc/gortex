@@ -1,0 +1,8 @@
+# b4 lifecycle commit 1 3d603736 MATRIX: impl c1/OVERLAYS.txt 0d80eb57 (5); name field = diff file name without .diff
+race true
+timeout 40
+overlay drop-stale-mapping ae2ee1cdb31ba22c216233fff332221d0b00c10548d781e57097533041c2e442 TestRebuildPilotRefusesStaleBase ./internal/mcp rebuild_pilot_test.go:387
+overlay marked-fault-to-native 49e1fdda5f0fde0ce590c3e5107be66151073655a64da470765a6ec9d2b9eab5 TestRebuildPilotRefusesStaleBase ./internal/mcp rebuild_pilot_test.go:385
+overlay skip-stale-release 711f8a144b43154a35d0f4bcf585f29391a77351d83027b16c00583b41828da1 TestRebuildPilotStaleBaseDrainsAfterCancellation ./internal/mcp rebuild_pilot_test.go:544
+overlay empty-pin-to-fixture 2aa03c30d3d961991e92f74a585157ce57c554d2a3d91d6a2fd50af15ef3c03c TestRebuildPilotNoSelectionKeepsNativeBytes ./internal/mcp rebuild_pilot_test.go:471
+overlay view-refusal-masks-pin-fault 50073a5579873f38a0885ce7d4e9f0cd347297650e3112d2077e1b6b4e5fb10e TestRebuildPilotExportChecksPinBeforeViewRefusal ./internal/mcp rebuild_pilot_test.go:493
