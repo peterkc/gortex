@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -299,8 +299,6 @@
+ 		var links *store_pebble.ErrLinksNotAvailable
+ 		refusal := StructuredError{Message: err.Error()}
+ 		switch {
+-		case errors.Is(err, store_pebble.ErrStaleBase):
+-			refusal.ErrorCode = "stale_base"
+ 		case errors.As(err, &pending):
+ 			refusal.ErrorCode = "stage_pending"
+ 			refusal.Data = map[string]any{"need": pending.Need.String(), "published": pending.Published.String()}

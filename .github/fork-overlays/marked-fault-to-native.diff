@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -158,7 +158,7 @@
+ 	}
+ 	// An empty successful pin selects Native, even for a tool with a fixture
+ 	// renderer. A marked pin owns the request even when its open failed.
+-	if !pin.pilot && (!fixture || pin.Snapshot == nil && err == nil) {
++	if pin.pilot && err != nil || !pin.pilot && (!fixture || pin.Snapshot == nil && err == nil) {
+ 		return nil, nil, false
+ 	}
+ 	res, serveErr := s.serveRebuildRead(ctx, req, pin, err, unsupported, capabilities, h)

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -73,7 +73,7 @@
+ 	leaf := s.contractConsumerRequest(req)
+ 	// The legacy view guard applies to fixture exports. Selected pins use
+ 	// their own open faults and admission rules.
+-	if !pin.pilot && leaf.Params.Name == "export_graph" && rebuildInlineCypher(leaf.GetArguments()) {
++	if leaf.Params.Name == "export_graph" && rebuildInlineCypher(leaf.GetArguments()) {
+ 		if refused := s.refuseRoutedViewMutation(ctx, req.Params.Name); refused != nil {
+ 			return refused, nil
+ 		}

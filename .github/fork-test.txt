@@ -1,0 +1,11 @@
+# b4 lifecycle commit 1 fix bb623464 MATRIX: impl c1/OVERLAYS.txt 294182ce (8); name field = diff file name without .diff
+race true
+timeout 40
+overlay drop-stale-mapping cac0698678aac55f6583435d4d41bbe95acf110d57dd4e1b12c28c15b3ef4ac2 TestRebuildPilotRefusesStaleBase ./internal/mcp rebuild_pilot_test.go:387
+overlay marked-fault-to-native 49e1fdda5f0fde0ce590c3e5107be66151073655a64da470765a6ec9d2b9eab5 TestRebuildPilotRefusesStaleBase ./internal/mcp rebuild_pilot_test.go:385
+overlay skip-stale-release 711f8a144b43154a35d0f4bcf585f29391a77351d83027b16c00583b41828da1 TestRebuildPilotStaleBaseDrainsAfterCancellation ./internal/mcp rebuild_pilot_test.go:601
+overlay empty-pin-to-fixture 2aa03c30d3d961991e92f74a585157ce57c554d2a3d91d6a2fd50af15ef3c03c TestRebuildPilotNoSelectionKeepsNativeBytes ./internal/mcp rebuild_pilot_test.go:471
+overlay view-refusal-masks-pin-fault b54b90e5d63c4c8448bb98d4ee3afd6e98a9af85bcc55489d872437e55d06a57 TestRebuildPilotExportChecksPinBeforeViewRefusal ./internal/mcp rebuild_pilot_test.go:544
+overlay drop-missing-snapshot-refusal 5b4b6278c97e4524a553b5e88ed004be45c8a6005ae507a6b4afefd3139a9311 TestRebuildPilotMissingSnapshotRefusesWithoutDispatch ./internal/mcp rebuild_pilot_test.go:495
+overlay view-refusal-masks-marked-success 13c8eb74babcc4ccfb80ef448682cbcb14b44c8d115486d36163b6970e728b9a TestRebuildPilotExportChecksPinBeforeViewRefusal ./internal/mcp rebuild_pilot_test.go:544
+overlay fixture-open-fault-masks-view-refusal e4a14d90e88c6f7afe1a962b4b0347588891b81fa986a31febe849edb9784af4 TestRebuildPilotExportChecksPinBeforeViewRefusal ./internal/mcp rebuild_pilot_test.go:540
