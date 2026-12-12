@@ -1,0 +1,17 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -642,10 +642,10 @@
+ func (r *LiveRoute) Stop() error {
+ 	r.stop.Do(func() {
+ 		r.revoke(true)
++		r.writer.Lock()
++		r.recordCloseError(r.owner.catalog.Close())
++		r.writer.Unlock()
+ 		r.joined.Wait()
+-		r.writer.Lock()
+-		defer r.writer.Unlock()
+-		r.recordCloseError(r.owner.catalog.Close())
+ 	})
+ 	return r.closeError()
+ }

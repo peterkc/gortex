@@ -1,0 +1,17 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -306,12 +306,7 @@
+ 		err := b.publish(ctx, tables, func(receipt LocalPublicationRecord) error {
+ 			_, err := r.checkPublication(ctx, b.head, receipt)
+ 			return err
+-		}, func() error {
+-			if err := r.observe(ctx, observe); err != nil {
+-				return err
+-			}
+-			return r.admit(ctx, activation)
+-		})
++		}, func() error { return r.observe(ctx, observe) })
+ 		if err != nil {
+ 			var writeErr *routeSwitchWriteError
+ 			uncertain = errors.As(err, &writeErr)

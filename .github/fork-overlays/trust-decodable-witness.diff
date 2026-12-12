@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -432,7 +432,7 @@
+ 	if err := snap.verifyIsolationCoverage(ctx, w, nil); err != nil {
+ 		return Witness{}, err
+ 	}
+-	if err := verifyRouteRows(ctx, snap, w.Families); err != nil {
++	if err := verifyRouteRows(ctx, snap, w.Families); false && err != nil {
+ 		return Witness{}, err
+ 	}
+ 	if err := r.verifyFrozen(ctx, head.directory, w); err != nil {

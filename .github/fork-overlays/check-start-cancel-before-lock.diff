@@ -1,0 +1,20 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -157,13 +157,13 @@
+ }
+ 
+ func (r *LiveRoute) enable(ctx context.Context, activation *routeActivation) error {
++	if err := ctx.Err(); err != nil {
++		return err
++	}
+ 	r.writer.Lock()
+ 	defer r.writer.Unlock()
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+-	if err := ctx.Err(); err != nil {
+-		return err
+-	}
+ 	if r.closed || r.active != nil {
+ 		return ErrStaleBase
+ 	}

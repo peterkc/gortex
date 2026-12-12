@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -494,7 +494,7 @@
+ // snapshot before invoking release; release is safe to repeat.
+ func (r *LiveRoute) Pin(observed RouteCheckoutIdentity) (*Snapshot, func(), error) {
+ 	r.mu.Lock()
+-	if r.active == nil || observed != r.identity {
++	if r.active == nil {
+ 		r.mu.Unlock()
+ 		return nil, nil, ErrStaleBase
+ 	}

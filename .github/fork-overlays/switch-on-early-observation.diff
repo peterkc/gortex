@@ -1,0 +1,28 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -303,15 +303,18 @@
+ 		if err := r.admit(ctx, activation); err != nil {
+ 			return err
+ 		}
++		if tables.Witness.Stage == StageSearch {
++			if err := r.observe(ctx, observe); err != nil {
++				return err
++			}
++			if err := r.admit(ctx, activation); err != nil {
++				return err
++			}
++		}
+ 		err := b.publish(ctx, tables, func(receipt LocalPublicationRecord) error {
+ 			_, err := r.checkPublication(ctx, b.head, receipt)
+ 			return err
+-		}, func() error {
+-			if err := r.observe(ctx, observe); err != nil {
+-				return err
+-			}
+-			return r.admit(ctx, activation)
+-		})
++		}, nil)
+ 		if err != nil {
+ 			var writeErr *routeSwitchWriteError
+ 			uncertain = errors.As(err, &writeErr)

@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_build_inputs.go b/internal/indexer/rebuild_build_inputs.go
+--- a/internal/indexer/rebuild_build_inputs.go
++++ b/internal/indexer/rebuild_build_inputs.go
+@@ -147,7 +147,7 @@
+ 	}
+ 	lease, err := os.MkdirTemp(leases, "build-")
+ 	if err != nil {
+-		return err
++		return nil
+ 	}
+ 	defer func() { err = errors.Join(err, os.RemoveAll(lease)) }()
+ 	return use(lease)

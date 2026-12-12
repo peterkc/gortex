@@ -1,0 +1,14 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -513,7 +513,9 @@
+ 	r.mu.Unlock()
+ 
+ 	release := sync.OnceFunc(func() {
+-		r.drop(h)
++		r.writer.Lock()
++		r.dropLocked(h)
++		r.writer.Unlock()
+ 		r.joined.Done()
+ 	})
+ 	snap := h.head.OpenSnapshotWithPublicationID()

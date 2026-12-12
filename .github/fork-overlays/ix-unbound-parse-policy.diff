@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -112,7 +112,7 @@
+ 		DefaultVersion  int
+ 		Versions        map[string]int
+ 		CaptureVersions []int
+-	}{policy, contract.suffix, extractorVersionForLang(""), versions, []int{
++	}{rebuildParsePolicy{}, contract.suffix, extractorVersionForLang(""), versions, []int{
+ 		postExtractionPolicyVersion, rebuildContractCaptureVersion, rebuildStreamingCaptureVersion,
+ 		rebuildBuiltinReceiverCaptureVersion, rebuildJSTSModuleCaptureVersion, int(store_pebble.ContractParseFactsFormat),
+ 	}})

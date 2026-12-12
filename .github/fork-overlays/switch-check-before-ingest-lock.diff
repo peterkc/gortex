@@ -1,0 +1,27 @@
+diff --git a/internal/graph/store_pebble/route_catalog.go b/internal/graph/store_pebble/route_catalog.go
+--- a/internal/graph/store_pebble/route_catalog.go
++++ b/internal/graph/store_pebble/route_catalog.go
+@@ -167,6 +167,11 @@
+ 	}
+ 	// No ingest may move the witnesses between these reads and the synced
+ 	// catalog write. Head ingests never take the catalog lock.
++	if beforeWrite != nil {
++		if err := beforeWrite(); err != nil {
++			return err
++		}
++	}
+ 	c.ingest.Lock()
+ 	defer c.ingest.Unlock()
+ 	w, digest, err := next.currentWitness()
+@@ -203,11 +208,6 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if beforeWrite != nil {
+-		if err := beforeWrite(); err != nil {
+-			return err
+-		}
+-	}
+ 	if err := ctx.Err(); err != nil {
+ 		return err
+ 	}

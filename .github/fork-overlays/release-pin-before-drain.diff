@@ -1,0 +1,11 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -526,6 +526,7 @@
+ 		release()
+ 		return nil, nil, err
+ 	}
++	release()
+ 	return snap, release, nil
+ }
+ 

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -614,6 +614,8 @@
+ }
+ 
+ func (r *LiveRoute) revoke(stopping bool) {
++	r.writer.Lock()
++	r.writer.Unlock()
+ 	r.mu.Lock()
+ 	if !stopping && r.closed {
+ 		r.mu.Unlock()

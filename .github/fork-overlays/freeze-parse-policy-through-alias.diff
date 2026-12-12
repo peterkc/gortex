@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -61,7 +61,7 @@
+ 		languages.RegisterFallbackChunkers(reg, cfg.FallbackChunkers, logger)
+ 		idx := &Indexer{registry: reg, config: cfg, logger: logger, transforms: newTransformPipeline(cfg.Transforms, reg, logger)}
+ 		flat := excludes.NewWithIncludes(effectiveExcludePatterns(cfg.Exclude), cfg.Include)
+-		policy := freezeRebuildParsePolicy(src.FrozenRoot().Name(), cfg)
++		policy := freezeRebuildParsePolicy(root, cfg)
+ 		base, err := idx.rebuildRouteRecipe(policy)
+ 		if err != nil {
+ 			return err

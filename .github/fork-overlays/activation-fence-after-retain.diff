@@ -1,0 +1,13 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -288,9 +288,6 @@
+ 		identityErr := r.observe(ctx, observe)
+ 		r.writer.Lock()
+ 		defer r.writer.Unlock()
+-		if err := r.admit(ctx, activation); err != nil {
+-			return err
+-		}
+ 		if b.head == nil || uncertain {
+ 			return ErrStaleBase
+ 		}

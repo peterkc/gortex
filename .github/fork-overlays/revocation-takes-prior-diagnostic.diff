@@ -1,0 +1,11 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -94,6 +94,7 @@
+ 		r.mu.Lock()
+ 		defer r.mu.Unlock()
+ 		if r.active != activation {
++			diagnostic = nil
+ 			if !switched {
+ 				err = errors.Join(ErrStaleBase, err)
+ 			}

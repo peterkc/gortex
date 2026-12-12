@@ -1,0 +1,13 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -200,6 +200,9 @@
+ func readRebuildCheckoutHEAD(ctx context.Context, dir string, limit int64, args ...string) (string, error) {
+ 	// The stdin variant also bounds pipe teardown when a descendant keeps
+ 	// stdout or stderr open after the Git process exits.
++	if args[0] == "symbolic-ref" {
++		return gitcmd.Output(ctx, dir, args...)
++	}
+ 	out, stderr, err := gitcmd.RunNoLazyBoundedStdin(ctx, dir, nil, limit, args...)
+ 	if err != nil {
+ 		var exit *exec.ExitError

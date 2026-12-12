@@ -1,0 +1,21 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -10,7 +10,6 @@
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+-	"runtime"
+ 	"strconv"
+ 	"strings"
+ 
+@@ -42,9 +41,6 @@
+ ) error {
+ 	if logger == nil {
+ 		logger = zap.NewNop()
+-	}
+-	if runtime.GOOS == "windows" {
+-		return errRebuildBuildUnsupported
+ 	}
+ 	diagnostic, err := owner.Start(ctx, func(ctx context.Context) (store_pebble.RouteCheckoutIdentity, error) {
+ 		return ObserveRebuildCheckout(ctx, root)
