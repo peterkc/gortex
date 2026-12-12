@@ -60,6 +60,10 @@ func completeRoute(w Witness) bool {
 	return w.Stage == StageSearch && w.Relations != nil && w.Contracts != nil
 }
 
+func reusableRoute(w Witness) bool {
+	return completeRoute(w) && (w.Relations.IsolationChecked || len(w.Relations.DeferredLanguages) == 0)
+}
+
 // begin registers a fresh candidate before creating its directory. A nil
 // build with no error means the verified serving head already has the requested
 // complete version. In that case the caller must not start a worker.
@@ -79,11 +83,14 @@ func (o *routeOwner) begin(ctx context.Context, lease string, prior *Head, reque
 			return nil, err
 		}
 		// A legacy mixed head can serve as last-good, but cannot skip a rebuild.
-		if completeRoute(w) && (w.Relations.IsolationChecked || len(w.Relations.DeferredLanguages) == 0) &&
-			w.Profile == requested.Profile && w.Version() == requested.Version() {
+		if reusableRoute(w) && w.Profile == requested.Profile && w.Version() == requested.Version() {
 			return nil, nil
 		}
 	}
+	return o.reserve(ctx, lease, prior, requested, row)
+}
+
+func (o *routeOwner) reserve(ctx context.Context, lease string, prior *Head, requested Witness, row routeCheckout) (*routeBuild, error) {
 	loc := o.locator(lease)
 	if !o.owns(loc) {
 		return nil, invalid("candidate locator")
@@ -106,6 +113,12 @@ func (o *routeOwner) begin(ctx context.Context, lease string, prior *Head, reque
 // return permits ACK: the ingest is durable and, if serving, its exact local
 // publication record is durable. A failed return never rolls back an ingest.
 func (b *routeBuild) publishStage(ctx context.Context, tables StageTables) error {
+	return b.publish(ctx, tables, nil, nil)
+}
+
+// checkComplete is the live owner policy: do not select partial heads and
+// verify the completed candidate before the catalog switch.
+func (b *routeBuild) publish(ctx context.Context, tables StageTables, checkComplete func(LocalPublicationRecord) error, beforeSwitch func() error) error {
 	o := b.owner
 	row, err := o.lookup()
 	if err != nil {
@@ -132,12 +145,20 @@ func (b *routeBuild) publishStage(ctx context.Context, tables StageTables) error
 	if receipt.WitnessDigest != digest {
 		return ErrStaleBase
 	}
+	if checkComplete != nil {
+		if w.Stage != StageSearch {
+			return nil
+		}
+		if err := checkComplete(receipt); err != nil {
+			return err
+		}
+	}
 	if selected {
 		return o.recordServing(ctx, b.locator, receipt)
 	}
 	// CAS compares the live prior stage and coverage, not the catalog receipt.
 	// A shallower candidate can be durably accepted without becoming visible.
-	err = o.catalog.switchHead(ctx, o.checkout, o.incarnation, b.previous, b.locator, b.prior, b.head, receipt)
+	err = o.catalog.switchCheckedHead(ctx, o.checkout, o.incarnation, b.previous, b.locator, b.prior, b.head, receipt, beforeSwitch)
 	if w.Stage != StageSearch && (errors.Is(err, ErrStageOrder) || errors.Is(err, ErrCoverageRegression)) {
 		return nil
 	}
@@ -344,20 +365,10 @@ func (o *routeOwner) openChecked(ctx context.Context, loc routeLocator, saved Lo
 	if err := ctx.Err(); err != nil {
 		return routeRecovery{}, false, err
 	}
-	info, err := os.Lstat(loc.Directory)
+	h, bad, err := o.openExistingHead(loc)
 	if err != nil {
-		return routeRecovery{}, errors.Is(err, os.ErrNotExist), err
+		return routeRecovery{}, bad, err
 	}
-	if !info.IsDir() {
-		return routeRecovery{}, true, invalid("route head directory")
-	}
-	options := headOptions()
-	options.ErrorIfNotExists = true
-	db, err := pebble.Open(loc.Directory, options)
-	if err != nil {
-		return routeRecovery{}, errors.Is(err, pebble.ErrDBDoesNotExist) || pebble.IsCorruptionError(err), err
-	}
-	h := &Head{db: db, options: options, incarnation: o.incarnation, profile: o.profile, directory: loc.Directory}
 	snap := h.OpenSnapshot()
 	w, record, err := snap.reconcilePublication(o.incarnation, &saved)
 	if err == nil && w.Profile != o.profile {
@@ -378,6 +389,23 @@ func (o *routeOwner) openChecked(ctx context.Context, loc routeLocator, saved Lo
 		return routeRecovery{}, badHead && closeErr == nil, fmt.Errorf("check route head %q: %w", loc.Lease, errors.Join(err, readErr, closeErr))
 	}
 	return routeRecovery{Head: h, Witness: w, Publication: record}, false, nil
+}
+
+func (o *routeOwner) openExistingHead(loc routeLocator) (*Head, bool, error) {
+	info, err := os.Lstat(loc.Directory)
+	if err != nil {
+		return nil, errors.Is(err, os.ErrNotExist), err
+	}
+	if !info.IsDir() {
+		return nil, true, invalid("route head directory")
+	}
+	options := headOptions()
+	options.ErrorIfNotExists = true
+	db, err := pebble.Open(loc.Directory, options)
+	if err != nil {
+		return nil, errors.Is(err, pebble.ErrDBDoesNotExist) || pebble.IsCorruptionError(err), err
+	}
+	return &Head{db: db, options: options, incarnation: o.incarnation, profile: o.profile, directory: loc.Directory}, false, nil
 }
 
 func badRouteRecord(err error) bool {

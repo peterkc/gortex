@@ -12,12 +12,13 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 )
 
-// routeCatalog is the store-level switch. One owner opens it and pins both
-// heads through the switch. Startup path checks and cleanup belong to the
-// daemon lifecycle; this store is not wired to the live catalog.
+// routeCatalog is the store-level switch. LiveRoute opens it and pins both
+// heads through the switch; the daemon owns the route's lifetime.
 type routeCatalog struct {
-	db *pebble.DB
-	mu sync.Mutex // serializes catalog read/check/write
+	db     *pebble.DB
+	set    func([]byte, []byte, *pebble.WriteOptions) error
+	mu     sync.Mutex // serializes catalog read/check/write
+	ingest sync.Locker
 }
 
 type routeLocator struct {
@@ -37,6 +38,7 @@ func (r routeLocator) conflicts(other routeLocator) bool {
 }
 
 type routeCheckout struct {
+	Identity           *RouteCheckoutIdentity `json:",omitempty"`
 	Incarnation        string
 	Serving, Candidate routeLocator
 	Publication        LocalPublicationRecord
@@ -54,7 +56,7 @@ func openRouteCatalog(path string) (*routeCatalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &routeCatalog{db: db}, nil
+	return &routeCatalog{db: db, set: db.Set, ingest: &ingestMu}, nil
 }
 
 func (c *routeCatalog) Close() error { return c.db.Close() }
@@ -99,7 +101,7 @@ func (c *routeCatalog) save(ctx context.Context, checkout string, row routeCheck
 	if err != nil {
 		return err
 	}
-	return c.db.Set(routeCatalogKey(checkout), raw, pebble.Sync)
+	return c.set(routeCatalogKey(checkout), raw, pebble.Sync)
 }
 
 // initCheckout stands in for the future track transaction. It never replaces
@@ -144,6 +146,12 @@ func (c *routeCatalog) registerCandidate(ctx context.Context, checkout, incarnat
 // The serving locator and exact publication commit together. A failed write
 // needs readback before any further action.
 func (c *routeCatalog) switchHead(ctx context.Context, checkout, incarnation string, expected, candidate routeLocator, prior, next *Head, publication LocalPublicationRecord) error {
+	return c.switchCheckedHead(ctx, checkout, incarnation, expected, candidate, prior, next, publication, nil)
+}
+
+// beforeWrite runs with both the catalog and ingest locks held, after the
+// prior and candidate have been checked and the new row is ready to write.
+func (c *routeCatalog) switchCheckedHead(ctx context.Context, checkout, incarnation string, expected, candidate routeLocator, prior, next *Head, publication LocalPublicationRecord, beforeWrite func() error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	row, err := c.lookup(checkout)
@@ -159,8 +167,8 @@ func (c *routeCatalog) switchHead(ctx context.Context, checkout, incarnation str
 	}
 	// No ingest may move the witnesses between these reads and the synced
 	// catalog write. Head ingests never take the catalog lock.
-	ingestMu.Lock()
-	defer ingestMu.Unlock()
+	c.ingest.Lock()
+	defer c.ingest.Unlock()
 	w, digest, err := next.currentWitness()
 	if err != nil {
 		return err
@@ -191,8 +199,28 @@ func (c *routeCatalog) switchHead(ctx context.Context, checkout, incarnation str
 	}
 	row.Serving, row.Candidate, row.Publication = candidate, routeLocator{}, publication
 	row.LastGood = false
-	return c.save(ctx, checkout, row)
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.set(routeCatalogKey(checkout), raw, pebble.Sync); err != nil {
+		return &routeSwitchWriteError{err}
+	}
+	return nil
 }
+
+// A failed synced write does not prove that the candidate was unselected.
+type routeSwitchWriteError struct{ error }
+
+func (e *routeSwitchWriteError) Unwrap() error { return e.error }
 
 func headMatchesLocator(h *Head, incarnation string, locator routeLocator) bool {
 	return h != nil && h.incarnation == incarnation && h.directory == locator.Directory

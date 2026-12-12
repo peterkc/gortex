@@ -94,10 +94,23 @@ func (idx *Indexer) runRebuildCheckout(ctx context.Context, src *source.Filesyst
 	if runtime.GOOS == "windows" {
 		return errRebuildBuildUnsupported
 	}
+	var consume func(string, rebuildBuildRequest, []rebuildInput) error
+	if publish != nil {
+		consume = func(lease string, bound rebuildBuildRequest, inputs []rebuildInput) error {
+			return runRebuildBuild(ctx, exe, args, lease, headDir, bound, idx.config, inputs, publish)
+		}
+	}
+	return idx.captureRebuildCheckout(ctx, src, req, flat, gitCheckout, leases, consume)
+}
+
+func (idx *Indexer) captureRebuildCheckout(ctx context.Context, src *source.FilesystemSource, req rebuildBuildRequest,
+	flat *excludes.Matcher, gitCheckout bool, leases string,
+	consume func(string, rebuildBuildRequest, []rebuildInput) error,
+) error {
 	if err := req.checkTrackedRepos(); err != nil {
 		return err
 	}
-	if src == nil || req.Bounds.FileBytes <= 0 || publish == nil {
+	if src == nil || req.Bounds.FileBytes <= 0 || consume == nil {
 		return fmt.Errorf("%w: missing checkout build authority or file bound", errRebuildBuildWire)
 	}
 	root := src.FrozenRoot()
@@ -113,9 +126,7 @@ func (idx *Indexer) runRebuildCheckout(ctx context.Context, src *source.Filesyst
 			return idx.freezeRebuildCheckoutLeaf(ctx, root, key, mode, member, gate, int64(req.Bounds.FileBytes), raw, emit)
 		}, func(epoch rebuildCheckoutInputs, raw *int64, emit func(rebuildSidecarRow) error) (string, error) {
 			return captureRebuildCheckoutFacts(ctx, src, epoch, true, idx.config.Coverage.IsEnabled("modules"), raw, emit)
-		}, func(lease string, bound rebuildBuildRequest, inputs []rebuildInput) error {
-			return runRebuildBuild(ctx, exe, args, lease, headDir, bound, idx.config, inputs, publish)
-		})
+		}, consume)
 }
 
 // freezeRebuildBuildConfig captures the config and effective synthesis setting

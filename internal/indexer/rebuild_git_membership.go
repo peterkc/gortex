@@ -40,15 +40,8 @@ func readRebuildGitInventory(ctx context.Context, root *os.Root, rawRemaining *i
 	if root == nil || !filepath.IsAbs(root.Name()) || rawRemaining == nil || *rawRemaining < 0 || *rawRemaining > rebuildCppRawLimit {
 		return rebuildGitInventory{}, errRebuildGitMembership
 	}
-	// Git can report the right worktree but select a different index. Do
-	// not accept caller-inherited repository redirection on this route.
-	for _, key := range [...]string{
-		"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
-		"GIT_IMPLICIT_WORK_TREE", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-	} {
-		if _, set := os.LookupEnv(key); set {
-			return rebuildGitInventory{}, fmt.Errorf("%w: repository selector %s is set", errRebuildGitMembership, key)
-		}
+	if err := checkRebuildGitEnvironment(); err != nil {
+		return rebuildGitInventory{}, err
 	}
 	if err := checkRebuildGitWorktreeRoot(root); err != nil {
 		return rebuildGitInventory{}, err
@@ -118,6 +111,20 @@ func readRebuildGitInventory(ctx context.Context, root *os.Root, rawRemaining *i
 	}
 	slices.Sort(files)
 	return rebuildGitInventory{members: members, tracked: files, marker: marker, stage: blake3.Sum256(tracked), version: v}, nil
+}
+
+func checkRebuildGitEnvironment() error {
+	// Git can report the right worktree but select a different index. Do
+	// not accept caller-inherited repository redirection on this route.
+	for _, key := range [...]string{
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
+		"GIT_IMPLICIT_WORK_TREE", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+	} {
+		if _, set := os.LookupEnv(key); set {
+			return fmt.Errorf("%w: repository selector %s is set", errRebuildGitMembership, key)
+		}
+	}
+	return nil
 }
 
 func (g rebuildGitInventory) hasTrackedDescendant(dir string) bool {
