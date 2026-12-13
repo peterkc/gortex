@@ -131,6 +131,7 @@ func (s orderedProjectedSubstringStore) ScanNodeSearchKeys(_ context.Context, _ 
 	yield([]graph.NodeSearchKey{
 		{ID: "a", Name: "NeedleExtra", Kind: graph.KindFunction},
 		{ID: "b", Name: "Needle", Kind: graph.KindFunction},
+		{ID: "c", Name: "NeedleTrailing", Kind: graph.KindFunction},
 	})
 	return nil
 }
@@ -139,15 +140,16 @@ func TestProjectedSubstringRetainsBestLimitedRows(t *testing.T) {
 	g := newSubstringGraph(
 		&graph.Node{ID: "a", Name: "NeedleExtra", Kind: graph.KindFunction},
 		&graph.Node{ID: "b", Name: "Needle", Kind: graph.KindFunction},
+		&graph.Node{ID: "c", Name: "NeedleTrailing", Kind: graph.KindFunction},
 	)
 	opts := QueryOptions{SearchProjectedID: func(n *graph.Node) string { return "repo/" + n.ID }}
 	eng := NewEngine(orderedProjectedSubstringStore{g})
 	one := eng.searchSubstringScoped(t.Context(), "Needle", 1, opts)
 	if len(one) != 1 || one[0].ID != "b" {
-		t.Fatalf("the later exact match must replace the first prefix match: %v", substringNodeIDs(one))
+		t.Fatalf("the later exact match must replace the first prefix match and keep out a worse one: %v", substringNodeIDs(one))
 	}
 	two := eng.searchSubstringScoped(t.Context(), "Needle", 2, opts)
 	if len(two) != 2 || two[0].ID != "b" || two[1].ID != "a" {
-		t.Fatalf("the projected heap must retain both within the limit: %v", substringNodeIDs(two))
+		t.Fatalf("a full projected heap must keep its best rows and skip a worse later one: %v", substringNodeIDs(two))
 	}
 }
