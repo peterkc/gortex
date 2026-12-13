@@ -151,6 +151,9 @@ func (r *LiveRoute) Start(ctx context.Context, observe func(context.Context) (Ro
 		return nil, errors.Join(ErrStaleBase, err)
 	}
 	if err == nil && !decided {
+		if checked.Stage != 0 {
+			return nil, ErrStaleBase
+		}
 		return nil, ErrNotPublished
 	}
 	return nil, err

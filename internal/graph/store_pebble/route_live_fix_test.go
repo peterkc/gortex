@@ -418,6 +418,34 @@ func liveRoutePinRefusal(t *testing.T, route *LiveRoute, observed RouteCheckoutI
 	return err
 }
 
+func TestLiveRoutePinRefusesCaptureWithoutDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{name: "published", want: ErrStaleBase},
+		{name: "cold", want: ErrNotPublished},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, id := liveRouteFixture(t)
+			route := openTestLiveRoute(t, dir, id)
+			if tc.name == "published" {
+				startTestLiveRoute(t, route, ownerTestStages(t, "package a", StageSearch, nil))
+				require.NoError(t, route.Stop())
+				route = openTestLiveRoute(t, dir, id)
+			}
+			captured := false
+			_, err := route.Start(t.Context(), liveRouteObservation(id), func(context.Context, func(Witness, RouteWorker) error) error {
+				captured = true
+				return nil
+			})
+			require.True(t, captured, "Start must reach capture")
+			require.ErrorIs(t, liveRoutePinRefusal(t, route, id), tc.want, "Pin after Start returns without a capture decision")
+			require.ErrorIs(t, err, tc.want, "Start without a capture decision")
+		})
+	}
+}
+
 func TestLiveRouteRefusesSearchCandidateWithoutReusableCoverage(t *testing.T) {
 	dir, id := liveRouteFixture(t)
 	route := openTestLiveRoute(t, dir, id)
@@ -492,7 +520,8 @@ func TestLiveRouteColdRecoveryRefusal(t *testing.T) {
 			}
 			_, err := route.recoverLive(ctx, activation)
 			require.ErrorIs(t, err, want)
-			require.ErrorIs(t, liveRoutePinRefusal(t, route, id), ErrStaleBase, "failed cold recovery must preserve the refusal")
+			// Start stores the returned recovery error as the refusal when it returns.
+			require.ErrorIs(t, liveRoutePinRefusal(t, route, id), ErrStaleBase, "Pin during recovery, before Start returns")
 		})
 	}
 }
