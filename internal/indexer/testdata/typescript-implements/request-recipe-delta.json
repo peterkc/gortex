@@ -5,12 +5,12 @@
     "extractor_versions": {
       "typescript": 4
     },
-    "project_recipe_version": 25
+    "project_domain": "gortex/rebuild/project-name/v25\u0000tracked-set:0\u0000dependency-exports:ABSENT\u0000"
   },
   "after": {
     "extractor_versions": {
       "typescript": 5
     },
-    "project_recipe_version": 26
+    "project_domain": "gortex/rebuild/project-name/v26\u0000tracked-set:0\u0000dependency-exports:ABSENT\u0000"
   }
 }

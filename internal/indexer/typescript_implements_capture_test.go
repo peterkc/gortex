@@ -298,12 +298,18 @@ func tsCapture(t *testing.T, run *tsCaptureRun, args *tsCaptureArgs, manifestByt
 	run.check(os.Getenv("GORTEX_SYNTH_EXTERNAL_CALLS") == "" &&
 		os.Getenv("GORTEX_RESOLVE_FROM_RECONCILE") == "" &&
 		os.Getenv("GORTEX_INDEX_WORKERS") == "", "nondefault_environment")
+	parseDir := filepath.Join(filepath.Dir(corpus), "capture-parse")
+	run.check(os.Mkdir(parseDir, 0o700) == nil, "parse_directory_create")
+	defer func() {
+		run.step = captureCleanup
+		run.check(os.RemoveAll(parseDir) == nil, "scratch_cleanup")
+	}()
 	cfg, err := tsCaptureIndexConfig(corpus, scratch)
 	run.check(err == nil, "index_config")
 	var timing tsCaptureTiming
 	run.step = captureNative
 	native, nativeInputs := tsCaptureNative(t, run, scratch, corpus, cfg, manifest, files, &timing)
-	selected, reopened, first, selectedInputs, offers, request := tsCaptureRebuild(t, run, scratch, src, cfg, manifest, files, &timing)
+	selected, reopened, first, selectedInputs, offers, request := tsCaptureRebuild(t, run, scratch, parseDir, src, cfg, manifest, files, &timing)
 	run.step = captureOutput
 	t.Log(timing.line())
 	exe, err := os.Executable()
@@ -561,7 +567,7 @@ func tsCaptureIndexConfig(root, scratch string) (config.IndexConfig, error) {
 	return cfg, nil
 }
 
-func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer, tsCaptureRequestEvidence) {
+func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch, parseDir string, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer, tsCaptureRequestEvidence) {
 	run.step = captureSelected
 	ctx := t.Context()
 	root := src.FrozenRoot().Name()
@@ -570,7 +576,6 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 	idx, flat, policy, base, err := newRebuildRouteCapture(root, cfg, logger, reg)
 	run.check(err == nil, "rebuild_recipe")
 	req := newRebuildRouteRequest(root, policy, base)
-	parseDir := run.tempDir(scratch)
 	incarnation := rebuildTestIncarnation
 	headDir := filepath.Join(scratch, "head")
 	exe, err := os.Executable()
@@ -586,7 +591,7 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 		defer func() { run.check(head.Close() == nil, "rebuild_head_close") }()
 		err = idx.captureRebuildCheckout(ctx, src, req, flat, true, run.tempDir(scratch), func(lease string, bound rebuildBuildRequest, inputs []rebuildInput) error {
 			bound = completeRebuildRouteRequest(bound, inputs, incarnation, parseDir)
-			evidence, err = tsCaptureBuildRequestEvidence(bound, cfg, inputs)
+			evidence, err = tsCaptureBuildRequestEvidence(ctx, run, run.tempDir(scratch), bound, idx, inputs)
 			run.check(err == nil, "rebuild_request_digest")
 			return runRebuildBuildOffers(ctx, exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, lease, headDir, bound, cfg, inputs,
 				func(ctx context.Context, tables store_pebble.StageTables, retain, ack func() error) error {

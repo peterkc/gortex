@@ -491,12 +491,23 @@ for (const [name, input, reason] of [
   test(`refuses ${name}`, () => assert.match(nodeControlsFixture(input).problems.join("\n"), reason));
 }
 
-function compareInput(arm, capture = arm === "before" ? structuredClone(baseline) : afterCapture()) {
+function requestReceipt(arm) {
   const after = arm === "after";
-  capture.rebuild_request ??= {
+  const typescript = after ? 5 : 4;
+  return {
     full_sha256: (after ? "b" : "a").repeat(64), non_recipe_sha256: "c".repeat(64),
-    recipe_inputs: { extractor_versions: { javascript: 2, typescript: after ? 5 : 4 }, project_recipe_version: after ? 26 : 25 },
+    root: "/corpus", parse_dir: "/capture-parse", zeroed_fields: ["BaseRecipe", "Recipes", "Witness.Recipe"],
+    recipe_inputs: {
+      policy: {}, contract: { versions: ["extract", "dependency", "fingerprint"], settings_event_bus_blake3: "digest" },
+      default_version: 1, extractor_versions: { javascript: 2, typescript }, admitted_versions: { typescript },
+      capture_versions: [1, 4, 1, 9, 5, 2],
+      project: { domain: `gortex/rebuild/project-name/v${after ? 26 : 25}\0tracked-set:0\0dependency-exports:ABSENT\0`, clone_threshold: 0.6 },
+    },
   };
+}
+
+function compareInput(arm, capture = arm === "before" ? structuredClone(baseline) : afterCapture()) {
+  capture.rebuild_request ??= requestReceipt(arm);
   const raw = JSON.stringify(capture);
   const report = { ...score(capture, arm), mode: "fixture", arm, schema: "typescript-implements-verdicts/v1",
     capture_sha256: createHash("sha256").update(raw).digest("hex"), manifest_sha256: capture.manifest_sha256,
@@ -530,18 +541,26 @@ test("compares two matching receipts with recall and the Native count", (t) => {
 });
 
 test("request comparison admits only the reviewed version delta", () => {
-  const b = compareInput("before").capture.rebuild_request;
-  const a = compareInput("after").capture.rebuild_request;
+  const b = requestReceipt("before");
+  const a = requestReceipt("after");
   assert.doesNotThrow(() => compareRequests(b, a));
-  for (const damage of [
-    (r) => { r.recipe_inputs.extractor_versions.javascript++; },
-    (r) => { r.recipe_inputs.extractor_versions.typescript = 4; },
-    (r) => { r.recipe_inputs.project_recipe_version = 25; },
-    (r) => { r.non_recipe_sha256 = "d".repeat(64); },
+  for (const [label, damage] of [
+    ["extra extractor change", (r) => { r.recipe_inputs.extractor_versions.javascript++; }],
+    ["missing extractor change", (r) => { r.recipe_inputs.extractor_versions.typescript = 4; }],
+    ["missing admitted TS change", (r) => { r.recipe_inputs.admitted_versions.typescript = 4; }],
+    ["missing project change", (r) => { r.recipe_inputs.project.domain = b.recipe_inputs.project.domain; }],
+    ["capture version drift", (r) => { r.recipe_inputs.capture_versions[4]++; }],
+    ["omitted contract input", (r) => { delete r.recipe_inputs.contract.settings_event_bus_blake3; }],
+    ["effective threshold drift", (r) => { r.recipe_inputs.project.clone_threshold = 0.7; }],
+    ["non-recipe drift", (r) => { r.non_recipe_sha256 = "d".repeat(64); }],
+    ["same full digest", (r) => { r.full_sha256 = b.full_sha256; }],
+    ["different root", (r) => { r.root += "-other"; }],
+    ["different parse directory", (r) => { r.parse_dir += "-other"; }],
+    ["extra zeroed field", (r) => { r.zeroed_fields.push("Root"); }],
   ]) {
     const changed = structuredClone(a);
     damage(changed);
-    assert.throws(() => compareRequests(b, changed), /^Error: request_digest_mismatch$/);
+    assert.throws(() => compareRequests(b, changed), /^Error: request_digest_mismatch$/, label);
   }
   assert.throws(() => compareRequests(b, undefined), /^Error: request_digest_mismatch$/);
 });
@@ -550,7 +569,8 @@ test("compare reports a request mismatch as a bounded refusal", (t) => {
   const dir = temp(t);
   const before = compareInput("before");
   const changed = afterCapture();
-  changed.rebuild_request = structuredClone(before.capture.rebuild_request);
+  changed.rebuild_request = requestReceipt("after");
+  changed.rebuild_request.full_sha256 = before.capture.rebuild_request.full_sha256;
   const after = compareInput("after", changed);
   const b = writeArm(dir, "before", before);
   const a = writeArm(dir, "after", after);

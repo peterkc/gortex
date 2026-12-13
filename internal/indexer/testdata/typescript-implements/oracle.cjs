@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
 
 const root = "/corpus";
 const lib = "/compiler/lib";
@@ -839,6 +840,8 @@ function runCapture(args) {
 class RequestMismatch extends Error {}
 
 function compareRequests(before, after) {
+  // Review checks this pin against the fix diff: extractor_version.go (TS 4 to 5)
+  // and rebuild_project_name.go (v25 to v26). The SHAs record that provenance.
   const pin = read(path.join(__dirname, "request-recipe-delta.json"));
   const check = (ok) => {
     if (!ok) throw new RequestMismatch("request_digest_mismatch");
@@ -847,24 +850,25 @@ function compareRequests(before, after) {
   const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
   check(digest(before?.full_sha256) && digest(after?.full_sha256) && before.full_sha256 !== after.full_sha256);
   check(digest(before?.non_recipe_sha256) && before.non_recipe_sha256 === after?.non_recipe_sha256);
-  const b = before.recipe_inputs;
-  const a = after.recipe_inputs;
-  check(map(b?.extractor_versions) && map(a?.extractor_versions));
-  check(b.project_recipe_version === pin.before.project_recipe_version &&
-    a.project_recipe_version === pin.after.project_recipe_version);
-  const names = new Set([...Object.keys(b.extractor_versions), ...Object.keys(a.extractor_versions),
-    ...Object.keys(pin.before.extractor_versions), ...Object.keys(pin.after.extractor_versions)]);
-  for (const name of names) {
-    const from = b.extractor_versions[name];
-    const to = a.extractor_versions[name];
-    check(Object.hasOwn(b.extractor_versions, name) && Object.hasOwn(a.extractor_versions, name) &&
-      Number.isSafeInteger(from) && from > 0 && Number.isSafeInteger(to) && to > 0);
-    if (Object.hasOwn(pin.before.extractor_versions, name)) {
-      check(from === pin.before.extractor_versions[name] && to === pin.after.extractor_versions[name]);
-    } else {
-      check(from === to);
-    }
+  for (const field of ["root", "parse_dir"]) {
+    check(typeof before[field] === "string" && before[field] !== "" && before[field] === after[field]);
   }
+  const zeroed = ["BaseRecipe", "Recipes", "Witness.Recipe"];
+  check(isDeepStrictEqual(before.zeroed_fields, zeroed) && isDeepStrictEqual(after.zeroed_fields, zeroed));
+  const withoutPinnedDelta = (inputs, expected) => {
+    check(map(inputs));
+    const { extractor_versions, admitted_versions, project, ...rest } = inputs;
+    const versionMap = (v) => map(v) && Object.values(v).every((n) => Number.isSafeInteger(n) && n > 0);
+    check(versionMap(extractor_versions) && versionMap(admitted_versions) && map(project));
+    const { typescript: baseVersion, ...otherExtractors } = extractor_versions;
+    const { typescript: admittedVersion, ...otherAdmitted } = admitted_versions;
+    const { domain, ...projectInputs } = project;
+    check(baseVersion === expected.extractor_versions.typescript &&
+      admittedVersion === expected.extractor_versions.typescript && domain === expected.project_domain);
+    return { ...rest, extractor_versions: otherExtractors, admitted_versions: otherAdmitted, project: projectInputs };
+  };
+  check(isDeepStrictEqual(withoutPinnedDelta(before.recipe_inputs, pin.before),
+    withoutPinnedDelta(after.recipe_inputs, pin.after)));
 }
 
 function compare(beforeDir, afterDir, summaryFile) {
@@ -934,8 +938,8 @@ function compare(beforeDir, afterDir, summaryFile) {
   assert.equal(before.report.manifest_sha256, after.report.manifest_sha256);
   assert.equal(before.report.declaration_roster_sha256, after.report.declaration_roster_sha256);
   assert.deepEqual(before.report.identity, after.report.identity, "bound program identity changed");
-  compareRequests(before.capture.rebuild_request, after.capture.rebuild_request);
   assert.deepEqual(before.capture.index_config, after.capture.index_config, "producer settings changed");
+  compareRequests(before.capture.rebuild_request, after.capture.rebuild_request);
   const merged = { ...before.report.ledger };
   for (const [id, value] of Object.entries(after.report.ledger)) {
     if (merged[id]) assert.equal(merged[id].verdict, value.verdict, `shared pair verdict changed: ${id}`);

@@ -1,10 +1,13 @@
 package indexer
 
 import (
+	"context"
 	_ "embed"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,7 +19,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zeebo/blake3"
+	"github.com/zzet/gortex/internal/clones"
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 )
 
@@ -24,43 +30,186 @@ import (
 var tsCaptureProjectRecipeSource string
 
 type tsCaptureRecipeInputs struct {
-	Extractors map[string]int `json:"extractor_versions"`
-	Project    int            `json:"project_recipe_version"`
+	Policy         rebuildParsePolicy           `json:"policy"`
+	Contract       tsCaptureContractRecipe      `json:"contract"`
+	DefaultVersion int                          `json:"default_version"`
+	Extractors     map[string]int               `json:"extractor_versions"`
+	Admitted       map[string]int               `json:"admitted_versions"`
+	Capture        []int                        `json:"capture_versions"`
+	Project        tsCaptureProjectRecipeInputs `json:"project"`
+}
+
+type tsCaptureContractRecipe struct {
+	Versions []string `json:"versions"`
+	Settings []byte   `json:"settings_event_bus_blake3"`
+}
+
+type tsCaptureProjectRecipeInputs struct {
+	Domain                 string                  `json:"domain"`
+	SkipPlaceholderSources bool                    `json:"skip_placeholder_sources"`
+	ExternalCallsEnabled   bool                    `json:"external_calls_enabled"`
+	ProvidersOff           bool                    `json:"providers_off"`
+	CloneThreshold         float64                 `json:"clone_threshold"`
+	FrozenInputs           store_pebble.HeadDigest `json:"frozen_inputs"`
+	Name                   string                  `json:"project_name"`
 }
 
 type tsCaptureRequestEvidence struct {
-	Full         string                `json:"full_sha256"`
-	NonRecipe    string                `json:"non_recipe_sha256"`
-	RecipeInputs tsCaptureRecipeInputs `json:"recipe_inputs"`
+	Full         string                  `json:"full_sha256"`
+	NonRecipe    string                  `json:"non_recipe_sha256"`
+	Root         string                  `json:"root"`
+	ParseDir     string                  `json:"parse_dir"`
+	ZeroedFields []string                `json:"zeroed_fields"`
+	BaseRecipe   store_pebble.HeadDigest `json:"base_recipe"`
+	RecipeInputs tsCaptureRecipeInputs   `json:"recipe_inputs"`
 }
 
-func tsCaptureBuildRequestEvidence(req rebuildBuildRequest, cfg config.IndexConfig, inputs []rebuildInput) (tsCaptureRequestEvidence, error) {
-	// Read the domain version from the same source compiled into the test binary.
-	// Refuse a changed or ambiguous version spelling rather than guessing.
-	version := regexp.MustCompile(`"gortex/rebuild/project-name/v([0-9]+)\\x00`).FindAllStringSubmatch(tsCaptureProjectRecipeSource, 2)
-	if len(version) != 1 {
-		return tsCaptureRequestEvidence{}, fmt.Errorf("expected one project recipe version")
-	}
-	project, err := strconv.Atoi(version[0][1])
-	if err != nil || project < 1 {
-		return tsCaptureRequestEvidence{}, fmt.Errorf("invalid project recipe version")
-	}
-	full, nonRecipe, err := tsCaptureRequestDigests(req, cfg, inputs)
-	return tsCaptureRequestEvidence{Full: full, NonRecipe: nonRecipe,
-		RecipeInputs: tsCaptureRecipeInputs{Extractors: maps.Clone(extractorVersions), Project: project}}, err
-}
+var tsCaptureZeroedRecipeFields = []string{"BaseRecipe", "Recipes", "Witness.Recipe"}
 
-func tsCaptureRequestDigests(req rebuildBuildRequest, cfg config.IndexConfig, inputs []rebuildInput) (string, string, error) {
-	// Per-run fields: Root, ParseDir, Incarnation, Bounds.Dir. The lease and
-	// head paths are separate transport arguments, not request fields.
-	req.Root, req.ParseDir, req.Incarnation, req.Bounds.Dir = "", "", "", ""
-	// Mirror the two fields filled by writeRebuildBuildRequest before encoding.
-	var err error
-	req.Config, err = json.Marshal(cfg)
+func tsCaptureBuildRequestEvidence(ctx context.Context, run *tsCaptureRun, wireDir string, req rebuildBuildRequest, idx *Indexer, inputs []rebuildInput) (tsCaptureRequestEvidence, error) {
+	if err := writeRebuildBuildRequest(ctx, wireDir, req, idx.config, inputs); err != nil {
+		return tsCaptureRequestEvidence{}, err
+	}
+	req, inputs, err := readRebuildBuildRequest(ctx, wireDir)
 	if err != nil {
-		return "", "", err
+		return tsCaptureRequestEvidence{}, err
 	}
-	req.Files = len(inputs)
+	full, nonRecipe, err := tsCaptureRequestDigests(req, inputs)
+	if err != nil {
+		return tsCaptureRequestEvidence{}, err
+	}
+	recipe, err := tsCaptureRecordRecipeInputs(req, idx, inputs)
+	if err != nil {
+		return tsCaptureRequestEvidence{}, err
+	}
+	tsCaptureCheckRecordedRecipes(run, req, recipe)
+	return tsCaptureRequestEvidence{Full: full, NonRecipe: nonRecipe, Root: req.Root, ParseDir: req.ParseDir,
+		ZeroedFields: tsCaptureZeroedRecipeFields, BaseRecipe: req.BaseRecipe, RecipeInputs: recipe}, nil
+}
+
+func tsCaptureProjectRecipeDomain(source string) (string, error) {
+	// Read the complete domain literal from the source compiled into this binary.
+	match := regexp.MustCompile(`("gortex/rebuild/project-name/v([0-9]+)\\x00[^"\n]*")`).FindAllStringSubmatch(source, 2)
+	if len(match) != 1 {
+		return "", fmt.Errorf("expected one project recipe domain")
+	}
+	n, err := strconv.Atoi(match[0][2])
+	if err != nil || n < 1 {
+		return "", fmt.Errorf("invalid project recipe version")
+	}
+	return strconv.Unquote(match[0][1])
+}
+
+func tsCaptureRecordRecipeInputs(req rebuildBuildRequest, idx *Indexer, inputs []rebuildInput) (tsCaptureRecipeInputs, error) {
+	domain, err := tsCaptureProjectRecipeDomain(tsCaptureProjectRecipeSource)
+	if err != nil {
+		return tsCaptureRecipeInputs{}, err
+	}
+	threshold, err := req.recipeCloneThreshold()
+	if err != nil {
+		return tsCaptureRecipeInputs{}, err
+	}
+	if threshold <= 0 {
+		threshold = clones.DefaultThreshold
+	}
+	base, err := idx.rebuildRouteRecipe(req.Policy)
+	if err != nil {
+		return tsCaptureRecipeInputs{}, err
+	}
+	if base != req.BaseRecipe || !maps.Equal(rebuildRouteLanguageRecipes(base, inputs), req.Recipes) || req.projectRecipe(threshold) != req.Witness.Recipe {
+		return tsCaptureRecipeInputs{}, fmt.Errorf("product recipe does not match worker request")
+	}
+	versions := make(map[string]int, len(extractorVersions))
+	for lang := range extractorVersions {
+		versions[lang] = extractorVersionForLang(lang)
+	}
+	admitted := make(map[string]int, len(req.Recipes))
+	for _, input := range inputs {
+		admitted[input.Language] = extractorVersionForLang(input.Language)
+	}
+	// The product suffix ends with BLAKE3 of the contract extraction settings
+	// and effective EventBus boundaries. Record that digest and the version strings.
+	suffix := idx.rebuildContractPolicy().suffix
+	if len(suffix) < len(rebuildDigest{}) {
+		return tsCaptureRecipeInputs{}, fmt.Errorf("invalid contract recipe suffix")
+	}
+	return tsCaptureRecipeInputs{
+		Policy: req.Policy, DefaultVersion: extractorVersionForLang(""), Extractors: versions, Admitted: admitted,
+		Contract: tsCaptureContractRecipe{
+			Versions: []string{contractExtractionPolicyVersion, contractDependencyInputVersion, contracts.RecordFingerprintVersion},
+			Settings: suffix[len(suffix)-len(rebuildDigest{}):],
+		},
+		Capture: []int{postExtractionPolicyVersion, rebuildContractCaptureVersion, rebuildStreamingCaptureVersion,
+			rebuildBuiltinReceiverCaptureVersion, rebuildJSTSModuleCaptureVersion, int(store_pebble.ContractParseFactsFormat)},
+		Project: tsCaptureProjectRecipeInputs{
+			Domain: domain, SkipPlaceholderSources: req.SkipPlaceholderSources, ExternalCallsEnabled: req.ExternalCallsEnabled,
+			ProvidersOff: req.ProvidersOff, CloneThreshold: threshold, FrozenInputs: req.Witness.FrozenInputs, Name: req.ProjectName,
+		},
+	}, nil
+}
+
+func tsCaptureCheckRecordedRecipes(run *tsCaptureRun, req rebuildBuildRequest, recorded tsCaptureRecipeInputs) {
+	encoded, err := json.Marshal(recorded)
+	if err != nil {
+		run.check(false, "rebuild_request_digest")
+		return
+	}
+	var receipt tsCaptureRecipeInputs
+	err = json.Unmarshal(encoded, &receipt)
+	run.check(err == nil && tsCaptureRecordedRecipesMatch(req, receipt), "rebuild_request_digest")
+}
+
+// Replay only the recorded values. These encodings mirror rebuildRouteRecipe,
+// rebuildContractRecipeSuffix, rebuildRouteLanguageRecipes and projectRecipe.
+// A new product input must be added to the receipt or this replay will refuse.
+func tsCaptureRecordedRecipesMatch(req rebuildBuildRequest, recorded tsCaptureRecipeInputs) bool {
+	var contract []byte
+	for _, version := range recorded.Contract.Versions {
+		contract = binary.AppendUvarint(contract, uint64(len(version)))
+		contract = append(contract, version...)
+	}
+	contract = append(contract, recorded.Contract.Settings...)
+	encoded, err := json.Marshal(struct {
+		Policy          rebuildParsePolicy
+		Contract        []byte
+		DefaultVersion  int
+		Versions        map[string]int
+		CaptureVersions []int
+	}{recorded.Policy, contract, recorded.DefaultVersion, recorded.Extractors, recorded.Capture})
+	if err != nil {
+		return false
+	}
+	base := store_pebble.HeadDigest(blake3.Sum256(encoded))
+	if base != req.BaseRecipe {
+		return false
+	}
+	recipes := make(map[string]rebuildDigest, len(recorded.Admitted))
+	for lang, version := range recorded.Admitted {
+		recipes[lang] = blake3.Sum256(append(base[:], (lang + "\x00" + strconv.Itoa(version))...))
+	}
+	if !maps.Equal(recipes, req.Recipes) {
+		return false
+	}
+	project := recorded.Project
+	data := []byte(project.Domain)
+	for _, on := range []bool{project.SkipPlaceholderSources, project.ExternalCallsEnabled} {
+		if on {
+			data = append(data, 1)
+		} else {
+			data = append(data, 0)
+		}
+	}
+	if project.ProvidersOff {
+		data = append(data, "semantic:off\x00resolver-lsp:off\x00"...)
+	}
+	data = binary.BigEndian.AppendUint64(data, math.Float64bits(project.CloneThreshold))
+	data = append(data, project.FrozenInputs[:]...)
+	data = append(data, base[:]...)
+	data = append(data, project.Name...)
+	return store_pebble.HeadDigest(blake3.Sum256(data)) == req.Witness.Recipe
+}
+
+func tsCaptureRequestDigests(req rebuildBuildRequest, inputs []rebuildInput) (string, string, error) {
 	// Protect literal Git path bytes from JSON's invalid UTF-8 replacement.
 	type literalInput struct {
 		rebuildInput
@@ -84,14 +233,70 @@ func tsCaptureRequestDigests(req rebuildBuildRequest, cfg config.IndexConfig, in
 	if err != nil {
 		return "", "", err
 	}
-	// Recipe fields: BaseRecipe, Recipes, Witness.Recipe. The request carries
-	// no per-file parse keys; Witness.Input and FrozenInputs bind the intake.
+	// Keep this in sync with tsCaptureZeroedRecipeFields.
 	req.BaseRecipe, req.Recipes, req.Witness.Recipe = store_pebble.HeadDigest{}, nil, store_pebble.HeadDigest{}
 	nonRecipe, err := hash(req)
 	return full, nonRecipe, err
 }
 
 func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
+	t.Run("project_domain", func(t *testing.T) {
+		const literal = `"gortex/rebuild/project-name/v25\x00tracked-set:0\x00dependency-exports:ABSENT\x00"`
+		domain, err := tsCaptureProjectRecipeDomain(literal)
+		require.NoError(t, err)
+		require.Equal(t, "gortex/rebuild/project-name/v25\x00tracked-set:0\x00dependency-exports:ABSENT\x00", domain)
+		for _, tc := range []struct{ name, input string }{
+			{"missing", "no domain"},
+			{"ambiguous", literal + "\n" + literal},
+			{"nonpositive", strings.Replace(literal, "/v25", "/v0", 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := tsCaptureProjectRecipeDomain(tc.input)
+				require.Error(t, err)
+			})
+		}
+	})
+	t.Run("recorded_inputs", func(t *testing.T) {
+		idx := &Indexer{config: config.Default().Index}
+		req := rebuildBuildRequest{ProjectName: "example", ProvidersOff: true, SkipPlaceholderSources: true}
+		req.Witness.FrozenInputs[0] = 1
+		base, err := idx.rebuildRouteRecipe(req.Policy)
+		require.NoError(t, err)
+		req.BaseRecipe = base
+		inputs := []rebuildInput{{Language: "typescript"}, {Language: "not-in-base-version-map"}}
+		req.Recipes = rebuildRouteLanguageRecipes(base, inputs)
+		req.Witness.Recipe = req.projectRecipe(0)
+		check := func(t *testing.T, change func(*tsCaptureRecipeInputs)) []string {
+			t.Helper()
+			var lines []string
+			run := &tsCaptureRun{start: time.Now(), step: captureSelected, fatal: func(args ...any) {
+				lines = append(lines, fmt.Sprint(args...))
+			}}
+			recorded, err := tsCaptureRecordRecipeInputs(req, idx, inputs)
+			require.NoError(t, err)
+			require.Equal(t, clones.DefaultThreshold, recorded.Project.CloneThreshold)
+			require.Equal(t, extractorVersionForLang(""), recorded.Admitted["not-in-base-version-map"])
+			change(&recorded)
+			tsCaptureCheckRecordedRecipes(run, req, recorded)
+			return lines
+		}
+		require.Empty(t, check(t, func(*tsCaptureRecipeInputs) {}))
+		for _, tc := range []struct {
+			name   string
+			change func(*tsCaptureRecipeInputs)
+		}{
+			{"omitted_contract_digest", func(r *tsCaptureRecipeInputs) { r.Contract.Settings = nil }},
+			{"changed_capture_version", func(r *tsCaptureRecipeInputs) { r.Capture[4]++ }},
+			{"changed_admitted_version", func(r *tsCaptureRecipeInputs) { r.Admitted["typescript"]++ }},
+			{"changed_project_threshold", func(r *tsCaptureRecipeInputs) { r.Project.CloneThreshold = 0.1 }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				lines := check(t, tc.change)
+				require.Len(t, lines, 1)
+				require.Regexp(t, `^AC106-REFUSE rebuild_request_digest step=rebuild_selected elapsed=[0-9]{1,5}\.[0-9]{6}$`, lines[0])
+			})
+		}
+	})
 	t.Run("field_coverage", func(t *testing.T) {
 		// Pin the types that feed the digest, including nested structs. Adding a
 		// field requires an explicit digest review even if JSON includes it by default.
@@ -123,16 +328,25 @@ func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
 	t.Run("digest", func(t *testing.T) {
 		req := rebuildBuildRequest{Root: "/checkout", ParseDir: "/parse", Incarnation: "one", ParseLimit: 100, BaseRecipe: store_pebble.HeadDigest{1},
 			Recipes: map[string]rebuildDigest{"typescript": {1}}, Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{1}, Input: store_pebble.HeadDigest{2}}}
-		cfg := config.Default().Index
+		req.Config = []byte(`{"workers":1}`)
 		inputs := []rebuildInput{{Path: "sample.ts", Language: "typescript", Size: 1, Content: rebuildDigest{1}}}
-		full, plain, err := tsCaptureRequestDigests(req, cfg, inputs)
+		full, plain, err := tsCaptureRequestDigests(req, inputs)
 		require.NoError(t, err)
-		next := req
-		next.Root, next.ParseDir, next.Incarnation, next.Bounds.Dir = "/other", "/other/parse", "two", "/other/tmp"
-		f, p, err := tsCaptureRequestDigests(next, cfg, inputs)
-		require.NoError(t, err)
-		require.Equal(t, full, f)
-		require.Equal(t, plain, p)
+		for _, change := range []func(*rebuildBuildRequest){
+			func(r *rebuildBuildRequest) { r.Root = "/other" },
+			func(r *rebuildBuildRequest) { r.ParseDir = "/other/parse" },
+			func(r *rebuildBuildRequest) { r.Incarnation = "two" },
+			func(r *rebuildBuildRequest) { r.Bounds.Dir = "/other/tmp" },
+			func(r *rebuildBuildRequest) { r.ParseLimit++ },
+			func(r *rebuildBuildRequest) { r.Config = []byte(`{"workers":2}`) },
+		} {
+			next := req
+			change(&next)
+			f, p, err := tsCaptureRequestDigests(next, inputs)
+			require.NoError(t, err)
+			require.NotEqual(t, full, f)
+			require.NotEqual(t, plain, p)
+		}
 		for _, change := range []func(*rebuildBuildRequest){
 			func(r *rebuildBuildRequest) { r.BaseRecipe[0]++ },
 			func(r *rebuildBuildRequest) { r.Recipes = map[string]rebuildDigest{"typescript": {2}} },
@@ -140,26 +354,16 @@ func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
 		} {
 			next := req
 			change(&next)
-			f, p, err = tsCaptureRequestDigests(next, cfg, inputs)
+			f, p, err := tsCaptureRequestDigests(next, inputs)
 			require.NoError(t, err)
 			require.NotEqual(t, full, f)
 			require.Equal(t, plain, p)
 		}
-		next = req
-		next.ParseLimit++
-		f, p, err = tsCaptureRequestDigests(next, cfg, inputs)
-		require.NoError(t, err)
-		require.NotEqual(t, full, f)
-		require.NotEqual(t, plain, p)
-		cfg.Workers++
-		_, p, err = tsCaptureRequestDigests(req, cfg, inputs)
-		require.NoError(t, err)
-		require.NotEqual(t, plain, p)
 		inputs[0].Path = string([]byte{0xff})
-		_, p, err = tsCaptureRequestDigests(req, cfg, inputs)
+		_, p, err := tsCaptureRequestDigests(req, inputs)
 		require.NoError(t, err)
 		inputs[0].Path = string([]byte{0xfe})
-		_, p2, err := tsCaptureRequestDigests(req, cfg, inputs)
+		_, p2, err := tsCaptureRequestDigests(req, inputs)
 		require.NoError(t, err)
 		require.NotEqual(t, p, p2)
 	})
@@ -169,9 +373,12 @@ func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
 		}
 		fixture, err := filepath.Abs(tsCaptureMixedFixtureRoot)
 		require.NoError(t, err)
+		root := tsCaptureInitFixtureCheckout(t, fixture, tsCaptureMixedFixtureManifest)
+		realRoot, err := filepath.EvalSymlinks(root)
+		require.NoError(t, err)
+		parseDir := filepath.Join(filepath.Dir(realRoot), "capture-parse")
 		capture := func(t *testing.T) tsCaptureRequestEvidence {
 			out := t.TempDir()
-			root := tsCaptureInitFixtureCheckout(t, fixture, tsCaptureMixedFixtureManifest)
 			run := &tsCaptureRun{start: time.Now(), step: captureSetup, fatal: t.Fatal}
 			tsCapture(t, run, &tsCaptureArgs{root: root, output: out, fixture: true}, tsCaptureMixedFixtureManifest)
 			raw, err := os.ReadFile(filepath.Join(out, "capture.json"))
@@ -180,6 +387,8 @@ func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
 				Request tsCaptureRequestEvidence `json:"rebuild_request"`
 			}
 			require.NoError(t, json.Unmarshal(raw, &receipt))
+			_, err = os.Lstat(parseDir)
+			require.ErrorIs(t, err, os.ErrNotExist)
 			return receipt.Request
 		}
 		var first, second tsCaptureRequestEvidence
@@ -188,7 +397,10 @@ func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
 		require.Regexp(t, `^[a-f0-9]{64}$`, first.Full)
 		require.Regexp(t, `^[a-f0-9]{64}$`, first.NonRecipe)
 		require.NotEmpty(t, first.RecipeInputs.Extractors)
-		require.Positive(t, first.RecipeInputs.Project)
+		require.NotEmpty(t, first.RecipeInputs.Project.Domain)
+		require.Equal(t, tsCaptureZeroedRecipeFields, first.ZeroedFields)
+		require.Equal(t, realRoot, first.Root)
+		require.Equal(t, parseDir, first.ParseDir)
 		require.Equal(t, first, second)
 	})
 }

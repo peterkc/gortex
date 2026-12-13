@@ -68,14 +68,15 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 	})
 	t.Run("setup_refusals", func(t *testing.T) {
 		for _, tc := range []struct {
-			name, env, code string
-			gitFile         bool
+			name, env, code      string
+			gitFile, parseExists bool
 		}{
 			{name: "external_calls", env: "GORTEX_SYNTH_EXTERNAL_CALLS", code: "nondefault_environment"},
 			{name: "reconcile", env: "GORTEX_RESOLVE_FROM_RECONCILE", code: "nondefault_environment"},
 			{name: "index_workers", env: "GORTEX_INDEX_WORKERS", code: "nondefault_environment"},
 			{name: "no_git", code: "corpus_git_directory"},
 			{name: "git_file", code: "corpus_git_directory", gitFile: true},
+			{name: "parse_exists", code: "parse_directory_create", parseExists: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				const stop = "capture refused"
@@ -85,9 +86,16 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 				root, out := t.TempDir(), t.TempDir()
 				if tc.env != "" {
 					t.Setenv(tc.env, "1")
+				}
+				if tc.env != "" || tc.parseExists {
 					require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o700))
 				} else if tc.gitFile {
 					require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: elsewhere\n"), 0o600))
+				}
+				parseDir := filepath.Join(filepath.Dir(root), "capture-parse")
+				if tc.parseExists {
+					require.NoError(t, os.Mkdir(parseDir, 0o700))
+					require.NoError(t, os.WriteFile(filepath.Join(parseDir, "keep"), []byte("keep"), 0o600))
 				}
 				body := []byte("export interface Example {}\n")
 				require.NoError(t, os.WriteFile(filepath.Join(root, "example.ts"), body, 0o600))
@@ -102,6 +110,11 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 					tsCapture(t, run, &tsCaptureArgs{root: root, output: out, fixture: true}, manifest)
 				})
 				require.Regexp(t, `^AC106-REFUSE `+tc.code+` step=setup elapsed=[0-9]{1,5}\.[0-9]{6}$`, line)
+				if tc.parseExists {
+					keep, err := os.ReadFile(filepath.Join(parseDir, "keep"))
+					require.NoError(t, err)
+					require.Equal(t, "keep", string(keep))
+				}
 				entries, err := os.ReadDir(out)
 				require.NoError(t, err)
 				require.Empty(t, entries)
@@ -404,7 +417,7 @@ func TestTypeScriptImplementsCaptureReporting(t *testing.T) {
 		"manifest_decode": {}, "native_boundary_missing": {}, "native_boundary_repeated": {},
 		"native_empty": {}, "native_index": {}, "native_inventory": {},
 		"native_language": {}, "native_path": {}, "native_store_close": {},
-		"native_store_open": {}, "output_directory": {}, "parse_offer_decode": {},
+		"native_store_open": {}, "output_directory": {}, "parse_directory_create": {}, "parse_offer_decode": {},
 		"parse_offer_key": {}, "parse_offer_read": {}, "parse_offer_type": {},
 		"parse_offers_inventory": {}, "pilot_manifest_digest": {}, "providers_enabled": {},
 		"rebuild_file_coverage": {}, "rebuild_head_close": {}, "rebuild_head_open": {},
