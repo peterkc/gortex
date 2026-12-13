@@ -1,0 +1,10 @@
+{
+  "corpus": "fixture",
+  "file_count": 4,
+  "files": {
+    "owner.ts": "f3a3ba79dea6abf8dccece4edc8653b1b135599b1dfbfa0e7dae73071a7737c6",
+    "package.json": "b0fe373c568a8814d2146fc2795d6bf288fb799fb9cb4b081cee77eb2766b951",
+    "target.ts": "f835b7a237ef1e2380e63ccb009623e12bf7b78be6e0e0110f68aa9952aa7fb2",
+    "tsconfig.json": "3cfa3c8f69fcbc92caae8aeb81d6dc6387e071b825b4dd5624798e2075c1a59b"
+  }
+}
