@@ -57,38 +57,34 @@ func rebuildSearchRepo(resolved ResolvedScope, repoArg, inlineRepo string) strin
 	return prefix
 }
 
-func (s *Server) selectedSearchRoot(prefix string) string {
-	if prefix != "" && s.multiIndexer != nil && s.isRebuildSearchSelected != nil {
-		if meta := s.multiIndexer.GetMetadata(prefix); meta != nil {
-			root := pathkey.CanonicalExistingRoot(meta.RootPath)
-			if s.isRebuildSearchSelected(root) {
-				return root
-			}
-		}
-	}
-	return ""
-}
-
-// A home repository does not select the route unless the CWD is in its
-// registered primary checkout, not a worktree or a containing directory.
+// Search can select or refuse for a repo only from its registered primary
+// checkout, not a worktree, a neighbor, or a containing directory.
 func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) string {
-	root := s.selectedSearchRoot(prefix)
-	if root != "" {
-		checkout, found, err := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
-		if err == nil && found && pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
-			return root
-		}
+	if prefix == "" || s.multiIndexer == nil || s.isRebuildSearchSelected == nil {
+		return ""
 	}
-	return ""
+	meta := s.multiIndexer.GetMetadata(prefix)
+	if meta == nil {
+		return ""
+	}
+	root := pathkey.CanonicalExistingRoot(meta.RootPath)
+	if !s.isRebuildSearchSelected(root) {
+		return ""
+	}
+	checkout, found, err := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
+	if err != nil || !found || !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
+		return ""
+	}
+	return root
 }
 
 // Check raw selectors independently: an early validation error must not hide
 // a selected checkout named later in the query or in a different selector.
 func (s *Server) searchTouchesRebuild(ctx context.Context, leaf mcp.CallToolRequest, q string) bool {
-	selectedRepo := func(repo string) bool { return s.selectedSearchRoot(s.resolveRepoPrefix(repo)) != "" }
+	selectedRepo := func(repo string) bool { return s.selectedSearchRootForCWD(ctx, s.resolveRepoPrefix(repo)) != "" }
 	selectedSet := func(repos map[string]bool) bool {
 		for prefix := range repos {
-			if s.selectedSearchRoot(prefix) != "" {
+			if s.selectedSearchRootForCWD(ctx, prefix) != "" {
 				return true
 			}
 		}
@@ -184,17 +180,51 @@ func (s *Server) resolveSearchScope(ctx context.Context, leaf mcp.CallToolReques
 	return s.resolveScope(ctx, requestWithInlineScopeClauses(leaf, fq), IntentLocate)
 }
 
-// searchRowPrefix is the Native wire prefix for a row owned by the leased checkout.
-func (r *rebuildRead) searchRowPrefix(row *graph.Node) string {
-	if r == nil || row.RepoPrefix != r.checkout.RepoPrefix {
-		return ""
+// projectSearchRowIdentity spells a response copy as the Native producer would.
+func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
+	if r == nil || r.checkout.searchPrefix == "" || row.RepoPrefix != r.checkout.RepoPrefix {
+		return
 	}
-	// Global synthetic attribution buckets are not emitted through
-	// Indexer.applyRepoPrefix. A pathless source row still gets a prefix.
-	if row.FilePath != "" && !graph.IsAuditableRepoSourcePath(repoRelativePath(row)) {
-		return ""
+	prefix := r.checkout.searchPrefix
+	if row.FilePath == "" {
+		// The resolver's external attribution pass runs outside the extractor.
+		// Go stdlib symbols and their modules use the caller's stub namespace;
+		// the dependency and external counterparts are shared across repos.
+		switch {
+		case row.Kind == graph.KindModule && graph.StubKind(row.ID) == graph.StubKindModule:
+			if row.Meta["role"] != "stdlib" || row.Language != "go" {
+				return
+			}
+			r.projectSearchRepoStub(row)
+			return
+		case row.Kind == graph.KindFunction && strings.HasPrefix(row.ID, "stdlib::"):
+			r.projectSearchRepoStub(row)
+			return
+		case row.Kind == graph.KindFunction && (strings.HasPrefix(row.ID, "dep::") || strings.HasPrefix(row.ID, "external::")):
+			return
+		}
+		// A pathless row emitted by the extractor still gets the source prefix.
+	} else if !graph.IsAuditableRepoSourcePath(repoRelativePath(row)) {
+		return // Synthetic attribution buckets, not repository source.
 	}
-	return r.checkout.searchPrefix
+	// The contract producer keeps canonical IDs but attributes their source
+	// paths and owners to the repo.
+	if row.Kind != graph.KindContract && row.Kind != graph.KindConfigKey {
+		row.ID = prefix + "/" + row.ID
+	}
+	row.FilePath = prefix + "/" + row.FilePath
+	row.RepoPrefix = prefix
+	row.WorkspaceID = r.checkout.searchWorkspace
+	row.ProjectID = r.checkout.searchProject
+}
+
+// Native warmup backfills missing workspace and project slugs for repo-owned
+// resolver stubs as well as for source rows.
+func (r *rebuildRead) projectSearchRepoStub(row *graph.Node) {
+	row.ID = r.checkout.searchPrefix + "::" + row.ID
+	row.RepoPrefix = r.checkout.searchPrefix
+	row.WorkspaceID = r.checkout.searchWorkspace
+	row.ProjectID = r.checkout.searchProject
 }
 
 // Apply Native spelling only to response copies, after owner authorization.
@@ -209,13 +239,8 @@ func (s *Server) projectSearchRows(ctx context.Context, nodes []*graph.Node) []*
 		if row == nil {
 			continue
 		}
-		if prefix := read.searchRowPrefix(row); prefix != "" {
-			row.ID = prefix + "/" + row.ID
-			row.FilePath = prefix + "/" + row.FilePath
-			row.RepoPrefix = prefix
-			row.WorkspaceID = read.checkout.searchWorkspace
-			row.ProjectID = read.checkout.searchProject
-		} else if row.RepoPrefix == "" && s.multiIndexer != nil {
+		read.projectSearchRowIdentity(row)
+		if row.RepoPrefix == "" && row.FilePath != "" && s.multiIndexer != nil {
 			// Native resolves unowned attribution against a sole tracked repo.
 			// Synthetic buckets are not files; no worktree stat is needed.
 			row.AbsoluteFilePath = ""

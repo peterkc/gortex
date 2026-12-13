@@ -1988,24 +1988,33 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	if offset == 0 && !isCompact(req) && !s.isGCX(ctx, req) && !s.isTOON(ctx, req) {
 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
 	}
+	var coreNodeFilter func(*graph.Node) bool
+	if selectedSearch {
+		// Query the leased namespace, but admit the same candidates as Native
+		// using the ownership their producer would give them in that index.
+		nativeScope := graph.NodeScope{WorkspaceID: resolved.WorkspaceID, ProjectID: resolved.ProjectID, RepoAllow: resolved.RepoAllow}
+		coreNodeFilter = func(node *graph.Node) bool {
+			row := *node
+			read.projectSearchRowIdentity(&row)
+			return nativeScope.Allows(&row)
+		}
+	}
+	// The selected snapshot bypasses the Native contract consumer. When that
+	// runtime is enabled, stored rows are not a substitute for its analysis.
+	if status := contractConsumerStatusFromContext(ctx); (selectedSearch && s.contractAnalysisRuntime != nil) || (status != nil && status.mode == contractConsumerOptional) {
+		scopeAccept := coreNodeFilter
+		coreNodeFilter = func(node *graph.Node) bool {
+			return node != nil && node.Kind != graph.KindContract && node.Kind != graph.KindContractBridge && node.Kind != graph.KindConfigKey &&
+				(scopeAccept == nil || scopeAccept(node))
+		}
+	}
+	scope.SearchNodeFilter = coreNodeFilter
 	pathFilter := s.resolvePathFilter(req, fq)
 	if prefixes := normalizePathPrefixes(pathFilter); len(prefixes) > 0 {
 		scope.SearchPathPrefixes = prefixes
 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
 		scope.SearchNodeFilter = func(n *graph.Node) bool {
-			return pathMatchesAnyPrefix(repoRelativePath(n), prefixes)
-		}
-	}
-	var coreContractFilter func(*graph.Node) bool
-	// The selected snapshot bypasses the Native contract consumer. Its stored
-	// contract rows are not a substitute for that separately admitted analysis.
-	if status := contractConsumerStatusFromContext(ctx); selectedSearch || (status != nil && status.mode == contractConsumerOptional) {
-		coreContractFilter = func(node *graph.Node) bool {
-			return node != nil && node.Kind != graph.KindContract && node.Kind != graph.KindContractBridge && node.Kind != graph.KindConfigKey
-		}
-		pathAccept := scope.SearchNodeFilter
-		scope.SearchNodeFilter = func(node *graph.Node) bool {
-			return coreContractFilter(node) && (pathAccept == nil || pathAccept(node))
+			return pathMatchesAnyPrefix(repoRelativePath(n), prefixes) && (coreNodeFilter == nil || coreNodeFilter(n))
 		}
 	}
 
@@ -2422,7 +2431,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	}
 	if len(nodes) == 0 && q != "" && (kindArg != "" || flavorArg != "" || fq.hasFieldFilters()) {
 		relaxedScope := scope
-		relaxedScope.SearchNodeFilter = coreContractFilter
+		relaxedScope.SearchNodeFilter = coreNodeFilter
 		if contractScopeBinding != nil {
 			relaxedScope.SearchNodeFilter = func(node *graph.Node) bool { return s.contractScopeAllowsNode(ctx, resolved, node) }
 		}
@@ -2881,8 +2890,10 @@ func encodeRerankBreakdown(ctx context.Context, cands []*rerank.Candidate, pipel
 	read := rebuildReadFromContext(ctx)
 	for _, c := range cands {
 		id := c.Node.ID
-		if prefix := read.searchRowPrefix(c.Node); prefix != "" {
-			id = prefix + "/" + id
+		if read != nil {
+			row := *c.Node
+			read.projectSearchRowIdentity(&row)
+			id = row.ID
 		}
 		row := map[string]any{
 			"id":    id,

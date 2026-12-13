@@ -95,13 +95,13 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 	}{
 		{"selected_unknown_arg", root, "FixtureCursor", `unknown repository "missing"`, map[string]any{"repo": "missing"}},
 		{"selected_unknown_inline", root, "FixtureCursor repo:missing", `unknown repository "missing"`, nil},
-		{"selected_inline_conflicting_repo", b, "FixtureCursor repo:a", "search names conflicting repositories", map[string]any{"repo": "b"}},
-		{"selected_inline_conflicting_project", b, "FixtureCursor project:only-a", "search names conflicting projects", map[string]any{"project": "only-b"}},
-		{"selected_saved_scope_and_repo", b, "FixtureCursor", "saved search scope cannot be combined", map[string]any{"scope": "saved-a", "repo": "b"}},
+		{"outside_primary_inline_conflicting_repo", b, "FixtureCursor repo:a", "", map[string]any{"repo": "b"}},
+		{"outside_primary_inline_conflicting_project", b, "FixtureCursor project:only-a", "", map[string]any{"project": "only-b"}},
+		{"outside_primary_saved_scope_and_repo", b, "FixtureCursor", "", map[string]any{"scope": "saved-a", "repo": "b"}},
 		{"selected_invalid_project", root, "FixtureCursor", "missing", map[string]any{"repo": "a", "project": "missing"}},
-		{"selected_explicit_project", b, "FixtureCursor project:only-b", "search names conflicting projects", map[string]any{"project": "only-a"}},
-		{"selected_explicit_ref", b, "FixtureCursor", `unknown repository "missing"`, map[string]any{"repo": "missing", "ref": "refs/heads/a"}},
-		{"selected_repo_excluded_by_project", b, "FixtureCursor", "repo, project and ref do not select the same checkout", map[string]any{"repo": "a", "project": "only-b"}},
+		{"outside_primary_explicit_project", b, "FixtureCursor project:only-b", "", map[string]any{"project": "only-a"}},
+		{"outside_primary_explicit_ref", b, "FixtureCursor", "", map[string]any{"repo": "missing", "ref": "refs/heads/a"}},
+		{"outside_primary_repo_excluded_by_project", b, "FixtureCursor", "", map[string]any{"repo": "a", "project": "only-b"}},
 		{"selected_repo_excluded_by_ref", root, "FixtureCursor", "repo, project and ref do not select the same checkout", map[string]any{"repo": "a", "ref": "refs/heads/b"}},
 		{"native_unknown_arg", b, "Canonical", "", map[string]any{"repo": "missing"}},
 		{"native_unknown_inline", b, "Canonical repo:missing", "", nil},
@@ -114,6 +114,7 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 		{"native_project", root, "FixtureCursor", "", map[string]any{"project": "only-a"}},
 		{"native_workspace", root, "FixtureCursor", "", map[string]any{"workspace": "a"}},
 		{"native_neighbor", b, "Canonical", "", map[string]any{"repo": "b"}},
+		{"outside_primary_valid_repo", b, "FixtureCursor", "", map[string]any{"repo": "a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]any{"query": tc.query, "assist": "off", "format": "json", "limit": 20}
@@ -301,5 +302,15 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 		global := &graph.Node{ID: "external-call::dep::example.invalid/lib", FilePath: "external-call::dep:example.invalid/lib"}
 		got := srv.projectSearchRows(ctx, []*graph.Node{global})
 		require.Equal(t, []*graph.Node{global}, got, "unowned attribution is ambiguous with two repositories")
+	})
+	t.Run("pathless_attribution", func(t *testing.T) {
+		for _, node := range []*graph.Node{
+			{ID: "module::go:example.invalid/lib", Kind: graph.KindModule, Language: "go", Meta: map[string]any{"role": "dep"}},
+			{ID: "dep::example.invalid/lib::Run", Kind: graph.KindFunction, Language: "go"},
+			{ID: "external::example.invalid/lib::Run", Kind: graph.KindFunction, Language: "go"},
+		} {
+			got := (&Server{}).projectSearchRows(ctx, []*graph.Node{node})[0]
+			require.Equal(t, node, got, node.ID)
+		}
 	})
 }

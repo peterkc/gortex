@@ -157,8 +157,10 @@ func applyFieldFiltersWithSearchPrefix(nodes []*graph.Node, fq fieldQuery, read 
 		}
 		if path != "" {
 			filePath := n.FilePath
-			if prefix := read.searchRowPrefix(n); prefix != "" {
-				filePath = prefix + "/" + filePath
+			if read != nil {
+				row := *n
+				read.projectSearchRowIdentity(&row)
+				filePath = row.FilePath
 			}
 			if !strings.Contains(strings.ToLower(filePath), path) {
 				continue

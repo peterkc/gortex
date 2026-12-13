@@ -48,7 +48,6 @@ func TestFirstSearchOwnedDaemon(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("GORTEX_AUTOINDEX", "0")
-	t.Setenv("GORTEX_ASYNC_CONTRACTS", "1")
 	t.Setenv("GORTEX_LSP_RESOLVER", "0")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	cfgFile, daemonBackendPath, daemonBackend = filepath.Join(root, "repo.yaml"), filepath.Join(root, "store.sqlite"), "sqlite"
@@ -182,12 +181,28 @@ func requireFirstSearchRow(t *testing.T, c *daemon.Client, args map[string]any, 
 	}
 	require.Equal(t, want.workspace, got.workspace, "workspace_id")
 	require.Equal(t, want.project, got.project, "project_id")
-	freshness := body["freshness"].(map[string]any)
-	require.Equal(t, headID, freshness["head_id"])
-	require.Equal(t, "search", freshness["stage"])
-	require.Equal(t, []any{}, freshness["pending"])
-	require.Equal(t, "full", body["index"].(map[string]any)["profile"])
+	requireFirstSearchRiders(t, body, headID)
 	return got
+}
+
+func requireFirstSearchRiders(t *testing.T, body map[string]any, headID string) {
+	t.Helper()
+	require.Equal(t, map[string]any{"head_id": headID, "stage": "search", "pending": []any{}}, body["freshness"])
+	require.Equal(t, map[string]any{"profile": "full"}, body["index"])
+}
+
+func firstSearchPayload(t *testing.T, c *daemon.Client, args map[string]any, headID string) string {
+	t.Helper()
+	result, body := callFirstSearch(t, c, args)
+	require.NotEqual(t, true, result["isError"], "%#v", body)
+	if headID != "" {
+		requireFirstSearchRiders(t, body, headID)
+		delete(body, "freshness")
+		delete(body, "index")
+	}
+	payload, err := json.Marshal(body)
+	require.NoError(t, err)
+	return string(payload)
 }
 
 func requireFirstSearchRefusal(t *testing.T, c *daemon.Client, args map[string]any, code string) {
@@ -360,10 +375,14 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 	cwd := filepath.Join(a, "nested")
 	require.NoError(t, os.MkdirAll(cwd, 0o700))
 	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", "1")
+	t.Setenv("GORTEX_ASYNC_CONTRACTS", "1")
 	require.NoError(t, os.WriteFile(filepath.Join(a, "go.mod"), []byte("module example.invalid/b4first\n\ngo 1.23\n\nrequire example.invalid/b4fixturelib v1.0.0\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(a, "external.go"), []byte(`package b4first
-import lib "example.invalid/b4fixturelib"
-func CallExternal() { lib.Send() }
+import (
+	"fmt"
+	lib "example.invalid/b4fixturelib"
+)
+func CallExternal() { lib.Send(); fmt.Println("fixture") }
 `), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(a, "probe.go"), []byte("package b4first\n\nfunc B4FirstSearchNeedle() int { return 42 }\nfunc FixtureCursorAlpha() {}\nfunc FixtureCursorBeta() {}\n"), 0o600))
 	require.NoError(t, os.Mkdir(filepath.Join(a, "internal"), 0o700))
@@ -390,6 +409,20 @@ func CallExternal() { lib.Send() }
 		require.Len(t, rows, 1)
 		return rows
 	}
+	stubs := []struct {
+		name, query, kind, id string
+		visible               bool
+	}{
+		{"module", "b4fixturelib name:b4fixturelib", "module", "module::go:example.invalid/b4fixturelib", false},
+		{"dep_symbol", "Send name:Send", "function", "dep::example.invalid/b4fixturelib::Send", false},
+		{"stdlib_symbol", "Println name:Println", "function", "a::stdlib::fmt::Println", true},
+		{"stdlib_module", "fmt name:fmt", "module", "a::module::go:fmt", true},
+	}
+	stubPayload := func(t *testing.T, c *daemon.Client, query, kind, headID string) string {
+		t.Helper()
+		return firstSearchPayload(t, c, map[string]any{"operation": "symbols", "query": query, "kind": kind, "repo": "a", "assist": "off", "format": "json"}, headID)
+	}
+	nativeStubs := make(map[string]string)
 	pathsToSearch := []string{"a/internal", "internal"}
 	pathPayload := func(t *testing.T, c *daemon.Client, path, headID string) []byte {
 		t.Helper()
@@ -398,8 +431,7 @@ func CallExternal() { lib.Send() }
 		require.NotEqual(t, true, result["isError"], "%#v", body)
 		require.Equal(t, "repo:a", result["_meta"].(map[string]any)["scope_applied"])
 		if headID != "" {
-			require.Equal(t, headID, body["freshness"].(map[string]any)["head_id"])
-			require.Equal(t, "full", body["index"].(map[string]any)["profile"])
+			requireFirstSearchRiders(t, body, headID)
 			// The checked route alone adds publication metadata.
 			delete(body, "freshness")
 			delete(body, "index")
@@ -415,10 +447,20 @@ func CallExternal() { lib.Send() }
 	var nativeAttribution firstSearchAttribution
 	if !t.Run("native_default_off", func(t *testing.T) {
 		native := startFirstSearchDaemon(t, root, cwd, "native")
-		native.awaitLog(t, `"msg":"daemon: warmup step complete","step":"resolve_tail"`)
+		native.awaitLog(t, `"msg":"daemon: warmup step complete","step":"workspace_backfill_after_derived"`)
 		c := native.session(t)
 		nativeAttribution = requireFirstSearchRow(t, c, search, a, "", firstSearchAttribution{})
 		nativeExternal = externalRows(t, c)
+		for _, stub := range stubs {
+			payload := stubPayload(t, c, stub.query, stub.kind, "")
+			id := `"id":"` + stub.id + `"`
+			if stub.visible {
+				require.Contains(t, payload, id)
+			} else {
+				require.NotContains(t, payload, id)
+			}
+			nativeStubs[stub.name] = payload
+		}
 		result, body := callFirstSearch(t, c, contractSearch)
 		require.NotEqual(t, true, result["isError"], "%#v", body)
 		nativeContractResults = body["results"]
@@ -493,6 +535,11 @@ func CallExternal() { lib.Send() }
 	t.Run("external_call", func(t *testing.T) {
 		require.Equal(t, nativeExternal, externalRows(t, c))
 	})
+	for _, stub := range stubs {
+		t.Run(stub.name, func(t *testing.T) {
+			require.Equal(t, nativeStubs[stub.name], stubPayload(t, c, stub.query, stub.kind, lines[0]))
+		})
+	}
 	t.Run("contract_scope", func(t *testing.T) {
 		result, body := callFirstSearch(t, c, contractSearch)
 		require.NotEqual(t, true, result["isError"], "%#v", body)
@@ -576,5 +623,22 @@ func CallExternal() { lib.Send() }
 		require.Equal(t, nativeRows, firstSearchNativeRows(t, root))
 		require.Equal(t, commit, git("rev-parse", "--verify", "HEAD^{commit}"))
 		require.Empty(t, git("status", "--porcelain"))
+	})
+	t.Run("contract_opt_out", func(t *testing.T) {
+		if d.finished != nil {
+			d.stop(t)
+		}
+		t.Setenv("GORTEX_ASYNC_CONTRACTS", "0")
+		require.NoError(t, os.WriteFile(global, []byte(cfg), 0o600))
+		native := startFirstSearchDaemon(t, root, cwd, "native-opt-out")
+		native.awaitLog(t, "daemon: graph queryable")
+		want := firstSearchPayload(t, native.session(t), contractSearch, "")
+		require.Contains(t, want, `"id":"dep::example.invalid/b4fixturelib","kind":"contract"`)
+		native.stop(t)
+		require.NoError(t, os.WriteFile(global, []byte(cfg+"    rebuild_full: true\n"), 0o600))
+		full := startFirstSearchDaemon(t, root, cwd, "full-opt-out")
+		full.awaitLog(t, "daemon: checked rebuild route ready")
+		require.Equal(t, want, firstSearchPayload(t, full.session(t), contractSearch, lines[0]))
+		full.stop(t)
 	})
 }
