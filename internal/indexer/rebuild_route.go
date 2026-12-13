@@ -54,15 +54,8 @@ func startRebuildRoute(ctx context.Context, owner *store_pebble.LiveRoute, root 
 			return err
 		}
 		defer func() { err = errors.Join(err, src.Close()) }()
-		reg := parser.NewRegistry()
-		languages.RegisterAll(reg)
-		languages.RegisterCustomGrammars(reg, cfg.Grammars, logger)
-		languages.RegisterExtractorPlugins(reg, cfg.ExtractorPlugins, logger)
-		languages.RegisterFallbackChunkers(reg, cfg.FallbackChunkers, logger)
-		idx := &Indexer{registry: reg, config: cfg, logger: logger, transforms: newTransformPipeline(cfg.Transforms, reg, logger)}
-		flat := excludes.NewWithIncludes(effectiveExcludePatterns(cfg.Exclude), cfg.Include)
-		policy := freezeRebuildParsePolicy(src.FrozenRoot().Name(), cfg)
-		base, err := idx.rebuildRouteRecipe(policy)
+		reg := newRebuildParserRegistry(cfg, logger)
+		idx, flat, policy, base, err := newRebuildRouteCapture(src.FrozenRoot().Name(), cfg, logger, reg)
 		if err != nil {
 			return err
 		}
@@ -83,6 +76,23 @@ func startRebuildRoute(ctx context.Context, owner *store_pebble.LiveRoute, root 
 		logger.Warn("rebuild worker or cleanup fault after checked publication", zap.Error(diagnostic))
 	}
 	return err
+}
+
+func newRebuildParserRegistry(cfg config.IndexConfig, logger *zap.Logger) *parser.Registry {
+	reg := parser.NewRegistry()
+	languages.RegisterAll(reg)
+	languages.RegisterCustomGrammars(reg, cfg.Grammars, logger)
+	languages.RegisterExtractorPlugins(reg, cfg.ExtractorPlugins, logger)
+	languages.RegisterFallbackChunkers(reg, cfg.FallbackChunkers, logger)
+	return reg
+}
+
+func newRebuildRouteCapture(root string, cfg config.IndexConfig, logger *zap.Logger, reg *parser.Registry) (*Indexer, *excludes.Matcher, rebuildParsePolicy, store_pebble.HeadDigest, error) {
+	idx := &Indexer{registry: reg, config: cfg, logger: logger, transforms: newTransformPipeline(cfg.Transforms, reg, logger)}
+	flat := excludes.NewWithIncludes(effectiveExcludePatterns(cfg.Exclude), cfg.Include)
+	policy := freezeRebuildParsePolicy(root, cfg)
+	base, err := idx.rebuildRouteRecipe(policy)
+	return idx, flat, policy, base, err
 }
 
 func newRebuildRouteRequest(root string, policy rebuildParsePolicy, base store_pebble.HeadDigest) rebuildBuildRequest {

@@ -20,8 +20,6 @@ import (
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/indexer/source"
-	"github.com/zzet/gortex/internal/parser"
-	"github.com/zzet/gortex/internal/parser/languages"
 	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/resolver"
 	"go.uber.org/zap"
@@ -404,11 +402,7 @@ func buildRebuildStages(
 		return err
 	}
 	defer func() { err = errors.Join(err, src.Close()) }()
-	reg := parser.NewRegistry()
-	languages.RegisterAll(reg)
-	languages.RegisterCustomGrammars(reg, cfg.Grammars, logger)
-	languages.RegisterExtractorPlugins(reg, cfg.ExtractorPlugins, logger)
-	languages.RegisterFallbackChunkers(reg, cfg.FallbackChunkers, logger)
+	reg := newRebuildParserRegistry(cfg, logger)
 	private, err := openBuild(filepath.Join(lease, "working"), req.Witness.Profile)
 	if err != nil {
 		return err

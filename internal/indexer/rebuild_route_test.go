@@ -14,11 +14,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
-	"github.com/zzet/gortex/internal/excludes"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/indexer/source"
-	"github.com/zzet/gortex/internal/parser"
-	"github.com/zzet/gortex/internal/parser/languages"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -88,16 +85,11 @@ func TestRebuildRouteCheckedRestart(t *testing.T) {
 		src, err := source.NewFilesystemSource(root)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, src.Close()) })
-		reg := parser.NewRegistry()
-		languages.RegisterAll(reg)
-		languages.RegisterCustomGrammars(reg, cfg.Grammars, logger)
-		languages.RegisterExtractorPlugins(reg, cfg.ExtractorPlugins, logger)
-		languages.RegisterFallbackChunkers(reg, cfg.FallbackChunkers, logger)
-		idx := &Indexer{registry: reg, config: cfg, logger: logger, transforms: newTransformPipeline(cfg.Transforms, reg, logger)}
-		flat := excludes.NewWithIncludes(effectiveExcludePatterns(cfg.Exclude), cfg.Include)
-		policy := freezeRebuildParsePolicy(src.FrozenRoot().Name(), cfg)
-		base, err := idx.rebuildRouteRecipe(policy)
+		reg := newRebuildParserRegistry(cfg, logger)
+		idx, flat, policy, base, err := newRebuildRouteCapture(src.FrozenRoot().Name(), cfg, logger, reg)
 		require.NoError(t, err)
+		require.Equal(t, base, got.BaseRecipe)
+		require.Equal(t, policy, got.Policy)
 		req := newRebuildRouteRequest(src.FrozenRoot().Name(), policy, base)
 		require.NoError(t, idx.captureRebuildCheckout(ctx, src, req, flat, true, t.TempDir(), func(_ string, bound rebuildBuildRequest, inputs []rebuildInput) error {
 			want := completeRebuildRouteRequest(bound, inputs, got.Incarnation, parseDir)
