@@ -18,6 +18,22 @@ type rebuildCloneInput struct {
 	Signed                 *clones.Signature
 }
 
+// rebuildCloneReceiptNodes visits the same survivors as the FileGraph upserts,
+// without dropping earlier claims from the raw receipt used by other passes.
+func rebuildCloneReceiptNodes(nodes []*graph.Node) iter.Seq[*graph.Node] {
+	return func(yield func(*graph.Node) bool) {
+		last := make(map[string]int, len(nodes))
+		for i, n := range nodes {
+			last[n.ID] = i
+		}
+		for i, n := range nodes {
+			if last[n.ID] == i && !yield(n) {
+				return
+			}
+		}
+	}
+}
+
 // visitRebuildCloneInputs checks the clone cohort on a quiet build.
 // The checked receipt iterator is in literal path order. On exact checkouts
 // D72 F excludes deferred bodies before they can affect the CMS or LSH buckets.
@@ -40,9 +56,8 @@ func visitRebuildCloneInputs(ctx context.Context, view store_pebble.RebuildView,
 		}
 		prior = path
 		file := pathkey.Normalize(path)
-		seen := make(map[string]struct{}, len(facts.Shingles))
 		rawCount := 0
-		for _, n := range facts.Nodes {
+		for n := range rebuildCloneReceiptNodes(facts.Nodes) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -56,15 +71,11 @@ func visitRebuildCloneInputs(ctx context.Context, view store_pebble.RebuildView,
 					if n.FilePath != file {
 						return fmt.Errorf("%w: signed clone %q recorded by %q", errParseEntryCorrupt, n.ID, path)
 					}
-					if _, duplicate := seen[n.ID]; duplicate {
-						return fmt.Errorf("%w: duplicate signed clone %q", errParseEntryCorrupt, n.ID)
-					}
 					row, err := checkRebuildSignedClone(ctx, view, n, stamp)
 					if err != nil {
 						return err
 					}
 					row.Language, row.Signed = facts.EffectiveLanguage, &sig
-					seen[n.ID] = struct{}{}
 					if err := yield(row); err != nil {
 						return err
 					}
@@ -75,9 +86,8 @@ func visitRebuildCloneInputs(ctx context.Context, view store_pebble.RebuildView,
 				continue
 			}
 			count, ok := tokens.(int)
-			_, duplicate := seen[n.ID]
 			if !present || !ok || count < clones.MinTokens || len(shingles) == 0 || len(shingles) > count-clones.ShingleK+1 ||
-				duplicate || n.FilePath != file || n.StartLine < 1 || n.EndLine < n.StartLine ||
+				n.FilePath != file || n.StartLine < 1 || n.EndLine < n.StartLine ||
 				!callable {
 				return fmt.Errorf("%w: invalid clone input %q from %q", errParseEntryCorrupt, n.ID, path)
 			}
@@ -89,7 +99,6 @@ func visitRebuildCloneInputs(ctx context.Context, view store_pebble.RebuildView,
 			if err := view.CheckRebuildCloneInput(ctx, n, shingles); err != nil {
 				return fmt.Errorf("clone input %q: %w", n.ID, err)
 			}
-			seen[n.ID] = struct{}{}
 			matched++
 			rawCount++
 			if err := yield(rebuildCloneInput{ID: n.ID, FilePath: file, Language: facts.EffectiveLanguage,
@@ -101,7 +110,7 @@ func visitRebuildCloneInputs(ctx context.Context, view store_pebble.RebuildView,
 			return fmt.Errorf("%w: clone receipt %q contains shingles without a node", errParseEntryCorrupt, path)
 		}
 	}
-	// Each matched key is unique: duplicate node IDs in one receipt refuse,
+	// Each matched key is unique: only the last node at an ID can match,
 	// and an ID cannot match two distinct manifest-normalized file paths.
 	// Thus the exact working count also proves absence of orphan rows.
 	var saved uint64

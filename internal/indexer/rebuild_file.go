@@ -357,6 +357,9 @@ func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel stri
 				facts.Shingles = make(map[string][]uint64)
 			}
 			facts.Shingles[n.ID] = shingles
+		} else {
+			// FileGraph upserts the last node at this ID, even without shingles.
+			delete(facts.Shingles, n.ID)
 		}
 		if idx.shouldIndexForSearch(n) {
 			facts.Symbols = append(facts.Symbols, graph.SymbolFTSItem{NodeID: n.ID, Tokens: ftsTokensFor(n, "")})
