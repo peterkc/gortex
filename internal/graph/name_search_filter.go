@@ -10,8 +10,8 @@ import "context"
 type NameSearchFilter struct {
 	RepoAllow map[string]bool
 	Accept    func(*Node) bool
-	// FullNode asks a checked snapshot to pass the full node to Accept.
-	// Other readers supply only the fields listed above.
+	// FullNode asks a checked snapshot to pass the full node to Accept for
+	// pathless candidates. Pathful candidates still use the fields listed above.
 	FullNode bool
 }
 

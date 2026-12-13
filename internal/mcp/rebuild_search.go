@@ -200,11 +200,8 @@ func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
 	if !graph.IsAuditableRepoSourcePath(repoRelativePath(row)) {
 		return // Synthetic attribution buckets, not repository source.
 	}
-	// Registry contracts and Spring's config binder mint canonical IDs.
-	// Extracted contracts (e.g. GoFrame routes) and config keys do not.
-	canonical := (row.Kind == graph.KindContract && row.Language == "contract") ||
-		(row.Kind == graph.KindConfigKey && strings.HasPrefix(row.ID, "cfg::spring::"))
-	if !canonical {
+	// Registry contracts mint canonical IDs; extracted contracts (e.g. GoFrame routes) do not.
+	if row.Kind != graph.KindContract || row.Language != "contract" {
 		row.ID = prefix + "/" + row.ID
 	}
 	row.FilePath = prefix + "/" + row.FilePath

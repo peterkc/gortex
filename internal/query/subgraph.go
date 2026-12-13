@@ -163,7 +163,9 @@ type QueryOptions struct {
 	// and supplementary fills. By default it sees compact scope fields and must be a
 	// pure predicate. Traversal and by-ID scope policy remain in ScopeAllows.
 	SearchNodeFilter func(*graph.Node) bool `json:"-"`
-	// SearchFullNameNodes supplies full nodes to SearchNodeFilter on checked snapshots.
+	// SearchFullNameNodes supplies full pathless nodes to SearchNodeFilter in the
+	// folded and containing name-candidate lookups on checked snapshots.
+	// The substring scan still supplies compact fields.
 	SearchFullNameNodes bool `json:"-"`
 	// SearchPathPrefixes are normalized, repo-relative slash-boundary prefixes.
 	// Capable base backends apply them before candidate limits and hydration;

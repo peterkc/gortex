@@ -316,12 +316,10 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 			require.Equal(t, node, got, node.ID)
 		}
 	})
-	t.Run("config_key_ids", func(t *testing.T) {
-		binder := &graph.Node{ID: "cfg::spring::port", FilePath: "application.yaml", Kind: graph.KindConfigKey}
+	t.Run("extracted_config_key", func(t *testing.T) {
 		extracted := &graph.Node{ID: "cfg::env::PORT", FilePath: "settings.go", Kind: graph.KindConfigKey, Language: "go"}
-		rows := (&Server{}).projectSearchRows(ctx, []*graph.Node{binder, extracted})
-		require.Equal(t, binder.ID, rows[0].ID)
-		require.Equal(t, "a/"+extracted.ID, rows[1].ID)
+		got := (&Server{}).projectSearchRows(ctx, []*graph.Node{extracted})[0]
+		require.Equal(t, "a/"+extracted.ID, got.ID)
 	})
 	t.Run("unowned_absolute_path", func(t *testing.T) {
 		lookupRoot := t.TempDir()

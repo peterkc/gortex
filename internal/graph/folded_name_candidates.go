@@ -9,8 +9,9 @@ import (
 )
 
 // FoldedNameCandidateReader selects and hydrates a bounded literal-name head
-// from one coherent node view. Accept has NameSearchFilter's existing pure
-// compact-key contract; payload predicates run only on the returned copies.
+// from one coherent node view. Accept receives the compact fields by default;
+// see NameSearchFilter.FullNode for the pathless exception. Accept must not
+// change the node.
 // The bool proves more matching, scope-admitted nodes than the requested head.
 type FoldedNameCandidateReader interface {
 	FindFoldedNameCandidatesContext(context.Context, string, int, NameSearchFilter) ([]*Node, bool, error)
