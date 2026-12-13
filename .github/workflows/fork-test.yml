@@ -86,6 +86,10 @@ name: fork-test
 #                   Check capture evidence through these receipts and the step
 #                   summary digests. verify.py checks the ordinary go test
 #                   step, which does not run for this group.
+#                   On failure the step shows only the test's fixed-form
+#                   AC106-REFUSE, AC106-PART and capture timing lines, its
+#                   final action and elapsed time, and a -timeout note. All
+#                   other test output stays hidden.
 # Packages that share a filter form a group. Each group runs in its own job
 # per runner, all in parallel, so a fast group reports without waiting for a
 # slow one: one go test -list call and one go test call per job. Without
@@ -833,6 +837,51 @@ jobs:
             go test -p=1 -json -timeout=26m -count=1 -o "$root/capture.test" -run "$run" ./internal/indexer \
             > "$root/go-test.json" 2> "$root/go-test.stderr" || status=$?
           record_elapsed test
+          # Validate complete Output strings before they can reach the log or summary.
+          capture_log="$root/go-test.json"
+          [[ -r "$capture_log" ]] || capture_log=/dev/null
+          capture_report="$(jq -Rnr --arg name 'TestTypeScriptImplementsCapture' '
+            def token: "[a-z][a-z0-9_]{0,47}";
+            def seconds: "[0-9]{1,5}(\\.[0-9]{1,6})?";
+            def fixed_line:
+              sub("\\A[[:space:]]*[A-Za-z0-9_]+_test\\.go:[0-9]+: ?"; "")
+              | sub("\n\\z"; "")
+              | select(test("\\A(AC106-REFUSE \(token) step=\(token) elapsed=\(seconds)"
+                  + "|AC106-PART (native_index_and_drain|rebuild_selected|rebuild_reopen_read) seconds=\(seconds)"
+                  + "|capture timing: native_index_and_drain_seconds=\(seconds) rebuild_selected_seconds=\(seconds) rebuild_reopen_read_seconds=\(seconds))\\z"));
+            reduce (inputs | fromjson? | objects) as $event (
+              {lines: [], refusal: null, final: "no final action", timed_out: false};
+              if $event.Action == "output" then
+                ($event.Output | strings // "") as $output
+                | .timed_out |= (. or ($output | startswith("panic: test timed out after")))
+                | if $event.Test == $name then
+                    ($output | fixed_line // "") as $line
+                    | if $line == "" then . else
+                        .refusal //= ($line | if startswith("AC106-REFUSE ") then split(" ")[1:3] | join(" ") else null end)
+                        | if (.lines | length) < 20 then .lines += [$line] else . end
+                      end
+                  else . end
+              elif $event.Test == $name and ($event.Action | . == "pass" or . == "fail" or . == "skip") then
+                .final = "\($event.Action) after \($event.Elapsed | numbers // "unknown") s"
+              else . end
+            )
+            | (.refusal // ""),
+              (.lines[] | "AC-106 harness: \(.)"),
+              "AC-106 capture test: \(.final)",
+              (if .timed_out then "AC-106 harness: go test hit its -timeout" else empty end)
+          ' "$capture_log" 2>/dev/null)" || capture_report=$'\nAC-106 capture test: no final action'
+          # The first output field is the first validated refusal (empty if none).
+          capture_refusal="${capture_report%%$'\n'*}"
+          printf '%s\n' "${capture_report#*$'\n'}" | tee -a "$GITHUB_STEP_SUMMARY" || :
+          if [[ "$status" != 0 ]]; then
+            if [[ -n "$capture_refusal" ]]; then
+              echo "::error::AC-106: capture refused: $capture_refusal"
+            else
+              echo "::error::AC-106: capture go test failed with no refusal code"
+            fi
+          elif [[ -n "$capture_refusal" ]]; then
+            refuse 'refusal code on a passing capture'
+          fi
           check_status "$status" 'capture go test hit the outer time cap' 'capture go test failed'
           jq -es '[.[] | select(.Test == "TestTypeScriptImplementsCapture") | .Action |
             select(. == "run" or . == "pass" or . == "skip" or . == "fail")] == ["run", "pass"]' \
