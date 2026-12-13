@@ -6,6 +6,28 @@ name: fork-test
 # commit's parent. The result counts only for H, and only when the top commit
 # changes nothing but these two files (the plan job checks that).
 #
+# Direct pushes: ci/storage/rebuild-<b4|b5>-<focused|whole|matrix>-<H>.
+# H is the push's full commit ID. Read the selected list and patches from H.
+# Focused: .github/fork-test.txt uses the directives below, but list only
+# explicit packages and do not use slash filters. For example:
+#   pkg ./internal/graph ^TestOpen$
+#
+# Whole: .github/fork-whole.txt. Each `group` line runs one job on ubuntu-24.04.
+# List each package once across all groups. Prefix a testless package with
+# `build:` to compile it without test credit. Race is off, count is 1, and
+# filters and other directives are not allowed. `#` starts a comment.
+#   group ./internal/graph build:./internal/testless
+#   group ./internal/indexer
+#
+# Matrix: .github/fork-matrix.txt. List 1 to 256 overlays, one per line:
+#   overlay example 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef TestOpen ./internal/graph graph_test.go:42
+# Include exactly one regular .github/fork-overlays/<name>.diff per line and
+# no other entries in that directory. Names use lowercase letters, digits
+# and hyphens. Only race and timeout directives are allowed alongside overlays.
+# Each overlay applies independently to H on ubuntu-24.04 and cannot touch
+# .github/. A PASS proves the expected assertion failure on the patched tree,
+# not a pass on H. The overlay summary checks the result artifacts.
+#
 # .github/fork-test.txt, one directive per line ('#' starts a comment):
 #   pkg <pattern> [<regex>]
 #                   package pattern, for example ./internal/graph/...; one or more,
@@ -160,6 +182,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       head: ${{ steps.parse.outputs.head }}
+      mode: ${{ steps.parse.outputs.mode }}
+      overlay_count: ${{ steps.parse.outputs.overlay_count }}
       os: ${{ steps.parse.outputs.os }}
       groups: ${{ steps.parse.outputs.groups }}
       compile_only: ${{ steps.parse.outputs.compile_only }}
@@ -181,28 +205,121 @@ jobs:
         id: parse
         run: |
           set -euo pipefail
-          parents="$(git rev-list --parents -n 1 HEAD | wc -w)"
-          if [[ "$parents" -ne 2 ]]; then
-            echo "::error::the top commit must have exactly one parent (H)"; exit 1
+          mode=""
+          list=.github/fork-test.txt
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/ci/storage/rebuild-b[45]-* ]]; then
+            direct_ref='^refs/heads/ci/storage/rebuild-(b4|b5)-(focused|whole|matrix)-([0-9a-f]{40})$'
+            if [[ ! "$GITHUB_REF" =~ $direct_ref || "$GITHUB_SHA" != "${BASH_REMATCH[3]}" ]]; then
+              echo "::error::direct test ref must name its mode and event SHA"; exit 1
+            fi
+            mode="${BASH_REMATCH[2]}"
+            head="$GITHUB_SHA"
+            actual="$(git rev-parse HEAD)"
+            dirty="$(git status --porcelain --untracked-files=all)"
+            if [[ "$actual" != "$head" || -n "$dirty" ]]; then
+              echo "::error::the plan needs a clean checkout of event SHA $head (got $actual)"; exit 1
+            fi
+            case "$mode" in
+              whole) list=.github/fork-whole.txt ;;
+              matrix) list=.github/fork-matrix.txt ;;
+            esac
+            git ls-files --error-unmatch -- "$list" >/dev/null
+          else
+            parents="$(git rev-list --parents -n 1 HEAD | wc -w)"
+            if [[ "$parents" -ne 2 ]]; then
+              echo "::error::the top commit must have exactly one parent (H)"; exit 1
+            fi
+            head="$(git rev-parse HEAD^)"
+            changed="$(git diff --no-renames --name-only HEAD^ HEAD)"
+            extra="$(grep -vxF -e .github/workflows/fork-test.yml -e .github/fork-test.txt <<<"$changed" || true)"
+            if [[ -n "$extra" ]]; then
+              echo "::error::the top commit changes files other than the workflow and the list: $extra"
+              exit 1
+            fi
           fi
-          head="$(git rev-parse HEAD^)"
-          changed="$(git diff --no-renames --name-only HEAD^ HEAD)"
-          extra="$(grep -vxF -e .github/workflows/fork-test.yml -e .github/fork-test.txt <<<"$changed" || true)"
-          if [[ -n "$extra" ]]; then
-            echo "::error::the top commit changes files other than the workflow and the list: $extra"
-            exit 1
-          fi
-          if [[ ! -f .github/fork-test.txt || -L .github/fork-test.txt ]]; then
-            echo "::error::.github/fork-test.txt is missing or not a regular file"; exit 1
+          if [[ ! -f "$list" || -L "$list" ]]; then
+            echo "::error::$list is missing or not a regular file"; exit 1
           fi
           declare -A seen=()
+          component='[A-Za-z0-9_-][A-Za-z0-9_.-]*'
+          package_re="^(\./|\./$component(/$component)*)$"
+          if [[ "$mode" == whole ]]; then
+            whole_groups=()
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              read -ra fields <<<"${line%%#*}"
+              (( ${#fields[@]} > 0 )) || continue
+              if [[ "${fields[0]}" != group || "${#fields[@]}" -lt 2 ]]; then
+                echo "::error::expected 'group' followed by explicit packages: $line"; exit 1
+              fi
+              for entry in "${fields[@]:1}"; do
+                pkg="${entry#build:}"
+                if [[ ! "$pkg" =~ $package_re || "$pkg" == *.go || "$pkg" == *...* ]]; then
+                  echo "::error::not an explicit package: $entry"; exit 1
+                fi
+                [[ -z "${seen[$pkg]:-}" ]] || { echo "::error::package listed twice: $pkg"; exit 1; }
+                seen[$pkg]=1
+              done
+              whole_groups+=("${fields[*]:1}")
+            done < "$list"
+            (( ${#whole_groups[@]} > 0 && ${#whole_groups[@]} <= 256 )) || { echo "::error::list 1 to 256 groups"; exit 1; }
+            groups="$(printf '%s\n' "${whole_groups[@]}" | jq -cRn '[inputs | split(" ") |
+              {pkgs: map(select(startswith("build:") | not)), build: map(select(startswith("build:")) | ltrimstr("build:"))}]')"
+            matrix="$(jq -c '{include: [range(length) | {os: "ubuntu-24.04", group: .}]}' <<<"$groups")"
+            {
+              echo "head=$head"
+              echo "mode=$mode"
+              echo "race=false"
+              echo "job_timeout=45"
+              echo "matrix=$matrix"
+              echo "groups=$groups"
+            } >> "$GITHUB_OUTPUT"
+            printf 'Head under test (H): %s; whole groups (race off, count 1): %s\n' "$head" "$groups"
+            exit 0
+          fi
           pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false timeout=40 ntimeout=0 count=1 ncount=0 evpath="" nevidence=0
+          if [[ "$mode" == matrix ]]; then
+            patch_dir=.github/fork-overlays
+            [[ -d "$patch_dir" && ! -L "$patch_dir" ]] || { echo "::error::missing regular $patch_dir directory"; exit 1; }
+            : > "$RUNNER_TEMP/overlays"
+            location='[A-Za-z0-9_-][A-Za-z0-9_.-]*\.go:[1-9][0-9]*'
+          fi
           while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line%%#*}"
             read -r key value extra rest <<<"$line" || true
             [[ -z "${key:-}" ]] && continue
+            if [[ "$mode" == matrix ]]; then
+              case "$key" in
+                overlay)
+                  read -r key name sha test pkg locations trailing <<<"$line"
+                  [[ "$name" =~ ^[a-z0-9-]+$ && -z "$trailing" ]] || { echo "::error::bad overlay line: $line"; exit 1; }
+                  [[ "$sha" =~ ^[0-9A-Fa-f]{64}$ ]] || { echo "::error::overlay $name needs a 64-digit SHA-256"; exit 1; }
+                  [[ "$test" =~ ^Test[A-Za-z0-9_]+$ ]] || { echo "::error::bad top-level test name for overlay $name: $test"; exit 1; }
+                  [[ "$pkg" =~ ^\./$component(/$component)*$ && "$pkg" != *.go && "$pkg" != *...* ]] || { echo "::error::bad package for overlay $name: $pkg"; exit 1; }
+                  [[ "$locations" =~ ^$location(,$location)*$ ]] || { echo "::error::bad expected locations for overlay $name: $locations"; exit 1; }
+                  [[ -z "${seen[$name]:-}" ]] || { echo "::error::overlay name listed twice: $name"; exit 1; }
+                  path="$patch_dir/$name.diff"
+                  if [[ ! -f "$path" || -L "$path" ]]; then
+                    echo "::error::overlay $name needs a regular patch: $path"; exit 1
+                  fi
+                  git ls-files --error-unmatch -- "$path" >/dev/null
+                  actual="$(sha256sum < "$path" | cut -d' ' -f1)"
+                  [[ "$actual" == "${sha,,}" ]] || { echo "::error::SHA-256 mismatch for $path"; exit 1; }
+                  seen[$name]=1
+                  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "${sha,,}" "$test" "$pkg" "$locations" >> "$RUNNER_TEMP/overlays"
+                  (( ${#seen[@]} <= 256 )) || { echo "::error::at most 256 overlays are allowed"; exit 1; }
+                  continue ;;
+                race|timeout) ;;
+                *) echo "::error::only race and timeout are allowed alongside overlay lines: $key"; exit 1 ;;
+              esac
+            fi
             if [[ -z "${value:-}" || -n "${rest:-}" || ( -n "${extra:-}" && "$key" != pkg ) ]]; then
               echo "::error::bad line: $line"; exit 1
+            fi
+            if [[ "$mode" == focused ]]; then
+              if [[ "$key" == pkg && ( ! "$value" =~ $package_re || "$value" == *...* || "${extra:-}" == */* ) ]] ||
+                 [[ "$key" == run && "$value" == */* ]]; then
+                echo "::error::focused lists need explicit packages and no slash filters: $line"; exit 1
+              fi
             fi
             case "$key" in
               pkg)
@@ -237,7 +354,32 @@ jobs:
                 nevidence=$((nevidence + 1)); evpath="$value" ;;
               *) echo "::error::unknown directive: $key"; exit 1 ;;
             esac
-          done < .github/fork-test.txt
+          done < "$list"
+          if [[ "$mode" == matrix ]]; then
+            (( ntimeout <= 1 )) || { echo "::error::more than one timeout line"; exit 1; }
+            (( ${#seen[@]} > 0 )) || { echo "::error::no overlay lines"; exit 1; }
+            shopt -s nullglob dotglob
+            for path in "$patch_dir"/*; do
+              name="${path##*/}"
+              if [[ ! "$name" =~ ^[a-z0-9-]+\.diff$ || -z "${seen[${name%.diff}]:-}" ]]; then
+                printf '::error::patch without an overlay line: %q\n' "$path"
+                exit 1
+              fi
+            done
+            matrix="$(jq -cRn '{include: [inputs | split("\t") |
+              {os: "ubuntu-24.04", name: .[0], sha256: .[1], test: .[2], pkg: .[3], locations: .[4]}]}' < "$RUNNER_TEMP/overlays")"
+            {
+              echo "head=$head"
+              echo "mode=$mode"
+              echo "race=$race"
+              echo "timeout=$timeout"
+              echo "job_timeout=$((timeout + 5))"
+              echo "matrix=$matrix"
+              echo "overlay_count=${#seen[@]}"
+            } >> "$GITHUB_OUTPUT"
+            echo "Head under test (H): $head; overlays: ${#seen[@]}"
+            exit 0
+          fi
           (( ${#pkgs[@]} > 0 )) || { echo "::error::no pkg lines"; exit 1; }
           (( nrun <= 1 )) || { echo "::error::more than one run line"; exit 1; }
           (( ntimeout <= 1 )) || { echo "::error::more than one timeout line"; exit 1; }
@@ -306,6 +448,7 @@ jobs:
             echo "head=$head"
             echo "os=$os_json"
             echo "groups=$groups"
+            echo "mode=$mode"
             echo "compile_only=$compile"
             echo "race=$race"
             echo "timeout=$timeout"
@@ -332,9 +475,11 @@ jobs:
       # are not counted.
       - name: Report deleted and skipped tests
         continue-on-error: true
+        env:
+          HEAD_UNDER_TEST: ${{ steps.parse.outputs.head }}
         run: |
           set -euo pipefail
-          head="$(git rev-parse HEAD^)"
+          head="$HEAD_UNDER_TEST"
           base="$(git merge-base "$head" origin/main)"
           mapfile -t dirs < <(git diff --name-only "$base" "$head" -- '*_test.go' | xargs -r -n1 dirname | sort -u)
           funcs() { git grep -h -oE '^func (Test|Fuzz|Example)[A-Za-z0-9_]*' "$1" -- ":(glob)$2/*_test.go" 2>/dev/null | sed 's/^func //' | sort -u || true; }
@@ -360,6 +505,23 @@ jobs:
 
   test:
     needs: plan
+    if: needs.plan.outputs.overlay_count == ''
+    env:
+      DIRECT_MODE: ${{ needs.plan.outputs.mode }}
+      DIRECT_HEAD: ${{ needs.plan.outputs.head }}
+      CHECK_DIRECT_HEAD: &check_direct_head |
+        set -euo pipefail
+        [[ -n "$DIRECT_MODE" ]] || exit 0
+        head="$(git rev-parse HEAD)"
+        tree="$(git rev-parse 'HEAD^{tree}')"
+        dirty="$(git status --porcelain --untracked-files=all)"
+        if [[ "$head" != "$DIRECT_HEAD" || "$head" != "$GITHUB_SHA" || -n "$dirty" ]]; then
+          echo "::error::expected a clean checkout of H=$DIRECT_HEAD, event SHA=$GITHUB_SHA; got HEAD=$head, tree=$tree"
+          exit 1
+        fi
+        printf 'Mode: %s | Ref: %s | H: %s | Event SHA: %s | Run ID: %s | Attempt: %s | Tree: %s\n' \
+          "$DIRECT_MODE" "$GITHUB_REF" "$head" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$tree" |
+          tee -a "$GITHUB_STEP_SUMMARY"
     name: test (${{ matrix.os }}, group ${{ matrix.group }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout) }}
@@ -377,12 +539,19 @@ jobs:
 
       # setup-go's own cache saves only after a green job, and the first job
       # to finish would win it. One job saves instead (see the header).
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Check direct test checkout
+        if: needs.plan.outputs.mode != ''
+        shell: bash
+        run: bash -c "$CHECK_DIRECT_HEAD"
+
+      - &setup_go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - name: Locate the Go caches
+      - &locate_go_caches
+        name: Locate the Go caches
         id: go-paths
         shell: bash
         run: |
@@ -392,7 +561,8 @@ jobs:
             echo "version=$(go env GOVERSION)"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Restore the Go caches
+      - &restore_go_caches
+        name: Restore the Go caches
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -411,7 +581,8 @@ jobs:
       # cache proxy.golang.org has reset HTTP/2 streams (INTERNAL_ERROR), which
       # failed go test -list before any test ran. At most 3 attempts with a
       # fixed wait; it never wraps go test.
-      - name: Download modules
+      - &download_modules
+        name: Download modules
         shell: bash
         run: |
           set -uo pipefail
@@ -462,11 +633,47 @@ jobs:
           fi
           # jq.exe on Windows writes CRLF; strip CR from every jq output.
           jqr() { jq -r "$@" <<<"$GROUPS_JSON" | tr -d '\r'; }
-          run="$(jqr ".[$GROUP].run")"
           mapfile -t pkgs < <(jqr ".[$GROUP].pkgs[]")
+          if [[ "$DIRECT_MODE" == whole ]]; then
+            mapfile -t build_only < <(jqr ".[$GROUP].build[]")
+            bash -c "$CHECK_DIRECT_HEAD"
+            if (( ${#build_only[@]} )); then
+              go list -json "${build_only[@]}" | jq -es --argjson n "${#build_only[@]}" '
+                length == $n and all(.[]; ((.TestGoFiles // []) + (.XTestGoFiles // [])) | length == 0)' >/dev/null || {
+                echo "::error::build-only packages must load and have no test files: ${build_only[*]}"; exit 1
+              }
+              mkdir -p "$RUNNER_TEMP/build-only"
+              echo "Build only (no test credit): ${build_only[*]}"
+              go build -o "$RUNNER_TEMP/build-only/" "${build_only[@]}"
+            fi
+            (( ${#pkgs[@]} )) || exit 0
+            expected="$(go list -json "${pkgs[@]}" | jq -ces --argjson n "${#pkgs[@]}" '
+              if length == $n and all(.[]; ((.TestGoFiles // []) + (.XTestGoFiles // [])) | length > 0)
+              then map(.ImportPath) else error("whole test packages must load and have test files") end')"
+            json="$RUNNER_TEMP/go-test.json"
+            echo "go test -json -count=1 -timeout=40m ${pkgs[*]}"
+            bash -c "$CHECK_DIRECT_HEAD"
+            go test -json -count=1 -timeout=40m "${pkgs[@]}" | tee "$json" |
+              jq --unbuffered -rj 'select(.Action == "output" or .Action == "build-output") | .Output'
+            jq -en --argjson expected "$expected" '
+              [inputs | (.Package // .ImportPath) as $pkg |
+                if ($expected | index($pkg)) == null then error("unlisted package: \($pkg)")
+                elif .Action == "build-fail" or (.FailedBuild // "") != "" then error("build failed: \($pkg)")
+                elif .Test != null then empty
+                elif .Action == "output" and (.Output | startswith("?\t") and endswith("[no test files]\n")) then error("no test files: \($pkg)")
+                elif .Action == "pass" then $pkg
+                elif .Action == "fail" or .Action == "skip" then error("package did not pass: \($pkg)")
+                else empty end] | sort == ($expected | sort) and ($expected | length == (unique | length))' "$json" >/dev/null || {
+              echo "::error::expected exactly one package-level pass for each whole test package: $expected"; exit 1
+            }
+            printf 'Whole package passes: %s\n' "$expected" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          run="$(jqr ".[$GROUP].run")"
           # go test passes when -run matches nothing, so count the selected
           # tests first and refuse an empty selection unless compile-only.
           # -list can run TestMain; keep evidence out of it.
+          [[ -z "$DIRECT_MODE" ]] || bash -c "$CHECK_DIRECT_HEAD"
           if ! listed="$(GORTEX_CI_EVIDENCE_DIR='' go test "${build[@]}" -list "${run:-.}" "${pkgs[@]}")"; then
             echo "::error::group $GROUP: go test -list failed (no test runs for this group): ${pkgs[*]}"; exit 1
           fi
@@ -484,6 +691,7 @@ jobs:
             rm -rf "$GORTEX_CI_EVIDENCE_DIR"
             mkdir -p "$GORTEX_CI_EVIDENCE_DIR"
           fi
+          [[ -z "$DIRECT_MODE" ]] || bash -c "$CHECK_DIRECT_HEAD"
           set +e
           go test -json "${args[@]}" "${pkgs[@]}" | tee "$json" |
             jq --unbuffered -rj 'select(.Action == "output" or .Action == "build-output") | .Output'
@@ -531,6 +739,7 @@ jobs:
           for dir in $(printf '%s\n' "${!tops[@]}" | sort | head -3); do
             names="$(tr '|' '\n' <<<"${tops[$dir]}" | sort -u | head -20 | paste -sd'|' -)"
             rjson="$RUNNER_TEMP/rerun.json"
+            [[ -z "$DIRECT_MODE" ]] || bash -c "$CHECK_DIRECT_HEAD"
             GORTEX_CI_EVIDENCE_DIR='' go test -json "${build[@]}" -count=1 -timeout=5m -run "^($names)\$" "$dir" > "$rjson" 2> "$RUNNER_TEMP/rerun.err" || true
             for t in $(tr '|' ' ' <<<"$names"); do
               if tr -d '\r' < "$rjson" | jq -e --arg t "$t" 'select(.Action == "pass" and .Test == $t)' >/dev/null 2>&1; then
@@ -565,6 +774,7 @@ jobs:
             exec "$(brew --prefix)/bin/bash" --noprofile --norc -e -o pipefail "$0"
           fi
           set -euo pipefail
+          [[ -z "$DIRECT_MODE" ]] || bash -c "$CHECK_DIRECT_HEAD"
           out="$RUNNER_TEMP/evidence-out"
           rm -rf "$out"
           # Hash from stdin: sha256sum escapes its output when the file name
@@ -648,6 +858,228 @@ jobs:
         # verify.py finds this step's log section by its first line.
         run: |
           # fork-test evidence: record the artifact
+          [[ -z "$DIRECT_MODE" ]] || bash -c "$CHECK_DIRECT_HEAD"
           echo "EVIDENCE_ARTIFACT_ID: $ARTIFACT_ID"
           echo "EVIDENCE_ARTIFACT_DIGEST: $ARTIFACT_DIGEST"
           echo "- evidence artifact \`$ARTIFACT_ID\`, digest \`$ARTIFACT_DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+  overlay:
+    needs: plan
+    if: needs.plan.outputs.mode == 'matrix'
+    env:
+      DIRECT_MODE: ${{ needs.plan.outputs.mode }}
+      DIRECT_HEAD: ${{ needs.plan.outputs.head }}
+      CHECK_DIRECT_HEAD: *check_direct_head
+    name: overlay (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout) }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check direct test checkout
+        if: needs.plan.outputs.mode != ''
+        shell: bash
+        run: bash -c "$CHECK_DIRECT_HEAD"
+
+      - *setup_go
+      - *locate_go_caches
+      - *restore_go_caches
+      - *download_modules
+
+      - name: Apply the overlay and check the expected failure
+        id: check
+        shell: bash
+        env:
+          HEAD_UNDER_TEST: ${{ needs.plan.outputs.head }}
+          OVERLAY_NAME: ${{ matrix.name }}
+          SHA256: ${{ matrix.sha256 }}
+          TEST_NAME: ${{ matrix.test }}
+          PACKAGE: ${{ matrix.pkg }}
+          EXPECTED_LOCATIONS: ${{ matrix.locations }}
+          RACE: ${{ needs.plan.outputs.race }}
+          TEST_TIMEOUT: ${{ needs.plan.outputs.timeout }}
+        run: |
+          set -euo pipefail
+          check_overlay() {
+            local status="$1" test_name="$2" expected="$3" stream="$4" stderr="$5" verdict
+            if ! verdict="$(jq -Rnc --argjson status "$status" --arg t "$test_name" \
+              --arg expected "$expected" --rawfile stderr "$stderr" '
+              def event:
+                type == "object" and
+                (if .Action == "build-output" or .Action == "build-fail"
+                  then (.ImportPath | type == "string" and length > 0)
+                  else (.Package | type == "string" and length > 0) and
+                       (.Action as $a | ["start", "run", "pause", "cont", "pass", "bench", "fail", "output", "skip", "attr", "artifacts"] | index($a) != null)
+                  end) and
+                (if has("Test") then (.Test | type == "string" and length > 0) else true end) and
+                (if .Action == "output" or .Action == "build-output" then (.Output | type == "string") else true end);
+              def reason($condition; $message): if $condition then $message else empty end;
+              [inputs | fromjson] as $events |
+              (if ($events | length == 0 or any(.[]; event | not)) then
+                {result: "FAIL", first_line: "", reasons: ["empty or invalid test2json stream"]}
+              else
+                (first($events[] | select(.Action == "run" and .Test == $t) | .Package) // "") as $pkg |
+                # Go 1.27 test2json marks the start of T.Error/Fatal output as "error".
+                # The first line starts with an indented testing source header.
+                [$events[] | select(.Action == "output" and .OutputType == "error" and .Package == $pkg and
+                  ((.Test // "") == $t or ((.Test // "") | startswith($t + "/")))) |
+                  .Output | capture("\\A    +(?<loc>[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.go:[1-9][0-9]*): ").loc] as $locs |
+                (first($events | to_entries[] | select(.value.Action == "fail" and .value.Package == $pkg and .value.Test == $t) | .key) // -1) as $failed_at |
+                # A bare framed FAIL comes from testing.M.Run. Cmd/go adds FAIL<TAB>pkg
+                # even for an abnormal exit, so that line alone is not evidence.
+                (any($events[($failed_at + 1):][]; .Action == "output" and .Package == $pkg and
+                  .Test == null and .OutputType == "frame" and .Output == "FAIL\n")) as $completed |
+                # Runtime and exec diagnostics are untyped, unindented lines, not
+                # substrings in T.Error, its continuation lines, or testing frames.
+                ([$events[] | select(.Action == "output" and .OutputType == null) | .Output] + [$stderr] |
+                  map(split("\n")) | add) as $raw |
+                [reason($status != 1; "go test exit code must be 1 (got \($status))"),
+                 reason($pkg == ""; "named test has no run event"),
+                 reason($failed_at == -1; "named test has no fail event"),
+                 reason(any($events[]; .Action == "fail" and .Test != null and .Test != $t and (.Test | contains("/") | not));
+                   "another top-level test failed"),
+                 reason($events[-1] | .Action != "fail" or .Package != $pkg or .Test != null; "no terminal package fail event"),
+                 reason($completed | not; "no normal test-binary completion frame"),
+                 reason(any($events[]; .Action == "build-fail" or (.FailedBuild // "") != "" or
+                   (.Action == "output" and (.OutputType == null or .OutputType == "frame") and
+                     (.Output | test("\\AFAIL[ \\t]+[^ \\t\\n]+[ \\t]+\\[(build|setup) failed\\]\\r?\\n?\\z")))); "build or setup failure"),
+                 reason(any($raw[]; test("^WARNING: DATA RACE\\r?$")); "data race"),
+                 reason(any($raw[]; startswith("panic: test timed out after ")); "test timed out"),
+                 reason(any($raw[]; test("^(panic: |fatal error: |SIG[A-Z0-9]+: )") and (startswith("panic: test timed out after ") | not)); "runtime panic or fatal error"),
+                 reason(any($raw[]; test("^\\*\\*\\* Test (killed( with .+)?: ran too long \\(.+\\)\\.|I/O incomplete .+ after exiting\\.)\\r?$")); "Go test watchdog or incomplete I/O"),
+                 reason(any($raw[]; test("^(fork/exec |exec: |signal: |exit status [0-9]+|wait(id|4)?: )")); "test binary execution failed"),
+                 ($expected | split(",")[] as $want | reason($locs | index($want) == null; "missing expected location: " + $want))
+                ] as $reasons |
+                {result: (if $reasons == [] then "PASS" else "FAIL" end), first_line: ($locs[0] // ""), reasons: $reasons}
+              end)' "$stream")"; then
+              verdict='{"result":"FAIL","first_line":"","reasons":["invalid test2json stream"]}'
+            fi
+            jq -r '"Verdict: \(.result)", "First failing line: \(if .first_line == "" then "(none)" else .first_line end)",
+              (.reasons[] | "::error::\(.)")' <<<"$verdict" >&2
+            printf '%s\n' "$verdict"
+            jq -e '.result == "PASS"' <<<"$verdict" >/dev/null
+          }
+
+          patch="$RUNNER_TEMP/overlay.diff"
+          head="$HEAD_UNDER_TEST" before="" after=""
+          verdict='{"result":"FAIL","first_line":"","reasons":["overlay step ended before verdict"]}'
+          write_result() {
+            jq -c --arg name "$OVERLAY_NAME" --arg h "$head" --arg sha "$SHA256" --arg before "$before" --arg after "$after" \
+              '. + {name: $name, H: $h, sha256: $sha, tree_before: $before, tree_after: $after}' <<<"$verdict" > "$RUNNER_TEMP/result.json"
+          }
+          trap write_result EXIT
+          refuse() {
+            echo "::error::$1"
+            verdict="$(jq -c --arg reason "$1" '.reasons = [$reason]' <<<"$verdict")"
+            exit 1
+          }
+          cp -- ".github/fork-overlays/$OVERLAY_NAME.diff" "$patch" || refuse "cannot copy overlay patch"
+          actual="$(sha256sum < "$patch" | cut -d' ' -f1)"
+          [[ "$actual" == "$SHA256" ]] || refuse "SHA-256 mismatch for $OVERLAY_NAME: got $actual, expected $SHA256"
+          before="$(git rev-parse 'HEAD^{tree}')"
+          printf 'Head under test (H): %s\nTree before apply (H): %s\n' "$head" "$before"
+          # --numstat reports the destination for renames and copies; reverse it to
+          # inspect the source too. -z keeps names with whitespace unambiguous.
+          paths="$RUNNER_TEMP/overlay-paths"
+          git apply --numstat -z -- "$patch" > "$paths" || refuse "cannot read overlay patch paths"
+          git apply --reverse --numstat -z -- "$patch" >> "$paths" || refuse "cannot read reverse overlay patch paths"
+          while IFS= read -r -d '' row; do
+            path="${row#*$'\t'}"; path="${path#*$'\t'}"
+            while [[ "$path" == ./* ]]; do path="${path#./}"; done
+            case "$path" in
+              .github|.github/*) refuse "overlay patch must not touch .github/" ;;
+            esac
+          done < "$paths"
+          git apply --check --index -- "$patch" || refuse "overlay patch does not apply cleanly"
+          bash -c "$CHECK_DIRECT_HEAD" || refuse "checkout changed before overlay apply"
+          git apply --index -- "$patch" || refuse "overlay patch could not be applied"
+          git diff --cached --quiet HEAD -- .github || refuse "overlay patch changed .github/"
+          git diff --cached --stat HEAD
+          # --index stages the exact patch, even new files ignored by .gitignore.
+          after="$(git write-tree)"
+          [[ "$after" != "$before" ]] || refuse "overlay did not change the tree"
+          printf 'Tree after apply: %s\n' "$after"
+
+          build=()
+          if [[ "$RACE" == "true" ]]; then
+            build+=(-race -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false)
+          fi
+          status=0
+          json="$RUNNER_TEMP/overlay-test.json"
+          stderr="$RUNNER_TEMP/overlay-test.stderr"
+          # The index must still hold precisely the applied patch; nothing else may drift.
+          current_head="$(git rev-parse HEAD)"
+          current_tree="$(git write-tree)"
+          untracked="$(git ls-files --others --exclude-standard)"
+          if [[ "$current_head" != "$head" || "$head" != "$GITHUB_SHA" || "$current_tree" != "$after" || -n "$untracked" ]] ||
+             ! git diff --quiet; then
+            refuse "overlay checkout changed before go test"
+          fi
+          printf 'Patched tree under test: %s\n' "$after" | tee -a "$GITHUB_STEP_SUMMARY"
+          go test -json -count=1 "${build[@]}" -timeout "${TEST_TIMEOUT}m" -run "^${TEST_NAME}\$" "$PACKAGE" > "$json" 2> "$stderr" || status=$?
+          verdict="$(check_overlay "$status" "$TEST_NAME" "$EXPECTED_LOCATIONS" "$json" "$stderr")"
+
+      - name: Upload the overlay result
+        if: always() && (steps.check.outcome == 'success' || steps.check.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: overlay-${{ matrix.name }}
+          path: ${{ runner.temp }}/result.json
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  overlay-summary:
+    needs: [plan, overlay]
+    if: always() && needs.plan.outputs.overlay_count != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Download overlay results
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: overlay-*
+          path: ${{ runner.temp }}/overlay-results
+
+      - name: Summarize the overlays
+        if: always()
+        shell: bash
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+          EXPECTED_COUNT: ${{ needs.plan.outputs.overlay_count }}
+          HEAD_UNDER_TEST: ${{ needs.plan.outputs.head }}
+          OVERLAY_OUTCOME: ${{ needs.overlay.result }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob globstar dotglob
+          results=()
+          for file in "$RUNNER_TEMP"/overlay-results/**/result.json; do
+            [[ -f "$file" && ! -L "$file" ]] || continue
+            results+=("$file")
+          done
+          # Keep one result per file and one row per planned leg. Match names before checking metadata.
+          rows="$(jq -cn --argjson matrix "$MATRIX" --arg h "$HEAD_UNDER_TEST" '
+            [inputs | {file: input_filename, result: .}] | group_by(.file) |
+            map(select(length == 1) | .[0].result) as $results |
+            [$matrix.include[] as $plan |
+              [$results[] | select(.name == $plan.name)] as $matched |
+              if ($matched | length) == 1 and ($matched[0] | .H == $h and .sha256 == $plan.sha256)
+              then $matched[0]
+              else {name: $plan.name, H: $h, sha256: $plan.sha256, result: "MISSING OR DUPLICATE"}
+              end]' /dev/null "${results[@]}")"
+          {
+            echo '### Overlay results'
+            echo '| Name | H | SHA-256 | Tree after | Result | First failing line |'
+            echo '| --- | --- | --- | --- | --- | --- |'
+            jq -r '.[] | "| `\(.name)` | `\(.H)` | `\(.sha256)` | \(.tree_after // "") | \(.result) | \(.first_line // "") |"' <<<"$rows"
+          } >> "$GITHUB_STEP_SUMMARY"
+          passed="$(jq '[.[] | select(.result == "PASS")] | length' <<<"$rows")"
+          if [[ "$passed" != "$EXPECTED_COUNT" || "${#results[@]}" != "$EXPECTED_COUNT" || "$OVERLAY_OUTCOME" != success ]]; then
+            echo "::error::overlay results: $passed/$EXPECTED_COUNT PASS, ${#results[@]} result files, overlay job $OVERLAY_OUTCOME"
+            exit 1
+          fi
