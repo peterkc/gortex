@@ -767,3 +767,41 @@ func TestDaemonRebuildStartReportsWorkerFailureAfterOpening(t *testing.T) {
 	require.Len(t, logs.FilterMessage("daemon: checked rebuild route failed").All(), 1)
 	require.Empty(t, logs.FilterMessage("daemon: checked rebuild route ready").All())
 }
+
+func TestDaemonRebuildOpenRefusesExecutableLookupError(t *testing.T) {
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	firstSearchGit(t, root, "init", "-q", "-b", "main")
+	firstSearchGit(t, root, "commit", "-q", "--allow-empty", "-m", "fixture")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	fault := errors.New("executable lookup fault")
+	restore := daemonRebuildExecutable
+	daemonRebuildExecutable = func() (string, error) { return "", fault }
+	t.Cleanup(func() { daemonRebuildExecutable = restore })
+	route, _, _, err := openDaemonRebuildRoute(t.Context(), root)
+	if route != nil {
+		t.Cleanup(func() { require.NoError(t, route.Stop()) })
+	}
+	require.ErrorIs(t, err, fault)
+	require.Nil(t, route, "a failed executable lookup opens no route")
+}
+
+func TestDaemonRebuildStopLogsRouteCloseError(t *testing.T) {
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	firstSearchGit(t, root, "init", "-q", "-b", "main")
+	firstSearchGit(t, root, "commit", "-q", "--allow-empty", "-m", "fixture")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	route, _, _, err := openDaemonRebuildRoute(t.Context(), root)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, route.Stop()) })
+	fault := errors.New("route close fault")
+	restore := stopDaemonRebuildRoute
+	stopDaemonRebuildRoute = func(*store_pebble.LiveRoute) error { return fault }
+	t.Cleanup(func() { stopDaemonRebuildRoute = restore })
+	log, logs := observer.New(zap.DebugLevel)
+	routes := &daemonRebuildRoutes{selected: map[string]*daemonRebuildRoute{root: {route: route}}}
+	routes.stop(zap.New(log))
+	closed := logs.FilterMessage("daemon: close rebuild route").All()
+	require.Len(t, closed, 1)
+	require.Equal(t, root, closed[0].ContextMap()["root"])
+	require.Equal(t, fault.Error(), closed[0].ContextMap()["error"])
+}

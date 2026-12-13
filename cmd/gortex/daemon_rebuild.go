@@ -26,6 +26,12 @@ type daemonRebuildRoutes struct {
 	workers  sync.WaitGroup
 }
 
+// Tests replace these to reach host failures that a real checkout cannot produce.
+var (
+	daemonRebuildExecutable = os.Executable
+	stopDaemonRebuildRoute  = (*store_pebble.LiveRoute).Stop
+)
+
 type daemonRebuildRoute struct {
 	start   sync.Once
 	mu      sync.Mutex
@@ -99,7 +105,7 @@ func openDaemonRebuildRoute(ctx context.Context, root string) (*store_pebble.Liv
 	if err != nil {
 		return nil, "", "", err
 	}
-	exe, err := os.Executable()
+	exe, err := daemonRebuildExecutable()
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -148,7 +154,7 @@ func (r *daemonRebuildRoutes) stop(logger *zap.Logger) {
 	r.workers.Wait()
 	for root, entry := range r.selected {
 		if entry.route != nil {
-			if err := entry.route.Stop(); err != nil {
+			if err := stopDaemonRebuildRoute(entry.route); err != nil {
 				logger.Warn("daemon: close rebuild route", zap.String("root", root), zap.Error(err))
 			}
 		}
