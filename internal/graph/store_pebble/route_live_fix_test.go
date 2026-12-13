@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/stretchr/testify/require"
 )
@@ -417,16 +418,38 @@ func liveRoutePinRefusal(t *testing.T, route *LiveRoute, observed RouteCheckoutI
 	return err
 }
 
+func TestLiveRouteRefusesSearchCandidateWithoutReusableCoverage(t *testing.T) {
+	dir, id := liveRouteFixture(t)
+	route := openTestLiveRoute(t, dir, id)
+	stages := ownerTestStages(t, "package a", StageSearch, []string{"python"})
+	ackedSearch := false
+	_, startErr := route.Start(t.Context(), liveRouteObservation(id), func(_ context.Context, decide func(Witness, RouteWorker) error) error {
+		return decide(stages[0].Witness, liveTestStageWorker(stages, func(stage Stage) error {
+			ackedSearch = ackedSearch || stage == StageSearch
+			return nil
+		}, nil))
+	})
+	pinErr := liveRoutePinRefusal(t, route, id)
+	t.Run("start", func(t *testing.T) { require.ErrorIs(t, startErr, ErrPublicationWitness) })
+	t.Run("pin", func(t *testing.T) { require.ErrorIs(t, pinErr, ErrPublicationWitness) })
+	row := ownerTestRow(t, &route.owner)
+	require.Zero(t, row.Serving)
+	require.Zero(t, row.Publication)
+	require.False(t, ackedSearch, "refused Search candidate must not be ACKed")
+}
+
 func TestLiveRoutePinRefusesMissingHandle(t *testing.T) {
 	for _, name := range []string{"cold", "re-enable"} {
 		t.Run(name, func(t *testing.T) {
 			dir, id := liveRouteFixture(t)
 			route := openTestLiveRoute(t, dir, id)
 			if name == "re-enable" {
-				moved := id
-				moved.Commit = "moved"
-				_, err := route.Start(t.Context(), liveRouteObservation(moved), nil)
+				// Leave an existing catalog row with no serving locator.
+				_, err := route.Start(t.Context(), liveRouteObservation(id), func(context.Context, func(Witness, RouteWorker) error) error {
+					return ErrStaleBase
+				})
 				require.ErrorIs(t, err, ErrStaleBase)
+				require.Zero(t, ownerTestRow(t, &route.owner).Serving)
 				require.NoError(t, route.Disable())
 			}
 			_, err := route.Start(t.Context(), liveRouteObservation(id), func(context.Context, func(Witness, RouteWorker) error) error {
@@ -435,6 +458,41 @@ func TestLiveRoutePinRefusesMissingHandle(t *testing.T) {
 				return nil
 			})
 			require.ErrorIs(t, err, ErrNotPublished)
+		})
+	}
+}
+
+func TestLiveRouteColdRecoveryRefusal(t *testing.T) {
+	for _, name := range []string{"save-error", "canceled-after-save"} {
+		t.Run(name, func(t *testing.T) {
+			dir, id := liveRouteFixture(t)
+			route := openTestLiveRoute(t, dir, id)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			activation := &routeActivation{cancel: cancel}
+			require.NoError(t, route.enable(ctx, activation))
+			defer route.joined.Done()
+			t.Run("before-recovery", func(t *testing.T) {
+				require.ErrorIs(t, liveRoutePinRefusal(t, route, id), ErrStaleBase)
+			})
+
+			want := context.Canceled
+			if name == "save-error" {
+				want = errors.New("catalog save failed")
+			}
+			set := route.owner.catalog.set
+			route.owner.catalog.set = func(key, raw []byte, opts *pebble.WriteOptions) error {
+				if name == "save-error" {
+					return want
+				}
+				// Cancel after the durable write but before recovery can clear the refusal.
+				err := set(key, raw, opts)
+				cancel()
+				return err
+			}
+			_, err := route.recoverLive(ctx, activation)
+			require.ErrorIs(t, err, want)
+			require.ErrorIs(t, liveRoutePinRefusal(t, route, id), ErrStaleBase, "failed cold recovery must preserve the refusal")
 		})
 	}
 }
@@ -512,6 +570,13 @@ func TestLiveRouteRecoveryRefusalOrder(t *testing.T) {
 			require.NoError(t, route.Stop())
 
 			opened := openTestLiveRoute(t, dir, id)
+			var recoveryPinErr error
+			if name == "unchanged" {
+				opened.verifyFrozen = func(context.Context, string, Witness) error {
+					recoveryPinErr = liveRoutePinRefusal(t, opened, id)
+					return nil
+				}
+			}
 			current := stages[len(stages)-1].Witness
 			switch name {
 			case "recipe-drift":
@@ -533,6 +598,7 @@ func TestLiveRouteRecoveryRefusalOrder(t *testing.T) {
 				})
 			})
 			if name == "unchanged" {
+				require.ErrorIs(t, recoveryPinErr, ErrStaleBase, "Pin during frozen-input verification")
 				require.False(t, workerStarted, "unchanged capture should reuse the retained publication")
 				require.NoError(t, err)
 				snap, release, err := opened.Pin(id)

@@ -7,7 +7,8 @@ import (
 	"github.com/zeebo/blake3"
 )
 
-// ErrPublicationWitness marks a witness that could not be read or decoded.
+// ErrPublicationWitness marks a witness that could not be read, decoded or
+// accepted as a checked publication.
 var ErrPublicationWitness = errors.New("pebble publication witness refused")
 
 // LocalPublicationRecord is the local identity and watcher mark for a head.

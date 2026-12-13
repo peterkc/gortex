@@ -168,7 +168,7 @@ func (r *LiveRoute) enable(ctx context.Context, activation *routeActivation) err
 		return ErrStaleBase
 	}
 	r.joined.Add(1)
-	r.active, r.refusal = activation, nil
+	r.active, r.refusal = activation, ErrStaleBase
 	return nil
 }
 
@@ -228,8 +228,17 @@ func (r *LiveRoute) recoverLive(ctx context.Context, activation *routeActivation
 	}
 	o.incarnation = row.Incarnation
 	row, err = o.lookup()
-	if err != nil || row.Serving == (routeLocator{}) {
+	if err != nil {
 		return Witness{}, err
+	}
+	if row.Serving == (routeLocator{}) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if err := r.checkActivation(ctx, activation); err != nil {
+			return Witness{}, err
+		}
+		r.refusal = nil
+		return Witness{}, nil
 	}
 	held := r.heads[row.Serving.Directory]
 	var head *Head
@@ -426,7 +435,7 @@ func (r *LiveRoute) checkPublication(ctx context.Context, head *Head, saved Loca
 	if w.Profile != FullProfile {
 		return Witness{}, ErrStaleBase
 	}
-	if w.Stage != 0 && w.Stage.rank() < StageSearch.rank() {
+	if w.Stage.rank() < StageSearch.rank() {
 		return Witness{}, &ErrStagePending{Need: StageSearch, Published: w.Stage}
 	}
 	if !reusableRoute(w) {
