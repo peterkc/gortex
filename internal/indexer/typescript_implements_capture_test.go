@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zeebo/blake3"
@@ -130,34 +131,78 @@ type tsCaptureOffer struct {
 	Edges    []tsCaptureEdge  `json:"edges"`
 }
 
-func TestTypeScriptImplementsCapture(t *testing.T) {
+type tsCaptureArgs struct {
+	root, output string
+	fixture      bool
+}
+
+// A nil result without an error means the capture was not requested.
+func tsCaptureLookupArgs() (*tsCaptureArgs, error) {
 	root, hasRoot := os.LookupEnv("GORTEX_TS_CAPTURE_ROOT")
 	output, hasOutput := os.LookupEnv("GORTEX_TS_CAPTURE_OUT")
 	mode, hasMode := os.LookupEnv("GORTEX_TS_CAPTURE_FIXTURE")
 	if !hasRoot && !hasOutput && !hasMode {
+		return nil, nil
+	}
+	if !filepath.IsAbs(root) {
+		return nil, fmt.Errorf("GORTEX_TS_CAPTURE_ROOT must be an absolute directory")
+	}
+	if !filepath.IsAbs(output) {
+		return nil, fmt.Errorf("GORTEX_TS_CAPTURE_OUT must be an absolute empty directory")
+	}
+	if hasMode && mode != "1" {
+		return nil, fmt.Errorf("GORTEX_TS_CAPTURE_FIXTURE must be 1, got %q", mode)
+	}
+	return &tsCaptureArgs{root: root, output: output, fixture: hasMode}, nil
+}
+
+func tsCaptureCheckPilotManifest(body []byte) error {
+	if got := tsCaptureSHA(body); got != tsCapturePilotManifestSHA {
+		return fmt.Errorf("pilot manifest digest mismatch: got %s, want %s", got, tsCapturePilotManifestSHA)
+	}
+	return nil
+}
+
+func tsCaptureCheckOutput(output string) error {
+	entries, err := os.ReadDir(output)
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("capture output must be empty")
+	}
+	return nil
+}
+
+type tsCaptureTiming struct {
+	NativeIndexAndDrainSeconds float64 `json:"native_index_and_drain_seconds"`
+	RebuildSelectedSeconds     float64 `json:"rebuild_selected_seconds"`
+	RebuildReopenReadSeconds   float64 `json:"rebuild_reopen_read_seconds"`
+}
+
+func TestTypeScriptImplementsCapture(t *testing.T) {
+	args, err := tsCaptureLookupArgs()
+	require.NoError(t, err)
+	if args == nil {
 		t.Skip("capture inputs not supplied")
 	}
-	require.True(t, filepath.IsAbs(root), "GORTEX_TS_CAPTURE_ROOT must be an absolute directory")
-	require.True(t, filepath.IsAbs(output), "GORTEX_TS_CAPTURE_OUT must be an absolute empty directory")
 	manifestBytes := tsCapturePilotManifest
-	if hasMode {
-		require.Equal(t, "1", mode, "GORTEX_TS_CAPTURE_FIXTURE")
+	if args.fixture {
 		manifestBytes = tsCaptureFixtureManifest
 	} else {
-		require.Equal(t, tsCapturePilotManifestSHA, tsCaptureSHA(manifestBytes))
+		require.NoError(t, tsCaptureCheckPilotManifest(manifestBytes))
 	}
 	var manifest tsCaptureManifest
 	require.NoError(t, json.Unmarshal(manifestBytes, &manifest))
 	require.NotEmpty(t, manifest.Files)
 	require.Len(t, manifest.Files, manifest.Count)
-	entries, err := os.ReadDir(output)
-	require.NoError(t, err)
-	require.Empty(t, entries, "capture output must be empty")
+	require.NoError(t, tsCaptureCheckOutput(args.output))
 
 	// Both paths read the same isolated copy. The oracle independently checks
 	// the input bytes before admitting them into its compiler host.
 	corpus, src := rebuildInputFixture(t)
-	files := tsCaptureCopyCorpus(t, root, corpus, manifest)
+	files, err := tsCaptureCopyCorpus(args.root, corpus, manifest)
+	require.NoError(t, err)
 	decls := tsCaptureDeclarations(t, files)
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
 	t.Setenv("GORTEX_TEST_REBUILD_BUILD_STARTED", "")
@@ -166,8 +211,11 @@ func TestTypeScriptImplementsCapture(t *testing.T) {
 	cfg := config.Default().Index
 	cfg.Workers = 2
 	cfg.SkipUntrackedAssets = false
-	native, nativeInputs := tsCaptureNative(t, corpus, cfg, manifest, files)
-	selected, reopened, first, selectedInputs, offers := tsCaptureRebuild(t, src, cfg, manifest, files)
+	var timing tsCaptureTiming
+	native, nativeInputs := tsCaptureNative(t, corpus, cfg, manifest, files, &timing)
+	selected, reopened, first, selectedInputs, offers := tsCaptureRebuild(t, src, cfg, manifest, files, &timing)
+	t.Logf("capture timing: native_index_and_drain_seconds=%.6f rebuild_selected_seconds=%.6f rebuild_reopen_read_seconds=%.6f",
+		timing.NativeIndexAndDrainSeconds, timing.RebuildSelectedSeconds, timing.RebuildReopenReadSeconds)
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	digest := tsCaptureBinarySHA(t, exe)
@@ -190,10 +238,11 @@ func TestTypeScriptImplementsCapture(t *testing.T) {
 		RebuildFirst    tsCaptureInputs    `json:"rebuild_file_graph_inputs"`
 		RebuildSelected tsCaptureInputs    `json:"rebuild_selected_inputs"`
 		RebuildOffers   []tsCaptureOffer   `json:"rebuild_parse_offers"`
+		Timing          tsCaptureTiming    `json:"timing"`
 	}{"typescript-implements-capture/v1", manifest, tsCaptureSHA(manifestBytes), digest, runtime.Version(),
 		runtime.GOOS + "/" + runtime.GOARCH, tsCaptureSelector, cfg, decls, []tsCaptureCut{native, selected, reopened},
-		nativeInputs, first, selectedInputs, offers}
-	f, err := os.OpenFile(filepath.Join(output, "capture.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		nativeInputs, first, selectedInputs, offers, timing}
+	f, err := os.OpenFile(filepath.Join(args.output, "capture.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	require.NoError(t, err)
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
@@ -217,10 +266,9 @@ func tsCaptureBinarySHA(t *testing.T, path string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-func tsCaptureCopyCorpus(t *testing.T, root, dest string, manifest tsCaptureManifest) map[string][]byte {
-	t.Helper()
+func tsCaptureCopyCorpus(root, dest string, manifest tsCaptureManifest) (map[string][]byte, error) {
 	files := make(map[string][]byte, manifest.Count)
-	require.NoError(t, fs.WalkDir(os.DirFS(root), ".", func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(os.DirFS(root), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -236,18 +284,26 @@ func tsCaptureCopyCorpus(t *testing.T, root, dest string, manifest tsCaptureMani
 			return fmt.Errorf("source digest mismatch: %s", path)
 		}
 		files[path] = body
-		writeRebuildTSAliasFixtureFile(t, dest, path, string(body))
-		return nil
-	}))
-	require.Len(t, files, manifest.Count, "source manifest incomplete")
-	return files
+		name := filepath.Join(dest, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(name, body, 0o600)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(files) != manifest.Count {
+		return nil, fmt.Errorf("source manifest incomplete: copied %d files, want %d", len(files), manifest.Count)
+	}
+	return files, nil
 }
 
 type tsCaptureProgress func(string)
 
 func (report tsCaptureProgress) Report(stage string, _, _ int) { report(stage) }
 
-func tsCaptureNative(t *testing.T, root string, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte) (tsCaptureCut, tsCaptureInputs) {
+func tsCaptureNative(t *testing.T, root string, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureInputs) {
 	t.Helper()
 	store := builderOpenStore(t, "typescript-implements-capture")
 	idx := New(store, builderRegistry(), cfg, zap.NewNop())
@@ -267,7 +323,9 @@ func tsCaptureNative(t *testing.T, root string, cfg config.IndexConfig, manifest
 			inputs = tsCaptureProducerInputs(settled, "native-pre-inference", "hydrated", tsCaptureJoinedMethods(settled))
 		}
 	}))
+	start := time.Now()
 	result, err := idx.IndexCtx(ctx, root)
+	timing.NativeIndexAndDrainSeconds = time.Since(start).Seconds()
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotEmpty(t, inputs.Boundary, "no pre-inference observation")
@@ -388,7 +446,7 @@ func tsCaptureProducerInputs(r graph.Reader, boundary, projection string, method
 	return inputs
 }
 
-func tsCaptureRebuild(t *testing.T, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer) {
+func tsCaptureRebuild(t *testing.T, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer) {
 	t.Helper()
 	ctx := t.Context()
 	root := src.FrozenRoot().Name()
@@ -409,6 +467,7 @@ func tsCaptureRebuild(t *testing.T, src *source.FilesystemSource, cfg config.Ind
 	var first, selectedInputs tsCaptureInputs
 	var stages []store_pebble.Stage
 	func() {
+		start := time.Now()
 		head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, head.Close()) }()
@@ -431,12 +490,15 @@ func tsCaptureRebuild(t *testing.T, src *source.FilesystemSource, cfg config.Ind
 		order := store_pebble.CoreStages()
 		require.Equal(t, order[:], stages)
 		selected, selectedInputs = tsCaptureRebuildCut(t, head, "rebuild-selected", manifest, files, true)
+		timing.RebuildSelectedSeconds = time.Since(start).Seconds()
 	}()
 	func() {
+		start := time.Now()
 		head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, head.Close()) }()
 		reopened, _ = tsCaptureRebuildCut(t, head, "rebuild-reopened", manifest, files, false)
+		timing.RebuildReopenReadSeconds = time.Since(start).Seconds()
 	}()
 	offers := tsCaptureParseOffers(t, rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit})
 	return selected, reopened, first, selectedInputs, offers
