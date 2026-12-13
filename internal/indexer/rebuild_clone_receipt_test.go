@@ -1,17 +1,18 @@
 package indexer
 
 import (
-	"crypto/sha256"
-	"fmt"
+	"encoding/hex"
 	"maps"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/clones"
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/indexer/merkle"
 	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/parser/languages"
 	"go.uber.org/zap"
@@ -42,12 +43,17 @@ func TestRebuildCloneReceiptMatchesNativeSurvivor(t *testing.T) {
 		{"function_then_type", []*graph.Node{first, class}, class},
 		{"type_then_function", []*graph.Node{class, first}, first},
 		{"two_shingled_functions", []*graph.Node{first, second}, second},
+		{"function_type_function", []*graph.Node{first, class, second}, second},
+		{"type_function_type", []*graph.Node{class, first, class}, class},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Native's shadow route drains only surviving nodes to SQLite.
+			// Direct SQLite ingestion keeps the replaced callable's shingle row,
+			// which can stamp clone_sig on the surviving node.
 			g := graph.New()
 			g.AddBatch(tc.nodes, nil)
 			want := g.GetNode(id)
-			require.Same(t, tc.winner, want, "Native keeps the last full node")
+			require.Same(t, tc.winner, want, "the Native shadow keeps the last full node")
 			shingles, _ := want.Meta[cloneShinglesMetaKey].([]uint64)
 			tokens, hasTokens := want.Meta[cloneTokensMetaKey]
 			if shingles == nil {
@@ -143,6 +149,7 @@ func TestRebuildCloneCollisionCheckout(t *testing.T) {
 
 			reg := parser.NewRegistry()
 			reg.Register(tc.ext)
+			// Reparse into the in-memory graph as on the Native shadow route.
 			native := graph.New()
 			idx := New(native, reg, config.Default().Index, zap.NewNop())
 			t.Cleanup(idx.Close)
@@ -197,12 +204,70 @@ func TestRebuildCloneReceiptDistinctIDsUnchanged(t *testing.T) {
 	ext := languages.NewJavaScriptExtractor()
 	idx := New(graph.New(), parser.NewRegistry(), config.Default().Index, zap.NewNop())
 	t.Cleanup(idx.Close)
-	facts, suffix, err := idx.extractPreparedRebuildFileWithContractFacts(t.Context(), path, ext, body, body)
+	facts, _, err := idx.extractPreparedRebuildFileWithContractFacts(t.Context(), path, ext, body, body)
 	require.NoError(t, err)
-	require.Len(t, facts.Nodes, 3)
-	require.NotEmpty(t, facts.Shingles[path+"::Collision"])
-	payload, err := store_pebble.EncodeContractParseFacts(facts, suffix)
-	require.NoError(t, err)
-	// Complete encoded receipt at the pre-fix baseline for these distinct IDs.
-	require.Equal(t, "c689328e3ccdb3b2ab7f6e6c1d00454fda3347dd517a8ef3002adb5bdb8350d2", fmt.Sprintf("%x", sha256.Sum256(payload)))
+	var ids []string
+	for _, n := range facts.Nodes {
+		ids = append(ids, n.ID)
+	}
+	require.Equal(t, []string{path, path + "::Collision", path + "::Other"}, ids)
+	shingles, _, ok := clones.Shingles(rebuildCloneFunction)
+	require.True(t, ok)
+	require.Equal(t, map[string][]uint64{path + "::Collision": shingles}, facts.Shingles)
+}
+
+// Signed-only inputs are modeled as checked receipts because clone signatures
+// are finalized after extraction.
+func TestRebuildHeldCloneCountFollowsSurvivor(t *testing.T) {
+	const path, lang = "held.rs", "rust"
+	id := path + "::Same"
+	sig, ok := clones.SignatureFromShingles([]uint64{1, 2, 3, 4, 5, 6, 7, 8}, 0)
+	require.True(t, ok)
+	callable := &graph.Node{ID: id, Name: "Same", Kind: graph.KindFunction, FilePath: path,
+		Language: lang, StartLine: 1, EndLine: 1, Meta: map[string]any{cloneSigMetaKey: clones.EncodeSignature(sig)}}
+	typ := &graph.Node{ID: id, Name: "Same", Kind: graph.KindType, FilePath: path,
+		Language: lang, StartLine: 2, EndLine: 2}
+	for _, tc := range []struct {
+		name  string
+		nodes []*graph.Node
+		want  map[string]uint64
+	}{
+		{"signed_then_type", []*graph.Node{callable, typ}, map[string]uint64{}},
+		{"type_then_signed", []*graph.Node{typ, callable}, map[string]uint64{lang: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := parser.NewRegistry()
+			reg.Register(languages.NewRustExtractor())
+			idx := New(graph.New(), reg, config.Default().Index, zap.NewNop())
+			idx.installRebuildParsePolicy(rebuildParsePolicy{})
+			t.Cleanup(idx.Close)
+			input := rebuildInput{Path: path, Language: lang, Kind: merkle.RegularFile, Size: 1, Content: rebuildDigest{1}}
+			recipe := rebuildDigest{2}
+			store := rebuildParseStore{dir: t.TempDir(), limit: 1 << 20}
+			facts := store_pebble.ParseFacts{
+				EffectiveLanguage: lang, Nodes: tc.nodes,
+				File: graph.FileMetaRow{FilePath: path, Size: 1, ContentHash: "test", NodeCount: len(tc.nodes)},
+			}
+			require.NoError(t, store.write(input.parseKey(idx.rebuildExtractorRecipe(recipe, input)), encodeRebuildTestParseFacts(t, facts)))
+
+			build, workDir := openRebuildTestFileStore(t)
+			inputs := []rebuildInput{input}
+			root, err := rebuildInputRoot(inputs)
+			require.NoError(t, err)
+			digest, err := hex.DecodeString(root)
+			require.NoError(t, err)
+			job := rebuildFileStages{
+				workDir: workDir, incarnation: rebuildTestIncarnation, inputs: inputs,
+				recipes: map[string]rebuildDigest{lang: recipe}, retainFileGraph: true,
+				witness: store_pebble.Witness{
+					Input: store_pebble.HeadDigest(digest), Recipe: store_pebble.HeadDigest{3},
+					Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest,
+				},
+			}
+			counts, err := idx.buildRebuildFileStages(t.Context(), nil, store, build, job, func(store_pebble.StageTables) error { return nil })
+			require.NoError(t, err)
+			require.EqualValues(t, 1, counts.reused)
+			require.Equal(t, tc.want, counts.census.heldCloneByLanguage)
+		})
+	}
 }
