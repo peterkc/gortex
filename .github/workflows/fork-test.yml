@@ -70,9 +70,11 @@ name: fork-test
 #                   each file's path, size and sha256), prints it and its sha256,
 #                   and uploads MANIFEST.json and files/<path> as artifact
 #                   evidence-a<attempt>-<runner>-g<group> for 3 days, then prints
-#                   the artifact ID and zip digest. Needs exactly one group, and
-#                   is not allowed with compile-only. The failure rerun runs
-#                   with the variable empty.
+#                   the artifact ID and zip digest. Needs exactly one group
+#                   except on a direct b4 focused push with the AC-106 group,
+#                   where only that group gets evidence. Incompatible with
+#                   compile-only. Failure reruns get the variable empty.
+#   capture-arm <before|after> Required only for the AC-106 group.
 # Packages that share a filter form a group. Each group runs in its own job
 # per runner, all in parallel, so a fast group reports without waiting for a
 # slow one: one go test -list call and one go test call per job. Without
@@ -193,6 +195,8 @@ jobs:
       job_timeout: ${{ steps.parse.outputs.job_timeout }}
       matrix: ${{ steps.parse.outputs.matrix }}
       evidence: ${{ steps.parse.outputs.evidence }}
+      capture_group: ${{ steps.parse.outputs.capture_group }}
+      capture_arm: ${{ steps.parse.outputs.capture_arm }}
       inventory: ${{ steps.parse.outputs.inventory }}
       inventory_path: ${{ steps.parse.outputs.inventory_path }}
       inventory_sha256: ${{ steps.parse.outputs.inventory_sha256 }}
@@ -277,6 +281,7 @@ jobs:
             exit 0
           fi
           pkgs=() regex=() oses=() run="" race=true nrun=0 compile=false hasregex=false timeout=40 ntimeout=0 count=1 ncount=0 evpath="" nevidence=0
+          capture_arm=""
           if [[ "$mode" == matrix ]]; then
             patch_dir=.github/fork-overlays
             [[ -d "$patch_dir" && ! -L "$patch_dir" ]] || { echo "::error::missing regular $patch_dir directory"; exit 1; }
@@ -352,6 +357,11 @@ jobs:
                 ncount=$((ncount + 1)); count="$value" ;;
               evidence)
                 nevidence=$((nevidence + 1)); evpath="$value" ;;
+              capture-arm)
+                [[ "$mode" == focused && -z "$capture_arm" && ( "$value" == before || "$value" == after ) ]] || {
+                  echo "::error::capture-arm needs one value, before or after, in a direct focused list"; exit 1
+                }
+                capture_arm="$value" ;;
               *) echo "::error::unknown directive: $key"; exit 1 ;;
             esac
           done < "$list"
@@ -409,11 +419,35 @@ jobs:
           if [[ "$compile" != true ]] && jq -e 'all(.[]; .run == "^$")' <<<"$groups" >/dev/null; then
             echo "::error::every group's filter is ^\$, so no test runs; use compile-only true for a compile check"; exit 1
           fi
+          # Only the explicit indexer selector can opt in to AC-106.
+          capture_group=""
+          if [[ "$mode" == focused && "$GITHUB_REPOSITORY" == peterkc/gortex && "$GITHUB_REF" == refs/heads/ci/storage/rebuild-b4-focused-* ]]; then
+            capture_test=TestTypeScriptImplementsCapture
+            alternatives='^\^\([A-Za-z0-9_]+(\|[A-Za-z0-9_]+)+\)\$$'
+            for i in "${!pkgs[@]}"; do
+              [[ "${pkgs[$i]}" == ./internal/indexer ]] || continue
+              r="${regex[$i]}"
+              if [[ "$r" == "^$capture_test\$" ]] ||
+                 [[ "$r" =~ $alternatives && "|${r:2:-2}|" == *"|$capture_test|"* ]]; then
+                capture_group="$(jq -er --arg run "$r" 'to_entries[] | select(.value.run == $run and .value.pkgs == ["./internal/indexer"]) | .key' <<<"$groups")" || {
+                  echo "::error::AC-106 needs an indexer-only group"; exit 1
+                }
+                [[ "$os_json" == '["ubuntu-24.04"]' && "$race" == false && "$count" == 1 && "$timeout" == 40 && "$nevidence" == 1 ]] || {
+                  echo "::error::AC-106 needs ubuntu-24.04, race off, count 1, timeout 40 and a reviewed evidence inventory"; exit 1
+                }
+              fi
+            done
+          fi
+          if [[ -n "$capture_group" ]]; then
+            [[ -n "$capture_arm" ]] || { echo "::error::AC-106 requires capture-arm before or after"; exit 1; }
+          elif [[ -n "$capture_arm" ]]; then
+            echo "::error::capture-arm is only allowed with the AC-106 group"; exit 1
+          fi
           # Evidence: read the inventory from H, never from the top commit.
           evidence=false inventory='[]' invsha=""
           if (( nevidence == 1 )); then
             [[ "$compile" != true ]] || { echo "::error::evidence cannot be combined with compile-only true"; exit 1; }
-            [[ "$(jq length <<<"$groups")" -eq 1 ]] || { echo "::error::evidence needs exactly one group"; exit 1; }
+            [[ -n "$capture_group" || "$(jq length <<<"$groups")" -eq 1 ]] || { echo "::error::evidence needs exactly one group"; exit 1; }
             comp='[A-Za-z0-9_][A-Za-z0-9_.-]*'
             [[ "$evpath" =~ ^$comp(/$comp)*$ ]] || { echo "::error::bad evidence inventory path: $evpath"; exit 1; }
             [[ "$(git ls-tree "$head" -- "$evpath" | cut -f1)" == "100644 blob "* ]] || { echo "::error::evidence inventory is not a regular file in H: $evpath"; exit 1; }
@@ -440,6 +474,9 @@ jobs:
               done
             done
             inventory="$(printf '%s\n' "${paths[@]}" | LC_ALL=C sort | jq -cRn '[inputs]')"
+            [[ -z "$capture_group" || "$inventory" == '["capture.json","verdicts.json"]' ]] || {
+              echo "::error::AC-106 evidence inventory must contain only capture.json and verdicts.json"; exit 1
+            }
             evidence=true
           fi
           matrix="$(jq -cn --argjson os "$os_json" --argjson g "$groups" \
@@ -456,6 +493,8 @@ jobs:
             echo "job_timeout=$((timeout + 5))"
             echo "matrix=$matrix"
             echo "evidence=$evidence"
+            echo "capture_group=$capture_group"
+            echo "capture_arm=$capture_arm"
             echo "inventory=$inventory"
             echo "inventory_path=$evpath"
             echo "inventory_sha256=$invsha"
@@ -509,6 +548,7 @@ jobs:
     env:
       DIRECT_MODE: ${{ needs.plan.outputs.mode }}
       DIRECT_HEAD: ${{ needs.plan.outputs.head }}
+      AC106_CAPTURE: ${{ needs.plan.outputs.capture_group == format('{0}', matrix.group) }}
       CHECK_DIRECT_HEAD: &check_direct_head |
         set -euo pipefail
         [[ -n "$DIRECT_MODE" ]] || exit 0
@@ -602,7 +642,144 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install bash
 
+      - name: Prepare pinned AC-106 inputs
+        id: ac106-setup
+        if: env.AC106_CAPTURE == 'true'
+        shell: bash
+        env:
+          AC106_UNDICI_TYPES_SRI: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==
+          AC106_DECL_ROSTER_SHA: ''
+        run: |
+          set -euo pipefail
+          bash -c "$CHECK_DIRECT_HEAD"
+          refuse() { echo "::error::AC-106: $1"; exit 1; }
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || refuse 'capture runs only on the first attempt'
+          [[ "$AC106_DECL_ROSTER_SHA" =~ ^[0-9a-f]{64}$ ]] || refuse 'set the reviewed AC106_DECL_ROSTER_SHA before use'
+
+          sha() { sha256sum < "$1" | cut -d' ' -f1; }
+          check_sha() { [[ "$(sha "$1")" == "$2" ]] || refuse "$3 SHA-256 mismatch"; }
+          check_sri() {
+            local sri
+            sri="sha512-$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"
+            [[ "$sri" == "$2" ]] || refuse "$3 integrity mismatch"
+          }
+          corpus_commit=ae2ff905c33dbbfb5f758f66bc1c4f571e662a77
+          corpus_tree=4e6c8de464b98894ead4b472182310f9044e12e5
+          manifest=internal/indexer/testdata/typescript-implements/pilot-manifest.json
+          roster=internal/indexer/testdata/p2-link-truth/roster/ts-toolchain.json
+          git ls-files --error-unmatch -- "$manifest" >/dev/null 2>&1 || refuse 'missing tracked corpus manifest'
+          check_sha "$manifest" 66a68a5eb8cadde3353e85791ae1dbf33b750fa1e55331ae3cb0fc443b87e3f0 'corpus manifest'
+          check_sha "$roster" 4c2272fb9ff7ca19a791cb9126108ee070d7ba1a221a68f6d25006ca52f59813 'TypeScript roster'
+
+          temp="$(cd "$RUNNER_TEMP" && pwd -P)"
+          workspace="$(pwd -P)"
+          [[ "$temp" != "$workspace" && "$temp" != "$workspace/"* ]] || refuse 'runner temp must be outside the checkout'
+          root="$(mktemp -d "$temp/ac106.XXXXXX")"
+          corpus="$root/corpus"
+          # Do not reuse the Gortex checkout's credentials or Git configuration.
+          public_git() {
+            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C GIT_CONFIG_NOSYSTEM=1 \
+              GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https git "$@"
+          }
+          public_git init --quiet --template= --separate-git-dir="$root/corpus.git" "$corpus"
+          public_git -C "$corpus" fetch --quiet --no-tags --depth=1 \
+            https://github.com/PrimeIntellect-ai/prime-agent "$corpus_commit" || refuse 'could not fetch the pinned public corpus'
+          [[ "$(public_git -C "$corpus" rev-parse --verify 'FETCH_HEAD^{commit}')" == "$corpus_commit" ]] || refuse 'corpus commit mismatch'
+          [[ "$(public_git -C "$corpus" rev-parse --verify 'FETCH_HEAD^{tree}')" == "$corpus_tree" ]] || refuse 'corpus tree mismatch'
+          public_git -C "$corpus" -c core.autocrlf=false checkout --quiet --detach "$corpus_commit"
+          jq -jr '.files | keys[] | . + "\u0000"' "$manifest" > "$root/corpus.paths"
+          public_git -C "$corpus" ls-files -z > "$root/checkout.paths"
+          cmp -s "$root/corpus.paths" "$root/checkout.paths" || refuse 'corpus paths differ from the manifest'
+          jq -r '.files | to_entries[] | "\(.value)  \(.key)"' "$manifest" > "$root/corpus.sha256"
+          [[ -z "$(find "$corpus" -type l -print -quit)" ]] || refuse 'corpus must not contain symlinks'
+          (cd "$corpus" && sha256sum --check --status --strict "$root/corpus.sha256") || refuse 'corpus file digest mismatch'
+          rm -- "$corpus/.git"
+
+          download() { curl --disable --fail --silent --show-error --proto '=https' --max-time 120 --output "$2" "$1"; }
+          node_dist=node-v26.13.1-linux-x64
+          npm_registry=https://registry.npmjs.org
+          download "https://nodejs.org/dist/v26.13.1/$node_dist.tar.xz" "$root/node.tar.xz"
+          check_sha "$root/node.tar.xz" 5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864 'Node archive'
+          download "$npm_registry/typescript/-/typescript-6.0.3.tgz" "$root/typescript.tgz"
+          check_sha "$root/typescript.tgz" 33cd0ee1beaa8c9e9d15a9da836c62ddea4c34a42d7c2d349dbc80d94165d22a 'TypeScript archive'
+          check_sri "$root/typescript.tgz" 'sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==' 'TypeScript archive'
+          download "$npm_registry/@types/node/-/node-22.20.1.tgz" "$root/types-node.tgz"
+          check_sri "$root/types-node.tgz" 'sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q==' '@types/node archive'
+          download "$npm_registry/undici-types/-/undici-types-6.21.0.tgz" "$root/undici-types.tgz"
+          check_sri "$root/undici-types.tgz" "$AC106_UNDICI_TYPES_SRI" 'undici-types archive'
+
+          tar -xJOf "$root/node.tar.xz" "$node_dist/bin/node" > "$root/node"
+          chmod 700 "$root/node"
+          jq -r '.compiler_and_lib_sha256 | keys[]' "$roster" > "$root/typescript.paths"
+          jq -r '.compiler_and_lib_sha256 | to_entries[] | "\(.value)  \(.key)"' "$roster" > "$root/typescript.sha256"
+          mkdir -p "$root/typescript" "$root/node_modules/@types/node" "$root/node_modules/undici-types"
+          tar -xzf "$root/typescript.tgz" -C "$root/typescript" -T "$root/typescript.paths"
+          (cd "$root/typescript" && sha256sum --check --status --strict "$root/typescript.sha256") || refuse 'compiler or lib digest mismatch'
+          tar -xzf "$root/types-node.tgz" --strip-components=1 -C "$root/node_modules/@types/node"
+          tar -xzf "$root/undici-types.tgz" --strip-components=1 -C "$root/node_modules/undici-types"
+
+          # Hash each materialized declaration package. The roster is compact,
+          # sorted JSON with a final newline, outside the evidence directory.
+          package_roster() (
+            cd "$1"
+            [[ -f package.json && -z "$(find . ! -type f ! -type d -print -quit)" ]] || refuse 'invalid declaration package files'
+            find . -type f -print0 | while IFS= read -r -d '' file; do
+              printf '%s\t%s\n' "${file#./}" "$(sha "$file")"
+            done | jq -cRn '[inputs | split("\t") | {key: .[0], value: .[1]}] | from_entries'
+          )
+          jq -cnS --argjson node "$(package_roster "$root/node_modules/@types/node")" \
+            --argjson undici "$(package_roster "$root/node_modules/undici-types")" \
+            '{"@types/node": $node, "undici-types": $undici}' > "$root/declarations.json"
+          check_sha "$root/declarations.json" "$AC106_DECL_ROSTER_SHA" 'declaration roster'
+          printf 'AC-106 corpus commit: %s\nAC-106 corpus tree: %s\nAC-106 Node binary SHA-256: %s\n' \
+            "$corpus_commit" "$corpus_tree" "$(sha "$root/node")"
+          printf 'root=%s\ndecl_roster_sha=%s\n' "$root" "$AC106_DECL_ROSTER_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Run AC-106 harness and checker
+        id: ac106
+        if: env.AC106_CAPTURE == 'true'
+        shell: bash
+        env:
+          AC106_PREP_ROOT: ${{ steps.ac106-setup.outputs.root }}
+          AC106_DECL_ROSTER_SHA: ${{ steps.ac106-setup.outputs.decl_roster_sha }}
+          AC106_ARM: ${{ needs.plan.outputs.capture_arm }}
+          GROUPS_JSON: ${{ needs.plan.outputs.groups }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          refuse() { echo "::error::AC-106: $1"; exit 1; }
+          root="$AC106_PREP_ROOT"
+          out="$RUNNER_TEMP/evidence"
+          oracle=internal/indexer/testdata/typescript-implements/oracle.cjs
+          run="$(jq -er --argjson group "$GROUP" '.[$group].run' <<<"$GROUPS_JSON")"
+          mkdir -m 700 -- "$out"
+
+          # Do not replay raw Go or compiler diagnostics: they can contain source text.
+          bash -c "$CHECK_DIRECT_HEAD"
+          env -u GORTEX_TS_CAPTURE_FIXTURE GORTEX_TS_CAPTURE_ROOT="$root/corpus" GORTEX_TS_CAPTURE_OUT="$out" \
+            go test -p=1 -json -timeout=40m -count=1 -o "$root/capture.test" -run "$run" ./internal/indexer \
+            > "$root/go-test.json" 2> "$root/go-test.stderr" || refuse 'capture go test failed'
+          jq -es '[.[] | select(.Test == "TestTypeScriptImplementsCapture") | .Action |
+            select(. == "run" or . == "pass" or . == "skip" or . == "fail")] == ["run", "pass"]' \
+            "$root/go-test.json" >/dev/null 2>&1 || refuse 'expected exactly one named capture test run and pass, without a skip'
+          [[ -s "$out/capture.json" && -f "$out/capture.json" && ! -L "$out/capture.json" ]] || refuse 'missing regular capture.json'
+
+          env -u NODE_OPTIONS -u NODE_PATH "$root/node" "$oracle" pilot "$AC106_ARM" "$root/corpus" "$out" \
+            "$root/typescript/package" "$root/node_modules/@types/node" "$root/node_modules/undici-types" \
+            "$root/declarations.json" "$AC106_DECL_ROSTER_SHA" \
+            > "$root/oracle.log" 2>&1 || refuse 'capture oracle failed or refused pilot evidence'
+          [[ -f "$out/verdicts.json" && ! -L "$out/verdicts.json" ]] &&
+            jq -es 'length == 1 and .[0].pass == true' "$out/verdicts.json" >/dev/null 2>&1 || refuse 'missing passing verdicts.json'
+
+          [[ -s "$root/capture.test" ]] || refuse 'missing capture test binary'
+          sha() { sha256sum < "$1" | cut -d' ' -f1; }
+          printf 'AC-106 arm: %s\nAC-106 Go: %s\nAC-106 command: go test -p=1 -json -timeout=40m -count=1 -o <test-binary> -run %q ./internal/indexer\n' \
+            "$AC106_ARM" "$(go env GOVERSION)" "$run"
+          printf 'AC-106 test binary SHA-256: %s\nAC-106 oracle SHA-256: %s\nAC-106 workflow SHA-256: %s\nAC-106 declaration roster SHA-256: %s\n' \
+            "$(sha "$root/capture.test")" "$(sha "$oracle")" "$(sha .github/workflows/fork-test.yml)" "$AC106_DECL_ROSTER_SHA"
+
       - name: go test
+        if: env.AC106_CAPTURE != 'true'
         shell: bash
         env:
           GROUPS_JSON: ${{ needs.plan.outputs.groups }}
@@ -612,8 +789,8 @@ jobs:
           RACE: ${{ needs.plan.outputs.race == 'true' && matrix.os == 'ubuntu-24.04' }}
           TEST_TIMEOUT: ${{ needs.plan.outputs.timeout }}
           TEST_COUNT: ${{ needs.plan.outputs.count }}
-          # Empty unless the list has an evidence line.
-          GORTEX_CI_EVIDENCE_DIR: ${{ needs.plan.outputs.evidence == 'true' && format('{0}/evidence', runner.temp) || '' }}
+          # AC-106 gives the evidence directory only to its own step.
+          GORTEX_CI_EVIDENCE_DIR: ${{ needs.plan.outputs.evidence == 'true' && needs.plan.outputs.capture_group == '' && format('{0}/evidence', runner.temp) || '' }}
           # Keep test temp files on the checkout's drive, as internal/citest
           # does: on Windows the default temp is on C: and the checkout on D:.
           TMP: ${{ runner.temp }}
@@ -765,7 +942,7 @@ jobs:
       # Runs after a failed go test too: evidence of a failure is evidence.
       - name: Check and stage the evidence
         id: evidence
-        if: always() && needs.plan.outputs.evidence == 'true'
+        if: always() && needs.plan.outputs.evidence == 'true' && (needs.plan.outputs.capture_group == '' || (env.AC106_CAPTURE == 'true' && steps.ac106.outcome == 'success'))
         shell: bash
         env:
           GORTEX_CI_EVIDENCE_DIR: ${{ format('{0}/evidence', runner.temp) }}
