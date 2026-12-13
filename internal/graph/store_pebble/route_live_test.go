@@ -401,6 +401,7 @@ func TestLiveRouteKeepsPartialUnselected(t *testing.T) {
 					if tables.Witness.Stage != StageSearch {
 						require.Zero(t, row.Serving, "a partial candidate selected the route")
 						require.NotZero(t, row.Candidate)
+						require.ErrorIs(t, liveRoutePinRefusal(t, route, identity), ErrNotPublished, "sealed candidate is not a serving publication")
 					} else {
 						require.NotZero(t, row.Serving)
 						require.Zero(t, row.Candidate)

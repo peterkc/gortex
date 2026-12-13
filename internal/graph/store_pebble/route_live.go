@@ -168,7 +168,7 @@ func (r *LiveRoute) enable(ctx context.Context, activation *routeActivation) err
 		return ErrStaleBase
 	}
 	r.joined.Add(1)
-	r.active, r.refusal = activation, &ErrStagePending{Need: StageSearch}
+	r.active, r.refusal = activation, nil
 	return nil
 }
 
@@ -426,8 +426,11 @@ func (r *LiveRoute) checkPublication(ctx context.Context, head *Head, saved Loca
 	if w.Profile != FullProfile {
 		return Witness{}, ErrStaleBase
 	}
-	if !reusableRoute(w) {
+	if w.Stage != 0 && w.Stage.rank() < StageSearch.rank() {
 		return Witness{}, &ErrStagePending{Need: StageSearch, Published: w.Stage}
+	}
+	if !reusableRoute(w) {
+		return Witness{}, ErrPublicationWitness
 	}
 	if err := snap.verifyIsolationCoverage(ctx, w, nil); err != nil {
 		return Witness{}, err
@@ -548,6 +551,9 @@ func (r *LiveRoute) setServing(activation *routeActivation, next *liveRouteHead,
 	r.serving = next
 	if ready {
 		r.refusal = nil
+	} else {
+		// Recovery verified the head on disk, but capture has not proved it current.
+		r.refusal = ErrStaleBase
 	}
 	next.refs++
 	r.mu.Unlock()

@@ -404,12 +404,159 @@ func TestLiveRouteCaptureCannotHideDecisionError(t *testing.T) {
 	require.ErrorIs(t, err, ErrStaleBase)
 }
 
+func liveRoutePinRefusal(t *testing.T, route *LiveRoute, observed RouteCheckoutIdentity) error {
+	t.Helper()
+	snap, release, err := route.Pin(observed)
+	if release != nil {
+		defer release()
+	}
+	if snap != nil {
+		defer snap.Close()
+	}
+	require.True(t, snap == nil && release == nil, "refusing Pin must not return a snapshot or release (error: %v)", err)
+	return err
+}
+
 func TestLiveRoutePinRefusesMissingHandle(t *testing.T) {
-	dir, id := liveRouteFixture(t)
-	route := openTestLiveRoute(t, dir, id)
-	route.active = &routeActivation{cancel: func() {}}
-	_, _, err := route.Pin(id)
-	require.ErrorIs(t, err, ErrNotPublished)
+	for _, name := range []string{"cold", "re-enable"} {
+		t.Run(name, func(t *testing.T) {
+			dir, id := liveRouteFixture(t)
+			route := openTestLiveRoute(t, dir, id)
+			if name == "re-enable" {
+				moved := id
+				moved.Commit = "moved"
+				_, err := route.Start(t.Context(), liveRouteObservation(moved), nil)
+				require.ErrorIs(t, err, ErrStaleBase)
+				require.NoError(t, route.Disable())
+			}
+			_, err := route.Start(t.Context(), liveRouteObservation(id), func(context.Context, func(Witness, RouteWorker) error) error {
+				// Recovery has finished; capture cannot finish while Pin runs here.
+				require.ErrorIs(t, liveRoutePinRefusal(t, route, id), ErrNotPublished)
+				return nil
+			})
+			require.ErrorIs(t, err, ErrNotPublished)
+		})
+	}
+}
+
+func TestLiveRouteRecoveryRefusalOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stage    Stage
+		deferred []string
+	}{
+		{name: "manifest", stage: StageManifest},
+		{name: "contracts", stage: StageContracts},
+		{name: "search-without-reusable-coverage", stage: StageSearch, deferred: []string{"python"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dir, id := liveRouteFixture(t)
+			route := openTestLiveRoute(t, dir, id)
+			stages := ownerTestStages(t, "package a", tc.stage, tc.deferred)
+			// Record real seals through the owner path that can select partial
+			// heads. LiveRoute itself never selects them.
+			o := &route.owner
+			o.incarnation = testHeadIncarnation
+			require.NoError(t, o.catalog.save(ctx, id.Root, routeCheckout{Incarnation: o.incarnation, Identity: &id}))
+			b, err := o.reserve(ctx, ownerThirdLease, nil, stages[0].Witness, ownerTestRow(t, o))
+			require.NoError(t, err)
+			func() {
+				defer func() { require.NoError(t, b.head.Close()) }()
+				for _, tables := range stages {
+					require.NoError(t, b.publishStage(ctx, tables))
+					if tables.Witness.Stage == tc.stage {
+						break
+					}
+				}
+			}()
+			row := ownerTestRow(t, o)
+			require.Equal(t, b.locator, row.Serving)
+			binding := readPublicationBinding(headOptions().FS, row.Serving.Directory)
+			require.NotZero(t, binding.id)
+			require.Equal(t, row.Publication.WitnessDigest, binding.digest)
+			require.NoError(t, route.Stop())
+
+			opened := openTestLiveRoute(t, dir, id)
+			_, startErr := opened.Start(ctx, liveRouteObservation(id), func(context.Context, func(Witness, RouteWorker) error) error {
+				return errors.New("ineligible publication reached capture")
+			})
+			pinErr := liveRoutePinRefusal(t, opened, id)
+			for _, result := range []struct {
+				name string
+				err  error
+			}{{"start", startErr}, {"pin", pinErr}} {
+				t.Run(result.name, func(t *testing.T) {
+					if tc.stage == StageSearch {
+						require.ErrorIs(t, result.err, ErrPublicationWitness)
+						return
+					}
+					var pending *ErrStagePending
+					require.ErrorAs(t, result.err, &pending)
+					require.Equal(t, ErrStagePending{Need: StageSearch, Published: tc.stage}, *pending)
+				})
+			}
+			require.Equal(t, row, ownerTestRow(t, &opened.owner))
+		})
+	}
+
+	for _, name := range []string{"unchanged", "recipe-drift", "frozen-input-drift"} {
+		t.Run(name, func(t *testing.T) {
+			dir, id := liveRouteFixture(t)
+			route := openTestLiveRoute(t, dir, id)
+			stages := ownerTestStages(t, "package a", StageSearch, nil)
+			startTestLiveRoute(t, route, stages)
+			row := ownerTestRow(t, &route.owner)
+			binding := readPublicationBinding(headOptions().FS, row.Serving.Directory)
+			require.NotZero(t, binding.id)
+			require.NoError(t, route.Stop())
+
+			opened := openTestLiveRoute(t, dir, id)
+			current := stages[len(stages)-1].Witness
+			switch name {
+			case "recipe-drift":
+				current.Recipe[0] ^= 2
+			case "frozen-input-drift":
+				current.FrozenInputs[0] ^= 1
+			}
+			fault := errors.New("worker failed before Search")
+			workerStarted := false
+			_, err := opened.Start(t.Context(), liveRouteObservation(id), func(_ context.Context, decide func(Witness, RouteWorker) error) error {
+				if name == "unchanged" {
+					// The retained head passed disk checks but capture still owes a comparison.
+					require.ErrorIs(t, liveRoutePinRefusal(t, opened, id), ErrStaleBase)
+				}
+				return decide(current, func(context.Context, string, string, RouteOffer) error {
+					workerStarted = true
+					require.ErrorIs(t, liveRoutePinRefusal(t, opened, id), ErrStaleBase, "a retained head must not serve during a rebuild")
+					return fault
+				})
+			})
+			if name == "unchanged" {
+				require.False(t, workerStarted, "unchanged capture should reuse the retained publication")
+				require.NoError(t, err)
+				snap, release, err := opened.Pin(id)
+				require.NoError(t, err, "successful capture must clear the recovery refusal")
+				_, publication, err := snap.PublicationWithID()
+				closeErr := snap.Close()
+				release()
+				require.NoError(t, errors.Join(err, closeErr))
+				require.Equal(t, binding.id, publication)
+
+				moved := id
+				moved.Commit = "moved"
+				require.ErrorIs(t, liveRoutePinRefusal(t, opened, moved), ErrStaleBase)
+				require.NoError(t, opened.Disable())
+				require.ErrorIs(t, liveRoutePinRefusal(t, opened, id), ErrStaleBase)
+			} else {
+				require.ErrorIs(t, err, fault)
+				require.ErrorIs(t, err, ErrStaleBase)
+				require.ErrorIs(t, liveRoutePinRefusal(t, opened, id), ErrStaleBase, "a failed rebuild must not expose a retained head")
+			}
+			require.Equal(t, row, ownerTestRow(t, &opened.owner))
+			require.Equal(t, binding, readPublicationBinding(headOptions().FS, row.Serving.Directory))
+		})
+	}
 }
 
 func TestLiveRouteEqualVersionNeedsMatchingFrozenInputs(t *testing.T) {
