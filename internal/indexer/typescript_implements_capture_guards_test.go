@@ -9,8 +9,10 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/config"
 )
 
 func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
@@ -61,6 +64,55 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 				}
 				require.Equal(t, tc.want, got)
 			})
+		}
+	})
+	t.Run("effective_config", func(t *testing.T) {
+		const workerEnv = "GORTEX_TS_CAPTURE_WORKERS"
+		for _, key := range []string{workerEnv, "CI", "GITHUB_ACTIONS", "GORTEX_INDEX_WORKERS"} {
+			t.Setenv(key, "")
+			require.NoError(t, os.Unsetenv(key))
+		}
+		root, scratch := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(root, ".gortex.yaml"), []byte("index:\n  workers: 3\n  coverage:\n    clones:\n      enabled: false\nexclude: [local-scratch/]\n"), 0o600))
+		manager, err := config.NewConfigManager(filepath.Join(scratch, "daemon-global.yaml"))
+		require.NoError(t, err)
+		require.NoError(t, manager.Global().AddRepo(config.RepoEntry{Path: root, Name: "fixture"}))
+		manager.LoadWorkspaceConfig("fixture", root)
+		want := manager.GetRepoConfig("fixture").Index
+		require.Equal(t, 3, want.Workers)
+		require.False(t, want.Coverage.IsEnabled("clones"))
+		require.Contains(t, want.Exclude, "local-scratch/")
+
+		got, err := tsCaptureIndexConfig(root, scratch)
+		require.NoError(t, err)
+		require.Equal(t, want, got, "default capture must match daemon config")
+
+		// This is the only allowed IndexConfig difference, and only locally.
+		allowedLocalDifferences := []string{"Workers"}
+		t.Setenv(workerEnv, "2")
+		got, err = tsCaptureIndexConfig(root, scratch)
+		require.NoError(t, err)
+		require.Equal(t, 2, got.Workers)
+		before, after := reflect.ValueOf(want), reflect.ValueOf(got)
+		var changed []string
+		for i := range before.NumField() {
+			if !reflect.DeepEqual(before.Field(i).Interface(), after.Field(i).Interface()) {
+				changed = append(changed, before.Type().Field(i).Name)
+			}
+		}
+		require.Equal(t, allowedLocalDifferences, changed)
+
+		for _, key := range []string{"CI", "GITHUB_ACTIONS"} {
+			t.Run(key, func(t *testing.T) {
+				t.Setenv(key, "true")
+				_, err := tsCaptureIndexConfig(root, scratch)
+				require.Error(t, err)
+			})
+		}
+		for _, invalid := range []string{"", "0", "not-a-count"} {
+			t.Setenv(workerEnv, invalid)
+			_, err := tsCaptureIndexConfig(root, scratch)
+			require.Error(t, err)
 		}
 	})
 	t.Run("pilot_manifest_digest", func(t *testing.T) {
@@ -108,6 +160,19 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 				require.Equal(t, content, string(copied))
 			})
 		}
+		t.Run("root_git_is_not_source", func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, "expected.ts"), []byte(content), 0o600))
+			require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "private"), []byte("not source"), 0o600))
+			files, err := tsCaptureCopyCorpus(root, "", manifest)
+			require.NoError(t, err)
+			require.Equal(t, map[string][]byte{"expected.ts": []byte(content)}, files)
+			require.NoError(t, os.MkdirAll(filepath.Join(root, "nested", ".git"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "nested", ".git", "private"), []byte("not source"), 0o600))
+			_, err = tsCaptureCopyCorpus(root, "", manifest)
+			require.ErrorContains(t, err, `unexpected source path "nested/.git/private"`)
+		})
 		t.Run("incomplete_manifest", func(t *testing.T) {
 			root, dest := t.TempDir(), t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(root, "expected.ts"), []byte(content), 0o600))
@@ -179,6 +244,30 @@ func TestTypeScriptImplementsCaptureInputClasses(t *testing.T) {
 	require.Empty(t, missing, "pilot input classes missing from the mixed fixture")
 }
 
+func tsCaptureInitFixtureCheckout(t *testing.T, fixture string, manifestBytes []byte) string {
+	t.Helper()
+	var manifest tsCaptureManifest
+	require.NoError(t, json.Unmarshal(manifestBytes, &manifest))
+	root := t.TempDir()
+	_, err := tsCaptureCopyCorpus(fixture, root, manifest)
+	require.NoError(t, err)
+	tsCaptureFixtureGit(t, root, "init", "-q", "--template=")
+	tsCaptureFixtureGit(t, root, "add", "-f", "--", ".")
+	return root
+}
+
+func tsCaptureFixtureGit(t *testing.T, root string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = root
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(item string) bool {
+		return strings.HasPrefix(item, "GIT_")
+	}), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Empty(t, output)
+}
+
 func TestTypeScriptImplementsCaptureMixedFixture(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("rebuild build worker is not supported on Windows")
@@ -187,16 +276,42 @@ func TestTypeScriptImplementsCaptureMixedFixture(t *testing.T) {
 	require.NoError(t, err)
 	out := t.TempDir()
 	run := &tsCaptureRun{start: time.Now(), step: captureSetup, fatal: t.Fatal}
-	tsCapture(t, run, &tsCaptureArgs{root: root, output: out, fixture: true}, tsCaptureMixedFixtureManifest)
+	checkout := tsCaptureInitFixtureCheckout(t, root, tsCaptureMixedFixtureManifest)
+	var manifest tsCaptureManifest
+	require.NoError(t, json.Unmarshal(tsCaptureMixedFixtureManifest, &manifest))
+	// An otherwise indexable, tracked file must not bypass the stock matcher.
+	const excluded = "vendor/not-indexed.js"
+	body := []byte("export function skipped() { return 0; }\n")
+	require.NoError(t, os.Mkdir(filepath.Join(checkout, "vendor"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(checkout, excluded), body, 0o600))
+	tsCaptureFixtureGit(t, checkout, "add", "-f", "--", excluded)
+	manifest.Files[excluded] = tsCaptureSHA(body)
+	manifest.Count++
+	manifestBytes, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	tsCapture(t, run, &tsCaptureArgs{root: checkout, output: out, fixture: true}, manifestBytes)
 	entries, err := os.ReadDir(out)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, "capture.json", entries[0].Name())
 	raw, err := os.ReadFile(filepath.Join(out, "capture.json"))
 	require.NoError(t, err)
-	var receipt struct{ Cuts []tsCaptureCut }
+	var receipt struct {
+		Cuts      []tsCaptureCut
+		FileGraph tsCaptureInputs  `json:"rebuild_file_graph_inputs"`
+		Offers    []tsCaptureOffer `json:"rebuild_parse_offers"`
+	}
 	require.NoError(t, json.Unmarshal(raw, &receipt))
 	require.Len(t, receipt.Cuts, 3)
+	for _, cut := range receipt.Cuts[1:] {
+		require.NotNil(t, cut.Witness)
+		require.True(t, cut.Witness.UsesGitIgnorePolicy)
+	}
+	require.Equal(t, "rebuild-file-graph", receipt.FileGraph.Boundary)
+	require.NotEmpty(t, receipt.Offers)
+	for _, offer := range receipt.Offers {
+		require.NotEqual(t, excluded, offer.File)
+	}
 	wantFiles := map[string]string{
 		"mixed/.gitattributes": "gitattributes", "mixed/.gitignore": "gitignore",
 		"mixed/000.md": "markdown", "mixed/common.cjs": "javascript", "mixed/example.py": "python",
@@ -226,6 +341,7 @@ func TestTypeScriptImplementsCaptureReporting(t *testing.T) {
 	codes := map[tsCaptureCode]struct{}{
 		"binary_open": {}, "binary_path": {}, "binary_read": {},
 		"capture_output_open": {}, "capture_output_write": {}, "corpus_copy": {},
+		"index_config": {}, "nondefault_environment": {}, "corpus_git_directory": {},
 		"declaration_parse": {}, "edge_encoding": {}, "environment_restore": {},
 		"environment_set": {}, "invalid_arguments": {}, "manifest_count": {},
 		"manifest_decode": {}, "native_boundary_missing": {}, "native_boundary_repeated": {},
@@ -235,7 +351,7 @@ func TestTypeScriptImplementsCaptureReporting(t *testing.T) {
 		"parse_offer_key": {}, "parse_offer_read": {}, "parse_offer_type": {},
 		"parse_offers_inventory": {}, "pilot_manifest_digest": {}, "providers_enabled": {},
 		"rebuild_file_coverage": {}, "rebuild_head_close": {}, "rebuild_head_open": {},
-		"rebuild_inventory": {}, "rebuild_publication": {}, "rebuild_relation_coverage": {},
+		"rebuild_inventory": {}, "rebuild_publication": {}, "rebuild_recipe": {}, "rebuild_relation_coverage": {},
 		"rebuild_search_missing": {}, "rebuild_snapshot_close": {}, "rebuild_snapshot_read": {},
 		"rebuild_stages": {}, "rebuild_typescript_missing": {}, "rebuild_witness": {},
 		"rebuild_worker": {}, "reopened_cut_mismatch": {}, "scratch_cleanup": {},

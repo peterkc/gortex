@@ -15,17 +15,20 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zeebo/blake3"
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/excludes"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
 	"github.com/zzet/gortex/internal/indexer/source"
 	"github.com/zzet/gortex/internal/parser"
+	"github.com/zzet/gortex/internal/parser/languages"
 	sitter "github.com/zzet/gortex/internal/parser/tsitter"
 	"github.com/zzet/gortex/internal/parser/tsitter/tsx"
 	"github.com/zzet/gortex/internal/parser/tsitter/typescript"
@@ -273,30 +276,32 @@ func tsCapture(t *testing.T, run *tsCaptureRun, args *tsCaptureArgs, manifestByt
 	run.check(len(manifest.Files) > 0 && len(manifest.Files) == manifest.Count, "manifest_count")
 	run.check(tsCaptureCheckOutput(args.output) == nil, "output_directory")
 
-	// Both paths read the same isolated copy. The oracle independently checks
-	// the input bytes before admitting them into its compiler host.
+	// Keep Git membership during capture. The verified input checkout is read-only.
 	scratch := run.tempDir("")
 	defer func() {
 		run.step = captureCleanup
 		run.check(os.RemoveAll(scratch) == nil, "scratch_cleanup")
 	}()
-	corpus := run.tempDir(scratch)
+	corpus, err := filepath.EvalSymlinks(args.root)
+	run.check(err == nil, "source_open")
+	marker, err := os.Lstat(filepath.Join(corpus, ".git"))
+	run.check(err == nil && marker.IsDir(), "corpus_git_directory")
 	src, err := source.NewFilesystemSource(corpus)
 	run.check(err == nil, "source_open")
 	defer func() {
 		run.step = captureCleanup
 		run.check(src.Close() == nil, "source_close")
 	}()
-	files, err := tsCaptureCopyCorpus(args.root, corpus, manifest)
+	files, err := tsCaptureCopyCorpus(corpus, "", manifest)
 	run.check(err == nil, "corpus_copy")
 	decls := tsCaptureDeclarations(run, files)
 	run.setenv(t, "GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
 	run.setenv(t, "GORTEX_TEST_REBUILD_BUILD_STARTED", "")
-	run.setenv(t, "GORTEX_SYNTH_EXTERNAL_CALLS", "false")
-	run.setenv(t, "GORTEX_RESOLVE_FROM_RECONCILE", "")
-	cfg := config.Default().Index
-	cfg.Workers = 2
-	cfg.SkipUntrackedAssets = false
+	run.check(os.Getenv("GORTEX_SYNTH_EXTERNAL_CALLS") == "" &&
+		os.Getenv("GORTEX_RESOLVE_FROM_RECONCILE") == "" &&
+		os.Getenv("GORTEX_INDEX_WORKERS") == "", "nondefault_environment")
+	cfg, err := tsCaptureIndexConfig(corpus, scratch)
+	run.check(err == nil, "index_config")
 	var timing tsCaptureTiming
 	run.step = captureNative
 	native, nativeInputs := tsCaptureNative(t, run, scratch, corpus, cfg, manifest, files, &timing)
@@ -353,6 +358,9 @@ func tsCaptureBinarySHA(run *tsCaptureRun, path string) string {
 func tsCaptureCopyCorpus(root, dest string, manifest tsCaptureManifest) (map[string][]byte, error) {
 	files := make(map[string][]byte, manifest.Count)
 	err := fs.WalkDir(os.DirFS(root), ".", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && dest == "" && path == ".git" && d.IsDir() {
+			return fs.SkipDir
+		}
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -368,6 +376,9 @@ func tsCaptureCopyCorpus(root, dest string, manifest tsCaptureManifest) (map[str
 			return fmt.Errorf("source digest mismatch: %s", path)
 		}
 		files[path] = body
+		if dest == "" {
+			return nil
+		}
 		name := filepath.Join(dest, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			return err
@@ -378,7 +389,7 @@ func tsCaptureCopyCorpus(root, dest string, manifest tsCaptureManifest) (map[str
 		return nil, err
 	}
 	if len(files) != manifest.Count {
-		return nil, fmt.Errorf("source manifest incomplete: copied %d files, want %d", len(files), manifest.Count)
+		return nil, fmt.Errorf("source manifest incomplete: read %d files, want %d", len(files), manifest.Count)
 	}
 	return files, nil
 }
@@ -391,7 +402,8 @@ func tsCaptureNative(t *testing.T, run *tsCaptureRun, scratch, root string, cfg 
 	store, err := store_sqlite.Open(filepath.Join(scratch, "native.sqlite"))
 	run.check(err == nil, "native_store_open")
 	defer func() { run.check(store.Close() == nil, "native_store_close") }()
-	idx := New(store, builderRegistry(), cfg, zap.NewNop())
+	logger := zap.NewNop()
+	idx := New(store, tsCaptureRegistry(cfg, logger), cfg, logger)
 	defer idx.Close()
 	run.check(idx.checkRebuildProvidersOff() == nil, "providers_enabled")
 	var inputs tsCaptureInputs
@@ -525,26 +537,50 @@ func tsCaptureProducerInputs(run *tsCaptureRun, r graph.Reader, boundary, projec
 	return inputs
 }
 
+func tsCaptureIndexConfig(root, scratch string) (config.IndexConfig, error) {
+	// Use the daemon's per-repo merge without importing machine-local settings.
+	manager, err := config.NewConfigManager(filepath.Join(scratch, "capture-global.yaml"))
+	if err != nil {
+		return config.IndexConfig{}, err
+	}
+	if err := manager.Global().AddRepo(config.RepoEntry{Path: root, Name: "capture"}); err != nil {
+		return config.IndexConfig{}, err
+	}
+	manager.LoadWorkspaceConfig("capture", root)
+	cfg := manager.GetRepoConfig("capture").Index
+	if raw, set := os.LookupEnv("GORTEX_TS_CAPTURE_WORKERS"); set {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" {
+			return config.IndexConfig{}, fmt.Errorf("invalid local capture worker override")
+		}
+		cfg.Workers = n
+	}
+	return cfg, nil
+}
+
+func tsCaptureRegistry(cfg config.IndexConfig, logger *zap.Logger) *parser.Registry {
+	reg := parser.NewRegistry()
+	languages.RegisterAll(reg)
+	languages.RegisterCustomGrammars(reg, cfg.Grammars, logger)
+	languages.RegisterExtractorPlugins(reg, cfg.ExtractorPlugins, logger)
+	languages.RegisterFallbackChunkers(reg, cfg.FallbackChunkers, logger)
+	return reg
+}
+
 func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer) {
 	run.step = captureSelected
 	ctx := t.Context()
 	root := src.FrozenRoot().Name()
-	reg := builderRegistry()
-	idx := New(graph.New(), reg, cfg, zap.NewNop())
-	defer idx.Close()
-	run.check(idx.checkRebuildProvidersOff() == nil, "providers_enabled")
-	// The fixed seed gives each registered language a deterministic recipe.
-	recipes := make(map[string]rebuildDigest)
-	for _, lang := range reg.SupportedLanguages() {
-		recipes[lang] = rebuildDigest(sha256.Sum256([]byte("capture-extractor:" + lang)))
-	}
-	req := rebuildBuildRequest{
-		Root: root, ParseDir: run.tempDir(scratch), ParseLimit: 32 << 20, Incarnation: rebuildTestIncarnation,
-		Policy:  freezeRebuildParsePolicy(root, cfg),
-		Recipes: recipes,
-		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 4 << 20},
-		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
-	}
+	logger := zap.NewNop()
+	reg := tsCaptureRegistry(cfg, logger)
+	idx := &Indexer{registry: reg, config: cfg, logger: logger, transforms: newTransformPipeline(cfg.Transforms, reg, logger)}
+	flat := excludes.NewWithIncludes(effectiveExcludePatterns(cfg.Exclude), cfg.Include)
+	policy := freezeRebuildParsePolicy(root, cfg)
+	base, err := idx.rebuildRouteRecipe(policy)
+	run.check(err == nil, "rebuild_recipe")
+	req := newRebuildRouteRequest(root, policy, base)
+	parseDir := run.tempDir(scratch)
+	incarnation := rebuildTestIncarnation
 	headDir := filepath.Join(scratch, "head")
 	exe, err := os.Executable()
 	run.check(err == nil, "binary_path")
@@ -553,24 +589,31 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 	var stages []store_pebble.Stage
 	func() {
 		start := time.Now()
-		head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
+		head, err := store_pebble.OpenHead(headDir, incarnation, req.Witness.Profile)
 		run.check(err == nil, "rebuild_head_open")
 		defer func() { run.check(head.Close() == nil, "rebuild_head_close") }()
-		err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe,
-			[]string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, run.tempDir(scratch), headDir,
-			func(ctx context.Context, tables store_pebble.StageTables) error {
-				if _, err := head.PublishStage(ctx, tables); err != nil {
-					return err
-				}
-				stages = append(stages, tables.Witness.Stage)
-				if tables.Witness.Stage == store_pebble.StageFileGraph {
-					snap := head.OpenSnapshot()
-					defer func() { run.check(snap.Close() == nil, "rebuild_snapshot_close") }()
-					first = tsCaptureProducerInputs(run, snap, "rebuild-file-graph", "file-graph-raw", snap.MemberMethodsByType())
-					return snap.ReadError()
-				}
-				return nil
-			})
+		err = idx.captureRebuildCheckout(ctx, src, req, flat, true, run.tempDir(scratch), func(lease string, bound rebuildBuildRequest, inputs []rebuildInput) error {
+			bound = completeRebuildRouteRequest(bound, inputs, incarnation, parseDir)
+			return runRebuildBuildOffers(ctx, exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, lease, headDir, bound, cfg, inputs,
+				func(ctx context.Context, tables store_pebble.StageTables, retain, ack func() error) error {
+					if err := retain(); err != nil {
+						return err
+					}
+					if _, err := head.PublishStage(ctx, tables); err != nil {
+						return err
+					}
+					stages = append(stages, tables.Witness.Stage)
+					if tables.Witness.Stage == store_pebble.StageFileGraph {
+						snap := head.OpenSnapshot()
+						defer func() { run.check(snap.Close() == nil, "rebuild_snapshot_close") }()
+						first = tsCaptureProducerInputs(run, snap, "rebuild-file-graph", "file-graph-raw", snap.MemberMethodsByType())
+						if err := snap.ReadError(); err != nil {
+							return err
+						}
+					}
+					return ack()
+				}, nil)
+		})
 		run.check(err == nil, "rebuild_worker")
 		order := store_pebble.CoreStages()
 		run.check(slices.Equal(order[:], stages), "rebuild_stages")
@@ -580,14 +623,14 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 	run.step = captureReopened
 	func() {
 		start := time.Now()
-		head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
+		head, err := store_pebble.OpenHead(headDir, incarnation, req.Witness.Profile)
 		run.check(err == nil, "rebuild_head_open")
 		defer func() { run.check(head.Close() == nil, "rebuild_head_close") }()
 		reopened, _ = tsCaptureRebuildCut(ctx, run, head, "rebuild-reopened", manifest, files, false)
 		timing.RebuildReopenReadSeconds = run.part(t, start)
 	}()
 	run.step = captureOffers
-	offers := tsCaptureParseOffers(run, rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit})
+	offers := tsCaptureParseOffers(run, rebuildParseStore{dir: parseDir, limit: req.ParseLimit})
 	return selected, reopened, first, selectedInputs, offers
 }
 
