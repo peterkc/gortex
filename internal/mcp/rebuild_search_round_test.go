@@ -521,9 +521,9 @@ func TestRebuildSearchNativeAnalysisMetrics(t *testing.T) {
 }
 
 // The rebuilt reader orders equal final scores by ascending canonical
-// node ID. The regular route breaks such ties on text rank first, so its
-// order is compared as a set only within the tie group; the Full order
-// and every byte outside the group are compared exactly.
+// node ID. The regular route breaks such ties on text rank first, and
+// keeps that order. Both orders are checked exactly; the rest of the
+// reply is compared byte for byte after sorting the tie group.
 func TestRebuildSearchCanonicalScoreTie(t *testing.T) {
 	s, root, read := newRebuildParityServer(t, true)
 	const needle = "RankingProbe"
@@ -539,7 +539,7 @@ func TestRebuildSearchCanonicalScoreTie(t *testing.T) {
 	compareRebuildRankingReply(t, s, root, head, needle, true, func(native, full map[string]any) {
 		want := []string{a, z}
 		require.Equal(t, want, rebuildRankingIDs(full), "Full breaks score ties by projected ID, not text rank or stored ID")
-		require.ElementsMatch(t, want, rebuildRankingIDs(native))
+		require.Equal(t, []string{z, a}, rebuildRankingIDs(native), "the regular route keeps its text-rank tie order")
 		for _, reply := range []map[string]any{native, full} {
 			ranks := reply["rerank"].([]any)
 			require.Len(t, ranks, 2)

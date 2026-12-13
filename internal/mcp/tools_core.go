@@ -2523,9 +2523,6 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		nativeSearchCtx = context.WithValue(ctx, rebuildReadKey{}, (*rebuildRead)(nil))
 		lookupLearned = func(id string) (*graph.Node, bool) {
 			node := read.snapshot.GetNode(read.searchStoredID(id))
-			if read.snapshot.ReadError() != nil {
-				return nil, false
-			}
 			// A learned hit uses a slot before Native's post-filters run.
 			// An ID outside the snapshot can use a slot but never supply a row.
 			if node != nil {
