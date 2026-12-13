@@ -8,13 +8,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser/tsfacts"
 	"github.com/zzet/gortex/internal/resolver"
 )
 
 func TestRebuildOverridesCheckedImplementationParent(t *testing.T) {
 	facts, _ := rebuildOverrideOrderFixture()
 	base := *facts.Nodes[0]
-	base.Kind, base.Meta = graph.KindInterface, map[string]any{"methods": []string{"Run"}}
+	methods := map[string]any{"Run": "v"}
+	base.Kind, base.Meta = graph.KindInterface, map[string]any{"methods": []string{"Run"}, tsfacts.ImplementsMethods: methods}
+	child := *facts.Nodes[2]
+	child.Meta = map[string]any{tsfacts.ImplementsMethods: methods}
+	facts.Nodes[2] = &child
 	facts.Nodes[0], facts.Edges = &base, facts.Edges[1:]
 	build, err := store_pebble.OpenBuild(filepath.Join(t.TempDir(), "working"), store_pebble.FullProfile)
 	require.NoError(t, err)

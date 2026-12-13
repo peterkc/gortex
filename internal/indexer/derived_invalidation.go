@@ -6,6 +6,7 @@ import (
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/parser"
+	"github.com/zzet/gortex/internal/parser/tsfacts"
 )
 
 const (
@@ -60,6 +61,9 @@ type DerivedInvalidationPlan struct {
 	// (derivedFingerprints.hierarchy) the change left as it was: their
 	// inferred implements/overrides rows are the prior ones.
 	HierarchyUnchanged []string `json:"hierarchy_unchanged,omitempty"`
+	// Same-named TypeScript declarations share ambiguity evidence, even
+	// when the current edit touched neither endpoint of an inferred edge.
+	tsDeclarationNames []string
 	// structuralFiles are successful source reparses whose eviction removed
 	// derived rows. Files also includes metadata refreshes and deleted/frontier
 	// paths, which must not trigger source-row restatement.
@@ -106,6 +110,7 @@ func (p *DerivedInvalidationPlan) Merge(other DerivedInvalidationPlan) {
 	p.structuralFiles = appendUniqueSorted(p.structuralFiles, other.structuralFiles...)
 	p.TypeIDs = appendUniqueSorted(p.TypeIDs, other.TypeIDs...)
 	p.HierarchyUnchanged = appendUniqueSorted(p.HierarchyUnchanged, other.HierarchyUnchanged...)
+	p.tsDeclarationNames = appendUniqueSorted(p.tsDeclarationNames, other.tsDeclarationNames...)
 	p.ContractGroups = mergeContractGroups(p.ContractGroups, other.ContractGroups...)
 	p.ContractSymbolIDs = appendUniqueSorted(p.ContractSymbolIDs, other.ContractSymbolIDs...)
 	p.ContractBridgeNodeIDs = appendUniqueSorted(p.ContractBridgeNodeIDs, other.ContractBridgeNodeIDs...)
@@ -312,10 +317,14 @@ func derivedPlanForDelta(prior, fresh derivedFingerprints, semanticChanged bool,
 		for _, node := range nodes {
 			if node != nil && isTypeFrontierNodeKind(node.Kind) {
 				plan.TypeIDs = append(plan.TypeIDs, node.ID)
+				if plan.Flags.Has(DerivedInvalidatesDeclarations) && tsfacts.Declaration(node) {
+					plan.tsDeclarationNames = append(plan.tsDeclarationNames, node.Name)
+				}
 			}
 		}
 	}
 	plan.TypeIDs = appendUniqueSorted(nil, plan.TypeIDs...)
+	plan.tsDeclarationNames = appendUniqueSorted(nil, plan.tsDeclarationNames...)
 	if prior.complete() && fresh.complete() && prior.hierarchy != "" && prior.hierarchy == fresh.hierarchy {
 		// The declarations moved, but none the implements/overrides
 		// inference reads.

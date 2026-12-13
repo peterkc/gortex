@@ -16,8 +16,8 @@ func TestRebuildImplementsNativeAllSupported(t *testing.T) {
 	ctx := t.Context()
 	facts, nodes, input := rebuildImplementsFixture()
 	want := slices.Concat(input, []*graph.Edge{{
-		From: "full.ts::Full", To: "contract.ts::Runner", Kind: graph.EdgeImplements,
-		FilePath: "full.ts", Line: 10, Origin: "",
+		From: "full.go::Full", To: "contract.go::Runner", Kind: graph.EdgeImplements,
+		FilePath: "full.go", Line: 10, Origin: "",
 		Meta: map[string]any{"via": "method-set-inference"},
 	}})
 
@@ -63,14 +63,14 @@ func TestRebuildImplementsNativeAllSupported(t *testing.T) {
 // The fixture starts after resolution. It supplies matching pre-link receipts
 // but does not show that a parser or the full build worker produces these rows.
 func rebuildImplementsFixture() (facts []store_pebble.ParseFacts, nodes []*graph.Node, settled []*graph.Edge) {
-	const tsFile = "contract.ts"
-	const ifaceID = tsFile + "::Runner"
+	const contractFile = "contract.go"
+	const ifaceID = contractFile + "::Runner"
 	for _, tc := range []struct {
 		path, language, name string
 		methods              []string
 	}{
-		{tsFile, "typescript", "Declared", []string{"Run", "Stop"}},
-		{"full.ts", "typescript", "Full", []string{"Run", "Stop", "Reset"}},
+		{contractFile, "go", "Declared", []string{"Run", "Stop"}},
+		{"full.go", "go", "Full", []string{"Run", "Stop", "Reset"}},
 		{"partial.go", "go", "Partial", []string{"Run"}},
 		{"partial.js", "javascript", "Partial", []string{"Stop"}},
 	} {
@@ -95,17 +95,17 @@ func rebuildImplementsFixture() (facts []store_pebble.ParseFacts, nodes []*graph
 			})
 		}
 		settled = append(settled, receipt.Edges...)
-		if tc.path == tsFile {
+		if tc.path == contractFile {
 			receipt.Nodes = append(receipt.Nodes, &graph.Node{
-				ID: ifaceID, Name: "Runner", Kind: graph.KindInterface, FilePath: tsFile,
-				Language: "typescript", StartLine: 2, EndLine: 5,
+				ID: ifaceID, Name: "Runner", Kind: graph.KindInterface, FilePath: contractFile,
+				Language: "go", StartLine: 2, EndLine: 5,
 				Meta: map[string]any{"methods": []string{"Run", "Stop"}, "type_flavor": "interface"},
 			})
 			// Neither site has the declaration key that inference would insert.
 			for i, tag := range []string{"first site", "second site"} {
 				raw := &graph.Edge{
 					From: ownerID, To: "unresolved::Runner", Kind: graph.EdgeImplements,
-					FilePath: tsFile, Line: 12 + i, Origin: graph.OriginASTResolved,
+					FilePath: contractFile, Line: 12 + i, Origin: graph.OriginASTResolved,
 					Meta: map[string]any{"ref_context": graph.RefContextInherit, "fixture_tag": tag},
 				}
 				receipt.Edges = append(receipt.Edges, raw)

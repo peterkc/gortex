@@ -67,6 +67,18 @@ func TestStaleLangsDetection(t *testing.T) {
 		}
 	})
 
+	t.Run("typescript_implements_upgrade", func(t *testing.T) {
+		old := snapshotJSON(t, map[string]int{"typescript": 4})
+		if got := ExtractorVersionStaleLangs(old); !reflect.DeepEqual(got, []string{"typescript"}) {
+			t.Fatalf("previous TypeScript extraction must restage only TypeScript: %v", got)
+		}
+		for _, ext := range []string{".ts", ".tsx", ".mts", ".cts"} {
+			if salt := merkleSaltFor("types" + ext); salt != "_post_extraction_policy@2|typescript@5" {
+				t.Errorf("%s extractor salt = %q", ext, salt)
+			}
+		}
+	})
+
 	t.Run("native_thrift_namespace_upgrade", func(t *testing.T) {
 		old := snapshotJSON(t, nil, "thrift")
 		if got, want := ExtractorVersionStaleLangs(old), []string{"thrift"}; !reflect.DeepEqual(got, want) {
@@ -284,8 +296,8 @@ func TestStaleLangsDetection(t *testing.T) {
 			"model.go":  policySalt + "|go@9",
 			"model.py":  policySalt + "|python@2",
 			"model.pyi": policySalt + "|python@2",
-			"model.ts":  policySalt + "|typescript@4",
-			"model.TSX": policySalt + "|typescript@4",
+			"model.ts":  policySalt + "|typescript@5",
+			"model.TSX": policySalt + "|typescript@5",
 		} {
 			if got := merkleSaltFor(path); got != want {
 				t.Errorf("extractor salt for %s = %q, want %q", path, got, want)

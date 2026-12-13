@@ -1,9 +1,11 @@
 package resolver
 
 import (
+	"maps"
 	"sort"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/parser/tsfacts"
 )
 
 // InferImplementsForFrontier adds exactly the EdgeImplements edges
@@ -18,16 +20,43 @@ import (
 //     methods; each such type owns the interface's first method, so its
 //     candidates are the owners of the methods with that name.
 //
+// For TypeScript, same-named declarations also affect the proof, so include
+// their incident pairs and retire inferred rows that no longer have proof.
+//
 // An existing implements edge is recognised from the candidate type's own
 // out-edges, which is where the scoped pass's repository census finds it. The
 // per-save hierarchy pass paid 4-12 s streaming the repository's member_of
 // edges for a one-file frontier.
-func (r *Resolver) InferImplementsForFrontier(frontier map[string]bool) int {
+func (r *Resolver) InferImplementsForFrontier(frontier map[string]bool, changedTSNames map[string][]string) int {
+	if len(changedTSNames) > 0 {
+		frontier = maps.Clone(frontier)
+		for repo, names := range changedTSNames {
+			for _, nodes := range implementationNameLookup(r.graph, names, repo) {
+				for _, n := range nodes {
+					if n != nil && n.RepoPrefix == repo && tsfacts.Declaration(n) {
+						frontier[n.ID] = true
+					}
+				}
+			}
+		}
+	}
 	ids := sortedFrontierIDs(frontier)
 	if len(ids) == 0 {
 		return 0
 	}
-	repos := implementationInferenceRepos(r.graph, frontier, frontier)
+	nodes := r.graph.GetNodesByIDs(ids)
+	repoIDs := make(map[string]struct{})
+	var tsIDs []string
+	for _, id := range ids {
+		if n := nodes[id]; n != nil {
+			repoIDs[n.RepoPrefix] = struct{}{}
+			if tsfacts.Declaration(n) {
+				tsIDs = append(tsIDs, id)
+			}
+		}
+	}
+	r.retireUnprovedTSImplementations(tsIDs)
+	repos := sortedInferenceRepos(repoIDs)
 	if len(repos) == 0 {
 		return 0
 	}
@@ -44,10 +73,8 @@ func (r *Resolver) InferImplementsForFrontier(frontier map[string]bool) int {
 	// owners of each frontier interface's first method.
 	candidateOwners := make(map[string]struct{})
 	frontierIfaces := make([]implementationInterface, 0)
-	ifaceRepo := make(map[string]string)
-	for repo, ifaces := range ifacesByRepo {
+	for _, ifaces := range ifacesByRepo {
 		for _, iface := range ifaces {
-			ifaceRepo[iface.id] = repo
 			if frontier[iface.id] {
 				frontierIfaces = append(frontierIfaces, iface)
 			}
@@ -97,6 +124,15 @@ func (r *Resolver) InferImplementsForFrontier(frontier map[string]bool) int {
 		return 0
 	}
 
+	typesByRepo := make(map[string]map[string]*implementationType)
+	for id, owner := range types {
+		repo := owner.node.RepoPrefix
+		if typesByRepo[repo] == nil {
+			typesByRepo[repo] = make(map[string]*implementationType)
+		}
+		typesByRepo[repo][id] = owner
+	}
+	unique := implementationTSDeclarations(r.graph, ifacesByRepo, typesByRepo)
 	existing := make(map[string]struct{})
 	typeIDs := make([]string, 0, len(types))
 	for id := range types {
@@ -122,19 +158,15 @@ func (r *Resolver) InferImplementsForFrontier(frontier map[string]bool) int {
 				return
 			}
 		}
+		if !implementationTypesMatch(typeInfo.node, iface.node, unique) {
+			return
+		}
 		key := inferencePairKey(typeInfo.node.ID, iface.id)
 		if _, found := existing[key]; found {
 			return
 		}
 		existing[key] = struct{}{}
-		batch = append(batch, &graph.Edge{
-			From:     typeInfo.node.ID,
-			To:       iface.id,
-			Kind:     graph.EdgeImplements,
-			FilePath: typeInfo.node.FilePath,
-			Line:     typeInfo.node.StartLine,
-			Meta:     map[string]any{"via": MetaViaMethodSetInference},
-		})
+		batch = append(batch, methodSetImplementationEdge(typeInfo.node, iface.id))
 		added++
 	}
 	for _, typeID := range typeIDs {
@@ -150,6 +182,46 @@ func (r *Resolver) InferImplementsForFrontier(frontier map[string]bool) int {
 		r.graph.AddBatch(nil, batch[start:end])
 	}
 	return added
+}
+
+// When a target interface changes, the old inferred edge can survive source-
+// owned file eviction in another file. Keep valid and explicit rows in place.
+func (r *Resolver) retireUnprovedTSImplementations(tsIDs []string) {
+	if len(tsIDs) == 0 {
+		return
+	}
+	var candidates []*graph.Edge
+	endpointIDs := make(map[string]bool)
+	for _, adjacency := range []map[string][]*graph.Edge{r.graph.GetInEdgesByNodeIDs(tsIDs), r.graph.GetOutEdgesByNodeIDs(tsIDs)} {
+		for _, edges := range adjacency {
+			for _, edge := range edges {
+				if edge == nil || edge.Kind != graph.EdgeImplements || edge.Meta["via"] != MetaViaMethodSetInference {
+					continue
+				}
+				candidates = append(candidates, edge)
+				endpointIDs[edge.From], endpointIDs[edge.To] = true, true
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	endpoints := r.graph.GetNodesByIDs(sortedFrontierIDs(endpointIDs))
+	names := make(map[string][]string)
+	for _, n := range endpoints {
+		if n != nil && tsfacts.Declaration(n) {
+			names[n.RepoPrefix] = append(names[n.RepoPrefix], n.Name)
+		}
+	}
+	unique := uniqueTSImplementationNames(r.graph, names)
+	var stale []*graph.Edge
+	for _, edge := range candidates {
+		owner, iface := endpoints[edge.From], endpoints[edge.To]
+		if owner != nil && iface != nil && tsfacts.IsTypeScriptPath(owner.FilePath) && tsfacts.IsTypeScriptPath(iface.FilePath) && !implementationTypesMatch(owner, iface, unique) {
+			stale = append(stale, edge)
+		}
+	}
+	graph.RemoveEdgesExact(r.graph, stale)
 }
 
 // frontierMemberMethodSets builds the implementation-type records of ownerIDs

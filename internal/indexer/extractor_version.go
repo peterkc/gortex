@@ -100,7 +100,7 @@ var extractorVersions = map[string]int{
 	"sql":        2,                                      // dollar-quoted bodies are blanked before parsing so a plpgsql body the grammar cannot read no longer drops its CREATE FUNCTION; CREATE PROCEDURE is indexed
 	"julia":      3,                                      // callee and macro decoding from CST children (chained/parametric callees, Base.@time, Base.:(==)), macro/operator exports, member_of for module consts and nested modules, @doc and public metadata (was: bespoke tree-sitter extractor replaced the regex extractor)
 	"javascript": 2,                                      // renamed per-binding imports persist import_alias Meta; older rows keyed a renamed import by its original name
-	"typescript": 4,                                      // gRPC import detection uses the TSX grammar for case-insensitive .tsx suffixes
+	"typescript": 5,                                      // Capture direct primitive method facts for structural implements.
 	"thrift":     2,                                      // fallback namespace selection orders scopes instead of depending on map iteration
 }
 

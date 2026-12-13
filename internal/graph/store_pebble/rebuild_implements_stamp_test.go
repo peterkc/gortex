@@ -5,13 +5,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/parser/tsfacts"
 )
 
 func TestRebuildImplementsPrivateProducerStamp(t *testing.T) {
 	const file = "service.ts"
-	owner := &graph.Node{ID: file + "::Service", Name: "Service", FilePath: file, Kind: graph.KindType, Language: "typescript", StartLine: 2}
+	owner := &graph.Node{ID: file + "::Service", Name: "Service", FilePath: file, Kind: graph.KindType, Language: "typescript", StartLine: 2,
+		Meta: map[string]any{tsfacts.ImplementsMethods: map[string]any{"run": "v"}}}
 	iface := &graph.Node{ID: file + "::Runner", Name: "Runner", FilePath: file, Kind: graph.KindInterface, Language: "typescript",
-		Meta: map[string]any{"methods": []string{"run"}}}
+		Meta: map[string]any{"methods": []string{"run"}, tsfacts.ImplementsMethods: map[string]any{"run": "v"}}}
 	method := &graph.Node{ID: owner.ID + ".run", Name: "run", FilePath: file, Kind: graph.KindMethod, Language: "typescript"}
 	member := &graph.Edge{From: method.ID, To: owner.ID, Kind: graph.EdgeMemberOf, FilePath: file, Line: 3}
 	facts := ParseFacts{

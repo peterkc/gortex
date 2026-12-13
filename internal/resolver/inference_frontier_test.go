@@ -146,7 +146,7 @@ func TestHierarchyInferenceForFrontierMatchesTheScopedPasses(t *testing.T) {
 			}
 			wantImpl := New(scoped).InferImplementsScoped(frontier, frontier)
 			wantOver := New(scoped).InferOverridesScoped(frontier)
-			gotImpl := New(frontierStore).InferImplementsForFrontier(frontier)
+			gotImpl := New(frontierStore).InferImplementsForFrontier(frontier, nil)
 			gotOver := New(frontierStore).InferOverridesForFrontier(frontier)
 			if gotImpl != wantImpl || gotOver != wantOver {
 				t.Fatalf("seed %d dup %v: added implements/overrides = %d/%d, scoped %d/%d",

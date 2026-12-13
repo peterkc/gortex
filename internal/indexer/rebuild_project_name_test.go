@@ -570,10 +570,10 @@ func TestRebuildCloneCutoffRecipe(t *testing.T) {
 func TestRebuildProjectRecipeIsolationVersion(t *testing.T) {
 	req := rebuildBuildRequest{BaseRecipe: store_pebble.HeadDigest{1}, Witness: store_pebble.Witness{FrozenInputs: store_pebble.HeadDigest{2}}}
 	// Pin both versions so a one-sided change does not pass.
-	require.Equal(t, 15, resolver.ResolutionSemanticsVersion)
-	// Independent byte pin for the v25 recipe at threshold 0.5. The two
+	require.Equal(t, 16, resolver.ResolutionSemanticsVersion)
+	// Independent byte pin for the v26 recipe at threshold 0.5. The two
 	// preceding zero bytes are the default placeholder and external flags.
-	want := []byte("gortex/rebuild/project-name/v25\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00\x3f\xe0\x00\x00\x00\x00\x00\x00")
+	want := []byte("gortex/rebuild/project-name/v26\x00tracked-set:0\x00dependency-exports:ABSENT\x00\x00\x00\x3f\xe0\x00\x00\x00\x00\x00\x00")
 	frozen, base := [32]byte{2}, [32]byte{1}
 	want = append(want, frozen[:]...)
 	want = append(want, base[:]...)
@@ -581,9 +581,9 @@ func TestRebuildProjectRecipeIsolationVersion(t *testing.T) {
 }
 
 func TestRebuildJSTSRecipeIdentity(t *testing.T) {
-	// Pin the resolver semantics alongside the v25 recipe below. Update
+	// Pin the resolver semantics alongside the v26 recipe below. Update
 	// the pair together when this linker contract changes.
-	require.Equal(t, 15, resolver.ResolutionSemanticsVersion, "review the rebuild recipe when resolver semantics change")
+	require.Equal(t, 16, resolver.ResolutionSemanticsVersion, "review the rebuild recipe when resolver semantics change")
 	t.Setenv("GORTEX_RESOLVE_FROM_RECONCILE", "")
 	const raw = `{"compilerOptions":{"paths":{"@f":["./lib/f.ts"]}}}`
 	for _, tc := range []struct {
@@ -662,7 +662,7 @@ func TestRebuildJSTSRecipeIdentity(t *testing.T) {
 			require.NotEqual(t, oldV24.Version(), bound.Witness.Version(), "v24 serving head must not be reused")
 			require.NotEqual(t, oldV24.Recipe, bound.Witness.Recipe)
 
-			want := model("gortex/rebuild/project-name/v25", "gortex/build-inputs/v3\n")
+			want := model("gortex/rebuild/project-name/v26", "gortex/build-inputs/v3\n")
 			require.Equal(t, want.Input, bound.Witness.Input)
 			require.Equal(t, want.FrozenInputs, bound.Witness.FrozenInputs)
 			require.Equal(t, want.Recipe, bound.Witness.Recipe, "review resolver semantics when the rebuild recipe changes")
@@ -671,6 +671,10 @@ func TestRebuildJSTSRecipeIdentity(t *testing.T) {
 				require.NotEqual(t, old.Recipe, bound.Witness.Recipe)
 				require.NotEqual(t, old.Version(), bound.Witness.Version())
 			}
+			oldRecipe := model("gortex/rebuild/project-name/v25", "gortex/build-inputs/v3\n")
+			require.Equal(t, oldRecipe.Input, bound.Witness.Input)
+			require.Equal(t, oldRecipe.FrozenInputs, bound.Witness.FrozenInputs)
+			require.NotEqual(t, oldRecipe.Version(), bound.Witness.Version(), "the v25 head cannot take the equal-version fast path")
 			if tc.paths {
 				// Hold the recipe domain and other inputs fixed. routeOwner.begin
 				// compares these exact Witness.Version values, not FrozenInputs.

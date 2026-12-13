@@ -6,6 +6,7 @@ import (
 
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/parser"
+	"github.com/zzet/gortex/internal/parser/tsfacts"
 	sitter "github.com/zzet/gortex/internal/parser/tsitter"
 	"github.com/zzet/gortex/internal/parser/tsitter/tsx"
 	"github.com/zzet/gortex/internal/parser/tsitter/typescript"
@@ -722,6 +723,9 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 		result.ContractTree = parser.NewParseTree(tree, src, "typescript")
 		keepTree = true
 	}
+	if tsfacts.IsTypeScriptPath(filePath) {
+		dropDuplicateTSImplementationFacts(result.Nodes)
+	}
 	return result, nil
 }
 
@@ -986,6 +990,11 @@ func (e *TypeScriptExtractor) emitClass(m parser.QueryResult, filePath, fileID s
 		Language: "typescript",
 		Meta:     meta,
 	})
+	if tsfacts.IsTypeScriptPath(filePath) {
+		if methods := tsImplementationMethods(def.Node, src); len(methods) > 0 {
+			meta[tsfacts.ImplementsMethods] = methods
+		}
+	}
 	result.Edges = append(result.Edges, &graph.Edge{
 		From: fileID, To: id, Kind: graph.EdgeDefines,
 		FilePath: filePath, Line: def.StartLine + 1,
@@ -1029,6 +1038,11 @@ func (e *TypeScriptExtractor) emitInterface(m parser.QueryResult, filePath, file
 		Language: "typescript",
 		Meta:     meta,
 	})
+	if tsfacts.IsTypeScriptPath(filePath) {
+		if methods := tsImplementationMethods(def.Node, src); len(methods) > 0 {
+			meta[tsfacts.ImplementsMethods] = methods
+		}
+	}
 	result.Edges = append(result.Edges, &graph.Edge{
 		From: fileID, To: id, Kind: graph.EdgeDefines,
 		FilePath: filePath, Line: def.StartLine + 1,

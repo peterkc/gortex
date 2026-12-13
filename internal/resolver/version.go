@@ -57,7 +57,8 @@ import (
 // and the parameter belongs to the line-attributed caller.
 // Frozen exact file proof binds narrow JS/TS path-alias calls in the rebuild.
 // JS/TS selectors no longer bind locality-only free functions or fall through to builtin guesses after a refusal.
-const ResolutionSemanticsVersion = 15
+// Inferred TypeScript implements edges require a complete primitive-method proof.
+const ResolutionSemanticsVersion = 16
 
 // resolverVersionDomain versions the ENCODING below, not the contract. Two
 // fingerprints that disagree about how the preimage is rendered must not be

@@ -1,9 +1,11 @@
 package resolver
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/parser/tsfacts"
 )
 
 // Mutation batches bound the adjacency maps used for warm no-op checks.
@@ -17,6 +19,7 @@ const inferenceMutationBatchSize = 512
 type implementationInterface struct {
 	id      string
 	methods []string
+	node    *graph.Node
 }
 
 type implementationType struct {
@@ -157,7 +160,7 @@ func collectImplementationInterfaces(store graph.Store, repos []string) map[stri
 			continue
 		}
 		byRepo[node.RepoPrefix] = append(byRepo[node.RepoPrefix], implementationInterface{
-			id: node.ID, methods: methods,
+			id: node.ID, methods: methods, node: node,
 		})
 	}
 	for repo := range byRepo {
@@ -327,6 +330,67 @@ func visitImplementationMatches(
 	return comparisons
 }
 
+// The parser disqualifies same-ID collisions before a store can collapse them.
+// Also exclude same-named declarations across the selected repository, including
+// the existing interface/type nodes emitted inside ambient modules.
+func implementationTSDeclarations(store graph.Store, ifacesByRepo map[string][]implementationInterface, typesByRepo map[string]map[string]*implementationType) map[string]bool {
+	byRepo := make(map[string][]string)
+	for repo, ifaces := range ifacesByRepo {
+		for _, iface := range ifaces {
+			if iface.node.Meta[tsfacts.ImplementsMethods] != nil {
+				byRepo[repo] = append(byRepo[repo], iface.node.Name)
+			}
+		}
+		if len(byRepo[repo]) == 0 {
+			continue
+		}
+		for _, owner := range typesByRepo[repo] {
+			if owner.node.Meta[tsfacts.ImplementsMethods] != nil {
+				byRepo[repo] = append(byRepo[repo], owner.node.Name)
+			}
+		}
+	}
+	return uniqueTSImplementationNames(store, byRepo)
+}
+
+func uniqueTSImplementationNames(store graph.Store, byRepo map[string][]string) map[string]bool {
+	unique := make(map[string]bool)
+	for repo, names := range byRepo {
+		slices.Sort(names)
+		for _, nodes := range implementationNameLookup(store, slices.Compact(names), repo) {
+			var only *graph.Node
+			for _, n := range nodes {
+				if n == nil || n.RepoPrefix != repo || !tsfacts.Declaration(n) {
+					continue
+				}
+				if only != nil {
+					only = nil
+					break
+				}
+				only = n
+			}
+			if only != nil {
+				unique[only.ID] = true
+			}
+		}
+	}
+	return unique
+}
+
+func implementationNameLookup(store graph.Store, names []string, repo string) map[string][]*graph.Node {
+	if scoped, ok := store.(graph.RepoNamesNodeFinder); ok {
+		return scoped.FindNodesByNamesInRepo(names, repo)
+	}
+	return store.FindNodesByNames(names)
+}
+
+func implementationTypesMatch(owner, iface *graph.Node, unique map[string]bool) bool {
+	if !tsfacts.InvolvesTypeScript(owner) && !tsfacts.InvolvesTypeScript(iface) {
+		return true
+	}
+	return unique[owner.ID] && unique[iface.ID] && tsfacts.MethodSetMatches(owner, iface)
+}
+
 func methodSetImplementationEdge(owner *graph.Node, iface string) *graph.Edge {
 	return &graph.Edge{
 		From: owner.ID, To: iface, Kind: graph.EdgeImplements,
@@ -361,6 +425,7 @@ func (r *Resolver) inferImplementationsByRepo(scopeTypes, scopeIfaces map[string
 	if len(typesByRepo) == 0 {
 		return 0
 	}
+	unique := implementationTSDeclarations(r.graph, ifacesByRepo, typesByRepo)
 	existing := collectExistingImplementationPairs(r.graph, repos)
 	added := 0
 	batch := make([]*graph.Edge, 0, inferenceMutationBatchSize)
@@ -373,6 +438,9 @@ func (r *Resolver) inferImplementationsByRepo(scopeTypes, scopeIfaces map[string
 	}
 	visitImplementationMatches(typesByRepo, ifacesByRepo, scopeTypes, scopeIfaces,
 		func(typeInfo *implementationType, iface implementationInterface) {
+			if !implementationTypesMatch(typeInfo.node, iface.node, unique) {
+				return
+			}
 			key := inferencePairKey(typeInfo.node.ID, iface.id)
 			if _, found := existing[key]; found {
 				return

@@ -358,7 +358,13 @@ func (mi *MultiIndexer) runIncrementalDerivedPassesWithPriorTopologyHeld(
 		// frontier, read from the frontier's own adjacency rather than the
 		// repository's member_of and parent-edge streams (4-12 s per save).
 		r := resolver.New(mi.graph)
-		report.Implements = r.InferImplementsForFrontier(typeFrontier)
+		tsNames := make(map[string][]string)
+		for repo, plan := range plans {
+			if len(plan.tsDeclarationNames) > 0 {
+				tsNames[repo] = plan.tsDeclarationNames
+			}
+		}
+		report.Implements = r.InferImplementsForFrontier(typeFrontier, tsNames)
 		report.Overrides = r.InferOverridesForFrontier(typeFrontier)
 		report.HierarchyMs += time.Since(phase).Milliseconds()
 	}
