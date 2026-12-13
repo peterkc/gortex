@@ -401,6 +401,10 @@ func tsCaptureNative(t *testing.T, run *tsCaptureRun, scratch, root string, cfg 
 	run.check(err == nil, "native_store_open")
 	defer func() { run.check(store.Close() == nil, "native_store_close") }()
 	logger := zap.NewNop()
+	// This standalone checkout keeps IDs comparable with the rebuild. It uses
+	// New without the daemon's per-repo identity, runtime wiring, or providers.
+	// The daemon builds its Native registry inline in shared_server.go; first-use
+	// review must stop the run if those registrations differ from this helper.
 	idx := New(store, newRebuildParserRegistry(cfg, logger), cfg, logger)
 	defer idx.Close()
 	run.check(idx.checkRebuildProvidersOff() == nil, "providers_enabled")

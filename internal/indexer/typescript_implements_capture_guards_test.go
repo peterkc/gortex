@@ -66,6 +66,48 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 			})
 		}
 	})
+	t.Run("setup_refusals", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, env, code string
+			gitFile         bool
+		}{
+			{name: "external_calls", env: "GORTEX_SYNTH_EXTERNAL_CALLS", code: "nondefault_environment"},
+			{name: "reconcile", env: "GORTEX_RESOLVE_FROM_RECONCILE", code: "nondefault_environment"},
+			{name: "index_workers", env: "GORTEX_INDEX_WORKERS", code: "nondefault_environment"},
+			{name: "no_git", code: "corpus_git_directory"},
+			{name: "git_file", code: "corpus_git_directory", gitFile: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				const stop = "capture refused"
+				for _, key := range []string{"GORTEX_SYNTH_EXTERNAL_CALLS", "GORTEX_RESOLVE_FROM_RECONCILE", "GORTEX_INDEX_WORKERS", "GORTEX_TS_CAPTURE_WORKERS"} {
+					t.Setenv(key, "")
+				}
+				root, out := t.TempDir(), t.TempDir()
+				if tc.env != "" {
+					t.Setenv(tc.env, "1")
+					require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o700))
+				} else if tc.gitFile {
+					require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: elsewhere\n"), 0o600))
+				}
+				body := []byte("export interface Example {}\n")
+				require.NoError(t, os.WriteFile(filepath.Join(root, "example.ts"), body, 0o600))
+				manifest, err := json.Marshal(tsCaptureManifest{Count: 1, Files: map[string]string{"example.ts": tsCaptureSHA(body)}})
+				require.NoError(t, err)
+				var line string
+				run := &tsCaptureRun{start: time.Now(), step: captureSetup, fatal: func(args ...any) {
+					line = fmt.Sprint(args...)
+					panic(stop)
+				}}
+				require.PanicsWithValue(t, stop, func() {
+					tsCapture(t, run, &tsCaptureArgs{root: root, output: out, fixture: true}, manifest)
+				})
+				require.Regexp(t, `^AC106-REFUSE `+tc.code+` step=setup elapsed=[0-9]{1,5}\.[0-9]{6}$`, line)
+				entries, err := os.ReadDir(out)
+				require.NoError(t, err)
+				require.Empty(t, entries)
+			})
+		}
+	})
 	t.Run("effective_config", func(t *testing.T) {
 		const workerEnv = "GORTEX_TS_CAPTURE_WORKERS"
 		for _, key := range []string{workerEnv, "CI", "GITHUB_ACTIONS", "GORTEX_INDEX_WORKERS"} {
@@ -85,7 +127,7 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 
 		got, err := tsCaptureIndexConfig(root, scratch)
 		require.NoError(t, err)
-		require.Equal(t, want, got, "default capture must match daemon config")
+		require.Equal(t, want, got, "without a worker override, capture must match the workspace config merge")
 
 		// This is the only allowed IndexConfig difference, and only locally.
 		allowedLocalDifferences := []string{"Workers"}
@@ -172,6 +214,21 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(root, "nested", ".git", "private"), []byte("not source"), 0o600))
 			_, err = tsCaptureCopyCorpus(root, "", manifest)
 			require.ErrorContains(t, err, `unexpected source path "nested/.git/private"`)
+		})
+		t.Run("copy_rejects_root_git_directory", func(t *testing.T) {
+			root, dest := t.TempDir(), t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "private"), []byte("not source"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "expected.ts"), []byte(content), 0o600))
+			_, err := tsCaptureCopyCorpus(root, dest, manifest)
+			require.ErrorContains(t, err, `unexpected source path ".git/private"`)
+		})
+		t.Run("read_rejects_root_git_file", func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: elsewhere\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "expected.ts"), []byte(content), 0o600))
+			_, err := tsCaptureCopyCorpus(root, "", manifest)
+			require.ErrorContains(t, err, `unexpected source path ".git"`)
 		})
 		t.Run("incomplete_manifest", func(t *testing.T) {
 			root, dest := t.TempDir(), t.TempDir()
