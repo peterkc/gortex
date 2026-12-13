@@ -409,7 +409,7 @@ func TestTypeScriptImplementsCaptureReporting(t *testing.T) {
 		"parse_offers_inventory": {}, "pilot_manifest_digest": {}, "providers_enabled": {},
 		"rebuild_file_coverage": {}, "rebuild_head_close": {}, "rebuild_head_open": {},
 		"rebuild_inventory": {}, "rebuild_publication": {}, "rebuild_recipe": {}, "rebuild_relation_coverage": {},
-		"rebuild_search_missing": {}, "rebuild_snapshot_close": {}, "rebuild_snapshot_read": {},
+		"rebuild_request_digest": {}, "rebuild_search_missing": {}, "rebuild_snapshot_close": {}, "rebuild_snapshot_read": {},
 		"rebuild_stages": {}, "rebuild_typescript_missing": {}, "rebuild_witness": {},
 		"rebuild_worker": {}, "reopened_cut_mismatch": {}, "scratch_cleanup": {},
 		"scratch_directory": {}, "source_close": {}, "source_open": {},

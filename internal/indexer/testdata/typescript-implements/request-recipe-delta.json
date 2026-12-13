@@ -1,0 +1,16 @@
+{
+  "base": "fd375a0595063dfad4cadcb55f1585caa28c81c7",
+  "fix": "1929b57aba409e08bdcc3db97d2825a6aa991027",
+  "before": {
+    "extractor_versions": {
+      "typescript": 4
+    },
+    "project_recipe_version": 25
+  },
+  "after": {
+    "extractor_versions": {
+      "typescript": 5
+    },
+    "project_recipe_version": 26
+  }
+}

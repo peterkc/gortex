@@ -303,7 +303,7 @@ func tsCapture(t *testing.T, run *tsCaptureRun, args *tsCaptureArgs, manifestByt
 	var timing tsCaptureTiming
 	run.step = captureNative
 	native, nativeInputs := tsCaptureNative(t, run, scratch, corpus, cfg, manifest, files, &timing)
-	selected, reopened, first, selectedInputs, offers := tsCaptureRebuild(t, run, scratch, src, cfg, manifest, files, &timing)
+	selected, reopened, first, selectedInputs, offers, request := tsCaptureRebuild(t, run, scratch, src, cfg, manifest, files, &timing)
 	run.step = captureOutput
 	t.Log(timing.line())
 	exe, err := os.Executable()
@@ -314,24 +314,25 @@ func tsCapture(t *testing.T, run *tsCaptureRun, args *tsCaptureArgs, manifestByt
 		slices.Equal(selected.Files, reopened.Files) &&
 		reflect.DeepEqual(selected.Implements, reopened.Implements), "reopened_cut_mismatch")
 	receipt := struct {
-		Schema          string             `json:"schema"`
-		Manifest        tsCaptureManifest  `json:"manifest"`
-		ManifestSHA     string             `json:"manifest_sha256"`
-		Binary          string             `json:"binary_sha256"`
-		Go              string             `json:"go"`
-		Platform        string             `json:"platform"`
-		Selector        string             `json:"selector"`
-		Config          config.IndexConfig `json:"index_config"`
-		Declarations    []tsCaptureDecl    `json:"declarations"`
-		Cuts            []tsCaptureCut     `json:"cuts"`
-		NativeInputs    tsCaptureInputs    `json:"native_inputs"`
-		RebuildFirst    tsCaptureInputs    `json:"rebuild_file_graph_inputs"`
-		RebuildSelected tsCaptureInputs    `json:"rebuild_selected_inputs"`
-		RebuildOffers   []tsCaptureOffer   `json:"rebuild_parse_offers"`
-		Timing          tsCaptureTiming    `json:"timing"`
+		Schema          string                   `json:"schema"`
+		Manifest        tsCaptureManifest        `json:"manifest"`
+		ManifestSHA     string                   `json:"manifest_sha256"`
+		Binary          string                   `json:"binary_sha256"`
+		Go              string                   `json:"go"`
+		Platform        string                   `json:"platform"`
+		Selector        string                   `json:"selector"`
+		Config          config.IndexConfig       `json:"index_config"`
+		Declarations    []tsCaptureDecl          `json:"declarations"`
+		Cuts            []tsCaptureCut           `json:"cuts"`
+		NativeInputs    tsCaptureInputs          `json:"native_inputs"`
+		RebuildFirst    tsCaptureInputs          `json:"rebuild_file_graph_inputs"`
+		RebuildSelected tsCaptureInputs          `json:"rebuild_selected_inputs"`
+		RebuildOffers   []tsCaptureOffer         `json:"rebuild_parse_offers"`
+		RebuildRequest  tsCaptureRequestEvidence `json:"rebuild_request"`
+		Timing          tsCaptureTiming          `json:"timing"`
 	}{"typescript-implements-capture/v1", manifest, tsCaptureSHA(manifestBytes), digest, runtime.Version(),
 		runtime.GOOS + "/" + runtime.GOARCH, tsCaptureSelector, cfg, decls, []tsCaptureCut{native, selected, reopened},
-		nativeInputs, first, selectedInputs, offers, timing}
+		nativeInputs, first, selectedInputs, offers, request, timing}
 	f, err := os.OpenFile(filepath.Join(args.output, "capture.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	run.check(err == nil, "capture_output_open")
 	enc := json.NewEncoder(f)
@@ -560,7 +561,7 @@ func tsCaptureIndexConfig(root, scratch string) (config.IndexConfig, error) {
 	return cfg, nil
 }
 
-func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer) {
+func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer, tsCaptureRequestEvidence) {
 	run.step = captureSelected
 	ctx := t.Context()
 	root := src.FrozenRoot().Name()
@@ -577,6 +578,7 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 	var selected, reopened tsCaptureCut
 	var first, selectedInputs tsCaptureInputs
 	var stages []store_pebble.Stage
+	var evidence tsCaptureRequestEvidence
 	func() {
 		start := time.Now()
 		head, err := store_pebble.OpenHead(headDir, incarnation, req.Witness.Profile)
@@ -584,6 +586,8 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 		defer func() { run.check(head.Close() == nil, "rebuild_head_close") }()
 		err = idx.captureRebuildCheckout(ctx, src, req, flat, true, run.tempDir(scratch), func(lease string, bound rebuildBuildRequest, inputs []rebuildInput) error {
 			bound = completeRebuildRouteRequest(bound, inputs, incarnation, parseDir)
+			evidence, err = tsCaptureBuildRequestEvidence(bound, cfg, inputs)
+			run.check(err == nil, "rebuild_request_digest")
 			return runRebuildBuildOffers(ctx, exe, []string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, lease, headDir, bound, cfg, inputs,
 				func(ctx context.Context, tables store_pebble.StageTables, retain, ack func() error) error {
 					if err := retain(); err != nil {
@@ -621,7 +625,7 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 	}()
 	run.step = captureOffers
 	offers := tsCaptureParseOffers(run, rebuildParseStore{dir: parseDir, limit: req.ParseLimit})
-	return selected, reopened, first, selectedInputs, offers
+	return selected, reopened, first, selectedInputs, offers, evidence
 }
 
 func tsCaptureRebuildCut(ctx context.Context, run *tsCaptureRun, head *store_pebble.Head, name string, manifest tsCaptureManifest, files map[string][]byte, inputs bool) (tsCaptureCut, tsCaptureInputs) {

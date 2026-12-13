@@ -836,6 +836,37 @@ function runCapture(args) {
   }
 }
 
+class RequestMismatch extends Error {}
+
+function compareRequests(before, after) {
+  const pin = read(path.join(__dirname, "request-recipe-delta.json"));
+  const check = (ok) => {
+    if (!ok) throw new RequestMismatch("request_digest_mismatch");
+  };
+  const map = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  check(digest(before?.full_sha256) && digest(after?.full_sha256) && before.full_sha256 !== after.full_sha256);
+  check(digest(before?.non_recipe_sha256) && before.non_recipe_sha256 === after?.non_recipe_sha256);
+  const b = before.recipe_inputs;
+  const a = after.recipe_inputs;
+  check(map(b?.extractor_versions) && map(a?.extractor_versions));
+  check(b.project_recipe_version === pin.before.project_recipe_version &&
+    a.project_recipe_version === pin.after.project_recipe_version);
+  const names = new Set([...Object.keys(b.extractor_versions), ...Object.keys(a.extractor_versions),
+    ...Object.keys(pin.before.extractor_versions), ...Object.keys(pin.after.extractor_versions)]);
+  for (const name of names) {
+    const from = b.extractor_versions[name];
+    const to = a.extractor_versions[name];
+    check(Object.hasOwn(b.extractor_versions, name) && Object.hasOwn(a.extractor_versions, name) &&
+      Number.isSafeInteger(from) && from > 0 && Number.isSafeInteger(to) && to > 0);
+    if (Object.hasOwn(pin.before.extractor_versions, name)) {
+      check(from === pin.before.extractor_versions[name] && to === pin.after.extractor_versions[name]);
+    } else {
+      check(from === to);
+    }
+  }
+}
+
 function compare(beforeDir, afterDir, summaryFile) {
   const load = (dir, arm) => {
     const raw = fs.readFileSync(path.join(dir, "capture.json"));
@@ -903,6 +934,7 @@ function compare(beforeDir, afterDir, summaryFile) {
   assert.equal(before.report.manifest_sha256, after.report.manifest_sha256);
   assert.equal(before.report.declaration_roster_sha256, after.report.declaration_roster_sha256);
   assert.deepEqual(before.report.identity, after.report.identity, "bound program identity changed");
+  compareRequests(before.capture.rebuild_request, after.capture.rebuild_request);
   assert.deepEqual(before.capture.index_config, after.capture.index_config, "producer settings changed");
   const merged = { ...before.report.ledger };
   for (const [id, value] of Object.entries(after.report.ledger)) {
@@ -926,8 +958,16 @@ if (require.main === module) {
   if (args[0] === "compare") {
     checkNodeEnvironment();
     assert.equal(args.length, 4, "expected compare BEFORE_DIR AFTER_DIR SUMMARY_FILE");
-    compare(...args.slice(1));
+    const started = process.hrtime.bigint();
+    try {
+      compare(...args.slice(1));
+    } catch (error) {
+      if (!(error instanceof RequestMismatch)) throw error;
+      const seconds = Math.min(Number(process.hrtime.bigint() - started) / 1e9, 99999.999999);
+      console.error(`AC106-REFUSE request_digest_mismatch step=compare elapsed=${seconds.toFixed(6)}`);
+      process.exitCode = 1;
+    }
   } else runCapture(args);
 }
 
-module.exports = { compiler, compilerProblems, checkNodeControls, endpointDeclarationFiles, indexDeclarations, makeScorer, scoreCapture, compare };
+module.exports = { compiler, compilerProblems, checkNodeControls, endpointDeclarationFiles, indexDeclarations, makeScorer, scoreCapture, compare, compareRequests };

@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { compiler, compilerProblems, checkNodeControls, endpointDeclarationFiles, indexDeclarations,
-  makeScorer, scoreCapture, compare } = require("./oracle.cjs");
+  makeScorer, scoreCapture, compare, compareRequests } = require("./oracle.cjs");
 
 const fixture = path.join(__dirname, "fixture");
 const { cut, rebuild, ...seed } = require("./fixture-capture.json");
@@ -492,6 +492,11 @@ for (const [name, input, reason] of [
 }
 
 function compareInput(arm, capture = arm === "before" ? structuredClone(baseline) : afterCapture()) {
+  const after = arm === "after";
+  capture.rebuild_request ??= {
+    full_sha256: (after ? "b" : "a").repeat(64), non_recipe_sha256: "c".repeat(64),
+    recipe_inputs: { extractor_versions: { javascript: 2, typescript: after ? 5 : 4 }, project_recipe_version: after ? 26 : 25 },
+  };
   const raw = JSON.stringify(capture);
   const report = { ...score(capture, arm), mode: "fixture", arm, schema: "typescript-implements-verdicts/v1",
     capture_sha256: createHash("sha256").update(raw).digest("hex"), manifest_sha256: capture.manifest_sha256,
@@ -522,6 +527,38 @@ test("compares two matching receipts with recall and the Native count", (t) => {
   assert.equal(result.cuts.length, 3);
   assert(result.cuts.every((c) => c.before.total === 3 && c.after.total === 1 &&
     c.retained.length === 1 && c.retained[0] === key(input, target) && c.new.length === 0 && c.lost.length === 0));
+});
+
+test("request comparison admits only the reviewed version delta", () => {
+  const b = compareInput("before").capture.rebuild_request;
+  const a = compareInput("after").capture.rebuild_request;
+  assert.doesNotThrow(() => compareRequests(b, a));
+  for (const damage of [
+    (r) => { r.recipe_inputs.extractor_versions.javascript++; },
+    (r) => { r.recipe_inputs.extractor_versions.typescript = 4; },
+    (r) => { r.recipe_inputs.project_recipe_version = 25; },
+    (r) => { r.non_recipe_sha256 = "d".repeat(64); },
+  ]) {
+    const changed = structuredClone(a);
+    damage(changed);
+    assert.throws(() => compareRequests(b, changed), /^Error: request_digest_mismatch$/);
+  }
+  assert.throws(() => compareRequests(b, undefined), /^Error: request_digest_mismatch$/);
+});
+
+test("compare reports a request mismatch as a bounded refusal", (t) => {
+  const dir = temp(t);
+  const before = compareInput("before");
+  const changed = afterCapture();
+  changed.rebuild_request = structuredClone(before.capture.rebuild_request);
+  const after = compareInput("after", changed);
+  const b = writeArm(dir, "before", before);
+  const a = writeArm(dir, "after", after);
+  const summary = path.join(dir, "summary.json");
+  const result = spawnOracle(["compare", b, a, summary]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr.trim(), /^AC106-REFUSE request_digest_mismatch step=compare elapsed=[0-9]{1,5}\.[0-9]{6}$/);
+  assert(!fs.existsSync(summary));
 });
 
 const samePair = key(input, target);
