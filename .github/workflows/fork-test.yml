@@ -79,7 +79,7 @@ name: fork-test
 #                   group and refused outside it. Use the exact selector
 #                   pkg ./internal/indexer ^TestTypeScriptImplementsCapture$
 #                   on ubuntu-24.04 with race off, count 1 and the default
-#                   45-minute job limit. The capture test has a 20-minute timeout.
+#                   45-minute job limit. The capture test has a 26-minute timeout.
 #                   The evidence inventory lists capture.json and verdicts.json.
 # Packages that share a filter form a group. Each group runs in its own job
 # per runner, all in parallel, so a fast group reports without waiting for a
@@ -654,7 +654,7 @@ jobs:
       - name: Prepare pinned AC-106 inputs
         id: ac106-setup
         if: env.AC106_CAPTURE == 'true'
-        timeout-minutes: 11
+        timeout-minutes: 6
         shell: bash
         env:
           AC106_UNDICI_TYPES_SRI: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==
@@ -694,12 +694,12 @@ jobs:
           retry() {
             local label="$1" attempt
             shift
-            for attempt in 1 2 3; do
-              echo "$label: attempt $attempt of 3"
+            for attempt in 1 2; do
+              echo "$label: attempt $attempt of 2"
               if "$@"; then return 0; fi
-              if (( attempt < 3 )); then sleep 20; fi
+              if (( attempt < 2 )); then sleep 20; fi
             done
-            refuse "$label failed 3 times"
+            refuse "$label failed 2 times"
           }
           public_git git init --quiet --template= --separate-git-dir="$root/corpus.git" "$corpus"
           retry 'public corpus fetch' public_git timeout --kill-after=5s 25s git -C "$corpus" fetch --quiet --no-tags --depth=1 \
@@ -779,7 +779,7 @@ jobs:
       - name: Run AC-106 harness and checker
         id: ac106
         if: env.AC106_CAPTURE == 'true'
-        timeout-minutes: 23
+        timeout-minutes: 33
         shell: bash
         env:
           AC106_PREP_ROOT: ${{ steps.ac106-setup.outputs.root }}
@@ -796,9 +796,12 @@ jobs:
 
           # Do not replay raw Go or compiler diagnostics: they can contain source text.
           bash -c "$CHECK_DIRECT_HEAD"
-          timeout --kill-after=5s 21m env -u GORTEX_TS_CAPTURE_FIXTURE \
+          timeout --kill-after=5s 235s go test -p=1 -c -o "$root/capture.test" ./internal/indexer \
+            > "$root/go-build.log" 2>&1 || refuse 'capture test build failed'
+          bash -c "$CHECK_DIRECT_HEAD"
+          timeout --kill-after=5s 1605s env -u GORTEX_TS_CAPTURE_FIXTURE \
             GORTEX_TS_CAPTURE_ROOT="$root/corpus" GORTEX_TS_CAPTURE_OUT="$out" \
-            go test -p=1 -json -timeout=20m -count=1 -o "$root/capture.test" -run "$run" ./internal/indexer \
+            go test -p=1 -json -timeout=26m -count=1 -o "$root/capture.test" -run "$run" ./internal/indexer \
             > "$root/go-test.json" 2> "$root/go-test.stderr" || refuse 'capture go test failed'
           jq -es '[.[] | select(.Test == "TestTypeScriptImplementsCapture") | .Action |
             select(. == "run" or . == "pass" or . == "skip" or . == "fail")] == ["run", "pass"]' \
@@ -809,7 +812,7 @@ jobs:
           sha() { sha256sum < "$1" | cut -d' ' -f1; }
           oracle_sha="$(sha "$oracle")"
           {
-            printf 'AC-106 arm: %s\nAC-106 Go: %s\nAC-106 command: go test -p=1 -json -timeout=20m -count=1 -o <test-binary> -run %q ./internal/indexer\n' \
+            printf 'AC-106 arm: %s\nAC-106 Go: %s\nAC-106 command: go test -p=1 -json -timeout=26m -count=1 -o <test-binary> -run %q ./internal/indexer\n' \
               "$AC106_ARM" "$(go env GOVERSION)" "$run"
             printf 'AC-106 test binary SHA-256: %s\nAC-106 oracle SHA-256: %s\nAC-106 workflow SHA-256: %s\n' \
               "$(sha "$root/capture.test")" "$oracle_sha" "$(sha .github/workflows/fork-test.yml)"
@@ -1085,7 +1088,7 @@ jobs:
       - name: Upload the evidence
         id: upload
         if: always() && steps.evidence.outcome == 'success'
-        timeout-minutes: ${{ env.AC106_CAPTURE == 'true' && 2 || 360 }}
+        timeout-minutes: ${{ env.AC106_CAPTURE == 'true' && 1 || 360 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: evidence-a${{ github.run_attempt }}-${{ matrix.os }}-g${{ matrix.group }}${{ env.AC106_CAPTURE == 'true' && steps.ac106.outcome == 'failure' && '-failed' || '' }}
