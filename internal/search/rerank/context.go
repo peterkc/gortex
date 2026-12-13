@@ -44,6 +44,11 @@ type Context struct {
 	// the overlay's shadow graph just like base.
 	Graph graph.Reader
 
+	// Optional translations for a candidate view whose IDs and paths differ
+	// from Graph's keys. Adjacency and its cache stay in the graph namespace.
+	GraphNodeID   func(string) string
+	GraphFilePath func(string) string
+
 	// EdgeBatches, when set, answers prepare's two batched candidate edge
 	// reads in place of Graph. It must serve exactly the content Graph
 	// serves: the answer path sets it to a memoized reader over the same
@@ -362,6 +367,7 @@ func (c *Context) InheritEdgeCacheFrom(src *Context) {
 	c.outEdgeCache = src.outEdgeCache
 	c.inEdgeCache = src.inEdgeCache
 	c.cachePreSeeded = src.cachePreSeeded
+	c.GraphNodeID, c.GraphFilePath = src.GraphNodeID, src.GraphFilePath
 	if c.EdgeBatches == nil {
 		c.EdgeBatches = src.EdgeBatches
 	}
@@ -383,6 +389,7 @@ func (c *Context) EdgeCacheHitRate(ids []string) float64 {
 		// the bundle pre-seed promises. A half-seeded id (only one
 		// side cached) is a near-miss the prepare() pass would still
 		// have to satisfy by fetching the missing side.
+		id = c.graphNodeID(id)
 		_, hasOut := c.outEdgeCache[id]
 		_, hasIn := c.inEdgeCache[id]
 		if hasOut && hasIn {
@@ -448,7 +455,7 @@ func (c *Context) prepare(cands []*Candidate) {
 		if cand == nil || cand.Node == nil {
 			continue
 		}
-		c.candidateIDs[cand.Node.ID] = struct{}{}
+		c.candidateIDs[c.graphNodeID(cand.Node.ID)] = struct{}{}
 		ids = append(ids, cand.Node.ID)
 	}
 	if timing != nil {
@@ -526,8 +533,9 @@ func (c *Context) prepare(cands []*Candidate) {
 	// only the uncovered tail and merge into the existing cache.
 	// Skipped when Graph is nil or EdgeSummaries already supplies the reductions.
 	if c.Graph != nil && c.EdgeSummaries == nil && len(ids) > 0 {
-		missingOut := missingEdgeIDs(ids, c.outEdgeCache)
-		missingIn := missingEdgeIDs(ids, c.inEdgeCache)
+		graphIDs := c.graphNodeIDs(ids)
+		missingOut := missingEdgeIDs(graphIDs, c.outEdgeCache)
+		missingIn := missingEdgeIDs(graphIDs, c.inEdgeCache)
 		// Backfill — when the cache already covers everything, both
 		// missing slices are empty and no cgo round-trip fires.
 		var batches interface {
@@ -594,7 +602,8 @@ func (c *Context) prepare(cands []*Candidate) {
 			summary := c.EdgeSummaries[id]
 			fi, fo = summary.InDegree, summary.OutDegree
 		} else {
-			fi, fo = len(c.inEdgeCache[id]), len(c.outEdgeCache[id])
+			key := c.graphNodeID(id)
+			fi, fo = len(c.inEdgeCache[key]), len(c.outEdgeCache[key])
 		}
 		c.fanInMax = max(c.fanInMax, fi)
 		c.fanOutMax = max(c.fanOutMax, fo)
@@ -665,7 +674,7 @@ func (c *Context) computeCentrality(cands []*Candidate) {
 				candidateIDs = append(candidateIDs, cand.Node.ID)
 			}
 		}
-		c.centralityReceipt = c.BatchedCentrality(seeds, candidateIDs)
+		c.centralityReceipt = c.BatchedCentrality(c.graphNodeIDs(seeds), c.graphNodeIDs(candidateIDs))
 		raw = c.centralityReceipt.Scores
 		c.centralityReceipt.Scores = nil
 	} else {
@@ -722,6 +731,7 @@ func missingEdgeIDs(ids []string, cache map[string][]*graph.Edge) []string {
 // accessor instead of calling Graph directly so the batched-fetch
 // invariant holds.
 func (c *Context) outEdges(nodeID string) []*graph.Edge {
+	nodeID = c.graphNodeID(nodeID)
 	if c.outEdgeCache != nil {
 		if edges, ok := c.outEdgeCache[nodeID]; ok {
 			return edges
@@ -736,6 +746,7 @@ func (c *Context) outEdges(nodeID string) []*graph.Edge {
 // inEdges is the inbound sibling of outEdges. See that doc-comment
 // for the contract.
 func (c *Context) inEdges(nodeID string) []*graph.Edge {
+	nodeID = c.graphNodeID(nodeID)
 	if c.inEdgeCache != nil {
 		if edges, ok := c.inEdgeCache[nodeID]; ok {
 			return edges
@@ -745,6 +756,24 @@ func (c *Context) inEdges(nodeID string) []*graph.Edge {
 		return nil
 	}
 	return c.Graph.GetInEdges(nodeID)
+}
+
+func (c *Context) graphNodeID(id string) string {
+	if c.GraphNodeID != nil {
+		return c.GraphNodeID(id)
+	}
+	return id
+}
+
+func (c *Context) graphNodeIDs(ids []string) []string {
+	if c.GraphNodeID == nil {
+		return ids
+	}
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = c.graphNodeID(id)
+	}
+	return keys
 }
 
 // churnFor consults the ChurnOf hook, then Node.Meta["churn"], then

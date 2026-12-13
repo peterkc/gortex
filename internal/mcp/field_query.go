@@ -136,10 +136,6 @@ func normalizeLang(l string) string {
 // synthetic global external), so a repo clause can only exclude it
 // vacuously.
 func applyFieldFilters(nodes []*graph.Node, fq fieldQuery) []*graph.Node {
-	return applyFieldFiltersWithSearchPrefix(nodes, fq, nil)
-}
-
-func applyFieldFiltersWithSearchPrefix(nodes []*graph.Node, fq fieldQuery, read *rebuildRead) []*graph.Node {
 	lang := normalizeLang(fq.Lang)
 	path := strings.ToLower(strings.TrimSpace(fq.Path))
 	repo := strings.TrimSpace(fq.Repo)
@@ -155,16 +151,8 @@ func applyFieldFiltersWithSearchPrefix(nodes []*graph.Node, fq fieldQuery, read 
 		if lang != "" && strings.ToLower(n.Language) != lang {
 			continue
 		}
-		if path != "" {
-			filePath := n.FilePath
-			if read != nil {
-				row := *n
-				read.projectSearchRowIdentity(&row)
-				filePath = row.FilePath
-			}
-			if !strings.Contains(strings.ToLower(filePath), path) {
-				continue
-			}
+		if path != "" && !strings.Contains(strings.ToLower(n.FilePath), path) {
+			continue
 		}
 		if repo != "" && n.RepoPrefix != "" && n.RepoPrefix != repo {
 			continue

@@ -668,6 +668,11 @@ func (e *Engine) GatherSymbolCandidatesContext(ctx context.Context, query string
 		cands = kept
 	}
 
+	if project := opts.SearchProjectNode; project != nil {
+		for _, c := range cands {
+			c.Node = project(c.Node)
+		}
+	}
 	crossRepoRerank(cands)
 	return cands
 }

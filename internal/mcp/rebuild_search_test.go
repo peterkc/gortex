@@ -281,6 +281,17 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 		CheckoutRoot: root, searchPrefix: "a", searchWorkspace: "ws", searchProject: "proj",
 	}}
 	ctx := context.WithValue(t.Context(), rebuildReadKey{}, read)
+	assertRoundTrip := func(t *testing.T, node *graph.Node, nativeID string) {
+		t.Helper()
+		row := *node
+		read.projectSearchRowIdentity(&row)
+		require.Equal(t, nativeID, row.ID)
+		stored := *node
+		stored.ID = read.searchStoredID(nativeID)
+		require.Equal(t, node.ID, stored.ID)
+		read.projectSearchRowIdentity(&stored)
+		require.Equal(t, nativeID, stored.ID)
+	}
 	owned := &graph.Node{ID: "probe.go::Needle", FilePath: "probe.go"}
 	foreign := &graph.Node{ID: "b/probe.go::Needle", FilePath: "b/probe.go", RepoPrefix: "b"}
 	rows := (&Server{}).projectSearchRows(ctx, []*graph.Node{owned, foreign, nil})
@@ -292,6 +303,8 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 	require.Equal(t, "proj", rows[0].ProjectID)
 	require.Equal(t, foreign, rows[1])
 	require.Nil(t, rows[2])
+	assertRoundTrip(t, owned, "a/probe.go::Needle")
+	assertRoundTrip(t, foreign, foreign.ID)
 	require.False(t, strings.HasPrefix(owned.ID, "a/"), "snapshot row must not be mutated")
 
 	t.Run("global", func(t *testing.T) {
@@ -302,6 +315,7 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 		global := &graph.Node{ID: "external-call::dep::example.invalid/lib", FilePath: "external-call::dep:example.invalid/lib"}
 		got := srv.projectSearchRows(ctx, []*graph.Node{global})
 		require.Equal(t, []*graph.Node{global}, got, "unowned attribution is ambiguous with two repositories")
+		assertRoundTrip(t, global, global.ID)
 	})
 	t.Run("pathless_attribution", func(t *testing.T) {
 		for _, node := range []*graph.Node{
@@ -314,12 +328,14 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 		} {
 			got := (&Server{}).projectSearchRows(ctx, []*graph.Node{node})[0]
 			require.Equal(t, node, got, node.ID)
+			assertRoundTrip(t, node, node.ID)
 		}
 	})
 	t.Run("extracted_config_key", func(t *testing.T) {
 		extracted := &graph.Node{ID: "cfg::env::PORT", FilePath: "settings.go", Kind: graph.KindConfigKey, Language: "go"}
 		got := (&Server{}).projectSearchRows(ctx, []*graph.Node{extracted})[0]
 		require.Equal(t, "a/"+extracted.ID, got.ID)
+		assertRoundTrip(t, extracted, "a/"+extracted.ID)
 	})
 	t.Run("unowned_absolute_path", func(t *testing.T) {
 		lookupRoot := t.TempDir()
@@ -330,5 +346,23 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 		rows := srv.projectSearchRows(ctx, []*graph.Node{pathless, synthetic})
 		require.Equal(t, pathless, rows[0])
 		require.Equal(t, filepath.Join(lookupRoot, synthetic.FilePath), rows[1].AbsoluteFilePath)
+		assertRoundTrip(t, pathless, pathless.ID)
+		assertRoundTrip(t, synthetic, synthetic.ID)
+	})
+	t.Run("stdlib", func(t *testing.T) {
+		for _, n := range []*graph.Node{
+			{ID: "module::go:fmt", Kind: graph.KindModule, Language: "go", Meta: map[string]any{"role": "stdlib"}},
+			{ID: "stdlib::fmt::Println", Kind: graph.KindFunction, Language: "go"},
+		} {
+			assertRoundTrip(t, n, "a::"+n.ID)
+		}
+	})
+	t.Run("canonical_contract", func(t *testing.T) {
+		contract := &graph.Node{ID: "http::GET::/example", Kind: graph.KindContract, Language: "contract", FilePath: "probe.go"}
+		assertRoundTrip(t, contract, contract.ID)
+		// A repository whose name is also a contract scheme is not an ID prefix here.
+		readWithSchemePrefix := *read
+		readWithSchemePrefix.checkout.searchPrefix = "http"
+		require.Equal(t, contract.ID, readWithSchemePrefix.searchStoredID(contract.ID))
 	})
 }

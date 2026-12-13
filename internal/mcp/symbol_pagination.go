@@ -447,10 +447,13 @@ func (s *Server) publishSymbolPage(ctx context.Context, req mcplib.CallToolReque
 	}()
 	var encodedRanks []map[string]any
 	if req.GetBool("debug", false) {
-		encodedRanks = encodeRerankBreakdown(ctx, ranks, s.engineFor(ctx).Rerank())
+		encodedRanks = encodeRerankBreakdown(ranks, s.engineFor(ctx).Rerank())
+	}
+	if read := rebuildReadFromContext(ctx); read == nil || read.checkout.searchPrefix == "" {
+		nodes = s.withAbsPaths(ctx, nodes)
 	}
 	candidates := make([]symbolPageCandidate, 0, len(nodes))
-	for index, node := range s.projectSearchRows(ctx, nodes) {
+	for index, node := range nodes {
 		if node == nil || node.ID == "" {
 			continue
 		}

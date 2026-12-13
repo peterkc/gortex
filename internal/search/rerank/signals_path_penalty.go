@@ -101,6 +101,9 @@ func (PathPenaltySignal) Contribute(_ string, c *Candidate, ctx *Context) float6
 // penalty rather than a spurious one.
 func generatedPeerExists(ctx *Context, fp string) bool {
 	for _, peer := range excludes.GeneratedPeerPaths(fp) {
+		if ctx.GraphFilePath != nil {
+			peer = ctx.GraphFilePath(peer)
+		}
 		if len(ctx.Graph.GetFileNodes(peer)) > 0 {
 			return true
 		}
