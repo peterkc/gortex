@@ -26,20 +26,25 @@ func (s *Server) buildRerankContext(ctx context.Context, query string) *rerank.C
 // classes while preserving the same cosine provider once it is warm. The
 // loading class does not alter the inner/outer pipeline's ranking-class timing.
 func (s *Server) buildSymbolRerankContext(ctx context.Context, query string, loadingClass rerank.QueryClass) *rerank.Context {
+	loadedOnly := isIdentifierClass(loadingClass)
+	getEmbedder := func() embedding.Provider {
+		if s.symbolRerankEmbedder != nil {
+			return s.symbolRerankEmbedder(loadedOnly)
+		}
+		if loadedOnly {
+			return embedding.LoadedSharedCodeEmbedder()
+		}
+		return embedding.SharedCodeEmbedder()
+	}
 	if read := rebuildReadFromContext(ctx); read != nil {
 		repo, project := s.sessionLocality(ctx)
 		rctx := &rerank.Context{Graph: read.snapshot, RepoPrefix: repo, ProjectID: project}
-		if read.checkout.searchPrefix != "" {
-			s.setQueryRerankSignals(rctx, query)
-			rctx.BatchedCentrality = func(seeds, ids []string) rerank.CentralityResult {
-				return s.rerankBoundedCentrality(ctx, seeds, ids)
-			}
+		if read.selectedSearch() {
+			s.setLearnedRerankSignals(rctx, query)
+			s.setBoundedRerankCentrality(ctx, rctx)
+			setSymbolSemanticCosine(ctx, rctx, query, getEmbedder)
 		}
 		return rctx
-	}
-	getEmbedder := embedding.SharedCodeEmbedder
-	if isIdentifierClass(loadingClass) {
-		getEmbedder = embedding.LoadedSharedCodeEmbedder
 	}
 	return s.buildRerankContextWithEmbedder(ctx, query, getEmbedder)
 }
@@ -60,8 +65,7 @@ func (s *Server) buildRerankContextWithEmbedder(ctx context.Context, query strin
 		rctx.EdgeBatches = edges
 	}
 
-	s.setQueryRerankSignals(rctx, query)
-	s.setLearnedRerankSignals(rctx)
+	s.setLearnedRerankSignals(rctx, query)
 	setSymbolSemanticCosine(ctx, rctx, query, getEmbedder)
 	return rctx
 }
@@ -95,7 +99,10 @@ func (s *Server) setBoundedRerankCentrality(ctx context.Context, rctx *rerank.Co
 	}
 }
 
-func (s *Server) setLearnedRerankSignals(rctx *rerank.Context) {
+func (s *Server) setLearnedRerankSignals(rctx *rerank.Context, query string) {
+	// These daemon caches are keyed in Native coordinates. Selected search
+	// has already projected the candidate IDs and paths; the inverse hooks
+	// are for graph reads only.
 	if s.frecency != nil && s.frecency.HasData() {
 		ft := s.frecency
 		rctx.FrecencyBoostOf = func(id string) float64 { return ft.BoostFor(id) }
@@ -108,19 +115,13 @@ func (s *Server) setLearnedRerankSignals(rctx *rerank.Context) {
 		}
 	}
 
-	// Centrality is built from a capped candidate-seeded neighborhood when
-	// Prepare knows the complete result batch. This avoids restoring the
-	// whole-graph CSR for every interactive search.
-
 	// Co-change feeds the rerank pipeline once the git-history mine
 	// has run (lazily, on the first find_co_changing_symbols call, or
 	// from an enriched snapshot). Until then the signal sits at 0.
 	if s.hasCoChangeData() {
 		rctx.CoChangeOf = s.coChangeScores
 	}
-}
 
-func (s *Server) setQueryRerankSignals(rctx *rerank.Context, query string) {
 	if s.combo != nil {
 		// The combo boost fuses two stores: the exact whole-query
 		// index (BoostMap) and the per-keyword association index
