@@ -74,6 +74,22 @@ func (r *daemonRebuildRoutes) start(ctx context.Context, root string, cfg config
 	})
 }
 
+func (s *daemonState) startRegisteredRebuildRoute(ctx context.Context, root, prefix string, loadErr error, logger *zap.Logger) {
+	meta := s.multiIndexer.GetMetadata(prefix)
+	err := loadErr
+	switch {
+	case err != nil:
+	case meta == nil:
+		err = fmt.Errorf("repository metadata missing for %q", prefix)
+	case !pathkey.EqualPaths(root, meta.RootPath):
+		err = fmt.Errorf("registered root %q does not match", meta.RootPath)
+	default:
+		s.rebuild.start(ctx, meta.RootPath, s.configManager.GetRepoConfig(prefix).Index, logger)
+		return
+	}
+	logger.Warn("daemon: skipped checked rebuild route start", zap.String("root", root), zap.Error(err))
+}
+
 func openDaemonRebuildRoute(ctx context.Context, root string) (*store_pebble.LiveRoute, string, string, error) {
 	observed, err := indexer.ObserveRebuildCheckout(ctx, root)
 	if err != nil {
@@ -95,6 +111,8 @@ func openDaemonRebuildRoute(ctx context.Context, root string) (*store_pebble.Liv
 	route, err := store_pebble.OpenLiveRoute(dir, observed, indexer.VerifyRebuildFrozenInputs)
 	return route, exe, leases, err
 }
+
+func (r *daemonRebuildRoutes) isSelected(root string) bool { return r.selected[root] != nil }
 
 func (r *daemonRebuildRoutes) pin(ctx context.Context, root string) (gortexmcp.RebuildSnapshotPin, error) {
 	entry := r.selected[root]

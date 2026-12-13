@@ -35,7 +35,9 @@ type RepoEntry struct {
 	Path string `mapstructure:"path" yaml:"path"`
 	Name string `mapstructure:"name" yaml:"name,omitempty"`
 	Ref  string `mapstructure:"ref"  yaml:"ref,omitempty"`
-	// RebuildFull serves this checkout from a checked Full rebuild instead of the regular index.
+	// RebuildFull tells the daemon to serve repo-scoped symbol search for this
+	// checkout from its checked Full head. The daemon reads it only at startup.
+	// Non-daemon servers ignore it.
 	RebuildFull bool `mapstructure:"rebuild_full" yaml:"rebuild_full,omitempty"`
 	// Exclude adds repo-specific ignore patterns layered on top of the
 	// global Exclude list (gitignore semantics).

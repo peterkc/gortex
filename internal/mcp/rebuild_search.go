@@ -24,6 +24,95 @@ type admittedSearchScope struct {
 func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequest) (admittedSearchScope, error) {
 	q := leaf.GetString("query", "")
 	fq := parseFieldQuery(q)
+	if err := s.validateRebuildSearchSelectors(leaf, q); err != nil {
+		if s.searchTouchesRebuild(ctx, leaf, q) {
+			return admittedSearchScope{}, err
+		}
+		return admittedSearchScope{}, nil
+	}
+	resolved, err := s.resolveScopeForRequest(ctx, requestWithInlineScopeClauses(leaf, fq), IntentLocate)
+	if err != nil {
+		// The Native resolver owns ordinary scope errors.
+		return admittedSearchScope{}, nil
+	}
+	prefix := rebuildSearchRepo(resolved, leaf.GetString("repo", ""), fq.Repo)
+	root := s.selectedSearchRoot(prefix)
+	if root == "" {
+		return admittedSearchScope{}, nil
+	}
+	checkout, found, err := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
+	if err != nil || !found || !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
+		return admittedSearchScope{}, nil
+	}
+	return admittedSearchScope{resolved: resolved, root: root, prefix: prefix}, nil
+}
+
+// Explicitly broad requests stay Native even if the scope resolves to one repo.
+func rebuildSearchRepo(resolved ResolvedScope, repoArg, inlineRepo string) string {
+	repo := strings.TrimSpace(repoArg)
+	if repo == "" {
+		repo = inlineRepo
+	}
+	prefix, repoScope := strings.CutPrefix(resolved.Applied, "repo:")
+	if repo == "*" || !repoScope || len(resolved.RepoAllow) != 1 || !resolved.RepoAllow[prefix] {
+		return ""
+	}
+	return prefix
+}
+
+func (s *Server) selectedSearchRoot(prefix string) string {
+	if prefix != "" && s.multiIndexer != nil && s.isRebuildSearchSelected != nil {
+		if meta := s.multiIndexer.GetMetadata(prefix); meta != nil {
+			root := pathkey.CanonicalExistingRoot(meta.RootPath)
+			if s.isRebuildSearchSelected(root) {
+				return root
+			}
+		}
+	}
+	return ""
+}
+
+// Check raw selectors independently: an early validation error must not hide
+// a selected checkout named later in the query or in a different selector.
+func (s *Server) searchTouchesRebuild(ctx context.Context, leaf mcp.CallToolRequest, q string) bool {
+	selectedRepo := func(repo string) bool { return s.selectedSearchRoot(s.resolveRepoPrefix(repo)) != "" }
+	selectedSet := func(repos map[string]bool) bool {
+		for prefix := range repos {
+			if s.selectedSearchRoot(prefix) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	selectedProject := func(project string) bool {
+		allowed, _ := s.resolveRepoFilterArgs("", strings.TrimSpace(project), "", false)
+		return selectedSet(allowed)
+	}
+	home, _ := s.sessionLocality(ctx)
+	if s.selectedSearchRoot(home) != "" || selectedRepo(strings.TrimSpace(leaf.GetString("repo", ""))) || selectedProject(leaf.GetString("project", "")) {
+		return true
+	}
+	for _, tok := range strings.Fields(q) {
+		key, val, _ := strings.Cut(tok, ":")
+		if val != "" && (strings.EqualFold(key, "repo") && selectedRepo(val) || strings.EqualFold(key, "project") && selectedProject(val)) {
+			return true
+		}
+	}
+	if ref := strings.TrimSpace(leaf.GetString("ref", "")); ref != "" {
+		allowed, _ := s.resolveRepoFilterArgs("", "", ref, false)
+		if selectedSet(allowed) {
+			return true
+		}
+	}
+	if named := strings.TrimSpace(leaf.GetString("scope", "")); named != "" && !gitDiffScopes[named] {
+		if scope, ok := s.lookupScope(named); ok {
+			return selectedSet(s.scopeRepoSet(scope))
+		}
+	}
+	return false
+}
+
+func (s *Server) validateRebuildSearchSelectors(leaf mcp.CallToolRequest, q string) error {
 	// Inline clauses are last-wins in ordinary field parsing. Check every
 	// selector before merging it with the explicit argument or clamping it.
 	repo, project := strings.TrimSpace(leaf.GetString("repo", "")), strings.TrimSpace(leaf.GetString("project", ""))
@@ -35,7 +124,7 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 	}
 	repoPrefix := normalizeRepo(repo)
 	if repo != "" && repoPrefix == "" {
-		return admittedSearchScope{}, fmt.Errorf("unknown repository %q", repo)
+		return fmt.Errorf("unknown repository %q", repo)
 	}
 	for _, tok := range strings.Fields(q) {
 		key, val, ok := strings.Cut(tok, ":")
@@ -46,15 +135,15 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 		case "repo":
 			prefix := normalizeRepo(val)
 			if prefix == "" {
-				return admittedSearchScope{}, fmt.Errorf("unknown repository %q", val)
+				return fmt.Errorf("unknown repository %q", val)
 			}
 			if repoPrefix != "" && prefix != repoPrefix {
-				return admittedSearchScope{}, fmt.Errorf("search names conflicting repositories")
+				return fmt.Errorf("search names conflicting repositories")
 			}
 			repoPrefix = prefix
 		case "project":
 			if project != "" && val != project {
-				return admittedSearchScope{}, fmt.Errorf("search names conflicting projects")
+				return fmt.Errorf("search names conflicting projects")
 			}
 			project = val
 		}
@@ -62,44 +151,35 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 	ref := strings.TrimSpace(leaf.GetString("ref", ""))
 	named := strings.TrimSpace(leaf.GetString("scope", ""))
 	if named != "" && !gitDiffScopes[named] && (repoPrefix != "" || project != "" || ref != "") {
-		return admittedSearchScope{}, fmt.Errorf("saved search scope cannot be combined with repo, project or ref")
+		return fmt.Errorf("saved search scope cannot be combined with repo, project or ref")
 	}
 	if repoPrefix != "" && (project != "" || ref != "") {
 		// The ordinary resolver short-circuits on a repo argument. Check
 		// the other raw selectors before it can narrow them away.
 		allowed, err := s.resolveRepoFilterArgs("", project, ref, false)
 		if err != nil {
-			return admittedSearchScope{}, err
+			return err
 		}
 		if repoPrefix != "*" && !allowed[repoPrefix] {
-			return admittedSearchScope{}, fmt.Errorf("repo, project and ref do not select the same checkout")
+			return fmt.Errorf("repo, project and ref do not select the same checkout")
 		}
 	}
-	resolved, err := s.resolveScopeForRequest(ctx, requestWithInlineScopeClauses(leaf, fq), IntentLocate)
-	if err != nil {
-		return admittedSearchScope{}, err
-	}
-	out := admittedSearchScope{resolved: resolved}
-	// Only a repo scope can select Full here. A workspace or wildcard
-	// stays Native even when it happens to contain just one checkout.
-	if len(resolved.RepoAllow) != 1 || repoPrefix == "*" || s.multiIndexer == nil {
-		return out, nil
-	}
-	prefix := strings.TrimPrefix(resolved.Applied, "repo:")
-	if prefix == resolved.Applied || !resolved.RepoAllow[prefix] {
-		return out, nil
-	}
-	if meta := s.multiIndexer.GetMetadata(prefix); meta != nil {
-		out.root, out.prefix = pathkey.CanonicalExistingRoot(meta.RootPath), prefix
-	}
-	return out, nil
+	return nil
 }
 
 func (s *Server) resolveSearchScope(ctx context.Context, leaf mcp.CallToolRequest, fq fieldQuery) (ResolvedScope, *mcp.CallToolResult) {
-	if scope, ok := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope); ok {
+	if scope, ok := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope); ok && scope.root != "" {
 		return scope.resolved, nil
 	}
 	return s.resolveScope(ctx, requestWithInlineScopeClauses(leaf, fq), IntentLocate)
+}
+
+// searchRowPrefix is the Native wire prefix for a row owned by the leased checkout.
+func (r *rebuildRead) searchRowPrefix(row *graph.Node) string {
+	if r != nil && row.RepoPrefix == r.checkout.RepoPrefix {
+		return r.checkout.searchPrefix
+	}
+	return ""
 }
 
 // Apply Native spelling only to response copies, after owner authorization.
@@ -110,12 +190,16 @@ func (s *Server) projectSearchRows(ctx context.Context, nodes []*graph.Node) []*
 	if read == nil || read.checkout.searchPrefix == "" {
 		return rows
 	}
-	prefix := read.checkout.searchPrefix
 	for _, row := range rows {
-		if row != nil && row.FilePath != "" && row.RepoPrefix == read.checkout.RepoPrefix {
+		if row == nil {
+			continue
+		}
+		if prefix := read.searchRowPrefix(row); prefix != "" {
 			row.ID = prefix + "/" + row.ID
 			row.FilePath = prefix + "/" + row.FilePath
 			row.RepoPrefix = prefix
+			row.WorkspaceID = read.checkout.searchWorkspace
+			row.ProjectID = read.checkout.searchProject
 		}
 	}
 	return rows

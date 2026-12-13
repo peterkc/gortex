@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -22,8 +23,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/daemon"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/platform"
 	"github.com/zzet/gortex/internal/testenv"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestFirstSearchOwnedDaemon(t *testing.T) {
@@ -150,7 +155,9 @@ func callFirstSearch(t *testing.T, c *daemon.Client, args map[string]any) (map[s
 	return result, body
 }
 
-func requireFirstSearchRow(t *testing.T, c *daemon.Client, args map[string]any, checkout, headID string) {
+type firstSearchAttribution struct{ workspace, project any }
+
+func requireFirstSearchRow(t *testing.T, c *daemon.Client, args map[string]any, checkout, headID string, want firstSearchAttribution) firstSearchAttribution {
 	t.Helper()
 	result, body := callFirstSearch(t, c, args)
 	require.NotEqual(t, true, result["isError"], "%#v", body)
@@ -165,15 +172,20 @@ func requireFirstSearchRow(t *testing.T, c *daemon.Client, args map[string]any, 
 	require.Equal(t, "function", row["kind"])
 	require.Equal(t, float64(3), row["start_line"])
 	require.Equal(t, "repo:a", result["_meta"].(map[string]any)["scope_applied"])
+	got := firstSearchAttribution{row["workspace_id"], row["project_id"]}
 	if headID == "" {
 		require.NotContains(t, body, "freshness")
-		return
+		require.Equal(t, firstSearchAttribution{"a", "a"}, got)
+		return got
 	}
+	require.Equal(t, want.workspace, got.workspace, "workspace_id")
+	require.Equal(t, want.project, got.project, "project_id")
 	freshness := body["freshness"].(map[string]any)
 	require.Equal(t, headID, freshness["head_id"])
 	require.Equal(t, "search", freshness["stage"])
 	require.Equal(t, []any{}, freshness["pending"])
 	require.Equal(t, "full", body["index"].(map[string]any)["profile"])
+	return got
 }
 
 func requireFirstSearchRefusal(t *testing.T, c *daemon.Client, args map[string]any, code string) {
@@ -214,6 +226,86 @@ func firstSearchNativeRows(t *testing.T, root string) []string {
 	return out
 }
 
+func firstSearchGit(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	opts := []string{"-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull}
+	b, err := exec.Command("git", append(opts, args...)...).CombinedOutput()
+	require.NoError(t, err, "%s", b)
+	return strings.TrimSpace(string(b))
+}
+
+func TestDaemonRebuildStateLocation(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	firstSearchGit(t, root, "init", "-q", "-b", "main")
+	firstSearchGit(t, root, "commit", "-q", "--allow-empty", "-m", "fixture")
+	for _, tc := range []struct {
+		name, data string
+		refused    bool
+	}{
+		{"inside", filepath.Join(root, "private"), true},
+		{"outside", root + "-state", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_DATA_HOME", tc.data)
+			route, _, leases, err := openDaemonRebuildRoute(t.Context(), root)
+			if route != nil {
+				t.Cleanup(func() { require.NoError(t, route.Stop()) })
+			}
+			if tc.refused {
+				require.ErrorContains(t, err, "state must be outside")
+				require.NoDirExists(t, tc.data)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, route)
+			require.DirExists(t, leases)
+		})
+	}
+}
+
+func TestDaemonRebuildStartsOnlyRegisteredRoot(t *testing.T) {
+	f := newWarmupWALRetryFixture(t, "a", "b")
+	for _, entry := range f.state.configManager.Global().Repos {
+		_, err := f.mi.TrackRepo(entry)
+		require.NoError(t, err)
+	}
+	a := f.mi.GetMetadata("a").RootPath
+	keyA, keyB := pathkey.CanonicalExistingRoot(a), pathkey.CanonicalExistingRoot(f.mi.GetMetadata("b").RootPath)
+	for _, tc := range []struct {
+		name, prefix, refusal string
+		loadErr               error
+	}{
+		{"matching_metadata", "a", "", nil},
+		{"missing_metadata", "missing", "metadata missing", nil},
+		{"different_root", "b", "does not match", nil},
+		{"load_error", "a", "test load failure", errors.New("test load failure")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.WarnLevel)
+			logger := zap.New(core)
+			// An attempted open stops at ObserveRebuildCheckout: these indexed roots have no Git metadata.
+			f.state.rebuild = newDaemonRebuildRoutes(&config.GlobalConfig{Repos: []config.RepoEntry{
+				{Path: keyA, RebuildFull: true}, {Path: keyB, RebuildFull: true},
+			}})
+			f.state.startRegisteredRebuildRoute(t.Context(), a, tc.prefix, tc.loadErr, logger)
+			f.state.rebuild.stop(logger)
+			_, pinErr := f.state.rebuild.pin(t.Context(), keyA)
+			if tc.refusal == "" {
+				require.Error(t, f.state.rebuild.selected[keyA].openErr, "matching checkout should have attempted to open")
+				return
+			}
+			require.ErrorIs(t, pinErr, store_pebble.ErrStaleBase)
+			require.NoError(t, f.state.rebuild.selected[keyA].openErr, "rejected checkout must not start")
+			require.NoError(t, f.state.rebuild.selected[keyB].openErr, "mismatched metadata must not start the other root")
+			entries := logs.FilterMessage("daemon: skipped checked rebuild route start").All()
+			require.Len(t, entries, 1, "expected the skip diagnostic; no route should start")
+			require.Equal(t, a, entries[0].ContextMap()["root"])
+			require.Contains(t, entries[0].ContextMap()["error"], tc.refusal)
+		})
+	}
+}
+
 func TestRebuildB4FirstSearch(t *testing.T) {
 	root, err := filepath.EvalSymlinks(testenv.ShortTempDir(t))
 	require.NoError(t, err)
@@ -226,13 +318,9 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 	require.NoError(t, os.MkdirAll(cwd, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(a, "go.mod"), []byte("module example.invalid/b4first\n\ngo 1.23\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(a, "probe.go"), []byte("package b4first\n\nfunc B4FirstSearchNeedle() int { return 42 }\nfunc FixtureCursorAlpha() {}\nfunc FixtureCursorBeta() {}\n"), 0o600))
-	git := func(args ...string) string {
-		t.Helper()
-		opts := []string{"-C", a, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull}
-		b, err := exec.Command("git", append(opts, args...)...).CombinedOutput()
-		require.NoError(t, err, "%s", b)
-		return strings.TrimSpace(string(b))
-	}
+	require.NoError(t, os.Mkdir(filepath.Join(a, "internal"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(a, "internal", "path.go"), []byte("package internal\n\nfunc B4FirstPathNeedle() {}\n"), 0o600))
+	git := func(args ...string) string { return firstSearchGit(t, a, args...) }
 	git("init", "-q", "-b", "b4-fixture")
 	git("add", ".")
 	git("commit", "-q", "-m", "fixture")
@@ -244,10 +332,11 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 	cfg := fmt.Sprintf("repos:\n  - path: %q\n    name: a\n", a)
 	require.NoError(t, os.WriteFile(global, []byte(cfg), 0o600))
 	search := map[string]any{"operation": "symbols", "query": firstSearchNeedle, "assist": "off", "format": "json"}
+	var nativeAttribution firstSearchAttribution
 	if !t.Run("native_default_off", func(t *testing.T) {
 		native := startFirstSearchDaemon(t, root, cwd, "native")
 		native.awaitLog(t, "daemon: graph queryable")
-		requireFirstSearchRow(t, native.session(t), search, a, "")
+		nativeAttribution = requireFirstSearchRow(t, native.session(t), search, a, "", firstSearchAttribution{})
 		native.stop(t)
 	}) {
 		return
@@ -297,9 +386,35 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 	require.Regexp(t, `^[a-f0-9]{64}$`, lines[1])
 	require.NotEqual(t, lines[1], lines[0])
 	require.NotEqual(t, strings.ReplaceAll(filepath.Base(head), "-", ""), lines[0])
-	if !t.Run("checked_full", func(t *testing.T) { requireFirstSearchRow(t, c, search, a, lines[0]) }) {
+	if !t.Run("checked_full", func(t *testing.T) { requireFirstSearchRow(t, c, search, a, lines[0], nativeAttribution) }) {
 		return
 	}
+	for _, path := range []string{"a/internal", "internal"} {
+		t.Run("inline_path/"+path, func(t *testing.T) {
+			args := map[string]any{"operation": "symbols", "query": "B4FirstPathNeedle path:" + path, "assist": "off", "format": "json"}
+			result, body := callFirstSearch(t, c, args)
+			require.NotEqual(t, true, result["isError"], "%#v", body)
+			require.NotContains(t, body, "filters_relaxed")
+			require.Equal(t, lines[0], body["freshness"].(map[string]any)["head_id"])
+			rows := body["results"].([]any)
+			require.Len(t, rows, 1)
+			require.Equal(t, "a/internal/path.go::B4FirstPathNeedle", rows[0].(map[string]any)["id"])
+		})
+	}
+	t.Run("debug_ids", func(t *testing.T) {
+		for _, offset := range []int{0, 1} {
+			t.Run(strconv.Itoa(offset), func(t *testing.T) {
+				args := map[string]any{"operation": "symbols", "query": "FixtureCursor", "assist": "off", "format": "json", "debug": true, "limit": 1, "offset": offset}
+				result, body := callFirstSearch(t, c, args)
+				require.NotEqual(t, true, result["isError"], "%#v", body)
+				rows, ranks := body["results"].([]any), body["rerank"].([]any)
+				require.Len(t, rows, 1)
+				require.Len(t, ranks, 1)
+				want, got := rows[0].(map[string]any)["id"], ranks[0].(map[string]any)["id"]
+				require.Equal(t, want, got, "debug row wire ID at offset %d", offset)
+			})
+		}
+	})
 	t.Run("failed_open", func(t *testing.T) {
 		cursorSearch := map[string]any{"operation": "symbols", "query": "FixtureCursor", "assist": "off", "format": "json", "limit": 1}
 		first, body := callFirstSearch(t, c, cursorSearch)
@@ -320,7 +435,7 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 		}) {
 			return
 		}
-		requireFirstSearchRow(t, c, search, a, lines[0])
+		requireFirstSearchRow(t, c, search, a, lines[0], nativeAttribution)
 		d.stop(t)
 		if !t.Run("cold", func(t *testing.T) {
 			backup := filepath.Join(root, "saved-head")
@@ -344,7 +459,7 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 		restored := startFirstSearchDaemon(t, root, cwd, "restored")
 		restored.awaitLog(t, "daemon: graph queryable")
 		restored.awaitLog(t, "daemon: checked rebuild route ready")
-		requireFirstSearchRow(t, restored.session(t), search, a, lines[0])
+		requireFirstSearchRow(t, restored.session(t), search, a, lines[0], nativeAttribution)
 		restored.stop(t)
 		require.Equal(t, []string{sidecar}, serving(t))
 		again, err := os.ReadFile(sidecar)

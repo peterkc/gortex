@@ -79,12 +79,13 @@ type SharedServerConfig struct {
 	Watch       bool   // filesystem watcher / incremental reindex
 
 	// Entry-point-resolved options (not part of the authoritative surface).
-	Config            *config.Config       // loaded .gortex.yaml (required)
-	Global            *config.GlobalConfig // loaded ~/.gortex/config.yaml
-	Logger            *zap.Logger
-	Version           string
-	MigrationObserver storage.MigrationObserver
-	PinRebuildSearch  gortexmcp.RebuildSearchOpener
+	Config                  *config.Config       // loaded .gortex.yaml (required)
+	Global                  *config.GlobalConfig // loaded ~/.gortex/config.yaml
+	Logger                  *zap.Logger
+	Version                 string
+	MigrationObserver       storage.MigrationObserver
+	PinRebuildSearch        gortexmcp.RebuildSearchOpener
+	IsRebuildSearchSelected func(string) bool
 	// Set only by the acceptance-tagged per-invocation configurator.
 	upgradeHook    backend.UpgradeHook
 	Embedder       EmbedderRequest
@@ -897,16 +898,17 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 	}
 	scopeIntentDefaults := conf.Scope.IntentDefaults
 	multiOpts := []gortexmcp.MultiRepoOptions{{
-		EditAckMode:         conf.Edit.Ack,
-		MultiIndexer:        mi,
-		ConfigManager:       cm,
-		CheckoutLifecycle:   s.CheckoutLifecycle,
-		ActiveProject:       cfg.ActiveProject,
-		ScopeWorkspace:      cfg.ScopeWorkspace,
-		ScopeProject:        cfg.ScopeProject,
-		ToolPolicy:          &toolPolicyCfg,
-		ScopeIntentDefaults: &scopeIntentDefaults,
-		PinRebuildSearch:    cfg.PinRebuildSearch,
+		EditAckMode:             conf.Edit.Ack,
+		MultiIndexer:            mi,
+		ConfigManager:           cm,
+		CheckoutLifecycle:       s.CheckoutLifecycle,
+		ActiveProject:           cfg.ActiveProject,
+		ScopeWorkspace:          cfg.ScopeWorkspace,
+		ScopeProject:            cfg.ScopeProject,
+		ToolPolicy:              &toolPolicyCfg,
+		ScopeIntentDefaults:     &scopeIntentDefaults,
+		PinRebuildSearch:        cfg.PinRebuildSearch,
+		IsRebuildSearchSelected: cfg.IsRebuildSearchSelected,
 	}}
 
 	eng := query.NewEngine(g)

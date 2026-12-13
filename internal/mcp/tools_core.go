@@ -1987,7 +1987,13 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	if offset == 0 && !isCompact(req) && !s.isGCX(ctx, req) && !s.isTOON(ctx, req) {
 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
 	}
-	pathFilter := s.resolvePathFilter(req, fq)
+	pathQuery := fq
+	if read != nil && read.checkout.searchPrefix != "" {
+		// The anchored retrieval filter uses repo-relative paths. The
+		// independent inline substring test below keeps the wire spelling.
+		pathQuery.Path = strings.TrimPrefix(fq.Path, read.checkout.searchPrefix+"/")
+	}
+	pathFilter := s.resolvePathFilter(req, pathQuery)
 	if prefixes := normalizePathPrefixes(pathFilter); len(prefixes) > 0 {
 		scope.SearchPathPrefixes = prefixes
 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
@@ -2315,7 +2321,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 			cands = filterNodesByKind(cands, kindArg)
 		}
 		// lang: / path: / repo: clauses from the field-qualified syntax.
-		cands = applyFieldFilters(cands, fq)
+		cands = applyFieldFiltersWithSearchPrefix(cands, fq, read)
 		// flavor: clause / flavor param / reclassified kind: value.
 		if flavorArg != "" {
 			cands = applyFlavorFilter(cands, flavorArg)
@@ -2786,7 +2792,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		if len(pageBreakdown) > limit {
 			pageBreakdown = pageBreakdown[:limit]
 		}
-		resp["rerank"] = encodeRerankBreakdown(pageBreakdown, requestEngine.Rerank())
+		resp["rerank"] = encodeRerankBreakdown(ctx, pageBreakdown, requestEngine.Rerank())
 	}
 
 	// Per-phase Debug log line — single zap.Debug call carrying every
@@ -2866,7 +2872,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 // encodeRerankBreakdown converts a candidate slice into a JSON-ready
 // breakdown — one row per candidate carrying its final score and the
 // per-signal contributions in the canonical order.
-func encodeRerankBreakdown(cands []*rerank.Candidate, pipeline *rerank.Pipeline) []map[string]any {
+func encodeRerankBreakdown(ctx context.Context, cands []*rerank.Candidate, pipeline *rerank.Pipeline) []map[string]any {
 	if len(cands) == 0 {
 		return nil
 	}
@@ -2875,9 +2881,14 @@ func encodeRerankBreakdown(cands []*rerank.Candidate, pipeline *rerank.Pipeline)
 		weights = pipeline.Weights()
 	}
 	out := make([]map[string]any, 0, len(cands))
+	read := rebuildReadFromContext(ctx)
 	for _, c := range cands {
+		id := c.Node.ID
+		if prefix := read.searchRowPrefix(c.Node); prefix != "" {
+			id = prefix + "/" + id
+		}
 		row := map[string]any{
-			"id":    c.Node.ID,
+			"id":    id,
 			"score": roundTo(c.Score, 4),
 		}
 		if c.TextRank >= 0 {

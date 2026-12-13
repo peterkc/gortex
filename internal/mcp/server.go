@@ -142,9 +142,10 @@ type Server struct {
 	mcpServer      *server.MCPServer
 	// pinRebuildSnapshot leases the selected serving checkout for pinned
 	// rebuild reads; nil keeps the native read path.
-	pinRebuildSnapshot    func(context.Context) (RebuildSnapshotPin, error)
-	pinRebuildAllowsPilot bool
-	pinRebuildSearch      RebuildSearchOpener
+	pinRebuildSnapshot      func(context.Context) (RebuildSnapshotPin, error)
+	pinRebuildAllowsPilot   bool
+	pinRebuildSearch        RebuildSearchOpener
+	isRebuildSearchSelected func(string) bool
 	// connSessions tracks daemon-socket connections registered as live
 	// mcp-go client sessions so server-initiated notifications reach
 	// them (ConnectSession / DisconnectSession / WithClientSession in
@@ -1501,8 +1502,9 @@ type MultiRepoOptions struct {
 	PinRebuildSnapshot func(context.Context) (RebuildSnapshotPin, error)
 	// PinRebuildAllowsPilot means the owner may return pilot-marked pins.
 	// It does not admit any request; the returned pin must still be marked.
-	PinRebuildAllowsPilot bool
-	PinRebuildSearch      RebuildSearchOpener
+	PinRebuildAllowsPilot   bool
+	PinRebuildSearch        RebuildSearchOpener
+	IsRebuildSearchSelected func(string) bool
 	// Catalog pairs with g when this server builds its checkout lifecycle.
 	Catalog indexer.CheckoutCatalog
 	// EditAckMode is startup policy; empty inherits global config, then full.
@@ -1990,6 +1992,7 @@ func NewServer(engine *query.Engine, g graph.Store, idx *indexer.Indexer, watche
 		s.pinRebuildSnapshot = o.PinRebuildSnapshot
 		s.pinRebuildAllowsPilot = o.PinRebuildAllowsPilot
 		s.pinRebuildSearch = o.PinRebuildSearch
+		s.isRebuildSearchSelected = o.IsRebuildSearchSelected
 		s.multiIndexer = o.MultiIndexer
 		s.configManager = o.ConfigManager
 		s.lifecycle = o.CheckoutLifecycle

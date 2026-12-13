@@ -155,6 +155,7 @@ func (s *Server) tryRebuildRead(ctx context.Context, req mcp.CallToolRequest, fi
 		pin, err = s.pinRebuildSearch(ctx, scope.root)
 		if pin.pilot {
 			pin.searchPrefix = scope.prefix
+			pin.searchWorkspace, pin.searchProject, _, _ = s.multiIndexer.ScopeForCWD(scope.root)
 		}
 	} else {
 		if !fixture && !s.pinRebuildAllowsPilot {

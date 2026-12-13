@@ -31,9 +31,9 @@ type RebuildSnapshotPin struct {
 	ProjectID   string
 
 	// CheckoutRoot is the absolute root of this lease, not the live indexer root.
-	CheckoutRoot string
-	pilot        bool
-	searchPrefix string // wire prefix of an authorized daemon search; not a graph namespace
+	CheckoutRoot                                 string
+	pilot                                        bool
+	searchPrefix, searchWorkspace, searchProject string // wire attribution, not a graph namespace
 }
 
 type rebuildReadKey struct{}

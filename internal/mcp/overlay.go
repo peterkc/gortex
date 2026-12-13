@@ -18,7 +18,6 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graphview"
 	"github.com/zzet/gortex/internal/indexer"
-	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/viewmetrics"
 )
 
@@ -248,9 +247,6 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		heldPilot := held != nil && held.checkout.pilot
 		canOpenSearch := held == nil && s.pinRebuildSearch != nil && legacyName == "search_symbols"
 		if canOpenSearch {
-			if cwd := SessionCWDFromContext(ctx); cwd != "" {
-				ctx = WithSessionCWD(ctx, pathkey.CanonicalExistingRoot(cwd))
-			}
 			scope, err := s.resolveRebuildSearch(ctx, s.contractConsumerRequest(req))
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil

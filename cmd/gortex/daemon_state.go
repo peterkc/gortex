@@ -156,6 +156,7 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 	rebuild := newDaemonRebuildRoutes(gc)
 	if rebuild != nil {
 		sharedConfig.PinRebuildSearch = rebuild.pin
+		sharedConfig.IsRebuildSearchSelected = rebuild.isSelected
 	}
 	configureDaemonUpgradeCheckpoint(&sharedConfig, checkpoint)
 	ss, err := serverstack.NewSharedServer(sharedConfig)
@@ -855,10 +856,8 @@ func warmupDaemonStateContext(ctx context.Context, state *daemonState, logger *z
 		priorMtimes := warmupPriorMtimes(state, entry, logger)
 		pathFn, loadErr := warmupLoadRepo(batchCtx, accounting, state, entry, priorMtimes, deferrable, logger)
 		jobErr = loadErr
-		if loadErr == nil && state.rebuild != nil && entry.RebuildFull {
-			if meta := state.multiIndexer.GetMetadata(prefix); meta != nil && pathkey.EqualPaths(entry.Path, meta.RootPath) {
-				state.rebuild.start(ctx, meta.RootPath, state.configManager.GetRepoConfig(prefix).Index, logger)
-			}
+		if state.rebuild != nil && entry.RebuildFull {
+			state.startRegisteredRebuildRoute(ctx, entry.Path, prefix, loadErr, logger)
 		}
 		if deferrable && warmupWALRetryable(batchCtx, loadErr) {
 			deferred = true

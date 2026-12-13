@@ -447,7 +447,7 @@ func (s *Server) publishSymbolPage(ctx context.Context, req mcplib.CallToolReque
 	}()
 	var encodedRanks []map[string]any
 	if req.GetBool("debug", false) {
-		encodedRanks = encodeRerankBreakdown(ranks, s.engineFor(ctx).Rerank())
+		encodedRanks = encodeRerankBreakdown(ctx, ranks, s.engineFor(ctx).Rerank())
 	}
 	candidates := make([]symbolPageCandidate, 0, len(nodes))
 	for index, node := range s.projectSearchRows(ctx, nodes) {
