@@ -13,6 +13,11 @@ type NameSearchFilter struct {
 	// FullNode asks a checked snapshot to pass the full node to Accept for
 	// pathless candidates. Pathful candidates still use the fields listed above.
 	FullNode bool
+	// ProjectedID is the name sort key. Hydration still uses stored IDs.
+	ProjectedID func(*Node) string
+	// ProjectedIDLowerBound gives a minimum projected ID for any stored ID
+	// at or above the given key in byte order. Nil requires a full visit.
+	ProjectedIDLowerBound func(storedID string) string
 }
 
 func (f NameSearchFilter) Allows(n *Node) bool {

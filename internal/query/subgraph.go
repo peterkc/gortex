@@ -170,6 +170,12 @@ type QueryOptions struct {
 	// SearchProjectNode gives accepted candidates their ranking and reply
 	// identity. Retrieval and SearchNodeFilter still use stored rows.
 	SearchProjectNode func(*graph.Node) *graph.Node `json:"-"`
+	// SearchProjectedScope is the ownership predicate for the projected rows.
+	SearchProjectedScope graph.NodeScope `json:"-"`
+	// SearchProjectedID names the ordering key without changing the stored ID
+	// used for deduplication and hydration.
+	SearchProjectedID           func(*graph.Node) string `json:"-"`
+	SearchProjectedIDLowerBound func(string) string      `json:"-"`
 	// SearchPathPrefixes are normalized, repo-relative slash-boundary prefixes.
 	// Capable base backends apply them before candidate limits and hydration;
 	// SearchNodeFilter remains the authoritative filter for every channel.

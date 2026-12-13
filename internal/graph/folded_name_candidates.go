@@ -28,7 +28,8 @@ type FoldedNameCandidateSet struct {
 
 type foldedNameKey struct {
 	NodeSearchKey
-	rank int
+	sortID string
+	rank   int
 }
 
 func foldedNameBetter(a, b foldedNameKey) bool {
@@ -38,7 +39,7 @@ func foldedNameBetter(a, b foldedNameKey) bool {
 	if len(a.Name) != len(b.Name) {
 		return len(a.Name) < len(b.Name)
 	}
-	return a.ID < b.ID
+	return a.sortID < b.sortID
 }
 
 type foldedNameHeap []foldedNameKey
@@ -59,6 +60,11 @@ func NewFoldedNameCandidateSet(needle string, limit int) *FoldedNameCandidateSet
 }
 
 func (s *FoldedNameCandidateSet) Add(key NodeSearchKey) {
+	s.AddWithSortID(key, key.ID)
+}
+
+// AddWithSortID ranks with a projected identity but retains the lookup key.
+func (s *FoldedNameCandidateSet) AddWithSortID(key NodeSearchKey, sortID string) {
 	if s.limit <= 0 || key.Kind == KindFile || key.Kind == KindImport {
 		return
 	}
@@ -66,7 +72,7 @@ func (s *FoldedNameCandidateSet) Add(key NodeSearchKey) {
 	if !strings.Contains(folded, s.needle) {
 		return
 	}
-	candidate := foldedNameKey{NodeSearchKey: key, rank: 2}
+	candidate := foldedNameKey{NodeSearchKey: key, sortID: sortID, rank: 2}
 	if folded == s.needle {
 		candidate.rank = 0
 	} else if strings.HasPrefix(folded, s.needle) {
@@ -79,6 +85,11 @@ func (s *FoldedNameCandidateSet) Add(key NodeSearchKey) {
 		}
 	}
 	candidate.ID, candidate.Name = strings.Clone(candidate.ID), strings.Clone(candidate.Name)
+	if sortID == key.ID {
+		candidate.sortID = candidate.ID
+	} else {
+		candidate.sortID = strings.Clone(sortID)
+	}
 	if len(s.keys) < s.limit {
 		heap.Push(&s.keys, candidate)
 	} else {

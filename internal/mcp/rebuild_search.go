@@ -202,6 +202,13 @@ func (r *rebuildRead) searchStoredID(id string) string {
 func isSearchStdlibModuleID(id string) bool { return strings.HasPrefix(id, "module::go:") }
 func isSearchStdlibSymbolID(id string) bool { return strings.HasPrefix(id, "stdlib::") }
 
+// searchProjectedIDLowerBound is the least possible spelling of a row at
+// or after id: canonical/unowned, repo source, or a repo stdlib stub.
+func (r *rebuildRead) searchProjectedIDLowerBound(id string) string {
+	prefix := r.checkout.searchPrefix
+	return min(id, prefix+searchSourceSep+id, prefix+searchStubSep+id)
+}
+
 // projectSearchRowIdentity spells a row copy as the Native producer would.
 func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
 	if r == nil || r.checkout.searchPrefix == "" || row.RepoPrefix != r.checkout.RepoPrefix {

@@ -94,6 +94,9 @@ func (s *Snapshot) GetNodePresenceByIDsContext(ctx context.Context, ids []string
 		}
 		found, err := point(s, keyStrings([]byte{familyNode}, id), func([]byte) (bool, error) { return true, nil })
 		if err != nil {
+			// A bounded centrality build can only return scores; retain a
+			// failed physical read for the snapshot owner's exactness check.
+			s.retain(err)
 			return nil, err
 		}
 		if found {

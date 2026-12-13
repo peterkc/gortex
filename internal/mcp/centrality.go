@@ -257,7 +257,7 @@ func (s *Server) boundedCentralityForRequestObserved(ctx context.Context, seeds,
 	// answers from memory, so a search after a publication reads only the
 	// new generation, and a repeated search reads nothing.
 	var reader graph.Reader
-	if rebuildReadFromContext(ctx) == nil {
+	if !rebuildReadFromContext(ctx).selectedSearch() {
 		reader = s.stackedAdjacencyReader(ctx)
 	}
 	var presence *centralityPresenceReader
@@ -340,8 +340,8 @@ func (s *Server) boundedCentralityForRequestObserved(ctx context.Context, seeds,
 // for editor buffers) plus the root set and caps that bounded the CSR. A
 // request with no candidates names no snapshot and stays uncacheable.
 func boundedCentralityScope(ctx context.Context, candidateIDs []string) pprCacheScope {
-	if rebuildReadFromContext(ctx) != nil {
-		return pprCacheScope{} // A leased snapshot is not part of the Native walk cache.
+	if rebuildReadFromContext(ctx).selectedSearch() {
+		return pprCacheScope{} // Selected search must not use the Native walk cache.
 	}
 	roots := mergeSortedUniqueIDs(candidateIDs)
 	if len(roots) == 0 {
