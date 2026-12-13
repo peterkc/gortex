@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -163,7 +163,7 @@
+ 		// The ordinary resolver short-circuits on a repo argument. Check
+ 		// the other raw selectors before it can narrow them away.
+ 		allowed, err := s.resolveRepoFilterArgs("", project, ref, false)
+-		if err != nil {
++		if false && err != nil {
+ 			return err
+ 		}
+ 		if repoPrefix != "*" && !allowed[repoPrefix] {

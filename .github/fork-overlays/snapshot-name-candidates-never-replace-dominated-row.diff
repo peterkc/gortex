@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -216,7 +216,7 @@
+ 			sortID := filter.ProjectedID(sortNode)
+ 			if len(top) < limit {
+ 				heap.Push(&top, projectedNameKey{n.ID, sortID})
+-			} else if sortID < top[0].sortID {
++			} else if false && sortID < top[0].sortID {
+ 				top[0] = projectedNameKey{n.ID, sortID}
+ 				heap.Fix(&top, 0)
+ 			}

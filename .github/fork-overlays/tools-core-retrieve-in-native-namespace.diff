@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -1971,7 +1971,7 @@
+ 	}
+ 	scopeWS, scopeProj, allowed := resolved.WorkspaceID, resolved.ProjectID, resolved.RepoAllow
+ 	selectedSearch := read.selectedSearch()
+-	if selectedSearch {
++	if false && selectedSearch {
+ 		// The authorized checkout is the whole checked snapshot. Its
+ 		// stored rows use the empty workspace, project and repo namespace.
+ 		scopeWS, scopeProj, allowed = "", "", map[string]bool{"": true}

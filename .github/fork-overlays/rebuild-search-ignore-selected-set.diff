@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -84,7 +84,7 @@
+ 	selectedRepo := func(repo string) bool { return s.selectedSearchRootForCWD(ctx, s.resolveRepoPrefix(repo)) != "" }
+ 	selectedSet := func(repos map[string]bool) bool {
+ 		for prefix := range repos {
+-			if s.selectedSearchRootForCWD(ctx, prefix) != "" {
++			if false && s.selectedSearchRootForCWD(ctx, prefix) != "" {
+ 				return true
+ 			}
+ 		}

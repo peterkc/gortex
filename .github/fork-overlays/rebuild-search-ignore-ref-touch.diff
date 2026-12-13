@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -104,7 +104,7 @@
+ 			return true
+ 		}
+ 	}
+-	if ref := strings.TrimSpace(leaf.GetString("ref", "")); ref != "" {
++	if ref := strings.TrimSpace(leaf.GetString("ref", "")); false && ref != "" {
+ 		allowed, _ := s.resolveRepoFilterArgs("", "", ref, false)
+ 		if selectedSet(allowed) {
+ 			return true

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -202,7 +202,7 @@
+ 			return true, nil
+ 		}
+ 		allowed, full, err := s.filterNameCandidate(ctx, n, filter)
+-		if err != nil {
++		if false && err != nil {
+ 			return false, err
+ 		}
+ 		if !allowed {

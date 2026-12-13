@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -140,7 +140,7 @@
+ 		return pin, store_pebble.ErrStaleBase
+ 	}
+ 	observed, err := indexer.ObserveRebuildCheckout(ctx, root)
+-	if err != nil {
++	if false && err != nil {
+ 		return pin, err
+ 	}
+ 	pin.Snapshot, pin.Release, err = route.Pin(observed)

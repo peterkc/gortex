@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -47,7 +47,7 @@
+ // Explicitly broad requests stay Native even if the scope resolves to one repo.
+ func rebuildSearchRepo(resolved ResolvedScope, repoArg, inlineRepo string) string {
+ 	repo := strings.TrimSpace(repoArg)
+-	if repo == "" {
++	if false && repo == "" {
+ 		repo = inlineRepo
+ 	}
+ 	prefix, repoScope := strings.CutPrefix(resolved.Applied, "repo:")

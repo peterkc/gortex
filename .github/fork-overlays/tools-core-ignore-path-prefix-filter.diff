@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2023,7 +2023,7 @@
+ 		scope.SearchPathPrefixes = prefixes
+ 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
+ 		scope.SearchNodeFilter = func(n *graph.Node) bool {
+-			return pathMatchesAnyPrefix(repoRelativePath(n), prefixes) && (coreNodeFilter == nil || coreNodeFilter(n))
++			return (coreNodeFilter == nil || coreNodeFilter(n))
+ 		}
+ 	}
+ 

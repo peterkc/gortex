@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2530,7 +2530,7 @@
+ 					return row, true
+ 				}
+ 			}
+-			return nil, s.readerFor(nativeSearchCtx).GetNode(id) != nil
++			return nil, false
+ 		}
+ 	}
+ 	nodes = s.forceInjectLearnedCandidates(ctx, q, nodes, lookupLearned, applyAllPostFilters)

@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/pipeline.go b/internal/search/rerank/pipeline.go
+--- a/internal/search/rerank/pipeline.go
++++ b/internal/search/rerank/pipeline.go
+@@ -157,7 +157,7 @@
+ 		}
+ 		// Stable secondary keys keep the ordering deterministic
+ 		// when two candidates tie on score.
+-		if !ctx.CanonicalIDTies && cands[i].TextRank != cands[j].TextRank {
++		if cands[i].TextRank != cands[j].TextRank {
+ 			if cands[i].TextRank < 0 {
+ 				return false
+ 			}

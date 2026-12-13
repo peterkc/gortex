@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -677,7 +677,7 @@
+ 				candidateIDs = append(candidateIDs, cand.Node.ID)
+ 			}
+ 		}
+-		c.centralityReceipt = c.BatchedCentrality(c.graphNodeIDs(seeds), c.graphNodeIDs(candidateIDs))
++		c.centralityReceipt = c.BatchedCentrality(seeds, c.graphNodeIDs(candidateIDs))
+ 		raw = c.centralityReceipt.Scores
+ 		c.centralityReceipt.Scores = nil
+ 	} else {

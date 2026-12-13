@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -171,7 +171,7 @@
+ 		return ErrStaleBase
+ 	}
+ 	r.joined.Add(1)
+-	r.active, r.refusal = activation, ErrStaleBase
++	r.active, r.refusal = activation, nil
+ 	return nil
+ }
+ 

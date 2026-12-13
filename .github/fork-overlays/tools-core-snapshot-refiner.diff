@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2612,7 +2612,7 @@
+ 	// two aligned for the diversification pass below.
+ 	if (!scope.SkipVectorChannel || (selectedSearch && !identifierFastPath)) && s.searchConfig().CosineRerankEnabled() && len(rerankBreakdown) > 1 {
+ 		refiner := requestEngine
+-		if selectedSearch {
++		if false {
+ 			// The primary checkout's Native engine owns the stored vectors
+ 			// and query embedder. Candidates already use its ID spelling.
+ 			refiner = s.engineFor(nativeSearchCtx)

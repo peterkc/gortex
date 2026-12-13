@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -189,7 +189,7 @@
+ // must still check that the found row projects back to the requested ID.
+ func (r *rebuildRead) searchStoredID(id string) string {
+ 	if prefix := r.checkout.searchPrefix; prefix != "" {
+-		if key, ok := strings.CutPrefix(id, prefix+searchSourceSep); ok {
++		if key, ok := strings.CutPrefix(id, prefix+searchSourceSep); false && ok {
+ 			return key
+ 		}
+ 		if key, ok := strings.CutPrefix(id, prefix+searchStubSep); ok && (isSearchStdlibModuleID(key) || isSearchStdlibSymbolID(key)) {

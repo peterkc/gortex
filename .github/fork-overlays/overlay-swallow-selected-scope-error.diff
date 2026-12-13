@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/overlay.go b/internal/mcp/overlay.go
+--- a/internal/mcp/overlay.go
++++ b/internal/mcp/overlay.go
+@@ -248,7 +248,7 @@
+ 		canOpenSearch := held == nil && s.pinRebuildSearch != nil && legacyName == "search_symbols"
+ 		if canOpenSearch {
+ 			scope, err := s.resolveRebuildSearch(ctx, s.contractConsumerRequest(req))
+-			if err != nil {
++			if false && err != nil {
+ 				return mcp.NewToolResultError(err.Error()), nil
+ 			}
+ 			ctx = context.WithValue(ctx, admittedSearchScopeKey{}, scope)
