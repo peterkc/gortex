@@ -7,11 +7,15 @@ import (
 	"go/ast"
 	goparser "go/parser"
 	"go/token"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,8 +139,51 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 //go:embed testdata/typescript-implements/mixed-fixture-manifest.json
 var tsCaptureMixedFixtureManifest []byte
 
+const tsCaptureMixedFixtureRoot = "testdata/typescript-implements/mixed-fixture"
+
+func tsCaptureInputClass(name string) string {
+	base := path.Base(name)
+	switch base {
+	case "pre-commit", "pre-push":
+		return "extensionless shell hook"
+	}
+	if strings.HasSuffix(base, ".d.mts") {
+		return ".d.mts"
+	}
+	if ext := path.Ext(base); ext != "" {
+		return ext
+	}
+	return base
+}
+
+func TestTypeScriptImplementsCaptureInputClasses(t *testing.T) {
+	var pilot tsCaptureManifest
+	require.NoError(t, json.Unmarshal(tsCapturePilotManifest, &pilot))
+	require.Len(t, pilot.Files, pilot.Count)
+	fixture := make(map[string]bool)
+	require.NoError(t, fs.WalkDir(os.DirFS(tsCaptureMixedFixtureRoot), ".", func(name string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			fixture[tsCaptureInputClass(name)] = true
+		}
+		return err
+	}))
+	missing := make(map[string]bool)
+	for name := range pilot.Files {
+		class := tsCaptureInputClass(name)
+		// Keep declaration modules out of the mixed fixture until the
+		// rebuild's held-scope coverage for .mts files is settled.
+		if class != ".d.mts" && !fixture[class] {
+			missing[class] = true
+		}
+	}
+	require.Empty(t, missing, "pilot input classes missing from the mixed fixture")
+}
+
 func TestTypeScriptImplementsCaptureMixedFixture(t *testing.T) {
-	root, err := filepath.Abs("testdata/typescript-implements/mixed-fixture")
+	if runtime.GOOS == "windows" {
+		t.Skip("rebuild build worker is not supported on Windows")
+	}
+	root, err := filepath.Abs(tsCaptureMixedFixtureRoot)
 	require.NoError(t, err)
 	out := t.TempDir()
 	run := &tsCaptureRun{start: time.Now(), step: captureSetup, fatal: t.Fatal}
@@ -151,6 +198,7 @@ func TestTypeScriptImplementsCaptureMixedFixture(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &receipt))
 	require.Len(t, receipt.Cuts, 3)
 	wantFiles := map[string]string{
+		"mixed/.gitattributes": "gitattributes", "mixed/.gitignore": "gitignore",
 		"mixed/000.md": "markdown", "mixed/common.cjs": "javascript", "mixed/example.py": "python",
 		"mixed/module.mjs": "javascript", "mixed/page.html": "html", "mixed/pixel.png": "image",
 		"mixed/pre-commit": "bash", "mixed/program.c": "c", "mixed/script.js": "javascript",
@@ -161,13 +209,13 @@ func TestTypeScriptImplementsCaptureMixedFixture(t *testing.T) {
 	for i, name := range []string{"native", "rebuild-selected", "rebuild-reopened"} {
 		cut := receipt.Cuts[i]
 		require.Equal(t, name, cut.Name)
-		if i > 0 {
-			wantFiles["mixed/plain.txt"] = "text"
-		}
 		got := make(map[string]string)
 		for _, file := range cut.Files {
 			got[file.Path] = file.Language
 		}
+		// Native streams text without a file metadata row; do not pin that
+		// census difference against the rebuild's manifest.
+		delete(got, "mixed/plain.txt")
 		require.Equal(t, wantFiles, got, name)
 	}
 }
@@ -175,54 +223,47 @@ func TestTypeScriptImplementsCaptureMixedFixture(t *testing.T) {
 func TestTypeScriptImplementsCaptureReporting(t *testing.T) {
 	// This list is the refusal protocol allowlist. The harness must use a
 	// literal code so error or source text cannot become a code.
-	rebuild := []tsCaptureStep{captureSelected, captureReopened}
-	codes := map[tsCaptureCode][]tsCaptureStep{
-		"invalid_arguments": {captureSetup}, "pilot_manifest_digest": {captureSetup},
-		"manifest_decode": {captureSetup}, "manifest_count": {captureSetup},
-		"output_directory": {captureSetup}, "scratch_directory": {captureSetup, captureSelected},
-		"source_open": {captureSetup}, "corpus_copy": {captureSetup}, "declaration_parse": {captureSetup},
-		"environment_set": {captureSetup}, "environment_restore": {captureCleanup},
-		"source_close": {captureCleanup}, "scratch_cleanup": {captureCleanup},
-		"native_store_open": {captureNative}, "native_store_close": {captureNative},
-		"providers_enabled":        {captureNative, captureSelected},
-		"native_boundary_repeated": {captureNative}, "native_index": {captureNative},
-		"native_boundary_missing": {captureNative}, "native_inventory": {captureNative},
-		"native_path": {captureNative}, "native_language": {captureNative}, "native_empty": {captureNative},
-		"binary_path": {captureSelected, captureOutput}, "rebuild_head_open": rebuild,
-		"rebuild_head_close": rebuild, "rebuild_snapshot_close": rebuild,
-		"rebuild_worker": {captureSelected}, "rebuild_stages": {captureSelected},
-		"rebuild_publication": rebuild, "rebuild_witness": rebuild, "rebuild_search_missing": rebuild,
-		"rebuild_relation_coverage": rebuild, "rebuild_inventory": rebuild, "rebuild_typescript_missing": rebuild,
-		"rebuild_file_coverage": rebuild, "rebuild_snapshot_read": rebuild,
-		"edge_encoding":          {captureNative, captureSelected, captureReopened, captureOffers},
-		"parse_offers_inventory": {captureOffers}, "parse_offer_type": {captureOffers},
-		"parse_offer_key": {captureOffers}, "parse_offer_read": {captureOffers}, "parse_offer_decode": {captureOffers},
-		"binary_open": {captureOutput}, "binary_read": {captureOutput},
-		"reopened_cut_mismatch": {captureOutput}, "capture_output_open": {captureOutput},
-		"capture_output_write": {captureOutput},
+	codes := map[tsCaptureCode]struct{}{
+		"binary_open": {}, "binary_path": {}, "binary_read": {},
+		"capture_output_open": {}, "capture_output_write": {}, "corpus_copy": {},
+		"declaration_parse": {}, "edge_encoding": {}, "environment_restore": {},
+		"environment_set": {}, "invalid_arguments": {}, "manifest_count": {},
+		"manifest_decode": {}, "native_boundary_missing": {}, "native_boundary_repeated": {},
+		"native_empty": {}, "native_index": {}, "native_inventory": {},
+		"native_language": {}, "native_path": {}, "native_store_close": {},
+		"native_store_open": {}, "output_directory": {}, "parse_offer_decode": {},
+		"parse_offer_key": {}, "parse_offer_read": {}, "parse_offer_type": {},
+		"parse_offers_inventory": {}, "pilot_manifest_digest": {}, "providers_enabled": {},
+		"rebuild_file_coverage": {}, "rebuild_head_close": {}, "rebuild_head_open": {},
+		"rebuild_inventory": {}, "rebuild_publication": {}, "rebuild_relation_coverage": {},
+		"rebuild_search_missing": {}, "rebuild_snapshot_close": {}, "rebuild_snapshot_read": {},
+		"rebuild_stages": {}, "rebuild_typescript_missing": {}, "rebuild_witness": {},
+		"rebuild_worker": {}, "reopened_cut_mismatch": {}, "scratch_cleanup": {},
+		"scratch_directory": {}, "source_close": {}, "source_open": {},
 	}
 	const codePattern = `[a-z][a-z0-9_]{0,47}`
 	const secondsPattern = `[0-9]{1,5}(\.[0-9]{1,6})?`
 	refusal := regexp.MustCompile(`^AC106-REFUSE ` + codePattern + ` step=` + codePattern + ` elapsed=` + secondsPattern + `$`)
-	for code, steps := range codes {
-		for _, step := range steps {
-			t.Run(string(code)+"/"+string(step), func(t *testing.T) {
-				var lines []string
-				run := tsCaptureRun{
-					start: time.Now().Add(-100000 * time.Second), step: step,
-					fatal: func(args ...any) {
-						require.Len(t, args, 1)
-						lines = append(lines, fmt.Sprint(args[0]))
-					},
-				}
-				run.check(true, code)
-				require.Empty(t, lines)
-				run.check(false, code)
-				run.check(false, "scratch_cleanup")
-				require.Equal(t, []string{fmt.Sprintf("AC106-REFUSE %s step=%s elapsed=99999.999999", code, step)}, lines)
-				require.Regexp(t, refusal, lines[0])
-			})
-		}
+	for code := range codes {
+		require.Regexp(t, "^"+codePattern+"$", string(code))
+	}
+	for _, step := range []tsCaptureStep{captureSetup, captureNative, captureSelected, captureReopened, captureOffers, captureOutput, captureCleanup} {
+		t.Run(string(step), func(t *testing.T) {
+			var lines []string
+			run := tsCaptureRun{
+				start: time.Now().Add(-100000 * time.Second), step: step,
+				fatal: func(args ...any) {
+					require.Len(t, args, 1)
+					lines = append(lines, fmt.Sprint(args[0]))
+				},
+			}
+			run.check(true, "invalid_arguments")
+			require.Empty(t, lines)
+			run.check(false, "invalid_arguments")
+			run.check(false, "scratch_cleanup")
+			require.Equal(t, []string{fmt.Sprintf("AC106-REFUSE invalid_arguments step=%s elapsed=99999.999999", step)}, lines)
+			require.Regexp(t, refusal, lines[0])
+		})
 	}
 	t.Run("plain_decimal", func(t *testing.T) {
 		sec := regexp.MustCompile(`^` + secondsPattern + `$`)

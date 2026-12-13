@@ -1,8 +1,13 @@
 {
   "corpus": "mixed-fixture",
-  "file_count": 23,
+  "file_count": 28,
   "files": {
+    "mixed/.gitattributes": "4714ccc8923f320ef7d75864a1c41ecaefe5c315d2bdefc329e16ed04b7d5b27",
+    "mixed/.gitignore": "cd626bd30aa3875cc7c01d50050e4f88e84d4691457209871f27494ffd5f4ab4",
+    "mixed/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "mixed/.npmrc": "4d6d2c67f2f31cfd40589f721d5f93aa5717ef9f09a7a5938bd094a8300f0816",
     "mixed/000.md": "37702216eba1938d257f538d969b9bcd94f537d18dad019d0e888098cd8fee79",
+    "mixed/LICENSE": "fff3606093a677aa320b280b0c819c500aae63fe0810b4232ffa4070b1603b6b",
     "mixed/common.cjs": "252fa3bced7c235ec84e179d2c77e0b386d5d837a7c7442ffaecbb6e2d580f36",
     "mixed/empty.wasm": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
     "mixed/events.jsonl": "17435ed33f6116ca21d63e75856eed6f5e1e2e61e2489066951e8050d47c2591",
