@@ -88,7 +88,9 @@ name: fork-test
 #                   step, which does not run for this group. The test reads
 #                   the pilot as a Git checkout on local branch capture-input;
 #                   the oracle gets the same folder after .git is removed and
-#                   the files are checked again against the manifest.
+#                   the files are checked again against the manifest. Both
+#                   arms use the fixed root /home/runner/work/_temp/ac106; the
+#                   test makes its own capture-parse folder beside the pilot.
 #                   On failure the step shows only the test's fixed-form
 #                   AC106-REFUSE, AC106-PART and capture timing lines, its
 #                   final action and elapsed time, and a -timeout note. All
@@ -695,7 +697,11 @@ jobs:
           temp="$(cd "$RUNNER_TEMP" && pwd -P)"
           workspace="$(pwd -P)"
           [[ "$temp" != "$workspace" && "$temp" != "$workspace/"* ]] || refuse 'runner temp must be outside the checkout'
-          root="$(mktemp -d "$temp/ac106.XXXXXX")"
+          # Both capture arms must use the same paths: a fixed root on the fixed runner temp.
+          [[ "$RUNNER_TEMP" == /home/runner/work/_temp && "$temp" == "$RUNNER_TEMP" ]] ||
+            refuse 'runner temp must be /home/runner/work/_temp so both arms use the same paths'
+          root="$temp/ac106"
+          mkdir -m 700 -- "$root" || refuse 'capture root already exists'
           corpus="$root/corpus"
           # Do not reuse the Gortex checkout's credentials or Git configuration.
           public_git() {
@@ -778,6 +784,8 @@ jobs:
             '{"@types/node": $node, "undici-types": $undici}' > "$root/declarations.json"
           decl_roster_sha="$(sha "$root/declarations.json")"
           {
+            printf 'AC-106 capture root: %s\nAC-106 corpus path: %s\nAC-106 parse folder: %s\n' \
+              "$root" "$corpus" "$root/capture-parse"
             printf 'AC-106 corpus commit: %s\nAC-106 corpus tree: %s\nAC-106 corpus manifest SHA-256: %s\n' \
               "$corpus_commit" "$corpus_tree" "$manifest_sha"
             printf 'AC-106 Node archive SHA-256: %s\nAC-106 Node binary SHA-256: %s\n' "$node_sha" "$(sha "$root/node")"
