@@ -533,10 +533,10 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 	idx := New(graph.New(), reg, cfg, zap.NewNop())
 	defer idx.Close()
 	run.check(idx.checkRebuildProvidersOff() == nil, "providers_enabled")
-	// Match the full checkout proof driver: seed every registered language.
+	// The fixed seed gives each registered language a deterministic recipe.
 	recipes := make(map[string]rebuildDigest)
 	for _, lang := range reg.SupportedLanguages() {
-		recipes[lang] = rebuildDigest(sha256.Sum256([]byte("t180-h85-extractor:" + lang)))
+		recipes[lang] = rebuildDigest(sha256.Sum256([]byte("capture-extractor:" + lang)))
 	}
 	req := rebuildBuildRequest{
 		Root: root, ParseDir: run.tempDir(scratch), ParseLimit: 32 << 20, Incarnation: rebuildTestIncarnation,
@@ -551,8 +551,8 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 	var selected, reopened tsCaptureCut
 	var first, selectedInputs tsCaptureInputs
 	var stages []store_pebble.Stage
-	selectedStart := time.Now()
 	func() {
+		start := time.Now()
 		head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
 		run.check(err == nil, "rebuild_head_open")
 		defer func() { run.check(head.Close() == nil, "rebuild_head_close") }()
@@ -575,17 +575,17 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 		order := store_pebble.CoreStages()
 		run.check(slices.Equal(order[:], stages), "rebuild_stages")
 		selected, selectedInputs = tsCaptureRebuildCut(ctx, run, head, "rebuild-selected", manifest, files, true)
+		timing.RebuildSelectedSeconds = run.part(t, start)
 	}()
-	timing.RebuildSelectedSeconds = run.part(t, selectedStart)
 	run.step = captureReopened
-	reopenStart := time.Now()
 	func() {
+		start := time.Now()
 		head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
 		run.check(err == nil, "rebuild_head_open")
 		defer func() { run.check(head.Close() == nil, "rebuild_head_close") }()
 		reopened, _ = tsCaptureRebuildCut(ctx, run, head, "rebuild-reopened", manifest, files, false)
+		timing.RebuildReopenReadSeconds = run.part(t, start)
 	}()
-	timing.RebuildReopenReadSeconds = run.part(t, reopenStart)
 	run.step = captureOffers
 	offers := tsCaptureParseOffers(run, rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit})
 	return selected, reopened, first, selectedInputs, offers
