@@ -269,6 +269,10 @@ function makeScorer(ts, program, declarations, inventory = []) {
       const predicate = checker.getTypePredicateOfSignature(s);
       if (predicate?.type) type(predicate.type);
     }
+    function signatures(t) {
+      for (const s of t.getCallSignatures()) signature(s);
+      for (const s of t.getConstructSignatures()) signature(s);
+    }
     function property(p) {
       symbol(p);
       type(checker.getTypeOfSymbol(p));
@@ -318,12 +322,15 @@ function makeScorer(ts, program, declarations, inventory = []) {
       if (t.flags & ts.TypeFlags.Substitution) { type(t.baseType); type(t.constraint); }
       if (t.flags & ts.TypeFlags.TemplateLiteral) { for (const part of t.types) type(part); }
       if (!(t.flags & ts.TypeFlags.Object)) return;
-      // Bound declarations are leaves. Their actual type arguments above can still be unproved.
+      // An extracted bound method can carry substitutions in its effective
+      // signatures instead of in reference or alias arguments.
       const sites = owner?.declarations ?? [];
-      if (sites.length && sites.every((d) => isBound(d.getSourceFile().fileName))) return;
+      if (sites.length && sites.every((d) => isBound(d.getSourceFile().fileName))) {
+        if ((t.objectFlags & ts.ObjectFlags.Anonymous) && (t.objectFlags & ts.ObjectFlags.Instantiated)) signatures(t);
+        return;
+      }
       for (const p of checker.getPropertiesOfType(t)) property(p);
-      for (const s of t.getCallSignatures()) signature(s);
-      for (const s of t.getConstructSignatures()) signature(s);
+      signatures(t);
       for (const i of checker.getIndexInfosOfType(t)) { inspect(i.declaration); type(i.keyType); type(i.type); }
     }
     function bases(t, seen = new Set()) {
