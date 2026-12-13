@@ -30,7 +30,7 @@ func (s *Server) buildSymbolRerankContext(ctx context.Context, query string, loa
 		repo, project := s.sessionLocality(ctx)
 		rctx := &rerank.Context{Graph: read.snapshot, RepoPrefix: repo, ProjectID: project}
 		if read.checkout.searchPrefix != "" {
-			s.setLearnedRerankSignals(rctx, query)
+			s.setQueryRerankSignals(rctx, query)
 			rctx.BatchedCentrality = func(seeds, ids []string) rerank.CentralityResult {
 				return s.rerankBoundedCentrality(ctx, seeds, ids)
 			}
@@ -52,6 +52,39 @@ func (s *Server) buildRerankContextWithEmbedder(ctx context.Context, query strin
 		ProjectID:         project,
 		AnalysisMetricsOf: s.rerankAnalysisMetrics,
 	}
+	s.setBoundedRerankCentrality(ctx, rctx)
+	// On a routed stack the candidates' fan-in / fan-out batch reads through
+	// the stacked memo (centrality_stack_memo.go): a candidate's edges are
+	// read once per published generation, not once per search.
+	if edges := s.stackedEdgeBatches(ctx); edges != nil {
+		rctx.EdgeBatches = edges
+	}
+
+	s.setQueryRerankSignals(rctx, query)
+	s.setLearnedRerankSignals(rctx)
+	setSymbolSemanticCosine(ctx, rctx, query, getEmbedder)
+	return rctx
+}
+
+// Semantic-cosine channel: the in-process static code-embedding
+// model (with the baked GloVe word vectors as offline fallback)
+// re-scores the BM25 top-N against the query with no ANN index and
+// no index-time vector build. A loaded-only getter keeps cold literal
+// searches structural; eager callers retain natural-language semantics.
+func setSymbolSemanticCosine(ctx context.Context, rctx *rerank.Context, query string, getEmbedder func() embedding.Provider) {
+	// Do not start a provider lookup for an already canceled request.
+	if ctx.Err() != nil {
+		return
+	}
+	if emb := getEmbedder(); emb != nil {
+		rctx.EmbedText = embedding.EmbedTextFunc(emb)
+		if qv, err := emb.Embed(ctx, query); err == nil {
+			rctx.QueryVec = qv
+		}
+	}
+}
+
+func (s *Server) setBoundedRerankCentrality(ctx context.Context, rctx *rerank.Context) {
 	rctx.BatchedCentrality = func(seeds, candidateIDs []string) rerank.CentralityResult {
 		if observer := rctx.ObserveTiming; observer != nil {
 			return s.boundedCentralityForRequestObserved(ctx, seeds, candidateIDs, func(timing rerank.CentralityTiming) {
@@ -60,15 +93,9 @@ func (s *Server) buildRerankContextWithEmbedder(ctx context.Context, query strin
 		}
 		return s.rerankBoundedCentrality(ctx, seeds, candidateIDs)
 	}
-	// On a routed stack the candidates' fan-in / fan-out batch reads through
-	// the stacked memo (centrality_stack_memo.go): a candidate's edges are
-	// read once per published generation, not once per search.
-	if edges := s.stackedEdgeBatches(ctx); edges != nil {
-		rctx.EdgeBatches = edges
-	}
+}
 
-	s.setLearnedRerankSignals(rctx, query)
-
+func (s *Server) setLearnedRerankSignals(rctx *rerank.Context) {
 	if s.frecency != nil && s.frecency.HasData() {
 		ft := s.frecency
 		rctx.FrecencyBoostOf = func(id string) float64 { return ft.BoostFor(id) }
@@ -91,27 +118,9 @@ func (s *Server) buildRerankContextWithEmbedder(ctx context.Context, query strin
 	if s.hasCoChangeData() {
 		rctx.CoChangeOf = s.coChangeScores
 	}
-
-	// Semantic-cosine channel: the in-process static code-embedding
-	// model (with the baked GloVe word vectors as offline fallback)
-	// re-scores the BM25 top-N against the query with no ANN index and
-	// no index-time vector build. A loaded-only getter keeps cold literal
-	// searches structural; eager callers retain natural-language semantics.
-	// Do not start a provider lookup for an already canceled request.
-	if ctx.Err() != nil {
-		return rctx
-	}
-	if emb := getEmbedder(); emb != nil {
-		rctx.EmbedText = embedding.EmbedTextFunc(emb)
-		if qv, err := emb.Embed(ctx, query); err == nil {
-			rctx.QueryVec = qv
-		}
-	}
-
-	return rctx
 }
 
-func (s *Server) setLearnedRerankSignals(rctx *rerank.Context, query string) {
+func (s *Server) setQueryRerankSignals(rctx *rerank.Context, query string) {
 	if s.combo != nil {
 		// The combo boost fuses two stores: the exact whole-query
 		// index (BoostMap) and the per-keyword association index
