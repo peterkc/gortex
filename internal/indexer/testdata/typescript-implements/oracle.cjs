@@ -230,6 +230,7 @@ function makeScorer(ts, program, declarations, inventory = []) {
     const activeStaticDeclarations = new Set();
     const seenTypes = new Set();
     const seenArguments = new Set();
+    const seenMappers = new Set();
     const seenSymbols = new Set();
     const boundFiles = new Map();
     function inspect(node, whole = false) {
@@ -269,9 +270,39 @@ function makeScorer(ts, program, declarations, inventory = []) {
       const predicate = checker.getTypePredicateOfSignature(s);
       if (predicate?.type) type(predicate.type);
     }
-    function signatures(t) {
-      for (const s of t.getCallSignatures()) signature(s);
-      for (const s of t.getConstructSignatures()) signature(s);
+    // TypeScript-internal fields. The compiler digest check pins the only
+    // typescript.js layout this reader supports.
+    function mapperTargets(mapper) {
+      if (!mapper) { blockers.add("mapper-kind:missing"); return; }
+      if (seenMappers.has(mapper)) return;
+      seenMappers.add(mapper);
+      switch (mapper.kind) {
+        case 0: // Simple
+          type(mapper.target);
+          break;
+        case 1: // Array
+          if (mapper.targets) for (const target of mapper.targets) type(target);
+          else blockers.add("any-or-recovery"); // The compiler uses any for erased targets.
+          break;
+        case 2: // Deferred
+          for (const target of mapper.targets) type(target());
+          break;
+        case 3: // Function has no enumerable domain or targets.
+          blockers.add("mapper-kind:3-unobservable");
+          break;
+        case 4: // Composite
+        case 5: // Merged
+          mapperTargets(mapper.mapper1);
+          mapperTargets(mapper.mapper2);
+          break;
+        default:
+          blockers.add(`mapper-kind:${String(mapper.kind)}`);
+      }
+    }
+    function boundDeclaration(t, owner = t.target?.getSymbol() ?? t.getSymbol()) {
+      const sites = owner?.declarations ?? t.aliasSymbol?.declarations ?? [];
+      if (sites.length) return sites.every((d) => isBound(d.getSourceFile().fileName));
+      return t.root?.node && isBound(t.root.node.getSourceFile().fileName);
     }
     function property(p) {
       symbol(p);
@@ -283,6 +314,9 @@ function makeScorer(ts, program, declarations, inventory = []) {
       for (const arg of t.aliasTypeArguments ?? []) type(arg);
       if (t.flags & ts.TypeFlags.Object && t.objectFlags & ts.ObjectFlags.Reference) {
         for (const arg of checker.getTypeArguments(t)) type(arg);
+      } else if (boundDeclaration(t) && !(t.flags & ts.TypeFlags.TypeParameter) &&
+        (t.mapper || t.objectFlags & ts.ObjectFlags.Instantiated || t.flags & ts.TypeFlags.Conditional)) {
+        mapperTargets(t.mapper);
       }
     }
     function type(t) {
@@ -313,24 +347,20 @@ function makeScorer(ts, program, declarations, inventory = []) {
       typeArguments(t);
       if (t.isUnionOrIntersection()) { for (const sub of t.types) type(sub); }
       if (t.flags & ts.TypeFlags.TypeParameter) {
+        if (boundDeclaration(t, owner)) return;
         const constraint = checker.getBaseConstraintOfType(t);
         if (constraint) type(constraint);
       }
+      if (boundDeclaration(t, owner)) return;
       if (t.flags & ts.TypeFlags.IndexedAccess) { type(t.objectType); type(t.indexType); }
       if (t.flags & ts.TypeFlags.Index) type(t.type);
       if (t.flags & ts.TypeFlags.Conditional) { type(t.checkType); type(t.extendsType); }
       if (t.flags & ts.TypeFlags.Substitution) { type(t.baseType); type(t.constraint); }
       if (t.flags & ts.TypeFlags.TemplateLiteral) { for (const part of t.types) type(part); }
       if (!(t.flags & ts.TypeFlags.Object)) return;
-      // An extracted bound method can carry substitutions in its effective
-      // signatures instead of in reference or alias arguments.
-      const sites = owner?.declarations ?? [];
-      if (sites.length && sites.every((d) => isBound(d.getSourceFile().fileName))) {
-        if ((t.objectFlags & ts.ObjectFlags.Anonymous) && (t.objectFlags & ts.ObjectFlags.Instantiated)) signatures(t);
-        return;
-      }
       for (const p of checker.getPropertiesOfType(t)) property(p);
-      signatures(t);
+      for (const s of t.getCallSignatures()) signature(s);
+      for (const s of t.getConstructSignatures()) signature(s);
       for (const i of checker.getIndexInfosOfType(t)) { inspect(i.declaration); type(i.keyType); type(i.type); }
     }
     function bases(t, seen = new Set()) {
@@ -365,6 +395,9 @@ function makeScorer(ts, program, declarations, inventory = []) {
       iface.type(right);
     }
     const evidence = { owner: owner.evidence(), interface: iface.evidence() };
+    if (Object.values(evidence).some((e) => e.blockers.some((b) => b.startsWith("mapper-kind:")))) {
+      return { verdict: "undecidable", evidence };
+    }
     const assignable = checker.isTypeAssignableTo(left, right);
     if (Object.values(evidence).every(determinate)) return { verdict: assignable ? "correct" : "wrong", evidence };
     if (!assignable) {
