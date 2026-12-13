@@ -1,6 +1,7 @@
 package store_pebble
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -65,4 +66,26 @@ func TestSnapshotProjectedNameStopMatchesFullVisit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSnapshotProjectedNameStopDoesNotHideEqualityReadError(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	b.AddBatch([]*graph.Node{
+		{ID: "a", Name: "Resolve", Kind: graph.KindFunction},
+		{ID: "b", Name: "Resolve", Kind: graph.KindFunction},
+	}, nil)
+	require.NoError(t, b.Publish(t.Context()))
+	s := snapshot(t, b)
+	reads := trackSnapshotReads(s)
+	fault := errors.New("injected read error at equality bound")
+	reads.failPoint, reads.failure = string(keyStrings([]byte{familyNode}, "b")), fault
+	// The NUL needle is truncated to empty and scans compact rows. FullNode reads each
+	// visited pathless row by ID, so the error is behind the cutoff check.
+	rows, err := s.FindNodesByNameContainingFilteredContext(t.Context(), "\x00", 1, graph.NameSearchFilter{
+		FullNode:              true,
+		ProjectedID:           func(n *graph.Node) string { return n.ID },
+		ProjectedIDLowerBound: func(string) string { return "a" },
+	})
+	require.ErrorIs(t, err, fault, "equality is not proof to stop visiting rows")
+	require.Nil(t, rows)
 }

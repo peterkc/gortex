@@ -63,8 +63,10 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 	second := rebuildWireText(t, search(cursor), false)
 	require.Contains(t, second, "FixtureCursorBeta")
 	require.Equal(t, second, rebuildWireText(t, search(cursor), false))
-	selected = true
 	srv.pinRebuildSearch = pin
+	_ = rebuildWireText(t, search(args), false)
+	require.Empty(t, pinned, "an installed opener must not pin a checkout whose opt-in predicate is false")
+	selected = true
 	for _, tc := range []struct {
 		name string
 		args map[string]any
@@ -369,4 +371,72 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 		readWithSchemePrefix.checkout.searchPrefix = "http"
 		require.Equal(t, contract.ID, readWithSchemePrefix.searchStoredID(contract.ID))
 	})
+}
+
+func TestRebuildSearchProjectionKeepsRowsAfterNil(t *testing.T) {
+	read := &rebuildRead{checkout: RebuildSnapshotPin{CheckoutRoot: t.TempDir(), searchPrefix: "a"}}
+	ctx := context.WithValue(t.Context(), rebuildReadKey{}, read)
+	rows := (&Server{}).projectSearchRows(ctx, []*graph.Node{nil, {ID: "b", FilePath: "b.go"}})
+	require.Nil(t, rows[0])
+	require.NotNil(t, rows[1], "row after nil must remain in the result")
+	require.Equal(t, "a/b", rows[1].ID)
+}
+
+func TestRebuildSearchSelectorTouchesWithoutSessionHome(t *testing.T) {
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	gitInitWorktreeRepo(t, root)
+	s, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: root, Name: "a", Ref: "refs/heads/a"})
+	catalogStore, err := store_sqlite.Open(filepath.Join(t.TempDir(), "routes.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, catalogStore.Close()) })
+	seedViewCatalog(t, catalogStore, "graph-test-a", root, t.TempDir())
+	base, found, err := catalogStore.Catalog().GetDedicatedGraph(t.Context(), "graph-test-a")
+	require.NoError(t, err)
+	require.True(t, found)
+	base.RepoPrefix = "a"
+	require.NoError(t, catalogStore.Catalog().UpsertDedicatedGraph(t.Context(), base))
+	s.SetMaterializer(&graphview.Materializer{Store: catalogStore, Catalog: catalogStore.Catalog()})
+	// Use the registered checkout directly, without a session default to mask selectors.
+	s.session = nil
+	ctx := WithSessionCWD(t.Context(), root)
+	s.isRebuildSearchSelected = func(p string) bool { return p == root }
+	require.Equal(t, root, s.selectedSearchRootForCWD(ctx, "a"))
+	s.scopesOnce.Do(func() {
+		s.scopes = &scopeStore{byName: map[string]SavedScope{"only-a": {Name: "only-a", Repos: []string{"a"}}}}
+	})
+	var leaf mcp.CallToolRequest
+	require.True(t, s.searchTouchesRebuild(ctx, leaf, "repo:a"), "inline repo touches the checked route")
+	leaf.Params.Arguments = map[string]any{"ref": "refs/heads/a"}
+	require.True(t, s.searchTouchesRebuild(ctx, leaf, ""), "ref touches the checked route")
+	leaf.Params.Arguments = map[string]any{"scope": "only-a"}
+	require.True(t, s.searchTouchesRebuild(ctx, leaf, ""), "saved scope touches the checked route")
+}
+
+func TestRebuildSearchRepoKeepsExplicitWildcard(t *testing.T) {
+	resolved := ResolvedScope{Applied: "repo:a", RepoAllow: map[string]bool{"a": true}}
+	require.Empty(t, rebuildSearchRepo(resolved, "", "*"), "an inline wildcard must not select Full")
+	require.Equal(t, "a", rebuildSearchRepo(resolved, "a", "*"), "the explicit repo takes precedence")
+}
+
+func TestRebuildSearchScopeUsesAdmittedOwner(t *testing.T) {
+	s, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: t.TempDir(), Name: "a"})
+	want := ResolvedScope{Applied: "repo:a", RepoAllow: map[string]bool{"a": true}}
+	ctx := context.WithValue(t.Context(), admittedSearchScopeKey{}, admittedSearchScope{root: t.TempDir(), resolved: want})
+	var req mcp.CallToolRequest
+	req.Params.Arguments = map[string]any{"repo": "unknown"}
+	got, refusal := s.resolveSearchScope(ctx, req, fieldQuery{})
+	require.Nil(t, refusal, "an admitted request must reuse its saved scope")
+	require.Equal(t, want, got)
+}
+
+func TestRebuildSearchLeavesOrdinaryScopeErrorsToNative(t *testing.T) {
+	s := &Server{}
+	var req mcp.CallToolRequest
+	req.Params.Arguments = map[string]any{"scope": "no-such-scope"}
+	ctx := t.Context()
+	_, err := s.resolveScopeForRequest(ctx, req, IntentLocate)
+	require.ErrorContains(t, err, `unknown scope "no-such-scope"`)
+	scope, err := s.resolveRebuildSearch(ctx, req)
+	require.NoError(t, err, "the Native resolver owns ordinary scope errors")
+	require.Empty(t, scope.root)
 }

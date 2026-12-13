@@ -79,3 +79,75 @@ func TestNameSupplementKeepsGlobalExternalWorkspacePolicy(t *testing.T) {
 		t.Fatalf("global external scope policy changed: %v", got)
 	}
 }
+
+type missingProjectedSubstringNodeStore struct{ *graph.Graph }
+
+func (s missingProjectedSubstringNodeStore) ScanNodeSearchKeys(_ context.Context, _ int, yield func([]graph.NodeSearchKey) bool) error {
+	yield([]graph.NodeSearchKey{
+		{ID: "a", Name: "Needle", Kind: graph.KindModule},
+		{ID: "b", Name: "Needle", Kind: graph.KindFunction},
+	})
+	return nil
+}
+
+func TestProjectedSubstringContinuesAfterMissingCandidate(t *testing.T) {
+	g := newSubstringGraph(&graph.Node{ID: "b", Name: "Needle", Kind: graph.KindFunction})
+	opts := QueryOptions{SearchProjectedID: func(n *graph.Node) string { return "repo/" + n.ID }}
+	got := NewEngine(missingProjectedSubstringNodeStore{g}).searchSubstringScoped(t.Context(), "Needle", 1, opts)
+	if len(got) != 1 || got[0].ID != "b" {
+		t.Fatalf("a vanished candidate must not prevent an intact match: %v", substringNodeIDs(got))
+	}
+}
+
+func TestProjectedSubstringRejectsOutOfScopeBeforeLimit(t *testing.T) {
+	g := newSubstringGraph(
+		&graph.Node{ID: "a", Name: "Needle", Kind: graph.KindFunction},
+		&graph.Node{ID: "b", Name: "NeedleLonger", Kind: graph.KindFunction},
+	)
+	opts := QueryOptions{
+		SearchProjectedID: func(n *graph.Node) string { return "repo/" + n.ID },
+		SearchNodeFilter:  func(n *graph.Node) bool { return n.ID == "b" },
+	}
+	got := NewEngine(g).searchSubstringScoped(t.Context(), "Needle", 1, opts)
+	if len(got) != 1 || got[0].ID != "b" {
+		t.Fatalf("a rejected exact match must not displace an admitted prefix match: %v", substringNodeIDs(got))
+	}
+}
+
+func TestSearchSortUsesProjectedID(t *testing.T) {
+	nodes := []*graph.Node{{ID: "a"}, {ID: "b"}}
+	opts := QueryOptions{SearchProjectedID: func(n *graph.Node) string {
+		return map[string]string{"a": "z", "b": "a"}[n.ID]
+	}}
+	opts.SortSearchNodesByID(nodes)
+	if nodes[0].ID != "b" || nodes[1].ID != "a" {
+		t.Fatalf("projected sort must precede stored ID order: %v", substringNodeIDs(nodes))
+	}
+}
+
+type orderedProjectedSubstringStore struct{ *graph.Graph }
+
+func (s orderedProjectedSubstringStore) ScanNodeSearchKeys(_ context.Context, _ int, yield func([]graph.NodeSearchKey) bool) error {
+	yield([]graph.NodeSearchKey{
+		{ID: "a", Name: "NeedleExtra", Kind: graph.KindFunction},
+		{ID: "b", Name: "Needle", Kind: graph.KindFunction},
+	})
+	return nil
+}
+
+func TestProjectedSubstringRetainsBestLimitedRows(t *testing.T) {
+	g := newSubstringGraph(
+		&graph.Node{ID: "a", Name: "NeedleExtra", Kind: graph.KindFunction},
+		&graph.Node{ID: "b", Name: "Needle", Kind: graph.KindFunction},
+	)
+	opts := QueryOptions{SearchProjectedID: func(n *graph.Node) string { return "repo/" + n.ID }}
+	eng := NewEngine(orderedProjectedSubstringStore{g})
+	one := eng.searchSubstringScoped(t.Context(), "Needle", 1, opts)
+	if len(one) != 1 || one[0].ID != "b" {
+		t.Fatalf("the later exact match must replace the first prefix match: %v", substringNodeIDs(one))
+	}
+	two := eng.searchSubstringScoped(t.Context(), "Needle", 2, opts)
+	if len(two) != 2 || two[0].ID != "b" || two[1].ID != "a" {
+		t.Fatalf("the projected heap must retain both within the limit: %v", substringNodeIDs(two))
+	}
+}

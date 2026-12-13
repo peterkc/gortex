@@ -2,7 +2,9 @@ package store_pebble
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"testing"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -175,4 +177,83 @@ func TestVisitExactNameContextRejectsMismatchedNode(t *testing.T) {
 		return nil
 	})
 	require.ErrorIs(t, err, errInvalidRecord)
+}
+
+func TestSnapshotNameCandidatesProjectHydratedMetadata(t *testing.T) {
+	b := newBuild(t, FullProfile)
+	b.AddBatch([]*graph.Node{
+		{ID: "a", Name: "Resolve", Kind: graph.KindFunction, Meta: map[string]any{"sort": "z"}},
+		{ID: "b", Name: "Resolve", Kind: graph.KindFunction, Meta: map[string]any{"sort": "a"}},
+	}, nil)
+	require.NoError(t, b.Publish(t.Context()))
+	s := snapshot(t, b)
+	filter := graph.NameSearchFilter{
+		FullNode:    true,
+		ProjectedID: func(n *graph.Node) string { v, _ := n.Meta["sort"].(string); return v },
+	}
+	containing, err := s.FindNodesByNameContainingFilteredContext(t.Context(), "resolve", 1, filter)
+	require.NoError(t, err)
+	require.Len(t, containing, 1)
+	require.Equal(t, "b", containing[0].ID, "containing sort uses full metadata before cutoff")
+	folded, _, err := s.FindFoldedNameCandidatesContext(t.Context(), "resolve", 1, filter)
+	require.NoError(t, err)
+	require.Len(t, folded, 1)
+	require.Equal(t, "b", folded[0].ID, "folded sort uses full metadata before cutoff")
+}
+
+// failSecondCandidateRead leaves the gram lookup intact and faults hydration.
+type failSecondCandidateRead struct {
+	snapshotReader
+	key   string
+	fault error
+	reads int
+}
+
+func (r *failSecondCandidateRead) Get(key []byte) ([]byte, io.Closer, error) {
+	if string(key) == r.key {
+		r.reads++
+		if r.reads == 2 {
+			return nil, nil, r.fault
+		}
+	}
+	return r.snapshotReader.Get(key)
+}
+
+func TestSnapshotNameCandidateHydrationRefusesFaults(t *testing.T) {
+	fault := errors.New("injected name candidate hydration fault")
+	for _, tc := range []struct {
+		name                    string
+		full, projected, folded bool
+		fault                   error
+	}{
+		{"containing_full_read", true, false, false, fault},
+		{"containing_full_missing", true, false, false, pebble.ErrNotFound},
+		{"folded_full_read", true, false, true, fault},
+		{"ordinary_output_read", false, false, false, fault},
+		{"projected_output_read", false, true, false, fault},
+		{"projected_output_missing", false, true, false, pebble.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuild(t, FullProfile)
+			b.AddBatch([]*graph.Node{{ID: "a", Name: "Resolve", Kind: graph.KindFunction}}, nil)
+			require.NoError(t, b.Publish(t.Context()))
+			s := snapshot(t, b)
+			s.snap = &failSecondCandidateRead{s.snap, string(keyStrings([]byte{familyNode}, "a")), tc.fault, 0}
+			filter := graph.NameSearchFilter{FullNode: tc.full}
+			if tc.projected {
+				filter.ProjectedID = func(n *graph.Node) string { return n.ID }
+			}
+			var err error
+			if tc.folded {
+				_, _, err = s.FindFoldedNameCandidatesContext(t.Context(), "resolve", 1, filter)
+			} else {
+				_, err = s.FindNodesByNameContainingFilteredContext(t.Context(), "resolve", 1, filter)
+			}
+			if tc.fault == pebble.ErrNotFound {
+				require.ErrorContains(t, err, "missing")
+			} else {
+				require.ErrorIs(t, err, tc.fault)
+			}
+		})
+	}
 }

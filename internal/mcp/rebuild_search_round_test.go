@@ -582,3 +582,47 @@ func TestRebuildSearchCentralityCacheScope(t *testing.T) {
 		})
 	}
 }
+
+func TestRebuildSearchPathQualifiedNameSurvivesCandidateLimit(t *testing.T) {
+	s, root, read := newRebuildParityServer(t, true)
+	const name = "ScopedName"
+	winner := paritySearchFunction("z/in.go::ScopedName", name, "z/in.go")
+	stored := []*graph.Node{winner}
+	for i := range 200 {
+		path := fmt.Sprintf("a/%03d.go", i)
+		stored = append(stored, paritySearchFunction(path+"::ScopedName", name, path))
+	}
+	for _, n := range stored {
+		nativeParityNode(s, read, n)
+	}
+	s.engine.SetSearch(newOrderedBackend())
+	head := publishRebuildRankingSearch(t, stored, nil, nil)
+	args := map[string]any{"query": "name:" + name, "path": "z", "limit": 1, "assist": "off", "format": "json"}
+	compareRebuildRankingReplyArgs(t, s, root, head, args, func(native, full map[string]any) {
+		want := []string{"a/" + winner.ID}
+		require.Equal(t, want, rebuildRankingIDs(native))
+		require.Equal(t, want, rebuildRankingIDs(full), "out-of-path names must not exhaust the candidate limit")
+	})
+}
+
+func TestRebuildSearchOffsetKeepsProjectedAbsolutePath(t *testing.T) {
+	s, root, read := newRebuildParityServer(t, true)
+	const name = "PathProbe"
+	first := paritySearchFunction("lib.go::First", name, "lib.go")
+	second := paritySearchFunction("lib.go::Second", name, "lib.go")
+	stored := []*graph.Node{first, second}
+	for _, n := range stored {
+		nativeParityNode(s, read, n)
+	}
+	backend := newOrderedBackend()
+	backend.put(name, "a/"+first.ID, "a/"+second.ID)
+	s.engine.SetSearch(backend)
+	head := publishRebuildRankingSearch(t, stored, nil, map[string]string{first.ID: name, second.ID: name})
+	args := map[string]any{"query": name, "cursor": encodeCursor(1), "limit": 1, "assist": "off", "format": "json"}
+	compareRebuildRankingReplyArgs(t, s, root, head, args, func(_, full map[string]any) {
+		rows, ok := full["results"].([]any)
+		require.True(t, ok)
+		require.Len(t, rows, 1)
+		require.Equal(t, filepath.Join(root, "lib.go"), rows[0].(map[string]any)["absolute_file_path"])
+	})
+}

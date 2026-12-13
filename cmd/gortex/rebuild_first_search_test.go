@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -252,8 +253,10 @@ func firstSearchGit(t *testing.T, root string, args ...string) string {
 }
 
 func TestDaemonRebuildStateLocation(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	parentData, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	root := filepath.Join(parentData, "gortex", "checkout")
+	require.NoError(t, os.MkdirAll(root, 0o700))
 	firstSearchGit(t, root, "init", "-q", "-b", "main")
 	firstSearchGit(t, root, "commit", "-q", "--allow-empty", "-m", "fixture")
 	outside := t.TempDir()
@@ -263,6 +266,7 @@ func TestDaemonRebuildStateLocation(t *testing.T) {
 	}{
 		{"inside", filepath.Join(root, "private"), true},
 		{"outside", outside, false},
+		{"direct_parent", parentData, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_DATA_HOME", tc.data)
@@ -278,7 +282,7 @@ func TestDaemonRebuildStateLocation(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, route)
 			require.DirExists(t, leases)
-			rel, err := filepath.Rel(pathkey.CanonicalPath(outside), leases)
+			rel, err := filepath.Rel(pathkey.CanonicalPath(tc.data), leases)
 			require.NoError(t, err)
 			require.True(t, filepath.IsLocal(rel), "leases escaped the test-owned state directory: %s", leases)
 		})
@@ -653,4 +657,113 @@ func CallExternal() { lib.Send(); fmt.Println("fixture"); _ = exec.Command("fixt
 		})
 		full.stop(t)
 	})
+}
+
+func TestDaemonRebuildStopClosesOpenedRoutes(t *testing.T) {
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	firstSearchGit(t, root, "init", "-q", "-b", "main")
+	firstSearchGit(t, root, "commit", "-q", "--allow-empty", "-m", "fixture")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	route, _, _, err := openDaemonRebuildRoute(t.Context(), root)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, route.Stop()) })
+	routes := &daemonRebuildRoutes{selected: map[string]*daemonRebuildRoute{root: {route: route}}}
+	routes.stop(zap.NewNop())
+	_, err = route.Start(t.Context(), func(context.Context) (store_pebble.RouteCheckoutIdentity, error) {
+		return store_pebble.RouteCheckoutIdentity{}, errors.New("closed route unexpectedly admitted Start")
+	}, func(context.Context, func(store_pebble.Witness, store_pebble.RouteWorker) error) error { return nil })
+	require.ErrorIs(t, err, store_pebble.ErrStaleBase, "stopping the daemon closes its checked route")
+}
+
+func TestDaemonRebuildPinPreservesObservationError(t *testing.T) {
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	firstSearchGit(t, root, "init", "-q", "-b", "main")
+	firstSearchGit(t, root, "commit", "-q", "--allow-empty", "-m", "fixture")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	route, _, _, err := openDaemonRebuildRoute(t.Context(), root)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, route.Stop()) })
+	routes := &daemonRebuildRoutes{selected: map[string]*daemonRebuildRoute{root: {route: route}}}
+	require.NoError(t, os.RemoveAll(filepath.Join(root, ".git")))
+	_, err = routes.pin(t.Context(), root)
+	require.ErrorContains(t, err, "missing selected checkout marker")
+}
+
+func TestDaemonRebuildLeasePathError(t *testing.T) {
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	firstSearchGit(t, root, "init", "-q", "-b", "main")
+	firstSearchGit(t, root, "commit", "-q", "--allow-empty", "-m", "fixture")
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	routeDir := filepath.Join(platform.DataDir(), "rebuild", fmt.Sprintf("%x", sha256.Sum256([]byte(root))))
+	require.NoError(t, os.MkdirAll(routeDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(routeDir, "leases"), nil, 0o600))
+	route, _, _, err := openDaemonRebuildRoute(t.Context(), root)
+	if route != nil {
+		t.Cleanup(func() { require.NoError(t, route.Stop()) })
+	}
+	require.ErrorAs(t, err, new(*os.PathError))
+}
+
+func TestDaemonRebuildPinRetainsOpenError(t *testing.T) {
+	root := t.TempDir()
+	fault := errors.New("rebuild open fault")
+	routes := &daemonRebuildRoutes{selected: map[string]*daemonRebuildRoute{root: {openErr: fault}}}
+	_, err := routes.pin(t.Context(), root)
+	require.ErrorIs(t, err, fault)
+}
+
+func TestDaemonRebuildStartAndPinFaultBoundaries(t *testing.T) {
+	log, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(log)
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	entry := &daemonRebuildRoute{}
+	routes := &daemonRebuildRoutes{selected: map[string]*daemonRebuildRoute{root: entry}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	routes.start(ctx, root, config.IndexConfig{}, logger)
+	routes.workers.Wait()
+	require.NoError(t, entry.openErr, "a canceled start must not attempt to open")
+	_, err := routes.pin(t.Context(), filepath.Join(root, "not-selected"))
+	require.NoError(t, err, "an unselected root has an empty successful pin")
+	routes.start(t.Context(), root, config.IndexConfig{}, logger)
+	routes.workers.Wait()
+	require.ErrorContains(t, entry.openErr, "missing selected checkout marker")
+	require.Len(t, logs.FilterMessage("daemon: checked rebuild route failed").All(), 1)
+	require.Empty(t, logs.FilterMessage("daemon: checked rebuild route ready").All())
+}
+
+func TestDaemonRebuildRoutesKeepAllOptIns(t *testing.T) {
+	require.Nil(t, newDaemonRebuildRoutes(nil))
+	a := pathkey.CanonicalExistingRoot(t.TempDir())
+	b := pathkey.CanonicalExistingRoot(t.TempDir())
+	routes := newDaemonRebuildRoutes(&config.GlobalConfig{Repos: []config.RepoEntry{
+		{Path: a, RebuildFull: true},
+		{Path: b, RebuildFull: true},
+	}})
+	require.Contains(t, routes.selected, a)
+	require.Contains(t, routes.selected, b)
+}
+
+func TestDaemonRebuildStartReportsWorkerFailureAfterOpening(t *testing.T) {
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	firstSearchGit(t, root, "init", "-q", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "probe.go"), []byte("package probe\n"), 0o600))
+	firstSearchGit(t, root, "add", "probe.go")
+	firstSearchGit(t, root, "commit", "-q", "-m", "fixture")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	// Select the test binary's worker entry point, but make it refuse the lease
+	// immediately. That separates successful route open from worker failure.
+	t.Setenv(firstSearchFixtureEnv, t.TempDir())
+	entry := &daemonRebuildRoute{}
+	routes := &daemonRebuildRoutes{selected: map[string]*daemonRebuildRoute{root: entry}}
+	log, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(log)
+	t.Cleanup(func() { routes.stop(logger) })
+	routes.start(t.Context(), root, config.IndexConfig{}, logger)
+	routes.workers.Wait()
+	require.NoError(t, entry.openErr)
+	require.NotNil(t, entry.route)
+	require.Len(t, logs.FilterMessage("daemon: checked rebuild route failed").All(), 1)
+	require.Empty(t, logs.FilterMessage("daemon: checked rebuild route ready").All())
 }
