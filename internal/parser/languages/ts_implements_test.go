@@ -43,3 +43,35 @@ func TestTSImplementsDeclarationGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestTSImplementsDeclarationFileModuleSyntax(t *testing.T) {
+	const declaration = `interface Contract { run(): void }`
+	for _, tc := range []struct {
+		name, ext, source string
+		proved            bool
+	}{
+		{"d_mts_without_import_or_export", ".d.mts", declaration, false},
+		{"d_cts_without_import_or_export", ".d.cts", declaration, false},
+		{"d_ts_without_import_or_export", ".d.ts", declaration, false},
+		{"uppercase_d_mts_without_import_or_export", ".D.MTS", declaration, false},
+		{"d_mts_with_export", ".d.mts", declaration + `; export {}`, true},
+		{"uppercase_mts_without_import_or_export", ".MTS", declaration, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := NewTypeScriptExtractor().Extract("contract"+tc.ext, []byte(tc.source))
+			require.NoError(t, err)
+			require.Zero(t, result.ParseErrors)
+			for _, n := range result.Nodes {
+				if n.Kind == graph.KindInterface && n.Name == "Contract" {
+					if tc.proved {
+						require.Equal(t, map[string]any{"run": "v"}, n.Meta[tsfacts.ImplementsMethods])
+					} else {
+						require.NotContains(t, n.Meta, tsfacts.ImplementsMethods)
+					}
+					return
+				}
+			}
+			require.FailNow(t, "extraction must emit the interface even when it cannot prove the method set")
+		})
+	}
+}

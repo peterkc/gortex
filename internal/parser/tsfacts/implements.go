@@ -22,6 +22,17 @@ func IsTypeScriptPath(path string) bool {
 	return false
 }
 
+// ModuleByExtension reports whether the extension makes a TypeScript file a
+// module under default module detection. Declaration files need module syntax.
+func ModuleByExtension(path string) bool {
+	path = strings.ToLower(path)
+	switch ext := filepath.Ext(path); ext {
+	case ".mts", ".cts":
+		return !strings.HasSuffix(path, ".d"+ext)
+	}
+	return false
+}
+
 func InvolvesTypeScript(n *graph.Node) bool {
 	return n.Language == "typescript" || IsTypeScriptPath(n.FilePath)
 }
