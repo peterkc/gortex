@@ -12,17 +12,18 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"github.com/zeebo/blake3"
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/graph/store_sqlite"
 	"github.com/zzet/gortex/internal/indexer/source"
 	"github.com/zzet/gortex/internal/parser"
 	sitter "github.com/zzet/gortex/internal/parser/tsitter"
@@ -180,9 +181,80 @@ type tsCaptureTiming struct {
 	RebuildReopenReadSeconds   float64 `json:"rebuild_reopen_read_seconds"`
 }
 
+type tsCaptureCode string
+
+type tsCaptureStep string
+
+const (
+	captureSetup    tsCaptureStep = "setup"
+	captureNative   tsCaptureStep = "native_index_and_drain"
+	captureSelected tsCaptureStep = "rebuild_selected"
+	captureReopened tsCaptureStep = "rebuild_reopen_read"
+	captureOffers   tsCaptureStep = "parse_offers"
+	captureOutput   tsCaptureStep = "output"
+	captureCleanup  tsCaptureStep = "cleanup"
+)
+
+type tsCaptureRun struct {
+	start   time.Time
+	step    tsCaptureStep
+	fatal   func(...any)
+	refused bool
+}
+
+func tsCaptureSeconds(d time.Duration) float64 {
+	// Keep six-place rounding below the five-digit protocol limit.
+	return min(max(d.Seconds(), 0), 99999.999999)
+}
+
+func (r *tsCaptureRun) check(ok bool, code tsCaptureCode) {
+	if ok || r.refused {
+		return
+	}
+	r.refused = true
+	r.fatal(fmt.Sprintf("AC106-REFUSE %s step=%s elapsed=%.6f", code, r.step, tsCaptureSeconds(time.Since(r.start))))
+}
+
+func (r *tsCaptureRun) part(t *testing.T, started time.Time) float64 {
+	seconds := tsCaptureSeconds(time.Since(started))
+	t.Log(tsCapturePartLine(r.step, seconds))
+	return seconds
+}
+
+func tsCapturePartLine(step tsCaptureStep, seconds float64) string {
+	return fmt.Sprintf("AC106-PART %s seconds=%.6f", step, seconds)
+}
+
+func (r *tsCaptureRun) tempDir(parent string) string {
+	dir, err := os.MkdirTemp(parent, "ts-capture-")
+	r.check(err == nil, "scratch_directory")
+	return dir
+}
+
+func (r *tsCaptureRun) setenv(t *testing.T, key, value string) {
+	previous, present := os.LookupEnv(key)
+	r.check(os.Setenv(key, value) == nil, "environment_set")
+	t.Cleanup(func() {
+		r.step = captureCleanup
+		var err error
+		if present {
+			err = os.Setenv(key, previous)
+		} else {
+			err = os.Unsetenv(key)
+		}
+		r.check(err == nil, "environment_restore")
+	})
+}
+
+func (timing tsCaptureTiming) line() string {
+	return fmt.Sprintf("capture timing: native_index_and_drain_seconds=%.6f rebuild_selected_seconds=%.6f rebuild_reopen_read_seconds=%.6f",
+		timing.NativeIndexAndDrainSeconds, timing.RebuildSelectedSeconds, timing.RebuildReopenReadSeconds)
+}
+
 func TestTypeScriptImplementsCapture(t *testing.T) {
+	run := &tsCaptureRun{start: time.Now(), step: captureSetup, fatal: t.Fatal}
 	args, err := tsCaptureLookupArgs()
-	require.NoError(t, err)
+	run.check(err == nil, "invalid_arguments")
 	if args == nil {
 		t.Skip("capture inputs not supplied")
 	}
@@ -190,39 +262,54 @@ func TestTypeScriptImplementsCapture(t *testing.T) {
 	if args.fixture {
 		manifestBytes = tsCaptureFixtureManifest
 	} else {
-		require.NoError(t, tsCaptureCheckPilotManifest(manifestBytes))
+		run.check(tsCaptureCheckPilotManifest(manifestBytes) == nil, "pilot_manifest_digest")
 	}
+	tsCapture(t, run, args, manifestBytes)
+}
+
+func tsCapture(t *testing.T, run *tsCaptureRun, args *tsCaptureArgs, manifestBytes []byte) {
 	var manifest tsCaptureManifest
-	require.NoError(t, json.Unmarshal(manifestBytes, &manifest))
-	require.NotEmpty(t, manifest.Files)
-	require.Len(t, manifest.Files, manifest.Count)
-	require.NoError(t, tsCaptureCheckOutput(args.output))
+	run.check(json.Unmarshal(manifestBytes, &manifest) == nil, "manifest_decode")
+	run.check(len(manifest.Files) > 0 && len(manifest.Files) == manifest.Count, "manifest_count")
+	run.check(tsCaptureCheckOutput(args.output) == nil, "output_directory")
 
 	// Both paths read the same isolated copy. The oracle independently checks
 	// the input bytes before admitting them into its compiler host.
-	corpus, src := rebuildInputFixture(t)
+	scratch := run.tempDir("")
+	defer func() {
+		run.step = captureCleanup
+		run.check(os.RemoveAll(scratch) == nil, "scratch_cleanup")
+	}()
+	corpus := run.tempDir(scratch)
+	src, err := source.NewFilesystemSource(corpus)
+	run.check(err == nil, "source_open")
+	defer func() {
+		run.step = captureCleanup
+		run.check(src.Close() == nil, "source_close")
+	}()
 	files, err := tsCaptureCopyCorpus(args.root, corpus, manifest)
-	require.NoError(t, err)
-	decls := tsCaptureDeclarations(t, files)
-	t.Setenv("GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
-	t.Setenv("GORTEX_TEST_REBUILD_BUILD_STARTED", "")
-	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", "false")
-	t.Setenv("GORTEX_RESOLVE_FROM_RECONCILE", "")
+	run.check(err == nil, "corpus_copy")
+	decls := tsCaptureDeclarations(run, files)
+	run.setenv(t, "GORTEX_TEST_REBUILD_BUILD_CHILD", "1")
+	run.setenv(t, "GORTEX_TEST_REBUILD_BUILD_STARTED", "")
+	run.setenv(t, "GORTEX_SYNTH_EXTERNAL_CALLS", "false")
+	run.setenv(t, "GORTEX_RESOLVE_FROM_RECONCILE", "")
 	cfg := config.Default().Index
 	cfg.Workers = 2
 	cfg.SkipUntrackedAssets = false
 	var timing tsCaptureTiming
-	native, nativeInputs := tsCaptureNative(t, corpus, cfg, manifest, files, &timing)
-	selected, reopened, first, selectedInputs, offers := tsCaptureRebuild(t, src, cfg, manifest, files, &timing)
-	t.Logf("capture timing: native_index_and_drain_seconds=%.6f rebuild_selected_seconds=%.6f rebuild_reopen_read_seconds=%.6f",
-		timing.NativeIndexAndDrainSeconds, timing.RebuildSelectedSeconds, timing.RebuildReopenReadSeconds)
+	run.step = captureNative
+	native, nativeInputs := tsCaptureNative(t, run, scratch, corpus, cfg, manifest, files, &timing)
+	selected, reopened, first, selectedInputs, offers := tsCaptureRebuild(t, run, scratch, src, cfg, manifest, files, &timing)
+	run.step = captureOutput
+	t.Log(timing.line())
 	exe, err := os.Executable()
-	require.NoError(t, err)
-	digest := tsCaptureBinarySHA(t, exe)
-	require.Equal(t, selected.Witness, reopened.Witness)
-	require.Equal(t, selected.Publication, reopened.Publication)
-	require.Equal(t, selected.Files, reopened.Files)
-	require.Equal(t, selected.Implements, reopened.Implements)
+	run.check(err == nil, "binary_path")
+	digest := tsCaptureBinarySHA(run, exe)
+	run.check(reflect.DeepEqual(selected.Witness, reopened.Witness) &&
+		reflect.DeepEqual(selected.Publication, reopened.Publication) &&
+		slices.Equal(selected.Files, reopened.Files) &&
+		reflect.DeepEqual(selected.Implements, reopened.Implements), "reopened_cut_mismatch")
 	receipt := struct {
 		Schema          string             `json:"schema"`
 		Manifest        tsCaptureManifest  `json:"manifest"`
@@ -243,26 +330,23 @@ func TestTypeScriptImplementsCapture(t *testing.T) {
 		runtime.GOOS + "/" + runtime.GOARCH, tsCaptureSelector, cfg, decls, []tsCaptureCut{native, selected, reopened},
 		nativeInputs, first, selectedInputs, offers, timing}
 	f, err := os.OpenFile(filepath.Join(args.output, "capture.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	require.NoError(t, err)
+	run.check(err == nil, "capture_output_open")
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
 	writeErr := enc.Encode(receipt)
 	closeErr := f.Close()
-	require.NoError(t, writeErr)
-	require.NoError(t, closeErr)
+	run.check(writeErr == nil && closeErr == nil, "capture_output_write")
 }
 
 func tsCaptureSHA(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
-func tsCaptureBinarySHA(t *testing.T, path string) string {
-	t.Helper()
+func tsCaptureBinarySHA(run *tsCaptureRun, path string) string {
 	f, err := os.Open(path)
-	require.NoError(t, err)
+	run.check(err == nil, "binary_open")
 	h := sha256.New()
 	_, readErr := io.Copy(h, f)
 	closeErr := f.Close()
-	require.NoError(t, readErr)
-	require.NoError(t, closeErr)
+	run.check(readErr == nil && closeErr == nil, "binary_read")
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
@@ -303,48 +387,48 @@ type tsCaptureProgress func(string)
 
 func (report tsCaptureProgress) Report(stage string, _, _ int) { report(stage) }
 
-func tsCaptureNative(t *testing.T, root string, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureInputs) {
-	t.Helper()
-	store := builderOpenStore(t, "typescript-implements-capture")
+func tsCaptureNative(t *testing.T, run *tsCaptureRun, scratch, root string, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureInputs) {
+	store, err := store_sqlite.Open(filepath.Join(scratch, "native.sqlite"))
+	run.check(err == nil, "native_store_open")
+	defer func() { run.check(store.Close() == nil, "native_store_close") }()
 	idx := New(store, builderRegistry(), cfg, zap.NewNop())
 	defer idx.Close()
-	require.NoError(t, idx.checkRebuildProvidersOff())
+	run.check(idx.checkRebuildProvidersOff() == nil, "providers_enabled")
 	var inputs tsCaptureInputs
 	ctx := progress.WithReporter(t.Context(), tsCaptureProgress(func(stage string) {
 		if stage != "inferring interfaces" {
 			return
 		}
-		require.Empty(t, inputs.Boundary, "inference boundary repeated")
+		run.check(inputs.Boundary == "", "native_boundary_repeated")
 		// The resolver reads the shadow until it has drained into SQLite.
 		settled := idx.graph
 		if compact, ok := settled.(graph.MemberMethodsByType); ok {
-			inputs = tsCaptureProducerInputs(settled, "native-pre-inference", "compact", compact.MemberMethodsByType())
+			inputs = tsCaptureProducerInputs(run, settled, "native-pre-inference", "compact", compact.MemberMethodsByType())
 		} else {
-			inputs = tsCaptureProducerInputs(settled, "native-pre-inference", "hydrated", tsCaptureJoinedMethods(settled))
+			inputs = tsCaptureProducerInputs(run, settled, "native-pre-inference", "hydrated", tsCaptureJoinedMethods(settled))
 		}
 	}))
 	start := time.Now()
 	result, err := idx.IndexCtx(ctx, root)
-	timing.NativeIndexAndDrainSeconds = time.Since(start).Seconds()
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.NotEmpty(t, inputs.Boundary, "no pre-inference observation")
+	run.check(err == nil && result != nil, "native_index")
+	run.check(inputs.Boundary != "", "native_boundary_missing")
+	timing.NativeIndexAndDrainSeconds = run.part(t, start)
 	census, err := store.FileMetasForRepoContext(ctx, idx.RepoPrefix())
-	require.NoError(t, err)
-	cut := tsCaptureCut{Name: "native", Implements: tsCaptureImplementsRows(store)}
+	run.check(err == nil, "native_inventory")
+	cut := tsCaptureCut{Name: "native", Implements: tsCaptureImplementsRows(run, store)}
 	for _, item := range census {
 		body, ok := files[item.FilePath]
-		require.True(t, ok, "Native indexed non-manifest path %q", item.FilePath)
+		run.check(ok, "native_path")
 		language, ok := idx.effectiveLanguage(item.FilePath, body)
-		require.True(t, ok, "unknown effective language: %s", item.FilePath)
+		run.check(ok, "native_language")
 		cut.Files = append(cut.Files, tsCaptureFile{item.FilePath, language, manifest.Files[item.FilePath]})
 	}
-	require.NotEmpty(t, cut.Files, "Native admitted no files")
+	run.check(len(cut.Files) > 0, "native_empty")
 	tsCaptureSortFiles(cut.Files)
 	return cut, inputs
 }
 
-func tsCaptureImplementsRows(r graph.Reader) tsCaptureRows {
+func tsCaptureImplementsRows(run *tsCaptureRun, r graph.Reader) tsCaptureRows {
 	rows := tsCaptureRows{Nodes: map[string]*tsCaptureNode{}, Edges: []tsCaptureEdge{}}
 	for edge := range r.EdgesByKind(graph.EdgeImplements) {
 		rows.Edges = append(rows.Edges, tsCaptureFullEdge(edge))
@@ -354,11 +438,11 @@ func tsCaptureImplementsRows(r graph.Reader) tsCaptureRows {
 			}
 		}
 	}
-	tsCaptureSortEdges(rows.Edges)
+	tsCaptureSortEdges(run, rows.Edges)
 	return rows
 }
 
-func tsCaptureSortEdges(edges []tsCaptureEdge) {
+func tsCaptureSortEdges(run *tsCaptureRun, edges []tsCaptureEdge) {
 	slices.SortFunc(edges, func(a, b tsCaptureEdge) int {
 		if k := strings.Compare(a.From, b.From); k != 0 {
 			return k
@@ -372,14 +456,9 @@ func tsCaptureSortEdges(edges []tsCaptureEdge) {
 		if a.Line != b.Line {
 			return a.Line - b.Line
 		}
-		aj, err := json.Marshal(a)
-		if err != nil {
-			panic(err)
-		}
-		bj, err := json.Marshal(b)
-		if err != nil {
-			panic(err)
-		}
+		aj, aErr := json.Marshal(a)
+		bj, bErr := json.Marshal(b)
+		run.check(aErr == nil && bErr == nil, "edge_encoding")
 		return strings.Compare(string(aj), string(bj))
 	})
 }
@@ -402,12 +481,12 @@ func tsCaptureJoinedMethods(r graph.Reader) map[string][]graph.MemberMethodInfo 
 	return methods
 }
 
-func tsCaptureProducerInputs(r graph.Reader, boundary, projection string, methods map[string][]graph.MemberMethodInfo) tsCaptureInputs {
-	inputs := tsCaptureInputs{boundary, projection, map[string]*tsCaptureNode{}, map[string][]string{}, methods, tsCaptureImplementsRows(r), []tsCaptureEdge{}}
+func tsCaptureProducerInputs(run *tsCaptureRun, r graph.Reader, boundary, projection string, methods map[string][]graph.MemberMethodInfo) tsCaptureInputs {
+	inputs := tsCaptureInputs{boundary, projection, map[string]*tsCaptureNode{}, map[string][]string{}, methods, tsCaptureImplementsRows(run, r), []tsCaptureEdge{}}
 	for e := range r.EdgesByKind(graph.EdgeMemberOf) {
 		inputs.Membership = append(inputs.Membership, tsCaptureFullEdge(e))
 	}
-	tsCaptureSortEdges(inputs.Membership)
+	tsCaptureSortEdges(run, inputs.Membership)
 	for iface := range r.NodesByKind(graph.KindInterface) {
 		// Keep the source payload, not a fresh syntax projection.
 		names := []string{}
@@ -446,33 +525,39 @@ func tsCaptureProducerInputs(r graph.Reader, boundary, projection string, method
 	return inputs
 }
 
-func tsCaptureRebuild(t *testing.T, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer) {
-	t.Helper()
+func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer) {
+	run.step = captureSelected
 	ctx := t.Context()
 	root := src.FrozenRoot().Name()
-	idx := New(graph.New(), builderRegistry(), cfg, zap.NewNop())
+	reg := builderRegistry()
+	idx := New(graph.New(), reg, cfg, zap.NewNop())
 	defer idx.Close()
-	require.NoError(t, idx.checkRebuildProvidersOff())
+	run.check(idx.checkRebuildProvidersOff() == nil, "providers_enabled")
+	// Match the full checkout proof driver: seed every registered language.
+	recipes := make(map[string]rebuildDigest)
+	for _, lang := range reg.SupportedLanguages() {
+		recipes[lang] = rebuildDigest(sha256.Sum256([]byte("t180-h85-extractor:" + lang)))
+	}
 	req := rebuildBuildRequest{
-		Root: root, ParseDir: t.TempDir(), ParseLimit: 32 << 20, Incarnation: rebuildTestIncarnation,
+		Root: root, ParseDir: run.tempDir(scratch), ParseLimit: 32 << 20, Incarnation: rebuildTestIncarnation,
 		Policy:  freezeRebuildParsePolicy(root, cfg),
-		Recipes: map[string]rebuildDigest{"go": {1}, "typescript": {2}, "javascript": {3}, "json": {4}, "csharp": {5}, "protobuf": {6}},
+		Recipes: recipes,
 		Bounds:  rebuildTransformBounds{CaptureBytes: 1024, FileBytes: 4 << 20},
 		Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{2}, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
 	}
-	headDir := filepath.Join(t.TempDir(), "head")
+	headDir := filepath.Join(scratch, "head")
 	exe, err := os.Executable()
-	require.NoError(t, err)
+	run.check(err == nil, "binary_path")
 	var selected, reopened tsCaptureCut
 	var first, selectedInputs tsCaptureInputs
 	var stages []store_pebble.Stage
+	selectedStart := time.Now()
 	func() {
-		start := time.Now()
 		head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, head.Close()) }()
+		run.check(err == nil, "rebuild_head_open")
+		defer func() { run.check(head.Close() == nil, "rebuild_head_close") }()
 		err = idx.runRebuildCheckout(ctx, src, req, nil, false, exe,
-			[]string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, t.TempDir(), headDir,
+			[]string{"-test.run=^TestRebuildBuildChildEntry$", "--"}, run.tempDir(scratch), headDir,
 			func(ctx context.Context, tables store_pebble.StageTables) error {
 				if _, err := head.PublishStage(ctx, tables); err != nil {
 					return err
@@ -480,45 +565,44 @@ func tsCaptureRebuild(t *testing.T, src *source.FilesystemSource, cfg config.Ind
 				stages = append(stages, tables.Witness.Stage)
 				if tables.Witness.Stage == store_pebble.StageFileGraph {
 					snap := head.OpenSnapshot()
-					defer func() { require.NoError(t, snap.Close()) }()
-					first = tsCaptureProducerInputs(snap, "rebuild-file-graph", "file-graph-raw", snap.MemberMethodsByType())
+					defer func() { run.check(snap.Close() == nil, "rebuild_snapshot_close") }()
+					first = tsCaptureProducerInputs(run, snap, "rebuild-file-graph", "file-graph-raw", snap.MemberMethodsByType())
 					return snap.ReadError()
 				}
 				return nil
 			})
-		require.NoError(t, err, "published stages: %v", stages)
+		run.check(err == nil, "rebuild_worker")
 		order := store_pebble.CoreStages()
-		require.Equal(t, order[:], stages)
-		selected, selectedInputs = tsCaptureRebuildCut(t, head, "rebuild-selected", manifest, files, true)
-		timing.RebuildSelectedSeconds = time.Since(start).Seconds()
+		run.check(slices.Equal(order[:], stages), "rebuild_stages")
+		selected, selectedInputs = tsCaptureRebuildCut(ctx, run, head, "rebuild-selected", manifest, files, true)
 	}()
+	timing.RebuildSelectedSeconds = run.part(t, selectedStart)
+	run.step = captureReopened
+	reopenStart := time.Now()
 	func() {
-		start := time.Now()
 		head, err := store_pebble.OpenHead(headDir, req.Incarnation, req.Witness.Profile)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, head.Close()) }()
-		reopened, _ = tsCaptureRebuildCut(t, head, "rebuild-reopened", manifest, files, false)
-		timing.RebuildReopenReadSeconds = time.Since(start).Seconds()
+		run.check(err == nil, "rebuild_head_open")
+		defer func() { run.check(head.Close() == nil, "rebuild_head_close") }()
+		reopened, _ = tsCaptureRebuildCut(ctx, run, head, "rebuild-reopened", manifest, files, false)
 	}()
-	offers := tsCaptureParseOffers(t, rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit})
+	timing.RebuildReopenReadSeconds = run.part(t, reopenStart)
+	run.step = captureOffers
+	offers := tsCaptureParseOffers(run, rebuildParseStore{dir: req.ParseDir, limit: req.ParseLimit})
 	return selected, reopened, first, selectedInputs, offers
 }
 
-func tsCaptureRebuildCut(t *testing.T, head *store_pebble.Head, name string, manifest tsCaptureManifest, files map[string][]byte, inputs bool) (tsCaptureCut, tsCaptureInputs) {
-	t.Helper()
+func tsCaptureRebuildCut(ctx context.Context, run *tsCaptureRun, head *store_pebble.Head, name string, manifest tsCaptureManifest, files map[string][]byte, inputs bool) (tsCaptureCut, tsCaptureInputs) {
 	w, publication, err := head.ReconcilePublication(nil)
-	require.NoError(t, err)
+	run.check(err == nil, "rebuild_publication")
 	s := head.OpenSnapshot()
-	defer func() { require.NoError(t, s.Close()) }()
+	defer func() { run.check(s.Close() == nil, "rebuild_snapshot_close") }()
 	pinned, err := s.Publication()
-	require.NoError(t, err)
-	require.Equal(t, w, pinned)
-	require.Equal(t, store_pebble.FullProfile, w.Profile)
-	require.NoError(t, s.RequireStage(store_pebble.StageSearch))
-	require.NoError(t, w.RequireRelationCoverage([]string{"typescript"}))
-	cut := tsCaptureCut{Name: name, Witness: &w, Publication: &publication, Implements: tsCaptureImplementsRows(s)}
+	run.check(err == nil && reflect.DeepEqual(w, pinned) && w.Profile == store_pebble.FullProfile, "rebuild_witness")
+	run.check(s.RequireStage(store_pebble.StageSearch) == nil, "rebuild_search_missing")
+	run.check(w.RequireRelationCoverage([]string{"typescript"}) == nil, "rebuild_relation_coverage")
+	cut := tsCaptureCut{Name: name, Witness: &w, Publication: &publication, Implements: tsCaptureImplementsRows(run, s)}
 	seen := map[string]bool{}
-	require.NoError(t, s.ManifestFiles(t.Context(), func(f store_pebble.ManifestFile) error {
+	err = s.ManifestFiles(ctx, func(f store_pebble.ManifestFile) error {
 		b, ok := files[f.Path]
 		if !ok || seen[f.Path] || f.Kind != 'f' || f.Size != int64(len(b)) || f.Content != store_pebble.HeadDigest(blake3.Sum256(b)) || f.Language == "" {
 			return fmt.Errorf("invalid rebuild manifest file %q", f.Path)
@@ -526,8 +610,8 @@ func tsCaptureRebuildCut(t *testing.T, head *store_pebble.Head, name string, man
 		seen[f.Path] = true
 		cut.Files = append(cut.Files, tsCaptureFile{f.Path, f.Language, manifest.Files[f.Path]})
 		return nil
-	}))
-	require.NotEmpty(t, cut.Files)
+	})
+	run.check(err == nil && len(cut.Files) > 0, "rebuild_inventory")
 	tsCaptureSortFiles(cut.Files)
 	var tsPaths []string
 	for _, item := range cut.Files {
@@ -535,31 +619,28 @@ func tsCaptureRebuildCut(t *testing.T, head *store_pebble.Head, name string, man
 			tsPaths = append(tsPaths, item.Path)
 		}
 	}
-	require.NotEmpty(t, tsPaths, "no TypeScript files in the Full cut")
-	require.NoError(t, s.RequireRelationCoverageContext(t.Context(), []string{"typescript"}, tsPaths))
+	run.check(len(tsPaths) > 0, "rebuild_typescript_missing")
+	run.check(s.RequireRelationCoverageContext(ctx, []string{"typescript"}, tsPaths) == nil, "rebuild_file_coverage")
 	var observed tsCaptureInputs
 	if inputs {
-		observed = tsCaptureProducerInputs(s, "rebuild-selected-post-inference", "selected-compact", s.MemberMethodsByType())
+		observed = tsCaptureProducerInputs(run, s, "rebuild-selected-post-inference", "selected-compact", s.MemberMethodsByType())
 	}
-	require.NoError(t, s.ReadError())
+	run.check(s.ReadError() == nil, "rebuild_snapshot_read")
 	return cut, observed
 }
 
-func tsCaptureParseOffers(t *testing.T, store rebuildParseStore) []tsCaptureOffer {
-	t.Helper()
+func tsCaptureParseOffers(run *tsCaptureRun, store rebuildParseStore) []tsCaptureOffer {
 	entries, err := os.ReadDir(store.dir)
-	require.NoError(t, err)
-	require.NotEmpty(t, entries, "missing private parse receipts")
+	run.check(err == nil && len(entries) > 0, "parse_offers_inventory")
 	offers := make([]tsCaptureOffer, 0, len(entries))
 	for _, entry := range entries {
-		require.True(t, entry.Type().IsRegular(), entry.Name())
+		run.check(entry.Type().IsRegular(), "parse_offer_type")
 		key, err := hex.DecodeString(entry.Name())
-		require.NoError(t, err)
-		require.Len(t, key, len(rebuildDigest{}))
+		run.check(err == nil && len(key) == len(rebuildDigest{}), "parse_offer_key")
 		raw, err := store.read(rebuildDigest(key))
-		require.NoError(t, err)
+		run.check(err == nil, "parse_offer_read")
 		facts, err := store_pebble.DecodeContractParseFactsBase(raw)
-		require.NoError(t, err, "parse receipt %s", entry.Name())
+		run.check(err == nil, "parse_offer_decode")
 		offer := tsCaptureOffer{File: facts.File.FilePath, Language: facts.EffectiveLanguage, SHA256: tsCaptureSHA(raw)}
 		for _, n := range facts.Nodes {
 			switch n.Kind {
@@ -572,7 +653,7 @@ func tsCaptureParseOffers(t *testing.T, store rebuildParseStore) []tsCaptureOffe
 				offer.Edges = append(offer.Edges, tsCaptureFullEdge(e))
 			}
 		}
-		tsCaptureSortEdges(offer.Edges)
+		tsCaptureSortEdges(run, offer.Edges)
 		offers = append(offers, offer)
 	}
 	slices.SortFunc(offers, func(a, b tsCaptureOffer) int {
@@ -584,8 +665,7 @@ func tsCaptureParseOffers(t *testing.T, store rebuildParseStore) []tsCaptureOffe
 	return offers
 }
 
-func tsCaptureDeclarations(t *testing.T, files map[string][]byte) []tsCaptureDecl {
-	t.Helper()
+func tsCaptureDeclarations(run *tsCaptureRun, files map[string][]byte) []tsCaptureDecl {
 	var decls []tsCaptureDecl
 	for file, body := range files {
 		grammar := typescript.GetLanguage()
@@ -597,7 +677,7 @@ func tsCaptureDeclarations(t *testing.T, files map[string][]byte) []tsCaptureDec
 			continue
 		}
 		tree, err := parser.ParseFile(body, grammar)
-		require.NoError(t, err, file)
+		run.check(err == nil, "declaration_parse")
 		func() {
 			defer tree.Close()
 			var walk func(*sitter.Node, int)

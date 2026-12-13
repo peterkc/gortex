@@ -1,0 +1,29 @@
+{
+  "corpus": "mixed-fixture",
+  "file_count": 23,
+  "files": {
+    "mixed/000.md": "37702216eba1938d257f538d969b9bcd94f537d18dad019d0e888098cd8fee79",
+    "mixed/common.cjs": "252fa3bced7c235ec84e179d2c77e0b386d5d837a7c7442ffaecbb6e2d580f36",
+    "mixed/empty.wasm": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "mixed/events.jsonl": "17435ed33f6116ca21d63e75856eed6f5e1e2e61e2489066951e8050d47c2591",
+    "mixed/example.py": "6d03245c5ee4e8c46652da5c0cc055681eb0c20115d34ac34093299969e5ec9e",
+    "mixed/example.td": "9a7cce3e5621184d3f60fc3dc1c3ac09173122471c0b99c13513ecefc5cd1cbb",
+    "mixed/module.mjs": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881",
+    "mixed/page.html": "2f495518502b9cf7f520e28742e067c9c668556c982afdd279ff062a74812a6d",
+    "mixed/pixel.png": "01dd7f08f84eca35384fd4e7d49f70e2cc33c2dd99a45b199bdd2297be5b0462",
+    "mixed/plain.txt": "f03dbaa1a314d01dea21e39f82dc48d5867037f968e48b9f923d3f89b11bfc9d",
+    "mixed/pre-commit": "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
+    "mixed/program.c": "613733eb88cba89398ae6b3cad8098f0365a490fabc726a13f7cd79d0716fedc",
+    "mixed/rows.csv": "d14bc99fd8cc6860387d84d4cbc5eea93732722a44abf09ca848b8faf1c946f2",
+    "mixed/script.js": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881",
+    "mixed/settings.toml": "af3681b8111ae6e1a8a299ea6058ba67601754369a6612f8406134402f55118c",
+    "mixed/settings.yml": "76e08a60c3ea9c4c1d96cc2257cbdd34985325d24bbb1fdb6da8e840801978d2",
+    "mixed/shape.svg": "5773e4fc1ba216be1edbc6a0d78bba2d92445ef700ebcb1f3c285df9e031194f",
+    "mixed/style.css": "0964670046e363a3b6e724057f321f1701afc3c8fc9b0844de055d8562871e59",
+    "mixed/tool.sh": "9057942128038f66d73daeeb20b780338c7e0c128a6cb2bd5b1a00a3f7843496",
+    "mixed/uv.lock": "2ff8116f0a44022911a32f38fb2ce4c41937f2fb0d2bf9ac64c2812f2b6c4ba9",
+    "owner.ts": "4a34d09336d313318ff3a0f56401e998b8c5a489fad54865dcf5114b8aeea8c9",
+    "package.json": "b0fe373c568a8814d2146fc2795d6bf288fb799fb9cb4b081cee77eb2766b951",
+    "tsconfig.json": "3cfa3c8f69fcbc92caae8aeb81d6dc6387e071b825b4dd5624798e2075c1a59b"
+  }
+}
