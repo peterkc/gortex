@@ -69,20 +69,12 @@ func startRebuildRoute(ctx context.Context, owner *store_pebble.LiveRoute, root 
 		if seed != nil {
 			base = seed(base)
 		}
-		req := rebuildBuildRequest{
-			Root: src.FrozenRoot().Name(), Policy: policy,
-			Witness: store_pebble.Witness{Recipe: base, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
-			// The checked worker has finite transform and receipt envelopes.
-			Bounds:     rebuildTransformBounds{CaptureBytes: 64 << 10, FileBytes: 16 << 20},
-			ParseLimit: 64 << 20,
-		}
+		req := newRebuildRouteRequest(src.FrozenRoot().Name(), policy, base)
 		return idx.captureRebuildCheckout(ctx, src, req, flat, true, leases, func(lease string, bound rebuildBuildRequest, inputs []rebuildInput) error {
 			// The callback is synchronous: the lease remains live until the
 			// owner skips or the real child exits and is reaped.
 			return consume(bound.Witness, func(ctx context.Context, headDir, incarnation string, offer store_pebble.RouteOffer) error {
-				bound.Incarnation = incarnation
-				bound.ParseDir = filepath.Join(lease, "parse")
-				bound.Recipes = rebuildRouteLanguageRecipes(bound.BaseRecipe, inputs)
+				bound = completeRebuildRouteRequest(bound, inputs, incarnation, filepath.Join(lease, "parse"))
 				return runRebuildBuildOffers(ctx, exe, args, lease, headDir, bound, cfg, inputs, offer, process)
 			})
 		})
@@ -91,6 +83,23 @@ func startRebuildRoute(ctx context.Context, owner *store_pebble.LiveRoute, root 
 		logger.Warn("rebuild worker or cleanup fault after checked publication", zap.Error(diagnostic))
 	}
 	return err
+}
+
+func newRebuildRouteRequest(root string, policy rebuildParsePolicy, base store_pebble.HeadDigest) rebuildBuildRequest {
+	return rebuildBuildRequest{
+		Root: root, Policy: policy,
+		Witness: store_pebble.Witness{Recipe: base, Profile: store_pebble.FullProfile, Stage: store_pebble.StageManifest},
+		// The checked worker has finite transform and receipt envelopes.
+		Bounds:     rebuildTransformBounds{CaptureBytes: 64 << 10, FileBytes: 16 << 20},
+		ParseLimit: 64 << 20,
+	}
+}
+
+func completeRebuildRouteRequest(bound rebuildBuildRequest, inputs []rebuildInput, incarnation, parseDir string) rebuildBuildRequest {
+	bound.Incarnation = incarnation
+	bound.ParseDir = parseDir
+	bound.Recipes = rebuildRouteLanguageRecipes(bound.BaseRecipe, inputs)
+	return bound
 }
 
 // rebuildRouteRecipe uses the effective extractor versions, frozen parse

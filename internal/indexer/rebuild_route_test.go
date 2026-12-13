@@ -14,7 +14,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/excludes"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/indexer/source"
+	"github.com/zzet/gortex/internal/parser"
+	"github.com/zzet/gortex/internal/parser/languages"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -57,6 +61,53 @@ func TestRebuildRouteCheckedRestart(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(root, ".gortex"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".gortex", "temporal-allowlist.yaml"), []byte("env_helpers: [CheckoutHelper]\n"), 0o600))
 	cfg.Grammars = []config.GrammarSpec{{}} // ignored, with a warning during registration
+
+	t.Run("worker request matches independent capture", func(t *testing.T) {
+		requestLeases := t.TempDir()
+		var got rebuildBuildRequest
+		var gotInputs []rebuildInput
+		var parseDir string
+		route, err := store_pebble.OpenLiveRoute(t.TempDir(), identity, func(ctx context.Context, headDir string, w store_pebble.Witness) error {
+			// Checked publication runs while the worker's input lease is still live.
+			entries, err := os.ReadDir(requestLeases)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			lease := filepath.Join(requestLeases, entries[0].Name())
+			parseDir = filepath.Join(lease, "parse")
+			got, gotInputs, err = readRebuildBuildRequest(ctx, lease)
+			if err != nil {
+				return err
+			}
+			return VerifyRebuildFrozenInputs(ctx, headDir, w)
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, route.Stop()) })
+		require.NoError(t, StartRebuildRoute(ctx, route, root, cfg, logger, exe, args, requestLeases))
+		require.NotEmpty(t, parseDir, "the route reached checked publication")
+
+		src, err := source.NewFilesystemSource(root)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, src.Close()) })
+		reg := parser.NewRegistry()
+		languages.RegisterAll(reg)
+		languages.RegisterCustomGrammars(reg, cfg.Grammars, logger)
+		languages.RegisterExtractorPlugins(reg, cfg.ExtractorPlugins, logger)
+		languages.RegisterFallbackChunkers(reg, cfg.FallbackChunkers, logger)
+		idx := &Indexer{registry: reg, config: cfg, logger: logger, transforms: newTransformPipeline(cfg.Transforms, reg, logger)}
+		flat := excludes.NewWithIncludes(effectiveExcludePatterns(cfg.Exclude), cfg.Include)
+		policy := freezeRebuildParsePolicy(src.FrozenRoot().Name(), cfg)
+		base, err := idx.rebuildRouteRecipe(policy)
+		require.NoError(t, err)
+		req := newRebuildRouteRequest(src.FrozenRoot().Name(), policy, base)
+		require.NoError(t, idx.captureRebuildCheckout(ctx, src, req, flat, true, t.TempDir(), func(_ string, bound rebuildBuildRequest, inputs []rebuildInput) error {
+			want := completeRebuildRouteRequest(bound, inputs, got.Incarnation, parseDir)
+			// The wire writer supplies the file count and re-encodes the same config.
+			want.Files = len(inputs)
+			require.Equal(t, want, got)
+			require.Equal(t, inputs, gotInputs)
+			return nil
+		}))
+	})
 
 	var checkedDir string
 	checks := 0
