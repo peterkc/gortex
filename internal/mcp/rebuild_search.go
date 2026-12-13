@@ -219,6 +219,18 @@ func (r *rebuildRead) projectSearchRepoStub(row *graph.Node) {
 	row.ProjectID = r.checkout.searchProject
 }
 
+func (s *Server) projectSearchRow(read *rebuildRead, row *graph.Node) {
+	read.projectSearchRowIdentity(row)
+	if row.RepoPrefix == "" && row.FilePath != "" && s.multiIndexer != nil {
+		// Native resolves unowned attribution against a sole tracked repo.
+		// Synthetic buckets are not files; no worktree stat is needed.
+		row.AbsoluteFilePath = ""
+		if root, ok := s.multiIndexer.RepoRoot(""); ok {
+			row.AbsoluteFilePath = filepath.Join(root, filepath.FromSlash(row.FilePath))
+		}
+	}
+}
+
 // Apply Native spelling only to response copies, after owner authorization.
 // Absolute attribution was computed in the leased (unprefixed) namespace.
 func (s *Server) projectSearchRows(ctx context.Context, nodes []*graph.Node) []*graph.Node {
@@ -231,15 +243,7 @@ func (s *Server) projectSearchRows(ctx context.Context, nodes []*graph.Node) []*
 		if row == nil {
 			continue
 		}
-		read.projectSearchRowIdentity(row)
-		if row.RepoPrefix == "" && row.FilePath != "" && s.multiIndexer != nil {
-			// Native resolves unowned attribution against a sole tracked repo.
-			// Synthetic buckets are not files; no worktree stat is needed.
-			row.AbsoluteFilePath = ""
-			if root, ok := s.multiIndexer.RepoRoot(""); ok {
-				row.AbsoluteFilePath = filepath.Join(root, filepath.FromSlash(row.FilePath))
-			}
-		}
+		s.projectSearchRow(read, row)
 	}
 	return rows
 }

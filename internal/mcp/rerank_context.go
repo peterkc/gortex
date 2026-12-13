@@ -60,45 +60,14 @@ func (s *Server) buildRerankContextWithEmbedder(ctx context.Context, query strin
 		rctx.EdgeBatches = edges
 	}
 
-	if s.combo != nil {
-		// The combo boost fuses two stores: the exact whole-query
-		// index (BoostMap) and the per-keyword association index
-		// (KeywordBoostMap). They are max()-merged so a symbol picks
-		// up the stronger of "this exact query led here before" and
-		// "queries sharing these keywords led here before" -- the
-		// exact-query boost is capped higher, so it dominates a
-		// keyword-only boost whenever both fire. FeedbackSignal reads
-		// the merged closure unchanged.
-		boosts := s.combo.BoostMap(query)
-		kwBoosts := s.combo.KeywordBoostMap(query)
-		if len(boosts) > 0 || len(kwBoosts) > 0 {
-			merged := make(map[string]float64, len(boosts)+len(kwBoosts))
-			for id, v := range kwBoosts {
-				merged[id] = v
-			}
-			for id, v := range boosts {
-				if existing, ok := merged[id]; !ok || v > existing {
-					merged[id] = v
-				}
-			}
-			rctx.ComboBoostOf = func(id string) float64 {
-				if v, ok := merged[id]; ok {
-					return v
-				}
-				return 1.0
-			}
-		}
-	}
+	s.setComboRerankSignal(rctx, query)
 
 	if s.frecency != nil && s.frecency.HasData() {
 		ft := s.frecency
 		rctx.FrecencyBoostOf = func(id string) float64 { return ft.BoostFor(id) }
 	}
 
-	if s.feedback != nil && s.feedback.HasData() {
-		fb := s.feedback
-		rctx.FeedbackOf = func(id string) float64 { return fb.GetSymbolScoreForQuery(id, query) }
-	}
+	s.setFeedbackRerankSignal(rctx, query)
 
 	if s.symHistory != nil {
 		churn := s.churnCounts()
@@ -135,4 +104,43 @@ func (s *Server) buildRerankContextWithEmbedder(ctx context.Context, query strin
 	}
 
 	return rctx
+}
+
+func (s *Server) setComboRerankSignal(rctx *rerank.Context, query string) {
+	if s.combo != nil {
+		// The combo boost fuses two stores: the exact whole-query
+		// index (BoostMap) and the per-keyword association index
+		// (KeywordBoostMap). They are max()-merged so a symbol picks
+		// up the stronger of "this exact query led here before" and
+		// "queries sharing these keywords led here before" -- the
+		// exact-query boost is capped higher, so it dominates a
+		// keyword-only boost whenever both fire. FeedbackSignal reads
+		// the merged closure unchanged.
+		boosts := s.combo.BoostMap(query)
+		kwBoosts := s.combo.KeywordBoostMap(query)
+		if len(boosts) > 0 || len(kwBoosts) > 0 {
+			merged := make(map[string]float64, len(boosts)+len(kwBoosts))
+			for id, v := range kwBoosts {
+				merged[id] = v
+			}
+			for id, v := range boosts {
+				if existing, ok := merged[id]; !ok || v > existing {
+					merged[id] = v
+				}
+			}
+			rctx.ComboBoostOf = func(id string) float64 {
+				if v, ok := merged[id]; ok {
+					return v
+				}
+				return 1.0
+			}
+		}
+	}
+}
+
+func (s *Server) setFeedbackRerankSignal(rctx *rerank.Context, query string) {
+	if s.feedback != nil && s.feedback.HasData() {
+		fb := s.feedback
+		rctx.FeedbackOf = func(id string) float64 { return fb.GetSymbolScoreForQuery(id, query) }
+	}
 }
