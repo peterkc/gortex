@@ -180,7 +180,29 @@ func (s *Server) resolveSearchScope(ctx context.Context, leaf mcp.CallToolReques
 	return s.resolveScope(ctx, requestWithInlineScopeClauses(leaf, fq), IntentLocate)
 }
 
-// projectSearchRowIdentity spells a response copy as the Native producer would.
+const (
+	searchSourceSep = "/"
+	searchStubSep   = "::"
+)
+
+// searchStoredID undoes the selected checkout's ID prefix. A by-ID caller
+// must still check that the found row projects back to the requested ID.
+func (r *rebuildRead) searchStoredID(id string) string {
+	if prefix := r.checkout.searchPrefix; prefix != "" {
+		if key, ok := strings.CutPrefix(id, prefix+searchSourceSep); ok {
+			return key
+		}
+		if key, ok := strings.CutPrefix(id, prefix+searchStubSep); ok && (isSearchStdlibModuleID(key) || isSearchStdlibSymbolID(key)) {
+			return key
+		}
+	}
+	return id
+}
+
+func isSearchStdlibModuleID(id string) bool { return strings.HasPrefix(id, "module::go:") }
+func isSearchStdlibSymbolID(id string) bool { return strings.HasPrefix(id, "stdlib::") }
+
+// projectSearchRowIdentity spells a row copy as the Native producer would.
 func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
 	if r == nil || r.checkout.searchPrefix == "" || row.RepoPrefix != r.checkout.RepoPrefix {
 		return
@@ -190,9 +212,9 @@ func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
 		// A pathless node is shared unless its producer assigns a repo.
 		// The Go resolver does this for stdlib symbols and their modules.
 		switch {
-		case row.Kind == graph.KindModule && strings.HasPrefix(row.ID, "module::go:") && row.Meta["role"] == "stdlib":
+		case row.Kind == graph.KindModule && isSearchStdlibModuleID(row.ID) && row.Meta["role"] == "stdlib":
 			r.projectSearchRepoStub(row)
-		case row.Kind == graph.KindFunction && strings.HasPrefix(row.ID, "stdlib::"):
+		case row.Kind == graph.KindFunction && isSearchStdlibSymbolID(row.ID):
 			r.projectSearchRepoStub(row)
 		}
 		return
@@ -202,7 +224,7 @@ func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
 	}
 	// Registry contracts mint canonical IDs; extracted contracts (e.g. GoFrame routes) do not.
 	if row.Kind != graph.KindContract || row.Language != "contract" {
-		row.ID = prefix + "/" + row.ID
+		row.ID = prefix + searchSourceSep + row.ID
 	}
 	row.FilePath = prefix + "/" + row.FilePath
 	row.RepoPrefix = prefix
@@ -213,14 +235,18 @@ func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
 // Native warmup backfills missing workspace and project slugs for repo-owned
 // resolver stubs as well as for source rows.
 func (r *rebuildRead) projectSearchRepoStub(row *graph.Node) {
-	row.ID = r.checkout.searchPrefix + "::" + row.ID
+	row.ID = r.checkout.searchPrefix + searchStubSep + row.ID
 	row.RepoPrefix = r.checkout.searchPrefix
 	row.WorkspaceID = r.checkout.searchWorkspace
 	row.ProjectID = r.checkout.searchProject
 }
 
-func (s *Server) projectSearchRow(read *rebuildRead, row *graph.Node) {
-	read.projectSearchRowIdentity(row)
+// projectSearchRow copies a selected candidate. Absolute attribution must
+// use the leased (unprefixed) namespace before the row enters Native ranking.
+func (s *Server) projectSearchRow(read *rebuildRead, node *graph.Node) *graph.Node {
+	row := *node
+	row.AbsoluteFilePath = read.absoluteFilePath(node)
+	read.projectSearchRowIdentity(&row)
 	if row.RepoPrefix == "" && row.FilePath != "" && s.multiIndexer != nil {
 		// Native resolves unowned attribution against a sole tracked repo.
 		// Synthetic buckets are not files; no worktree stat is needed.
@@ -229,21 +255,16 @@ func (s *Server) projectSearchRow(read *rebuildRead, row *graph.Node) {
 			row.AbsoluteFilePath = filepath.Join(root, filepath.FromSlash(row.FilePath))
 		}
 	}
+	return &row
 }
 
-// Apply Native spelling only to response copies, after owner authorization.
-// Absolute attribution was computed in the leased (unprefixed) namespace.
 func (s *Server) projectSearchRows(ctx context.Context, nodes []*graph.Node) []*graph.Node {
-	rows := s.withAbsPaths(ctx, nodes)
 	read := rebuildReadFromContext(ctx)
-	if read == nil || read.checkout.searchPrefix == "" {
-		return rows
-	}
-	for _, row := range rows {
-		if row == nil {
-			continue
+	rows := make([]*graph.Node, len(nodes))
+	for i, node := range nodes {
+		if node != nil {
+			rows[i] = s.projectSearchRow(read, node)
 		}
-		s.projectSearchRow(read, row)
 	}
 	return rows
 }

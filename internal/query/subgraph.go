@@ -167,6 +167,9 @@ type QueryOptions struct {
 	// folded and containing name-candidate lookups on checked snapshots.
 	// The substring scan still supplies compact fields.
 	SearchFullNameNodes bool `json:"-"`
+	// SearchProjectNode gives accepted candidates their ranking and reply
+	// identity. Retrieval and SearchNodeFilter still use stored rows.
+	SearchProjectNode func(*graph.Node) *graph.Node `json:"-"`
 	// SearchPathPrefixes are normalized, repo-relative slash-boundary prefixes.
 	// Capable base backends apply them before candidate limits and hydration;
 	// SearchNodeFilter remains the authoritative filter for every channel.

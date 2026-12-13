@@ -1991,6 +1991,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	var coreNodeFilter func(*graph.Node) bool
 	if selectedSearch {
 		scope.SearchFullNameNodes = true
+		scope.SearchProjectNode = func(n *graph.Node) *graph.Node { return s.projectSearchRow(read, n) }
 		// Query the leased namespace, but admit the same candidates as Native
 		// using the ownership their producer would give them in that index.
 		nativeScope := graph.NodeScope{WorkspaceID: resolved.WorkspaceID, ProjectID: resolved.ProjectID, RepoAllow: resolved.RepoAllow}
@@ -2211,6 +2212,12 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 			}
 		}
 	}
+	if selectedSearch {
+		rctx.GraphNodeID = read.searchStoredID
+		rctx.GraphFilePath = func(path string) string {
+			return strings.TrimPrefix(path, read.checkout.searchPrefix+searchSourceSep)
+		}
+	}
 	scope.RerankContext = rctx
 
 	// Corpus selection: `code` (default) keeps only code symbols,
@@ -2241,6 +2248,9 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 				return searchRefusalToolResult(annotateSearchRefusal(ctx, searchRefusalNameCandidates, err)), nil
 			}
 			return nil, err
+		}
+		if selectedSearch {
+			nodes = s.projectSearchRows(ctx, nodes)
 		}
 		primaryCount = len(nodes)
 	} else if len(expandedTerms) > 0 {
@@ -2323,12 +2333,12 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// that skipped any of these would surface results the caller's
 	// scope was supposed to exclude.
 	applyAllPostFilters := func(cands []*graph.Node) []*graph.Node {
-		cands = filterNodes(cands, allowed)
+		cands = filterNodes(cands, resolved.RepoAllow)
 		if kindArg != "" {
 			cands = filterNodesByKind(cands, kindArg)
 		}
 		// lang: / path: / repo: clauses from the field-qualified syntax.
-		cands = applyFieldFiltersWithSearchPrefix(cands, fq, read)
+		cands = applyFieldFilters(cands, fq)
 		// flavor: clause / flavor param / reclassified kind: value.
 		if flavorArg != "" {
 			cands = applyFlavorFilter(cands, flavorArg)
@@ -2438,7 +2448,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		}
 		relaxedScope.SearchPathPrefixes = nil
 		relaxedScope.SymbolSearchStats = nil
-		relaxed := filterNodes(searchSymbolsScopedContext(ctx, requestEngine, q, fetchLimit, relaxedScope), allowed)
+		relaxed := filterNodes(searchSymbolsScopedContext(ctx, requestEngine, q, fetchLimit, relaxedScope), resolved.RepoAllow)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -2498,7 +2508,23 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// this time. Injected before the rerank so the combo / feedback
 	// signals rank them in context; post-filtered so they honour the
 	// caller's repo / kind / lang / path / corpus scope.
-	nodes = s.forceInjectLearnedCandidates(ctx, q, nodes, applyAllPostFilters)
+	var lookupLearned func(string) *graph.Node
+	if selectedSearch {
+		lookupLearned = func(id string) *graph.Node {
+			node := read.snapshot.GetNode(read.searchStoredID(id))
+			// Native learns by ID and uses only the post-filters below, not
+			// the retrieval scope or the optional contract-kind predicate.
+			if node == nil {
+				return nil
+			}
+			row := scope.SearchProjectNode(node)
+			if row.ID != id {
+				return nil // A raw key or another checkout's ID is not a Native alias.
+			}
+			return row
+		}
+	}
+	nodes = s.forceInjectLearnedCandidates(ctx, q, nodes, lookupLearned, applyAllPostFilters)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2610,7 +2636,9 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		offset = total
 	}
 	page := nodes[offset:end]
-	page = s.projectSearchRows(ctx, page)
+	if !selectedSearch {
+		page = s.withAbsPaths(ctx, page)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2799,7 +2827,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		if len(pageBreakdown) > limit {
 			pageBreakdown = pageBreakdown[:limit]
 		}
-		resp["rerank"] = encodeRerankBreakdown(ctx, pageBreakdown, requestEngine.Rerank())
+		resp["rerank"] = encodeRerankBreakdown(pageBreakdown, requestEngine.Rerank())
 	}
 
 	// Per-phase Debug log line — single zap.Debug call carrying every
@@ -2879,7 +2907,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 // encodeRerankBreakdown converts a candidate slice into a JSON-ready
 // breakdown — one row per candidate carrying its final score and the
 // per-signal contributions in the canonical order.
-func encodeRerankBreakdown(ctx context.Context, cands []*rerank.Candidate, pipeline *rerank.Pipeline) []map[string]any {
+func encodeRerankBreakdown(cands []*rerank.Candidate, pipeline *rerank.Pipeline) []map[string]any {
 	if len(cands) == 0 {
 		return nil
 	}
@@ -2888,16 +2916,9 @@ func encodeRerankBreakdown(ctx context.Context, cands []*rerank.Candidate, pipel
 		weights = pipeline.Weights()
 	}
 	out := make([]map[string]any, 0, len(cands))
-	read := rebuildReadFromContext(ctx)
 	for _, c := range cands {
-		id := c.Node.ID
-		if read != nil {
-			row := *c.Node
-			read.projectSearchRowIdentity(&row)
-			id = row.ID
-		}
 		row := map[string]any{
-			"id":    id,
+			"id":    c.Node.ID,
 			"score": roundTo(c.Score, 4),
 		}
 		if c.TextRank >= 0 {

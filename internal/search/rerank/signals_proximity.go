@@ -31,7 +31,7 @@ func (ProximitySignal) Contribute(_ string, c *Candidate, ctx *Context) float64 
 	if ctx == nil || c == nil || c.Node == nil || ctx.centralityScores == nil {
 		return 0
 	}
-	return ctx.centralityScores[c.Node.ID]
+	return ctx.centralityScores[ctx.graphNodeID(c.Node.ID)]
 }
 
 // defaultCentralitySeeds caps how many of the strongest candidates seed

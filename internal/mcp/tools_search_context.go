@@ -121,6 +121,15 @@ func fetchAndMergeBM25TimedContext(ctx context.Context, eng *query.Engine, origi
 				if !scope.ScopeAllows(node) {
 					continue
 				}
+				if project := scope.SearchProjectNode; project != nil {
+					if !scope.SearchNodeFilter(node) {
+						continue
+					}
+					node = project(node)
+					if seen[node.ID] {
+						continue
+					}
+				}
 				seen[node.ID] = true
 				merged = append(merged, node)
 			}
