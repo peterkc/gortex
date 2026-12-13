@@ -444,9 +444,10 @@ func TestLiveRouteRefusesMovedObservation(t *testing.T) {
 
 func TestLiveRouteStopJoinsBeforeSharedClose(t *testing.T) {
 	dir, identity := liveRouteFixture(t)
-	route := openTestLiveRoute(t, dir, identity)
 	manifest := ownerTestManifest(t, "package a\n")
 	synctest.Test(t, func(t *testing.T) {
+		// Keep the catalog's WAL sync goroutine in the same bubble as Start's writes.
+		route := openTestLiveRoute(t, dir, identity)
 		entered, revoked, reap := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		joined, sharedClosed := make(chan error, 1), make(chan error, 1)
 		go func() {
