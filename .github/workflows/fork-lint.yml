@@ -121,6 +121,9 @@ jobs:
         run: |
           set -euo pipefail
           bash -c "$CHECK_DIRECT_LINT"
+          # Put go.mod and go.sum back on exit, so the next step still sees a
+          # clean checkout of H.
+          trap 'git checkout -q -- go.mod go.sum' EXIT
           go mod tidy
           # Print the full diff, so a failure names the lines tidy changes.
           if ! git diff --exit-code go.mod go.sum; then
