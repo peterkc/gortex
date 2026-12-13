@@ -79,15 +79,19 @@ name: fork-test
 #                   group and refused outside it. Use the exact selector
 #                   pkg ./internal/indexer ^TestTypeScriptImplementsCapture$
 #                   on ubuntu-24.04 with race off, count 1 and the default
-#                   45-minute job limit. The capture test has a 26-minute timeout.
-#                   The evidence inventory lists capture.json and verdicts.json.
+#                   45-minute job limit. The capture group runs go test with
+#                   -timeout=26m. Its evidence inventory lists capture.json
+#                   and verdicts.json. If the capture step fails and both
+#                   receipts pass staging, the artifact name ends in -failed.
+#                   Check capture evidence through these receipts and the step
+#                   summary digests. verify.py checks the ordinary go test
+#                   step, which does not run for this group.
 # Packages that share a filter form a group. Each group runs in its own job
 # per runner, all in parallel, so a fast group reports without waiting for a
 # slow one: one go test -list call and one go test call per job. Without
 # compile-only, a group whose filter is not ^$ fails when it selects no test,
-# and a list whose groups are all ^$ is refused. Each job has a 45 minute
-# limit and each go test call keeps -timeout=40m, unless a timeout line
-# raises both.
+# and a list whose groups are all ^$ is refused. Other groups have a 45-minute
+# job limit and keep go test -timeout=40m unless a timeout line raises both.
 # Caches: ci/** refs only restore. A run can restore only caches of its own
 # ref or of the default branch, which is `next` on this fork. A push to `next`
 # (or a manual run on `next`) runs the warm job, which compiles every test
@@ -788,21 +792,48 @@ jobs:
         run: |
           set -euo pipefail
           refuse() { echo "::error::AC-106: $1"; exit 1; }
+          record_elapsed() {
+            printf 'AC-106 %s elapsed: %s seconds\n' "$1" "$((SECONDS - started))" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          check_status() {
+            case "$1" in
+              0) ;;
+              124|137) refuse "$2" ;;
+              *) refuse "$3" ;;
+            esac
+          }
           root="$AC106_PREP_ROOT"
           out="$RUNNER_TEMP/evidence"
           oracle=internal/indexer/testdata/typescript-implements/oracle.cjs
           run='^TestTypeScriptImplementsCapture$'
           mkdir -m 700 -- "$out"
 
-          # Do not replay raw Go or compiler diagnostics: they can contain source text.
+          # Do not replay raw test or compiler diagnostics: they can contain source text.
           bash -c "$CHECK_DIRECT_HEAD"
-          timeout --kill-after=5s 235s go test -p=1 -c -o "$root/capture.test" ./internal/indexer \
-            > "$root/go-build.log" 2>&1 || refuse 'capture test build failed'
+          NODE="$root/node"
+          TYPESCRIPT_ROOT="$root/typescript/package"
+          status=0 started=$SECONDS
+          timeout --kill-after=5s 60s env -u NODE_OPTIONS -u NODE_PATH \
+            TS_CAPTURE_TYPESCRIPT_ROOT="$TYPESCRIPT_ROOT" "$NODE" --test \
+            internal/indexer/testdata/typescript-implements/oracle-census.test.cjs \
+            > "$root/node-tests.log" 2>&1 || status=$?
+          record_elapsed 'node tests'
+          check_status "$status" 'capture node tests hit their time cap' 'capture node tests failed'
+
           bash -c "$CHECK_DIRECT_HEAD"
+          status=0 started=$SECONDS
+          timeout --kill-after=5s 195s go test -p=1 -c -o "$root/capture.test" ./internal/indexer \
+            > "$root/go-build.log" 2>&1 || status=$?
+          record_elapsed build
+          check_status "$status" 'capture test build hit its time cap' 'capture test build failed'
+          bash -c "$CHECK_DIRECT_HEAD"
+          status=0 started=$SECONDS
           timeout --kill-after=5s 1605s env -u GORTEX_TS_CAPTURE_FIXTURE \
             GORTEX_TS_CAPTURE_ROOT="$root/corpus" GORTEX_TS_CAPTURE_OUT="$out" \
             go test -p=1 -json -timeout=26m -count=1 -o "$root/capture.test" -run "$run" ./internal/indexer \
-            > "$root/go-test.json" 2> "$root/go-test.stderr" || refuse 'capture go test failed'
+            > "$root/go-test.json" 2> "$root/go-test.stderr" || status=$?
+          record_elapsed test
+          check_status "$status" 'capture go test hit the outer time cap' 'capture go test failed'
           jq -es '[.[] | select(.Test == "TestTypeScriptImplementsCapture") | .Action |
             select(. == "run" or . == "pass" or . == "skip" or . == "fail")] == ["run", "pass"]' \
             "$root/go-test.json" >/dev/null 2>&1 || refuse 'expected exactly one named capture test run and pass, without a skip'
@@ -818,18 +849,19 @@ jobs:
               "$(sha "$root/capture.test")" "$oracle_sha" "$(sha .github/workflows/fork-test.yml)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-          oracle_status=0
+          oracle_status=0 started=$SECONDS
           timeout --kill-after=5s 90s env -u NODE_OPTIONS -u NODE_PATH "$root/node" "$oracle" pilot "$AC106_ARM" "$root/corpus" "$out" \
             "$root/typescript/package" "$root/node_modules/@types/node" "$root/node_modules/undici-types" \
             "$root/declarations.json" "$AC106_DECL_ROSTER_SHA" \
             > "$root/oracle.log" 2>&1 || oracle_status=$?
+          record_elapsed oracle
           verdicts_ready=false
           if [[ -f "$out/verdicts.json" && ! -L "$out/verdicts.json" ]] &&
              jq -es 'length == 1 and (.[0] | type == "object")' "$out/verdicts.json" >/dev/null 2>&1; then
             echo 'verdicts_ready=true' >> "$GITHUB_OUTPUT"
             verdicts_ready=true
           fi
-          [[ "$oracle_status" == 0 ]] || refuse 'capture oracle failed or refused pilot evidence'
+          check_status "$oracle_status" 'capture oracle hit its time cap' 'capture oracle failed or refused pilot evidence'
           [[ "$verdicts_ready" == true ]] &&
             jq -e '.pass == true' "$out/verdicts.json" >/dev/null 2>&1 || refuse 'missing passing verdicts.json'
 
@@ -1003,7 +1035,6 @@ jobs:
         env:
           GORTEX_CI_EVIDENCE_DIR: ${{ format('{0}/evidence', runner.temp) }}
           INVENTORY: ${{ needs.plan.outputs.inventory }}
-          AC106_FAILED: ${{ env.AC106_CAPTURE == 'true' && steps.ac106.outcome == 'failure' }}
           INVENTORY_PATH: ${{ needs.plan.outputs.inventory_path }}
           INVENTORY_SHA256: ${{ needs.plan.outputs.inventory_sha256 }}
           HEAD_UNDER_TEST: ${{ needs.plan.outputs.head }}
@@ -1048,10 +1079,7 @@ jobs:
           for d in "${dirs[@]}"; do
             [[ -n "${folders[${d#./}]:-}" ]] || badfolders=$((badfolders + 1))
           done
-          for p in "${want[@]}"; do
-            if [[ "$AC106_FAILED" == true && "$p" == capture.json ]]; then continue; fi
-            [[ -n "${have[$p]:-}" ]] || missing+=("$p")
-          done
+          for p in "${want[@]}"; do [[ -n "${have[$p]:-}" ]] || missing+=("$p"); done
           if (( unlisted + badfolders + nonreg + ${#missing[@]} > 0 )); then
             # Name only inventory paths; never print an unlisted name or data.
             for p in "${missing[@]:0:50}"; do echo "missing: $p"; done
@@ -1060,7 +1088,6 @@ jobs:
           fi
           rows=""
           for p in "${want[@]}"; do
-            [[ -n "${have[$p]:-}" ]] || continue
             mkdir -p "$out/files/$(dirname "$p")"
             cp -P -- "$p" "$out/files/$p"
             size="$(wc -c < "$out/files/$p" | tr -d ' \r')"
