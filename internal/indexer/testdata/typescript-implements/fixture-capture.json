@@ -613,6 +613,8 @@
     "rebuild_reopen_read_seconds": 0.01
   },
   "cut": {
+    "witness": {"stage": "search"},
+    "publication": {"publication": "fixture-head"},
     "files": [
       {
         "path": "owner.ts",
