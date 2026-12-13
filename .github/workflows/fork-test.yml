@@ -85,7 +85,10 @@ name: fork-test
 #                   receipts pass staging, the artifact name ends in -failed.
 #                   Check capture evidence through these receipts and the step
 #                   summary digests. verify.py checks the ordinary go test
-#                   step, which does not run for this group.
+#                   step, which does not run for this group. The test reads
+#                   the pilot as a Git checkout on local branch capture-input;
+#                   the oracle gets the same folder after .git is removed and
+#                   the files are checked again against the manifest.
 #                   On failure the step shows only the test's fixed-form
 #                   AC106-REFUSE, AC106-PART and capture timing lines, its
 #                   final action and elapsed time, and a -timeout note. All
@@ -709,7 +712,7 @@ jobs:
             done
             refuse "$label failed 2 times"
           }
-          public_git git init --quiet --template= --separate-git-dir="$root/corpus.git" "$corpus"
+          public_git git init --quiet --template= "$corpus"
           retry 'public corpus fetch' public_git timeout --kill-after=5s 25s git -C "$corpus" fetch --quiet --no-tags --depth=1 \
             https://github.com/PrimeIntellect-ai/prime-agent "$corpus_commit"
           [[ "$(public_git git -C "$corpus" rev-parse --verify 'FETCH_HEAD^{commit}')" == "$corpus_commit" ]] || refuse 'corpus commit mismatch'
@@ -721,7 +724,8 @@ jobs:
           jq -r '.files | to_entries[] | "\(.value)  \(.key)"' "$manifest" > "$root/corpus.sha256"
           [[ -z "$(find "$corpus" -type l -print -quit)" ]] || refuse 'corpus must not contain symlinks'
           (cd "$corpus" && sha256sum --check --status --strict "$root/corpus.sha256") || refuse 'corpus file digest mismatch'
-          rm -- "$corpus/.git"
+          # The capture reads this checkout with Git; the oracle gets it file-only.
+          public_git git -C "$corpus" checkout --quiet -B capture-input
 
           download_once() {
             local part
@@ -832,7 +836,8 @@ jobs:
           check_status "$status" 'capture test build hit its time cap' 'capture test build failed'
           bash -c "$CHECK_DIRECT_HEAD"
           status=0 started=$SECONDS
-          timeout --kill-after=5s 1605s env -u GORTEX_TS_CAPTURE_FIXTURE \
+          timeout --kill-after=5s 1605s env -u GORTEX_TS_CAPTURE_FIXTURE -u GORTEX_TS_CAPTURE_WORKERS \
+            -u GORTEX_INDEX_WORKERS -u GORTEX_SYNTH_EXTERNAL_CALLS -u GORTEX_RESOLVE_FROM_RECONCILE \
             GORTEX_TS_CAPTURE_ROOT="$root/corpus" GORTEX_TS_CAPTURE_OUT="$out" \
             go test -p=1 -json -timeout=26m -count=1 -o "$root/capture.test" -run "$run" ./internal/indexer \
             > "$root/go-test.json" 2> "$root/go-test.stderr" || status=$?
@@ -887,6 +892,14 @@ jobs:
             select(. == "run" or . == "pass" or . == "skip" or . == "fail")] == ["run", "pass"]' \
             "$root/go-test.json" >/dev/null 2>&1 || refuse 'expected exactly one named capture test run and pass, without a skip'
           [[ -s "$out/capture.json" && -f "$out/capture.json" && ! -L "$out/capture.json" ]] || refuse 'missing regular capture.json'
+          # Give the oracle the pilot files only, unchanged by the capture.
+          corpus_status="$(git -C "$root/corpus" status --porcelain --untracked-files=all)" || refuse 'pilot checkout status failed'
+          [[ -z "$corpus_status" ]] || refuse 'the capture changed the pilot checkout'
+          rm -rf -- "$root/corpus/.git"
+          [[ -z "$(find "$root/corpus" -mindepth 1 ! -type f ! -type d -print -quit)" ]] || refuse 'pilot files hold a non-regular entry'
+          (cd "$root/corpus" && find . -type f -printf '%P\0' | LC_ALL=C sort -z) > "$root/files.paths"
+          cmp -s "$root/corpus.paths" "$root/files.paths" || refuse 'pilot files differ from the manifest after the capture'
+          (cd "$root/corpus" && sha256sum --check --status --strict "$root/corpus.sha256") || refuse 'pilot file digest mismatch after the capture'
 
           [[ -s "$root/capture.test" ]] || refuse 'missing capture test binary'
           sha() { sha256sum < "$1" | cut -d' ' -f1; }
