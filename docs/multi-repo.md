@@ -2,6 +2,21 @@
 
 Gortex can index multiple repositories into a single shared graph, enabling cross-repo symbol resolution, impact analysis, and navigation.
 
+## Checked Full symbol search
+
+Symbol search uses the Native index by default. Set `rebuild_full: true` on a
+repository in `repos` in `~/.gortex/config.yaml`, then run `gortex daemon reload`
+to select its checked Full index. Remove the setting or set it to `false` and
+reload to return to Native without deleting either index.
+
+The daemon refuses Full for a repository that shares a workspace or has a
+`cross_workspace_deps` pairing with another indexed repository. Disable Full
+before adding the pairing. When a symbol search names the selected Full
+repository and another repository explicitly, it returns `mixed_repositories`
+before applying the session scope. While a repository opts in, symbol searches
+from another repository that explicitly name it return `selector_conflict`
+instead of the regular index's answer.
+
 ## Workspace boundary
 
 Every node and contract is keyed on a **workspace slug**, which is the hard graph boundary for cross-repo work.

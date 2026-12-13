@@ -147,6 +147,12 @@ func (cm *ConfigManager) Revision() uint64 {
 // Every file is read before anything is published, so a concurrent
 // indexer walk never observes a config-less window.
 func (cm *ConfigManager) Reload() error {
+	return cm.ReloadChecked(nil)
+}
+
+// ReloadChecked validates the same candidate workspace configs that Reload
+// will publish. The callback runs without the manager lock.
+func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry) *Config) error) error {
 	cm.mu.Lock()
 	path := cm.global.ConfigPath()
 	known := make(map[string]string, len(cm.workspacePaths))
@@ -167,9 +173,17 @@ func (cm *ConfigManager) Reload() error {
 	}
 
 	reread := make(map[string]*Config, len(known))
+	byRoot := make(map[string]*Config)
 	var dropped []string
 	for prefix, repoPath := range known {
 		cfg, authoritative := cm.readWorkspaceConfig(prefix, repoPath)
+		if check != nil {
+			effective := cfg
+			if !authoritative {
+				effective = cm.LastGoodWorkspace(prefix, repoPath)
+			}
+			byRoot[pathkey.CanonicalExistingRoot(repoPath)] = effective
+		}
 		switch {
 		case !authoritative:
 			// Present but unreadable / malformed — keep the last good
@@ -180,6 +194,18 @@ func (cm *ConfigManager) Reload() error {
 			dropped = append(dropped, prefix)
 		default:
 			reread[prefix] = cfg
+		}
+	}
+
+	if check != nil {
+		if err := check(fresh, func(entry RepoEntry) *Config {
+			if cfg, ok := byRoot[pathkey.CanonicalExistingRoot(entry.Path)]; ok {
+				return cfg
+			}
+			cfg, _ := cm.readWorkspaceConfig(ResolvePrefix(entry), entry.Path)
+			return cfg
+		}); err != nil {
+			return err
 		}
 	}
 

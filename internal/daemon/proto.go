@@ -99,6 +99,7 @@ const (
 	ErrPrefixCollision  = "prefix_collision"
 	ErrRepoLoading      = "repo_loading"
 	ErrInternal         = "internal"
+	ErrUnsupported      = "unsupported"
 	// ErrTimeout means the daemon accepted the control request but did not
 	// finish it inside the kind's budget — almost always because a
 	// minutes-long track / reload / enrichment is holding the controller

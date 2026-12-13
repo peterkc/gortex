@@ -2,18 +2,29 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/zzet/gortex/internal/graph"
+	"github.com/zzet/gortex/internal/graphview"
 	"github.com/zzet/gortex/internal/pathkey"
 )
 
 // RebuildSearchOpener checks the route for an authorized canonical checkout.
 // Only a zero pin with no error means that checkout is not selected.
 type RebuildSearchOpener func(context.Context, string) (RebuildSnapshotPin, error)
+
+const rebuildMixedRepositories ErrorCode = "mixed_repositories"
+
+type rebuildSearchScopeRefusal struct {
+	code    ErrorCode
+	message string
+}
+
+func (e *rebuildSearchScopeRefusal) Error() string { return e.message }
 
 type admittedSearchScopeKey struct{}
 
@@ -25,11 +36,29 @@ type admittedSearchScope struct {
 func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequest) (admittedSearchScope, error) {
 	q := leaf.GetString("query", "")
 	fq := parseFieldQuery(q)
-	if err := s.validateRebuildSearchSelectors(leaf, q); err != nil {
-		if s.searchTouchesRebuild(ctx, leaf, q) {
+	if err := s.validateRebuildSearchSelectors(ctx, leaf, q); err != nil {
+		var refusal *rebuildSearchScopeRefusal
+		if errors.As(err, &refusal) || s.searchTouchesRebuild(ctx, leaf, q) {
 			return admittedSearchScope{}, err
 		}
 		return admittedSearchScope{}, nil
+	}
+	explicitRepo := strings.TrimSpace(leaf.GetString("repo", ""))
+	if explicitRepo == "" {
+		explicitRepo = fq.Repo
+	}
+	if explicitRepo != "" && explicitRepo != "*" {
+		root := s.selectedSearchRoot(s.resolveRepoPrefix(explicitRepo))
+		if root != "" {
+			checkout, found, lookupErr := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
+			if lookupErr == nil && found && !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
+				// Linked checkouts of this repository still use their Native
+				// view. Refuse a redirect from a different registered repo.
+				if cwdPrefix := s.repoPrefixForCheckout(ctx, checkout); cwdPrefix != "" && cwdPrefix != s.resolveRepoPrefix(explicitRepo) {
+					return admittedSearchScope{}, &rebuildSearchScopeRefusal{code: ErrorCode(graphview.CodeSelectorConflict), message: "repository selector conflicts with the canonical checkout for the session"}
+				}
+			}
+		}
 	}
 	resolved, err := s.resolveScopeForRequest(ctx, requestWithInlineScopeClauses(leaf, fq), IntentLocate)
 	if err != nil {
@@ -59,7 +88,7 @@ func rebuildSearchRepo(resolved ResolvedScope, repoArg, inlineRepo string) strin
 
 // Search can select or refuse for a repo only from its registered primary
 // checkout, not a worktree, a neighbor, or a containing directory.
-func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) string {
+func (s *Server) selectedSearchRoot(prefix string) string {
 	if prefix == "" || s.multiIndexer == nil || s.isRebuildSearchSelected == nil {
 		return ""
 	}
@@ -69,6 +98,14 @@ func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) st
 	}
 	root := pathkey.CanonicalExistingRoot(meta.RootPath)
 	if !s.isRebuildSearchSelected(root) {
+		return ""
+	}
+	return root
+}
+
+func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) string {
+	root := s.selectedSearchRoot(prefix)
+	if root == "" {
 		return ""
 	}
 	checkout, found, err := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
@@ -118,7 +155,7 @@ func (s *Server) searchTouchesRebuild(ctx context.Context, leaf mcp.CallToolRequ
 	return false
 }
 
-func (s *Server) validateRebuildSearchSelectors(leaf mcp.CallToolRequest, q string) error {
+func (s *Server) validateRebuildSearchSelectors(ctx context.Context, leaf mcp.CallToolRequest, q string) error {
 	// Inline clauses are last-wins in ordinary field parsing. Check every
 	// selector before merging it with the explicit argument or clamping it.
 	repo, project := strings.TrimSpace(leaf.GetString("repo", "")), strings.TrimSpace(leaf.GetString("project", ""))
@@ -144,7 +181,11 @@ func (s *Server) validateRebuildSearchSelectors(leaf mcp.CallToolRequest, q stri
 				return fmt.Errorf("unknown repository %q", val)
 			}
 			if repoPrefix != "" && prefix != repoPrefix {
-				return fmt.Errorf("search names conflicting repositories")
+				refusal := &rebuildSearchScopeRefusal{code: rebuildMixedRepositories, message: "search names conflicting repositories"}
+				if s.selectedSearchRoot(repoPrefix) != "" || s.selectedSearchRoot(prefix) != "" || s.searchTouchesRebuild(ctx, leaf, q) {
+					return refusal
+				}
+				return errors.New(refusal.message)
 			}
 			repoPrefix = prefix
 		case "project":

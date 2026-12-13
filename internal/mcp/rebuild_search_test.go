@@ -104,7 +104,7 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 		{"selected_inline_conflicting_project", root, "FixtureCursor project:only-a", "search names conflicting projects", map[string]any{"project": "only-b"}},
 		{"selected_saved_scope_and_repo", root, "FixtureCursor", "saved search scope cannot be combined with repo, project or ref", map[string]any{"scope": "saved-a", "repo": "b"}},
 		{"selected_repo_excluded_by_project", root, "FixtureCursor", "repo, project and ref do not select the same checkout", map[string]any{"repo": "a", "project": "only-b"}},
-		{"outside_primary_inline_conflicting_repo", b, "FixtureCursor repo:a", "", map[string]any{"repo": "b"}},
+		{"outside_primary_inline_conflicting_repo", b, "FixtureCursor repo:a", "search names conflicting repositories", map[string]any{"repo": "b"}},
 		{"outside_primary_inline_conflicting_project", b, "FixtureCursor project:only-a", "", map[string]any{"project": "only-b"}},
 		{"outside_primary_saved_scope_and_repo", b, "FixtureCursor", "", map[string]any{"scope": "saved-a", "repo": "b"}},
 		{"selected_invalid_project", root, "FixtureCursor", "missing", map[string]any{"repo": "a", "project": "missing"}},

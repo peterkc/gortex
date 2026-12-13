@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,12 +19,12 @@ import (
 	"go.uber.org/zap"
 )
 
-// Warmup launches the selected routes and is joined before stop. The map is
-// immutable from server construction, so a registered checkout cannot fall
-// through to Native while its route is opening or its open has failed.
 type daemonRebuildRoutes struct {
+	mu       sync.RWMutex
 	selected map[string]*daemonRebuildRoute
+	retained map[string]*daemonRebuildRoute // Disabled owners can still have readers.
 	workers  sync.WaitGroup
+	stopping bool
 }
 
 // Tests replace these to reach host failures that a real checkout cannot produce.
@@ -33,10 +34,15 @@ var (
 )
 
 type daemonRebuildRoute struct {
-	start   sync.Once
-	mu      sync.Mutex
-	route   *store_pebble.LiveRoute
-	openErr error
+	// The selection lock protects start/cancel. open serializes opening the
+	// same store across activations; mu publishes the result to search.
+	cancel      context.CancelFunc
+	open        sync.Mutex
+	mu          sync.Mutex
+	route       *store_pebble.LiveRoute
+	exe, leases string
+	openErr     error
+	pairingErr  error
 }
 
 func newDaemonRebuildRoutes(gc *config.GlobalConfig) *daemonRebuildRoutes {
@@ -44,7 +50,7 @@ func newDaemonRebuildRoutes(gc *config.GlobalConfig) *daemonRebuildRoutes {
 		return nil
 	}
 	var routes *daemonRebuildRoutes
-	for _, entry := range gc.Repos {
+	for _, entry := range gc.ReposSnapshot() {
 		if !entry.RebuildFull {
 			continue
 		}
@@ -56,28 +62,157 @@ func newDaemonRebuildRoutes(gc *config.GlobalConfig) *daemonRebuildRoutes {
 	return routes
 }
 
-func (r *daemonRebuildRoutes) start(ctx context.Context, root string, cfg config.IndexConfig, logger *zap.Logger) {
-	root = pathkey.CanonicalExistingRoot(root)
-	entry := r.selected[root]
-	if entry == nil || ctx.Err() != nil {
+// rebuildPairingRefusals checks configured roots without inspecting graph edges.
+func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) *config.Config) map[string]error {
+	entries := gc.ReposSnapshot()
+	var selected bool
+	for _, entry := range entries {
+		selected = selected || entry.RebuildFull
+	}
+	if !selected {
+		return nil
+	}
+	type member struct {
+		root, workspace string
+		deps            []config.CrossWorkspaceDep
+		selected        bool
+	}
+	members := make([]member, 0, len(entries))
+	for _, entry := range entries {
+		cfg := workspaceConfig(entry)
+		m := member{root: pathkey.CanonicalExistingRoot(entry.Path), workspace: indexer.EffectiveWorkspaceID(entry, cfg), selected: entry.RebuildFull}
+		if cfg != nil {
+			m.deps = cfg.CrossWorkspaceDeps
+		}
+		members = append(members, m)
+	}
+	dependsOn := func(m member, workspace string) bool {
+		for _, dep := range m.deps {
+			if dep.Workspace == workspace {
+				return true
+			}
+		}
+		return false
+	}
+	refused := make(map[string]error)
+	for _, a := range members {
+		if !a.selected {
+			continue
+		}
+		for _, b := range members {
+			if b.root == a.root {
+				continue
+			}
+			var kind string
+			switch {
+			case a.workspace == b.workspace:
+				kind = "shared workspace"
+			case dependsOn(a, b.workspace), dependsOn(b, a.workspace):
+				kind = "cross_workspace_deps"
+			default:
+				continue
+			}
+			refused[a.root] = fmt.Errorf("rebuild Full pairing with %q through %s: %w", b.root, kind, errors.ErrUnsupported)
+			break
+		}
+	}
+	return refused
+}
+
+// applySelection is serialized by the controller. Revoke before the next
+// reload can re-enable a retained owner. Search never waits for Disable I/O.
+func (r *daemonRebuildRoutes) applySelection(gc *config.GlobalConfig, logger *zap.Logger) {
+	next := newDaemonRebuildRoutes(gc)
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
 		return
 	}
-	entry.start.Do(func() {
-		r.workers.Go(func() {
-			route, exe, leases, err := openDaemonRebuildRoute(ctx, root)
-			entry.mu.Lock()
-			entry.route, entry.openErr = route, err
-			entry.mu.Unlock()
-			if err == nil {
-				err = indexer.StartRebuildRoute(ctx, route, root, cfg, logger, exe, []string{rebuildBuildWorkerCommand}, leases)
+	if r.retained == nil {
+		r.retained = make(map[string]*daemonRebuildRoute)
+	}
+	var revoke []*store_pebble.LiveRoute
+	for root, entry := range r.selected {
+		if next != nil && next.selected[root] != nil {
+			entry.pairingErr = nil
+			continue
+		}
+		if entry.cancel != nil {
+			entry.cancel()
+			entry.cancel = nil
+		}
+		entry.mu.Lock()
+		if entry.route != nil {
+			revoke = append(revoke, entry.route)
+		}
+		entry.openErr = nil
+		entry.mu.Unlock()
+		delete(r.selected, root)
+		r.retained[root] = entry
+	}
+	if next != nil {
+		for root, entry := range next.selected {
+			if r.selected[root] != nil {
+				continue
 			}
-			if err != nil {
-				logger.Warn("daemon: checked rebuild route failed", zap.String("root", root), zap.Error(err))
-				return
+			if retained := r.retained[root]; retained != nil {
+				entry = retained
+				entry.pairingErr = nil
+				delete(r.retained, root)
 			}
-			logger.Info("daemon: checked rebuild route ready", zap.String("root", root))
-		})
+			r.selected[root] = entry
+		}
+	}
+	r.mu.Unlock()
+	for _, route := range revoke {
+		if err := route.Disable(); err != nil {
+			logger.Warn("daemon: disable checked rebuild route", zap.Error(err))
+		}
+	}
+}
+
+func (r *daemonRebuildRoutes) start(ctx context.Context, root string, cfg config.IndexConfig, logger *zap.Logger) {
+	root = pathkey.CanonicalExistingRoot(root)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.selected[root]
+	if r.stopping || entry == nil || ctx.Err() != nil || entry.cancel != nil || entry.pairingErr != nil {
+		return
+	}
+	ctx, entry.cancel = context.WithCancel(ctx)
+	r.workers.Go(func() {
+		route, exe, leases, err := entry.openRoute(ctx, root)
+		if err == nil {
+			err = indexer.StartRebuildRoute(ctx, route, root, cfg, logger, exe, []string{rebuildBuildWorkerCommand}, leases)
+		}
+		if err != nil {
+			logger.Warn("daemon: checked rebuild route failed", zap.String("root", root), zap.Error(err))
+			return
+		}
+		logger.Info("daemon: checked rebuild route ready", zap.String("root", root))
 	})
+}
+
+func (e *daemonRebuildRoute) openRoute(ctx context.Context, root string) (*store_pebble.LiveRoute, string, string, error) {
+	e.open.Lock()
+	defer e.open.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, "", "", err
+	}
+	e.mu.Lock()
+	route, exe, leases := e.route, e.exe, e.leases
+	e.mu.Unlock()
+	if route != nil {
+		return route, exe, leases, nil
+	}
+	route, exe, leases, err := openDaemonRebuildRoute(ctx, root)
+	e.mu.Lock()
+	e.route, e.exe, e.leases = route, exe, leases
+	if ctx.Err() == nil {
+		e.openErr = err
+	}
+	e.mu.Unlock()
+	return route, exe, leases, err
 }
 
 func (s *daemonState) startRegisteredRebuildRoute(ctx context.Context, root, prefix string, loadErr error, logger *zap.Logger) {
@@ -110,10 +245,10 @@ func openDaemonRebuildRoute(ctx context.Context, root string) (*store_pebble.Liv
 		return nil, "", "", err
 	}
 	state := pathkey.CanonicalPath(platform.DataDir())
-	if rel, err := filepath.Rel(root, state); err != nil || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	dir := filepath.Join(state, "rebuild", fmt.Sprintf("%x", sha256.Sum256([]byte(root))))
+	if rel, err := filepath.Rel(root, dir); err != nil || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, "", "", fmt.Errorf("rebuild route state must be outside the selected checkout")
 	}
-	dir := filepath.Join(state, "rebuild", fmt.Sprintf("%x", sha256.Sum256([]byte(root))))
 	leases := filepath.Join(dir, "leases")
 	if err := os.MkdirAll(leases, 0o700); err != nil {
 		return nil, "", "", err
@@ -122,14 +257,25 @@ func openDaemonRebuildRoute(ctx context.Context, root string) (*store_pebble.Liv
 	return route, exe, leases, err
 }
 
-func (r *daemonRebuildRoutes) isSelected(root string) bool { return r.selected[root] != nil }
+func (r *daemonRebuildRoutes) isSelected(root string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.selected[root] != nil
+}
 
 func (r *daemonRebuildRoutes) pin(ctx context.Context, root string) (gortexmcp.RebuildSnapshotPin, error) {
+	r.mu.RLock()
 	entry := r.selected[root]
 	if entry == nil {
+		r.mu.RUnlock()
 		return gortexmcp.RebuildSnapshotPin{}, nil
 	}
+	pairingErr := entry.pairingErr
+	r.mu.RUnlock()
 	pin := (gortexmcp.RebuildSnapshotPin{CheckoutRoot: root}).WithPilotAdmission()
+	if pairingErr != nil {
+		return pin, pairingErr
+	}
 	entry.mu.Lock()
 	route, err := entry.route, entry.openErr
 	entry.mu.Unlock()
@@ -151,11 +297,21 @@ func (r *daemonRebuildRoutes) stop(logger *zap.Logger) {
 	if r == nil {
 		return
 	}
+	r.mu.Lock()
+	r.stopping = true
+	for _, entry := range r.selected {
+		if entry.cancel != nil {
+			entry.cancel()
+		}
+	}
+	r.mu.Unlock()
 	r.workers.Wait()
-	for root, entry := range r.selected {
-		if entry.route != nil {
-			if err := stopDaemonRebuildRoute(entry.route); err != nil {
-				logger.Warn("daemon: close rebuild route", zap.String("root", root), zap.Error(err))
+	for _, routes := range []map[string]*daemonRebuildRoute{r.selected, r.retained} {
+		for root, entry := range routes {
+			if entry.route != nil {
+				if err := stopDaemonRebuildRoute(entry.route); err != nil {
+					logger.Warn("daemon: close rebuild route", zap.String("root", root), zap.Error(err))
+				}
 			}
 		}
 	}

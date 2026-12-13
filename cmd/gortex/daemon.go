@@ -367,6 +367,8 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 		multiIndexer:  state.multiIndexer,
 		configManager: state.configManager,
 		lifecycle:     state.lifecycle,
+		rebuild:       state.rebuild,
+		rebuildCtx:    cmd.Context(),
 		buildGate:     viewBuilds,
 		logger:        logger,
 	}

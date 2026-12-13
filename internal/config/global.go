@@ -36,7 +36,7 @@ type RepoEntry struct {
 	Name string `mapstructure:"name" yaml:"name,omitempty"`
 	Ref  string `mapstructure:"ref"  yaml:"ref,omitempty"`
 	// RebuildFull tells the daemon to serve repo-scoped symbol search for this
-	// checkout from its checked Full head. The daemon reads it only at startup.
+	// checkout from its checked Full head. The daemon reads it at startup and reload.
 	// Non-daemon servers ignore it.
 	RebuildFull bool `mapstructure:"rebuild_full" yaml:"rebuild_full,omitempty"`
 	// Exclude adds repo-specific ignore patterns layered on top of the

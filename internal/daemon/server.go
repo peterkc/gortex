@@ -851,6 +851,9 @@ func (s *Server) handleControl(ctx context.Context, _ *Session, req ControlReque
 
 	case ControlReload:
 		result, err := controller.Reload(ctx)
+		if errors.Is(err, errors.ErrUnsupported) {
+			return controlErr(ErrUnsupported, err.Error())
+		}
 		if err != nil {
 			return controlErr(ErrInternal, err.Error())
 		}

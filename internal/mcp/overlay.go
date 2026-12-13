@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -249,6 +250,10 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		if canOpenSearch {
 			scope, err := s.resolveRebuildSearch(ctx, s.contractConsumerRequest(req))
 			if err != nil {
+				var refusal *rebuildSearchScopeRefusal
+				if errors.As(err, &refusal) {
+					return NewStructuredErrorResult(StructuredError{ErrorCode: refusal.code, Message: refusal.message}), nil
+				}
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			ctx = context.WithValue(ctx, admittedSearchScopeKey{}, scope)

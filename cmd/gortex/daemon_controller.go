@@ -61,7 +61,9 @@ type realController struct {
 	// instance the MCP tools drive, so a track over the control socket and a
 	// track over MCP leave identical state behind. Nil only in tests that
 	// build a controller by hand; the methods that need it say so.
-	lifecycle *indexer.CheckoutLifecycle
+	lifecycle  *indexer.CheckoutLifecycle
+	rebuild    *daemonRebuildRoutes
+	rebuildCtx context.Context
 	// viewMaterializer composes the routed stack a probing path reads. It
 	// MUST be the one the rest of the stack materializes through: retirement
 	// runs with that instance's lease manager as its in-use predicate, so a
@@ -745,8 +747,22 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	if c.configManager == nil {
 		return nil, fmt.Errorf("config manager not initialized")
 	}
-	if err := c.configManager.Reload(); err != nil {
+	var check func(*config.GlobalConfig, func(config.RepoEntry) *config.Config) error
+	if c.rebuild != nil {
+		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) *config.Config) error {
+			for root, err := range rebuildPairingRefusals(gc, workspaceConfig) {
+				c.logger.Warn("daemon: checked rebuild reload refused", zap.String("root", root), zap.Error(err))
+				return err
+			}
+			return nil
+		}
+	}
+	if err := c.configManager.ReloadChecked(check); err != nil {
 		return nil, fmt.Errorf("reload config: %w", err)
+	}
+	gc := c.configManager.Global()
+	if c.rebuild != nil {
+		c.rebuild.applySelection(gc, c.logger)
 	}
 	if c.lifecycle == nil {
 		return nil, fmt.Errorf("checkout lifecycle not initialized")
@@ -762,6 +778,14 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	result, err := c.lifecycle.ApplyReload(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if c.rebuild != nil {
+		for prefix, repo := range c.multiIndexer.AllMetadata() {
+			root := pathkey.CanonicalExistingRoot(repo.RootPath)
+			if c.rebuild.isSelected(root) {
+				c.rebuild.start(c.rebuildCtx, root, c.configManager.GetRepoConfig(prefix).Index, c.logger)
+			}
+		}
 	}
 
 	return json.Marshal(map[string]any{

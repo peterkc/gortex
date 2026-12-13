@@ -132,19 +132,35 @@ func TestLiveRouteRevokesOfferBeforeWrites(t *testing.T) {
 		done <- err
 	}()
 	pending := liveRouteWait(t, offers)
+	oldActivation := route.active
+	incarnation := ownerTestRow(t, &route.owner).Incarnation
 	require.NoError(t, route.Disable())
-	startTestLiveRoute(t, route, ownerTestStages(t, "package a\nfunc F() {}\n", StageSearch, nil))
+	current := ownerTestStages(t, "package a\nfunc F() {}\n", StageSearch, nil)
+	require.Equal(t, old[0].Witness, current[0].Witness)
+	var currentACKs []Stage
+	_, err := route.Start(t.Context(), observe, func(_ context.Context, decide func(Witness, RouteWorker) error) error {
+		return decide(current[0].Witness, liveTestStageWorker(current, func(stage Stage) error {
+			currentACKs = append(currentACKs, stage)
+			return nil
+		}, nil))
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, currentACKs)
+	require.Equal(t, StageManifest, currentACKs[0], "the current activation accepted the same kind of offer")
+	require.Equal(t, StageSearch, currentACKs[len(currentACKs)-1])
+	require.NotSame(t, oldActivation, route.active, "re-enable must create a new activation")
 	row := ownerTestRow(t, &route.owner)
+	require.Equal(t, incarnation, row.Incarnation, "re-enable does not untrack the checkout")
 	writes := route.owner.catalog.db.Metrics().WAL.BytesWritten
 	retained := filepath.Join(pending.dir, "retained")
 	var acks int
 	manifest := old[0]
 	manifest.Incarnation = pending.incarnation
-	err := pending.offer(t.Context(), manifest,
+	err = pending.offer(t.Context(), manifest,
 		func() error { return os.WriteFile(retained, []byte("must not be retained"), 0o600) },
 		func() error { acks++; return nil })
+	require.NoFileExists(t, retained, "activation mismatch must reject the old offer before retention")
 	require.ErrorIs(t, err, ErrStaleBase)
-	require.NoFileExists(t, retained)
 	for _, file := range manifest.Files {
 		require.FileExists(t, filepath.Join(manifest.Dir, file), "stale ingest consumed a table")
 	}
@@ -196,6 +212,7 @@ func TestLiveRouteDisableDrainsOldPin(t *testing.T) {
 	require.NoError(t, err)
 	require.Same(t, before, route.serving)
 	require.NoError(t, route.Disable())
+	require.Equal(t, 1, before.refs, "only the old reader still owns the lease")
 	require.NoError(t, snap.Close())
 	drained = true
 	release()

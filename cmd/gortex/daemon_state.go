@@ -154,10 +154,18 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 		},
 	}
 	rebuild := newDaemonRebuildRoutes(gc)
-	if rebuild != nil {
-		sharedConfig.PinRebuildSearch = rebuild.pin
-		sharedConfig.IsRebuildSearchSelected = rebuild.isSelected
+	if rebuild == nil {
+		rebuild = &daemonRebuildRoutes{selected: make(map[string]*daemonRebuildRoute)}
 	}
+	for root, err := range rebuildPairingRefusals(gc, func(entry config.RepoEntry) *config.Config {
+		cfg, _ := config.ParseWorkspaceFile(filepath.Join(entry.Path, ".gortex.yaml"))
+		return cfg
+	}) {
+		rebuild.selected[root].pairingErr = err
+		logger.Warn("daemon: checked rebuild route refused", zap.String("root", root), zap.Error(err))
+	}
+	sharedConfig.PinRebuildSearch = rebuild.pin
+	sharedConfig.IsRebuildSearchSelected = rebuild.isSelected
 	configureDaemonUpgradeCheckpoint(&sharedConfig, checkpoint)
 	ss, err := serverstack.NewSharedServer(sharedConfig)
 	if err != nil {

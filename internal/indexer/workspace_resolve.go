@@ -19,6 +19,11 @@ import (
 	"github.com/zzet/gortex/internal/resolver"
 )
 
+// EffectiveWorkspaceID resolves the configured workspace before a repository is loaded.
+func EffectiveWorkspaceID(entry config.RepoEntry, cfg *config.Config) string {
+	return resolveWorkspaceID(&entry, cfg, config.ResolvePrefix(entry))
+}
+
 // resolveWorkspaceID returns the workspace slug for an indexer
 // emitting nodes for the repo with the given fallback prefix.
 //

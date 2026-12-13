@@ -74,7 +74,9 @@ func startFirstSearchDaemon(t *testing.T, root, cwd, run string) *firstSearchDae
 	require.NoError(t, err)
 	defer out.Close()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestFirstSearchOwnedDaemon$", "-test.count=1")
-	cmd.Env = append(os.Environ(), firstSearchFixtureEnv+"="+root, "GORTEX_TELEMETRY=0")
+	// The owned test installs the mutable fixture config after TestMain snapshots
+	// its inherited user state. Do not fingerprint the live config as ambient.
+	cmd.Env = append(os.Environ(), firstSearchFixtureEnv+"="+root, "GORTEX_TELEMETRY=0", "XDG_CONFIG_HOME="+filepath.Join(root, "ambient-config"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr, cmd.Stdout = out, out
 	require.NoError(t, cmd.Start())
@@ -144,6 +146,14 @@ func (d *firstSearchDaemon) session(t *testing.T) *daemon.Client {
 
 func callFirstSearch(t *testing.T, c *daemon.Client, args map[string]any) (map[string]any, map[string]any) {
 	t.Helper()
+	result, text := firstSearchReply(t, c, args)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal([]byte(text), &body), "%s", text)
+	return result, body
+}
+
+func firstSearchReply(t *testing.T, c *daemon.Client, args map[string]any) (map[string]any, string) {
+	t.Helper()
 	b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "search", "arguments": args}})
 	require.NoError(t, err)
 	reply := migrationSocketFrame(t, c, string(b), 3)
@@ -151,10 +161,7 @@ func callFirstSearch(t *testing.T, c *daemon.Client, args map[string]any) (map[s
 	require.True(t, ok, "not an MCP tool result: %#v", reply)
 	content := result["content"].([]any)
 	require.NotEmpty(t, content)
-	text := content[0].(map[string]any)["text"].(string)
-	var body map[string]any
-	require.NoError(t, json.Unmarshal([]byte(text), &body), "%s", text)
-	return result, body
+	return result, content[0].(map[string]any)["text"].(string)
 }
 
 type firstSearchAttribution struct{ workspace, project any }
@@ -289,6 +296,40 @@ func TestDaemonRebuildStateLocation(t *testing.T) {
 	}
 }
 
+func TestDaemonRebuildRouteOutsideCheckout(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	state := platform.DataDir()
+	for _, tc := range []struct {
+		name, root string
+		refused    bool
+	}{
+		{"route_parent", filepath.Join(state, "rebuild"), true},
+		{"beside_route_parent", filepath.Join(state, "checkout"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.MkdirAll(tc.root, 0o700))
+			firstSearchGit(t, tc.root, "init", "-q", "-b", "main")
+			firstSearchGit(t, tc.root, "commit", "-q", "--allow-empty", "-m", "fixture")
+			route, _, leases, err := openDaemonRebuildRoute(t.Context(), pathkey.CanonicalExistingRoot(tc.root))
+			if route != nil {
+				t.Cleanup(func() { require.NoError(t, route.Stop()) })
+			}
+			if tc.refused {
+				require.EqualError(t, err, "rebuild route state must be outside the selected checkout")
+				require.Nil(t, route)
+				entries, err := os.ReadDir(tc.root)
+				require.NoError(t, err)
+				require.Len(t, entries, 1, "refused route wrote into the checkout")
+				require.Equal(t, ".git", entries[0].Name())
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, route)
+			require.DirExists(t, leases)
+		})
+	}
+}
+
 func TestDaemonRebuildStartsOnlyRegisteredRoot(t *testing.T) {
 	f := newWarmupWALRetryFixture(t, "a", "b")
 	for _, entry := range f.state.configManager.Global().Repos {
@@ -314,6 +355,8 @@ func TestDaemonRebuildStartsOnlyRegisteredRoot(t *testing.T) {
 				{Path: keyA, RebuildFull: true}, {Path: keyB, RebuildFull: true},
 			}})
 			f.state.startRegisteredRebuildRoute(t.Context(), a, tc.prefix, tc.loadErr, logger)
+			// Observe the startup attempt before shutdown cancels an open.
+			f.state.rebuild.workers.Wait()
 			f.state.rebuild.stop(logger)
 			_, pinErr := f.state.rebuild.pin(t.Context(), keyA)
 			if tc.refusal == "" {
