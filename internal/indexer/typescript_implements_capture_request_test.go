@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -239,6 +240,93 @@ func tsCaptureRequestDigests(req rebuildBuildRequest, inputs []rebuildInput) (st
 	return full, nonRecipe, err
 }
 
+// tsCaptureMutateLeaves changes one field at a time without sharing a modified
+// pointer, slice, or map with the original. Digests and byte blobs are single
+// values; for other collections, visit each entry (add one to an empty slice).
+func tsCaptureMutateLeaves(t *testing.T, path string, v reflect.Value, visit func(string, reflect.Value)) {
+	t.Helper()
+	next := reflect.New(v.Type()).Elem()
+	next.Set(v)
+	switch v.Kind() {
+	case reflect.Struct:
+		for i := range v.NumField() {
+			f := v.Type().Field(i)
+			require.True(t, f.IsExported(), "unhandled field %s%s", path, f.Name)
+			child := f.Name
+			if path != "" {
+				child = path + "." + child
+			}
+			tsCaptureMutateLeaves(t, child, v.Field(i), func(name string, changed reflect.Value) {
+				next.Field(i).Set(changed)
+				visit(name, next)
+				next.Field(i).Set(v.Field(i))
+			})
+		}
+	case reflect.Pointer:
+		target := v.Elem()
+		if v.IsNil() {
+			target = reflect.Zero(v.Type().Elem())
+		}
+		tsCaptureMutateLeaves(t, path, target, func(name string, changed reflect.Value) {
+			next.Set(reflect.New(target.Type()))
+			next.Elem().Set(changed)
+			visit(name, next)
+		})
+	case reflect.Map:
+		require.Equal(t, reflect.String, v.Type().Key().Kind(), "unhandled map key at %s", path)
+		keys := v.MapKeys()
+		require.NotEmpty(t, keys, "seed the map at %s", path)
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
+		for _, key := range keys {
+			tsCaptureMutateLeaves(t, path+"["+key.String()+"]", v.MapIndex(key), func(name string, changed reflect.Value) {
+				next.Set(reflect.MakeMap(v.Type()))
+				for _, original := range keys {
+					next.SetMapIndex(original, v.MapIndex(original))
+				}
+				next.SetMapIndex(key, changed)
+				visit(name, next)
+			})
+		}
+	case reflect.Slice:
+		next.Set(reflect.MakeSlice(v.Type(), max(1, v.Len()), max(1, v.Len())))
+		reflect.Copy(next, v)
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			next.Index(0).SetUint(next.Index(0).Uint() ^ 1)
+			visit(path, next)
+			return
+		}
+		for i := range next.Len() {
+			item := reflect.New(v.Type().Elem()).Elem()
+			item.Set(next.Index(i))
+			tsCaptureMutateLeaves(t, fmt.Sprintf("%s[%d]", path, i), item, func(name string, changed reflect.Value) {
+				next.Index(i).Set(changed)
+				visit(name, next)
+				next.Index(i).Set(item)
+			})
+		}
+	case reflect.Array:
+		require.Equal(t, reflect.Uint8, v.Type().Elem().Kind(), "unhandled array at %s", path)
+		next.Index(0).SetUint(v.Index(0).Uint() ^ 2)
+		visit(path, next)
+	default:
+		switch v.Kind() {
+		case reflect.Bool:
+			next.SetBool(!v.Bool())
+		case reflect.String:
+			next.SetString(v.String() + "-changed")
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			next.SetInt(v.Int() ^ 1)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			next.SetUint(v.Uint() ^ 1)
+		case reflect.Float64:
+			next.SetFloat(v.Float() + 1)
+		default:
+			t.Fatalf("unhandled field %s of type %s", path, v.Type())
+		}
+		visit(path, next)
+	}
+}
+
 func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
 	t.Run("project_domain", func(t *testing.T) {
 		const literal = `"gortex/rebuild/project-name/v25\x00tracked-set:0\x00dependency-exports:ABSENT\x00"`
@@ -266,36 +354,33 @@ func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
 		inputs := []rebuildInput{{Language: "typescript"}, {Language: "not-in-base-version-map"}}
 		req.Recipes = rebuildRouteLanguageRecipes(base, inputs)
 		req.Witness.Recipe = req.projectRecipe(0)
-		check := func(t *testing.T, change func(*tsCaptureRecipeInputs)) []string {
-			t.Helper()
+		recorded, err := tsCaptureRecordRecipeInputs(req, idx, inputs)
+		require.NoError(t, err)
+		require.Equal(t, clones.DefaultThreshold, recorded.Project.CloneThreshold)
+		require.Equal(t, extractorVersionForLang(""), recorded.Admitted["not-in-base-version-map"])
+		check := func(recorded tsCaptureRecipeInputs) []string {
 			var lines []string
 			run := &tsCaptureRun{start: time.Now(), step: captureSelected, fatal: func(args ...any) {
 				lines = append(lines, fmt.Sprint(args...))
 			}}
-			recorded, err := tsCaptureRecordRecipeInputs(req, idx, inputs)
-			require.NoError(t, err)
-			require.Equal(t, clones.DefaultThreshold, recorded.Project.CloneThreshold)
-			require.Equal(t, extractorVersionForLang(""), recorded.Admitted["not-in-base-version-map"])
-			change(&recorded)
 			tsCaptureCheckRecordedRecipes(run, req, recorded)
 			return lines
 		}
-		require.Empty(t, check(t, func(*tsCaptureRecipeInputs) {}))
-		for _, tc := range []struct {
-			name   string
-			change func(*tsCaptureRecipeInputs)
-		}{
-			{"omitted_contract_digest", func(r *tsCaptureRecipeInputs) { r.Contract.Settings = nil }},
-			{"changed_capture_version", func(r *tsCaptureRecipeInputs) { r.Capture[4]++ }},
-			{"changed_admitted_version", func(r *tsCaptureRecipeInputs) { r.Admitted["typescript"]++ }},
-			{"changed_project_threshold", func(r *tsCaptureRecipeInputs) { r.Project.CloneThreshold = 0.1 }},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				lines := check(t, tc.change)
-				require.Len(t, lines, 1)
-				require.Regexp(t, `^AC106-REFUSE rebuild_request_digest step=rebuild_selected elapsed=[0-9]{1,5}\.[0-9]{6}$`, lines[0])
-			})
+		require.Empty(t, check(recorded))
+		mustRefuse := func(t *testing.T, changed tsCaptureRecipeInputs) {
+			t.Helper()
+			lines := check(changed)
+			require.Len(t, lines, 1)
+			require.Regexp(t, `^AC106-REFUSE rebuild_request_digest step=rebuild_selected elapsed=[0-9]{1,5}\.[0-9]{6}$`, lines[0])
 		}
+		tsCaptureMutateLeaves(t, "", reflect.ValueOf(recorded), func(name string, changed reflect.Value) {
+			t.Run(name, func(t *testing.T) { mustRefuse(t, changed.Interface().(tsCaptureRecipeInputs)) })
+		})
+		t.Run("omitted_contract_digest", func(t *testing.T) {
+			changed := recorded
+			changed.Contract.Settings = nil
+			mustRefuse(t, changed)
+		})
 	})
 	t.Run("field_coverage", func(t *testing.T) {
 		// Pin the types that feed the digest, including nested structs. Adding a
@@ -327,38 +412,23 @@ func TestTypeScriptImplementsCaptureRequest(t *testing.T) {
 	})
 	t.Run("digest", func(t *testing.T) {
 		req := rebuildBuildRequest{Root: "/checkout", ParseDir: "/parse", Incarnation: "one", ParseLimit: 100, BaseRecipe: store_pebble.HeadDigest{1},
-			Recipes: map[string]rebuildDigest{"typescript": {1}}, Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{1}, Input: store_pebble.HeadDigest{2}}}
+			Recipes: map[string]rebuildDigest{"typescript": {1}, "javascript": {1}}, Witness: store_pebble.Witness{Recipe: store_pebble.HeadDigest{1}, Input: store_pebble.HeadDigest{2}}}
 		req.Config = []byte(`{"workers":1}`)
 		inputs := []rebuildInput{{Path: "sample.ts", Language: "typescript", Size: 1, Content: rebuildDigest{1}}}
 		full, plain, err := tsCaptureRequestDigests(req, inputs)
 		require.NoError(t, err)
-		for _, change := range []func(*rebuildBuildRequest){
-			func(r *rebuildBuildRequest) { r.Root = "/other" },
-			func(r *rebuildBuildRequest) { r.ParseDir = "/other/parse" },
-			func(r *rebuildBuildRequest) { r.Incarnation = "two" },
-			func(r *rebuildBuildRequest) { r.Bounds.Dir = "/other/tmp" },
-			func(r *rebuildBuildRequest) { r.ParseLimit++ },
-			func(r *rebuildBuildRequest) { r.Config = []byte(`{"workers":2}`) },
-		} {
-			next := req
-			change(&next)
-			f, p, err := tsCaptureRequestDigests(next, inputs)
-			require.NoError(t, err)
-			require.NotEqual(t, full, f)
-			require.NotEqual(t, plain, p)
-		}
-		for _, change := range []func(*rebuildBuildRequest){
-			func(r *rebuildBuildRequest) { r.BaseRecipe[0]++ },
-			func(r *rebuildBuildRequest) { r.Recipes = map[string]rebuildDigest{"typescript": {2}} },
-			func(r *rebuildBuildRequest) { r.Witness.Recipe[0]++ },
-		} {
-			next := req
-			change(&next)
-			f, p, err := tsCaptureRequestDigests(next, inputs)
-			require.NoError(t, err)
-			require.NotEqual(t, full, f)
-			require.Equal(t, plain, p)
-		}
+		tsCaptureMutateLeaves(t, "", reflect.ValueOf(req), func(name string, changed reflect.Value) {
+			t.Run(name, func(t *testing.T) {
+				f, p, err := tsCaptureRequestDigests(changed.Interface().(rebuildBuildRequest), inputs)
+				require.NoError(t, err)
+				require.NotEqual(t, full, f)
+				if name == "BaseRecipe" || name == "Witness.Recipe" || strings.HasPrefix(name, "Recipes[") {
+					require.Equal(t, plain, p)
+				} else {
+					require.NotEqual(t, plain, p)
+				}
+			})
+		})
 		inputs[0].Path = string([]byte{0xff})
 		_, p, err := tsCaptureRequestDigests(req, inputs)
 		require.NoError(t, err)
