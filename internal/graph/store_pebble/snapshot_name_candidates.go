@@ -3,6 +3,7 @@ package store_pebble
 import (
 	"bytes"
 	"cmp"
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -187,7 +188,15 @@ func (s *Snapshot) FindNodesByNameContainingFilteredContext(ctx context.Context,
 	// candidate superset; the final predicate preserves the narrower match.
 	needle, _, _ = strings.Cut(needle, "\x00")
 	var out []*graph.Node
+	var top projectedNameHeap
+	projected := filter.ProjectedID != nil && limit > 0
 	accept := func(n *graph.Node) (bool, error) {
+		// Gram postings visit stored IDs in ascending byte order. If the
+		// smallest possible projected ID from here exceeds the worst
+		// retained ID, no later row can enter the heap.
+		if projected && len(top) == limit && filter.ProjectedIDLowerBound != nil && filter.ProjectedIDLowerBound(n.ID) > top[0].sortID {
+			return false, nil
+		}
 		head, _, _ := strings.Cut(n.Name, "\x00")
 		if n.Name == "" || !strings.Contains(asciiNameFold(head), asciiNameFold(needle)) {
 			return true, nil
@@ -197,6 +206,20 @@ func (s *Snapshot) FindNodesByNameContainingFilteredContext(ctx context.Context,
 			return false, err
 		}
 		if !allowed {
+			return true, nil
+		}
+		if projected {
+			sortNode := n
+			if full != nil {
+				sortNode = full
+			}
+			sortID := filter.ProjectedID(sortNode)
+			if len(top) < limit {
+				heap.Push(&top, projectedNameKey{n.ID, sortID})
+			} else if sortID < top[0].sortID {
+				top[0] = projectedNameKey{n.ID, sortID}
+				heap.Fix(&top, 0)
+			}
 			return true, nil
 		}
 		if full == nil {
@@ -226,7 +249,35 @@ func (s *Snapshot) FindNodesByNameContainingFilteredContext(ctx context.Context,
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
+	if projected {
+		slices.SortFunc(top, func(a, b projectedNameKey) int { return cmp.Compare(a.sortID, b.sortID) })
+		out = make([]*graph.Node, 0, len(top))
+		for _, key := range top {
+			n, err := s.GetNodeContext(ctx, key.id)
+			if err != nil {
+				return nil, err
+			}
+			if n == nil {
+				return nil, invalid("missing ranked node")
+			}
+			out = append(out, n)
+		}
+	}
 	return out, nil
+}
+
+type projectedNameKey struct{ id, sortID string }
+
+type projectedNameHeap []projectedNameKey
+
+func (h projectedNameHeap) Len() int           { return len(h) }
+func (h projectedNameHeap) Less(i, j int) bool { return h[i].sortID > h[j].sortID }
+func (h projectedNameHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *projectedNameHeap) Push(x any)        { *h = append(*h, x.(projectedNameKey)) }
+func (h *projectedNameHeap) Pop() any {
+	last := (*h)[len(*h)-1]
+	*h = (*h)[:len(*h)-1]
+	return last
 }
 
 func (s *Snapshot) FindFoldedNameCandidatesContext(ctx context.Context, needle string, limit int, filter graph.NameSearchFilter) ([]*graph.Node, bool, error) {
@@ -241,12 +292,20 @@ func (s *Snapshot) FindFoldedNameCandidatesContext(ctx context.Context, needle s
 	}
 	ranked := graph.NewFoldedNameCandidateSet(needle, limit)
 	err := s.scanNameGramNodes(ctx, strings.ToLower(needle), decodeNodeLight, func(n *graph.Node) (bool, error) {
-		allowed, _, err := s.filterNameCandidate(ctx, n, filter)
+		allowed, full, err := s.filterNameCandidate(ctx, n, filter)
 		if err != nil {
 			return false, err
 		}
 		if allowed {
-			ranked.Add(graph.NodeSearchKey{ID: n.ID, Kind: n.Kind, Name: n.Name, FilePath: n.FilePath, RepoPrefix: n.RepoPrefix, WorkspaceID: n.WorkspaceID, ProjectID: n.ProjectID})
+			sortNode := n
+			if full != nil {
+				sortNode = full
+			}
+			sortID := n.ID
+			if filter.ProjectedID != nil {
+				sortID = filter.ProjectedID(sortNode)
+			}
+			ranked.AddWithSortID(graph.NodeSearchKey{ID: n.ID, Kind: n.Kind, Name: n.Name, FilePath: n.FilePath, RepoPrefix: n.RepoPrefix, WorkspaceID: n.WorkspaceID, ProjectID: n.ProjectID}, sortID)
 		}
 		return true, nil
 	})

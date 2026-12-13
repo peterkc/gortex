@@ -57,6 +57,11 @@ func publishRebuildRankingSearch(t *testing.T, nodes []*graph.Node, edges []*gra
 
 func compareRebuildRankingReply(t *testing.T, s *Server, root string, head *store_pebble.Head, needle string, debug bool, check func(map[string]any, map[string]any)) {
 	t.Helper()
+	compareRebuildRankingReplyArgs(t, s, root, head, map[string]any{"query": needle, "assist": "off", "format": "json", "debug": debug}, check)
+}
+
+func compareRebuildRankingReplyArgs(t *testing.T, s *Server, root string, head *store_pebble.Head, args map[string]any, check func(map[string]any, map[string]any)) {
+	t.Helper()
 	ctx := WithSessionCWD(WithSessionID(t.Context(), t.Name()), root)
 	_, _, prefix, ok := s.multiIndexer.ScopeForCWD(root)
 	require.True(t, ok)
@@ -70,7 +75,7 @@ func compareRebuildRankingReply(t *testing.T, s *Server, root string, head *stor
 	base.RepoPrefix = prefix
 	require.NoError(t, catalogStore.Catalog().UpsertDedicatedGraph(t.Context(), base))
 	s.SetMaterializer(&graphview.Materializer{Store: catalogStore, Catalog: catalogStore.Catalog()})
-	args := map[string]any{"query": needle, "repo": prefix, "assist": "off", "format": "json", "debug": debug}
+	args["repo"] = prefix
 	call := func() map[string]any {
 		t.Helper()
 		frame := callToolFrame(t, s, ctx, "search_symbols", args)

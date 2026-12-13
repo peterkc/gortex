@@ -1970,7 +1970,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		}
 	}
 	scopeWS, scopeProj, allowed := resolved.WorkspaceID, resolved.ProjectID, resolved.RepoAllow
-	selectedSearch := read != nil && read.checkout.searchPrefix != ""
+	selectedSearch := read.selectedSearch()
 	if selectedSearch {
 		// The authorized checkout is the whole checked snapshot. Its
 		// stored rows use the empty workspace, project and repo namespace.
@@ -1995,6 +1995,13 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		// Query the leased namespace, but admit the same candidates as Native
 		// using the ownership their producer would give them in that index.
 		nativeScope := graph.NodeScope{WorkspaceID: resolved.WorkspaceID, ProjectID: resolved.ProjectID, RepoAllow: resolved.RepoAllow}
+		scope.SearchProjectedScope = nativeScope
+		scope.SearchProjectedIDLowerBound = read.searchProjectedIDLowerBound
+		scope.SearchProjectedID = func(node *graph.Node) string {
+			row := *node
+			read.projectSearchRowIdentity(&row)
+			return row.ID
+		}
 		coreNodeFilter = func(node *graph.Node) bool {
 			row := *node
 			read.projectSearchRowIdentity(&row)

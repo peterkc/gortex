@@ -63,6 +63,10 @@ type rebuildRead struct {
 	coverage string
 }
 
+func (r *rebuildRead) selectedSearch() bool {
+	return r != nil && r.checkout.searchPrefix != ""
+}
+
 func rebuildReadFromContext(ctx context.Context) *rebuildRead {
 	read, _ := ctx.Value(rebuildReadKey{}).(*rebuildRead)
 	return read

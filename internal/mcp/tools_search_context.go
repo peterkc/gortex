@@ -108,27 +108,24 @@ func fetchAndMergeBM25TimedContext(ctx context.Context, eng *query.Engine, origi
 			return nil, 0
 		}
 		for _, term := range cleanedExpansion {
-			for _, node := range nameMap[term] {
+			matches := nameMap[term]
+			if scope.SearchProjectNode != nil {
+				scope.SortSearchNodesByID(matches)
+			}
+			for _, node := range matches {
 				if ctx.Err() != nil {
 					return nil, 0
 				}
-				if node == nil || seen[node.ID] {
+				if node == nil {
 					continue
 				}
-				if node.Kind == graph.KindFile || node.Kind == graph.KindImport {
-					continue
-				}
-				if !scope.ScopeAllows(node) {
-					continue
-				}
+				allows := scope.ScopeAllows
 				if project := scope.SearchProjectNode; project != nil {
-					if !scope.SearchNodeFilter(node) {
-						continue
-					}
 					node = project(node)
-					if seen[node.ID] {
-						continue
-					}
+					allows = scope.SearchProjectedScope.Allows
+				}
+				if seen[node.ID] || node.Kind == graph.KindFile || node.Kind == graph.KindImport || !allows(node) {
+					continue
 				}
 				seen[node.ID] = true
 				merged = append(merged, node)

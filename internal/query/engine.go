@@ -1196,6 +1196,9 @@ func (e *Engine) gatherBackendCandidates(ctx context.Context, query string, limi
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil
 		}
+		if opts.SearchProjectedID != nil {
+			opts.SortSearchNodesByID(nameMatches)
+		}
 		for _, n := range nameMatches {
 			if n.Kind == graph.KindFile || n.Kind == graph.KindImport || !opts.searchAllows(n) {
 				continue
@@ -1233,8 +1236,10 @@ func (e *Engine) gatherBackendCandidates(ctx context.Context, query string, limi
 			fetch = laneLimit
 		}
 		subMatches, err := graph.FindNodesByNameContainingFilteredContext(ctx, e.g, query, fetch, graph.NameSearchFilter{
-			RepoAllow: opts.RepoAllow,
-			FullNode:  opts.SearchFullNameNodes,
+			RepoAllow:             opts.RepoAllow,
+			FullNode:              opts.SearchFullNameNodes,
+			ProjectedID:           opts.SearchProjectedID,
+			ProjectedIDLowerBound: opts.SearchProjectedIDLowerBound,
 			Accept: func(n *graph.Node) bool {
 				return n.Kind != graph.KindFile && n.Kind != graph.KindImport && opts.searchAllows(n)
 			},
@@ -1247,7 +1252,7 @@ func (e *Engine) gatherBackendCandidates(ctx context.Context, query string, limi
 		}
 		// Stable ordering — backends may return in catalog order, which
 		// is not a meaningful relevance signal here.
-		sort.Slice(subMatches, func(i, j int) bool { return subMatches[i].ID < subMatches[j].ID })
+		opts.SortSearchNodesByID(subMatches)
 		for _, n := range subMatches {
 			if n.Kind == graph.KindFile || n.Kind == graph.KindImport {
 				continue
@@ -1272,10 +1277,27 @@ func (e *Engine) gatherBackendCandidates(ctx context.Context, query string, limi
 	return cands
 }
 
+// SortSearchNodesByID uses the IDs that ranking and replies will see.
+func (opts QueryOptions) SortSearchNodesByID(nodes []*graph.Node) {
+	if opts.SearchProjectedID == nil {
+		sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
+		return
+	}
+	// Compute each projected key once; some identities need metadata.
+	keys := make(map[*graph.Node]string, len(nodes))
+	for _, node := range nodes {
+		if node != nil {
+			keys[node] = opts.SearchProjectedID(node)
+		}
+	}
+	sort.SliceStable(nodes, func(i, j int) bool { return keys[nodes[i]] < keys[nodes[j]] })
+}
+
 const substringSearchPageSize = 256
 
 type substringCandidate struct {
 	id      string
+	sortID  string
 	nameLen int
 	score   int
 }
@@ -1287,7 +1309,7 @@ func substringCandidateBetter(a, b substringCandidate) bool {
 	if a.nameLen != b.nameLen {
 		return a.nameLen < b.nameLen
 	}
-	return a.id < b.id
+	return a.sortID < b.sortID
 }
 
 // substringCandidateHeap keeps the worst retained candidate at its root.
@@ -1360,22 +1382,36 @@ func (e *Engine) scanSubstringCandidatesScoped(ctx context.Context, query, lower
 			if ctx.Err() != nil {
 				return false
 			}
-			if !opts.searchAllows(&graph.Node{ID: key.ID, Kind: key.Kind, Name: key.Name, FilePath: key.FilePath,
-				RepoPrefix: key.RepoPrefix, WorkspaceID: key.WorkspaceID, ProjectID: key.ProjectID}) {
+			node := &graph.Node{ID: key.ID, Kind: key.Kind, Name: key.Name, FilePath: key.FilePath,
+				RepoPrefix: key.RepoPrefix, WorkspaceID: key.WorkspaceID, ProjectID: key.ProjectID}
+			sortID := key.ID
+			score, matches := substringScore(key.ID, key.Name, key.Kind, query, lower)
+			if projectID := opts.SearchProjectedID; projectID != nil && matches {
+				// These IDs depend on fields the compact key does not carry.
+				if key.Kind == graph.KindContract || (key.Kind == graph.KindModule && key.FilePath == "") {
+					node = e.g.GetNode(key.ID)
+					if node == nil {
+						continue
+					}
+				}
+				sortID = projectID(node)
+			}
+			if !opts.searchAllows(node) || !matches {
 				continue
 			}
-			score, ok := substringScore(key.ID, key.Name, key.Kind, query, lower)
-			if !ok {
+			candidate := substringCandidate{id: key.ID, sortID: sortID, nameLen: len(key.Name), score: score}
+			if len(top) == limit && !substringCandidateBetter(candidate, top[0]) {
 				continue
 			}
-			candidate := substringCandidate{id: key.ID, nameLen: len(key.Name), score: score}
+			candidate.id = strings.Clone(candidate.id)
+			if sortID == key.ID {
+				candidate.sortID = candidate.id
+			} else {
+				candidate.sortID = strings.Clone(sortID)
+			}
 			if len(top) < limit {
-				candidate.id = strings.Clone(candidate.id)
 				heap.Push(&top, candidate)
-				continue
-			}
-			if substringCandidateBetter(candidate, top[0]) {
-				candidate.id = strings.Clone(candidate.id)
+			} else {
 				top[0] = candidate
 				heap.Fix(&top, 0)
 			}
@@ -1399,8 +1435,8 @@ func (e *Engine) hydrateSubstringCandidatesScoped(candidates []substringCandidat
 	nodeByID := e.g.GetNodesByIDs(ids)
 
 	type hydratedCandidate struct {
-		node  *graph.Node
-		score int
+		node *graph.Node
+		rank substringCandidate
 	}
 	hydrated := make([]hydratedCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -1412,16 +1448,14 @@ func (e *Engine) hydrateSubstringCandidatesScoped(candidates []substringCandidat
 		if !ok {
 			continue
 		}
-		hydrated = append(hydrated, hydratedCandidate{node: node, score: score})
+		sortID := node.ID
+		if projectID := opts.SearchProjectedID; projectID != nil {
+			sortID = projectID(node)
+		}
+		hydrated = append(hydrated, hydratedCandidate{node: node, rank: substringCandidate{sortID: sortID, nameLen: len(node.Name), score: score}})
 	}
 	sort.Slice(hydrated, func(i, j int) bool {
-		if hydrated[i].score != hydrated[j].score {
-			return hydrated[i].score < hydrated[j].score
-		}
-		if len(hydrated[i].node.Name) != len(hydrated[j].node.Name) {
-			return len(hydrated[i].node.Name) < len(hydrated[j].node.Name)
-		}
-		return hydrated[i].node.ID < hydrated[j].node.ID
+		return substringCandidateBetter(hydrated[i].rank, hydrated[j].rank)
 	})
 	if len(hydrated) > limit {
 		hydrated = hydrated[:limit]

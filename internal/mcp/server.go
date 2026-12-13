@@ -24,6 +24,7 @@ import (
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/contracts"
 	"github.com/zzet/gortex/internal/daemon"
+	"github.com/zzet/gortex/internal/embedding"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graphview"
 	"github.com/zzet/gortex/internal/indexer"
@@ -383,6 +384,10 @@ type Server struct {
 	equivalence      *search.EquivalenceTable
 	contractRegistry *contracts.Registry
 	semanticMgr      *semantic.Manager
+
+	// Optional per-server override of the shared symbol-search embedder.
+	symbolRerankEmbedder func(loadedOnly bool) embedding.Provider
+
 	// refsConfirmed bounds on-demand incoming-reference work per symbol. Entries
 	// hold an active claim, a retry deadline, or an accepted positive result for
 	// this analysis epoch. Failed/empty attempts never permanently suppress retry.
