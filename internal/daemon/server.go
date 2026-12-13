@@ -819,6 +819,9 @@ func (s *Server) handleControl(ctx context.Context, _ *Session, req ControlReque
 			return controlErr(ErrInternal, err.Error())
 		}
 		result, err := controller.Track(ctx, p)
+		if errors.Is(err, errors.ErrUnsupported) {
+			return controlErr(ErrUnsupported, err.Error())
+		}
 		if err != nil {
 			if errors.Is(err, indexer.ErrRepoIdentityPending) {
 				return ControlResponse{ErrorCode: ErrRepoLoading, ErrorMsg: err.Error(), Retryable: true}

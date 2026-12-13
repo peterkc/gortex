@@ -749,6 +749,8 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	}
 	var check func(*config.GlobalConfig, func(config.RepoEntry) *config.Config) error
 	if c.rebuild != nil {
+		c.rebuild.configMutation.Lock()
+		defer c.rebuild.configMutation.Unlock()
 		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) *config.Config) error {
 			for root, err := range rebuildPairingRefusals(gc, workspaceConfig) {
 				c.logger.Warn("daemon: checked rebuild reload refused", zap.String("root", root), zap.Error(err))

@@ -172,6 +172,11 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 		return nil, fmt.Errorf("build server stack: %w", err)
 	}
 
+	if ss.CheckoutLifecycle != nil {
+		ss.CheckoutLifecycle.SetTrackAdmission(func(entry config.RepoEntry) (func(), error) {
+			return rebuild.admitTrack(ss.ConfigMgr, entry)
+		})
+	}
 	state := &daemonState{
 		graph:               ss.Graph,
 		indexer:             ss.Indexer,

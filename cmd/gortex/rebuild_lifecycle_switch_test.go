@@ -533,6 +533,100 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		require.Equal(t, head, f.checkedHead(t), "cancelled worker must not replace the retained head")
 		require.NoError(t, os.Remove(cfg))
 	})
+	t.Run("track_pairing_refused", func(t *testing.T) {
+		f := newSwitchFixture(t)
+		f.configure(t, true, false)
+		d := startFirstSearchDaemon(t, f.root, f.a, "track")
+		d.awaitLog(t, nativeReady)
+		worker, _ := f.awaitWorker(t)
+		releaseSwitchWorker(t, worker)
+		d.awaitLog(t, ready)
+		head := f.checkedHead(t)
+		c := d.session(t)
+		ctl, err := daemon.DialToWithDeadline(filepath.Join(f.root, "s"), daemon.Handshake{Mode: daemon.ModeControl}, time.Now().Add(time.Second))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ctl.Close() })
+		uri := url.URL{Scheme: "file", Path: filepath.Join(f.root, "store.sqlite"), RawQuery: "mode=ro"}
+		db, err := sql.Open("sqlite", uri.String())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		global := config.DefaultGlobalConfigPath()
+		before, err := os.ReadFile(global)
+		require.NoError(t, err)
+		newRepo := func(t *testing.T, name, workspace string) string {
+			t.Helper()
+			root := filepath.Join(f.root, name)
+			require.NoError(t, os.Mkdir(root, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "probe.go"), []byte("package probe\nfunc TrackProbe() {}\n"), 0o600))
+			if workspace != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(root, ".gortex.yaml"), []byte(workspace), 0o600))
+			}
+			firstSearchGit(t, root, "init", "-q", "-b", "main")
+			firstSearchGit(t, root, "add", ".")
+			firstSearchGit(t, root, "commit", "-q", "-m", "candidate")
+			return root
+		}
+		var shared string
+		for _, arm := range []struct{ name, cause, cfg string }{
+			{"shared", "shared workspace", "workspace: a\n"},
+			{"dependent", "cross_workspace_deps", "cross_workspace_deps:\n  - workspace: a\n    modules: [example.invalid/a]\n    mode: read-only\n"},
+		} {
+			t.Run(arm.name, func(t *testing.T) {
+				root := newRepo(t, arm.name, arm.cfg)
+				if arm.name == "shared" {
+					shared = root
+				}
+				res, err := ctl.Control(daemon.ControlTrack, daemon.TrackParams{Path: root, Name: arm.name})
+				require.NoError(t, err)
+				require.False(t, res.OK, "track must refuse before registration")
+				require.Equal(t, "unsupported", res.ErrorCode)
+				require.Contains(t, res.ErrorMsg, switchPairingDiagnostic)
+				require.Contains(t, res.ErrorMsg, arm.cause)
+				require.Contains(t, res.ErrorMsg, "disable rebuild_full for "+strconv.Quote(f.a))
+				frame, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": map[string]any{"name": "workspace_admin", "arguments": map[string]any{"operation": "track", "path": root, "name": arm.name, "format": "json"}}})
+				require.NoError(t, err)
+				reply := migrationSocketFrame(t, c, string(frame), 5)
+				require.NotContains(t, reply, "error")
+				result := reply["result"].(map[string]any)
+				text := result["content"].([]any)[0].(map[string]any)["text"].(string)
+				require.Equal(t, true, result["isError"], "%s", text)
+				var refusal struct {
+					Code    string `json:"error_code"`
+					Message string `json:"message"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(text), &refusal), "%s", text)
+				require.Equal(t, "unsupported", refusal.Code)
+				require.Contains(t, refusal.Message, switchPairingDiagnostic)
+				require.Contains(t, refusal.Message, arm.cause)
+				require.Contains(t, refusal.Message, "disable rebuild_full for "+strconv.Quote(f.a))
+				after, err := os.ReadFile(global)
+				require.NoError(t, err)
+				require.Equal(t, before, after)
+				var count int
+				require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM checkouts WHERE root_path = ?", root).Scan(&count))
+				require.Zero(t, count, "refused checkout must not enter the catalog")
+				require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM nodes WHERE repo_prefix = ?", arm.name).Scan(&count))
+				require.Zero(t, count, "refused checkout must not enter the index")
+				requireFirstSearchRow(t, c, search, f.a, head, attribution)
+			})
+		}
+		allowed := newRepo(t, "allowed", "")
+		res, err := ctl.Control(daemon.ControlTrack, daemon.TrackParams{Path: allowed, Name: "allowed"})
+		require.NoError(t, err)
+		require.True(t, res.OK, "%s", res.ErrorMsg)
+		requireFirstSearchRow(t, c, search, f.a, head, attribution)
+		f.configure(t, false, false)
+		require.True(t, f.reload(t).OK)
+		res, err = ctl.Control(daemon.ControlTrack, daemon.TrackParams{Path: shared, Name: "shared"})
+		require.NoError(t, err)
+		require.True(t, res.OK, "%s", res.ErrorMsg)
+		res, err = ctl.Control(daemon.ControlUntrack, daemon.UntrackParams{PathOrPrefix: shared, Confirm: true})
+		require.NoError(t, err)
+		require.True(t, res.OK, "%s", res.ErrorMsg)
+		requireFirstSearchRow(t, c, search, f.a, "", firstSearchAttribution{})
+		require.Equal(t, head, f.checkedHead(t), "untrack must not enable a disabled route")
+		d.stop(t)
+	})
 	for _, step := range []string{"enable", "reload"} {
 		t.Run(step+"_pairing_refused", func(t *testing.T) {
 			for _, cause := range []string{"shared workspace", "cross_workspace_deps"} {

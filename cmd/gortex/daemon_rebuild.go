@@ -20,11 +20,14 @@ import (
 )
 
 type daemonRebuildRoutes struct {
-	mu       sync.RWMutex
-	selected map[string]*daemonRebuildRoute
-	retained map[string]*daemonRebuildRoute // Disabled owners can still have readers.
-	workers  sync.WaitGroup
-	stopping bool
+	// Track (including detached MCP work) and reload serialize changes to
+	// the same configured pairing set. Search never takes this lock.
+	configMutation sync.Mutex
+	mu             sync.RWMutex
+	selected       map[string]*daemonRebuildRoute
+	retained       map[string]*daemonRebuildRoute // Disabled owners can still have readers.
+	workers        sync.WaitGroup
+	stopping       bool
 }
 
 // Tests replace these to reach host failures that a real checkout cannot produce.
@@ -117,6 +120,29 @@ func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config
 		}
 	}
 	return refused
+}
+
+func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.RepoEntry) (func(), error) {
+	r.configMutation.Lock()
+	entries := cm.Global().ReposSnapshot()
+	root := pathkey.CanonicalExistingRoot(entry.Path)
+	for _, existing := range entries {
+		if pathkey.EqualPaths(pathkey.CanonicalExistingRoot(existing.Path), root) {
+			return r.configMutation.Unlock, nil // already configured; no new pair
+		}
+	}
+	candidate := &config.GlobalConfig{Repos: append(entries, entry)}
+	for selected, err := range rebuildPairingRefusals(candidate, func(repo config.RepoEntry) *config.Config {
+		if repo.Path == entry.Path {
+			cfg, _ := config.ParseWorkspaceFile(filepath.Join(repo.Path, ".gortex.yaml"))
+			return cfg
+		}
+		return cm.GetRepoConfig(config.ResolvePrefix(repo))
+	}) {
+		r.configMutation.Unlock()
+		return nil, fmt.Errorf("disable rebuild_full for %q before tracking %q: %w", selected, root, err)
+	}
+	return r.configMutation.Unlock, nil
 }
 
 // applySelection is serialized by the controller. Revoke before the next

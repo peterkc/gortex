@@ -25,7 +25,9 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "probe.go"), []byte("package lib\n\nfunc FixtureCursorAlpha() {}\nfunc FixtureCursorBeta() {}\n"), 0o600))
 	b := pathkey.CanonicalExistingRoot(t.TempDir())
 	gitInitWorktreeRepo(t, b)
-	srv, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: root, Name: "a"}, config.RepoEntry{Path: b, Name: "b"})
+	c := pathkey.CanonicalExistingRoot(t.TempDir())
+	gitInitWorktreeRepo(t, c)
+	srv, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: root, Name: "a"}, config.RepoEntry{Path: b, Name: "b"}, config.RepoEntry{Path: c, Name: "c"})
 	// The case exercises cursor routing, not whether a previous test loaded the model.
 	srv.symbolRerankEmbedder = func(bool) embedding.Provider { return nil }
 	catalogStore, err := store_sqlite.Open(filepath.Join(t.TempDir(), "routes.sqlite"))
@@ -94,6 +96,13 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 			"saved-b": {Name: "saved-b", Repos: []string{"b"}},
 		}}
 	})
+	unregistered := t.TempDir()
+	linked := filepath.Join(unregistered, "linked")
+	nested := filepath.Join(b, "nested")
+	gitInit(t, root, "worktree", "add", "-b", "external", linked)
+	gitInit(t, root, "worktree", "add", "-b", "nested", nested)
+	require.Empty(t, srv.multiIndexer.RepoForFile(linked))
+	require.Equal(t, "b", srv.multiIndexer.RepoForFile(nested), "containment alone would misattribute the nested worktree")
 	for _, tc := range []struct {
 		name, cwd, query, refusal string
 		args                      map[string]any
@@ -123,7 +132,16 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 		{"native_project", root, "FixtureCursor", "", map[string]any{"project": "only-a"}},
 		{"native_workspace", root, "FixtureCursor", "", map[string]any{"workspace": "a"}},
 		{"native_neighbor", b, "Canonical", "", map[string]any{"repo": "b"}},
-		{"outside_primary_valid_repo", b, "FixtureCursor", "", map[string]any{"repo": "a"}},
+		{"outside_primary_valid_repo", b, "FixtureCursor", "selector_conflict", map[string]any{"repo": "a"}},
+		{"unregistered_explicit_repo", unregistered, "FixtureCursor", "", map[string]any{"repo": "a"}},
+		{"linked_explicit_repo", linked, "FixtureCursor", "", map[string]any{"repo": "a"}},
+		{"nested_linked_explicit_repo", nested, "FixtureCursor", "", map[string]any{"repo": "a"}},
+		{"mixed_selected_third_inline", b, "FixtureCursor repo:b repo:c repo:a", "mixed_repositories", nil},
+		{"mixed_selected_third_after_arg", b, "FixtureCursor repo:c repo:a", "mixed_repositories", map[string]any{"repo": "b"}},
+		{"unknown_before_selected", b, "FixtureCursor repo:missing repo:a", `unknown repository "missing"`, nil},
+		{"native_third_inline", b, "Canonical repo:b repo:c repo:b", "", nil},
+		{"native_third_after_arg", b, "Canonical repo:c repo:b", "", map[string]any{"repo": "b"}},
+		{"native_unknown_before_neighbor", b, "Canonical repo:missing repo:b", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]any{"query": tc.query, "assist": "off", "format": "json", "limit": 20}
@@ -135,7 +153,16 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 			pinned = nil
 			if tc.refusal != "" {
 				selected = true
-				require.Contains(t, rebuildWireText(t, call(), true), tc.refusal)
+				text := rebuildWireText(t, call(), true)
+				switch tc.refusal {
+				case "selector_conflict", "mixed_repositories":
+					var body map[string]any
+					require.NoError(t, json.Unmarshal([]byte(text), &body), "expected typed %s, got %s", tc.refusal, text)
+					require.Equal(t, tc.refusal, body["error_code"])
+					require.NotContains(t, body, "results")
+				default:
+					require.Contains(t, text, tc.refusal)
+				}
 			} else {
 				srv.pinRebuildSearch = nil
 				want := call()

@@ -15,7 +15,9 @@ before adding the pairing. When a symbol search names the selected Full
 repository and another repository explicitly, it returns `mixed_repositories`
 before applying the session scope. While a repository opts in, symbol searches
 from another repository that explicitly name it return `selector_conflict`
-instead of the regular index's answer.
+instead of the regular index's answer. While Full is enabled, tracking a
+repository with a shared workspace or a `cross_workspace_deps` pairing is
+refused until Full is disabled on the selected repository.
 
 ## Workspace boundary
 

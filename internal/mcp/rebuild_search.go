@@ -37,6 +37,9 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 	q := leaf.GetString("query", "")
 	fq := parseFieldQuery(q)
 	if err := s.validateRebuildSearchSelectors(ctx, leaf, q); err != nil {
+		if repoErr := s.rebuildSearchRepoRefusal(leaf.GetString("repo", ""), q); repoErr != nil {
+			return admittedSearchScope{}, repoErr
+		}
 		var refusal *rebuildSearchScopeRefusal
 		if errors.As(err, &refusal) || s.searchTouchesRebuild(ctx, leaf, q) {
 			return admittedSearchScope{}, err
@@ -48,15 +51,23 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 		explicitRepo = fq.Repo
 	}
 	if explicitRepo != "" && explicitRepo != "*" {
-		root := s.selectedSearchRoot(s.resolveRepoPrefix(explicitRepo))
-		if root != "" {
-			checkout, found, lookupErr := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
+		prefix := s.resolveRepoPrefix(explicitRepo)
+		if root := s.selectedSearchRoot(prefix); root != "" {
+			cwd := SessionCWDFromContext(ctx)
+			checkout, found, lookupErr := s.checkoutForRequestPath(ctx, cwd)
+			var cwdPrefix string
 			if lookupErr == nil && found && !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
-				// Linked checkouts of this repository still use their Native
-				// view. Refuse a redirect from a different registered repo.
-				if cwdPrefix := s.repoPrefixForCheckout(ctx, checkout); cwdPrefix != "" && cwdPrefix != s.resolveRepoPrefix(explicitRepo) {
-					return admittedSearchScope{}, &rebuildSearchScopeRefusal{code: ErrorCode(graphview.CodeSelectorConflict), message: "repository selector conflicts with the canonical checkout for the session"}
+				// Linked checkouts of this repository still use their Native view.
+				cwdPrefix = s.repoPrefixForCheckout(ctx, checkout)
+			} else if lookupErr == nil && !found && cwd != "" {
+				candidate := s.multiIndexer.RepoForFile(cwd)
+				// Containment alone cannot bind an unregistered nested checkout.
+				if meta := s.multiIndexer.GetMetadata(candidate); meta != nil && checkoutControlRootOwnsPath(meta.RootPath, cwd) == nil {
+					cwdPrefix = candidate
 				}
+			}
+			if cwdPrefix != "" && cwdPrefix != prefix {
+				return admittedSearchScope{}, &rebuildSearchScopeRefusal{code: ErrorCode(graphview.CodeSelectorConflict), message: "repository selector conflicts with the canonical checkout for the session"}
 			}
 		}
 	}
@@ -113,6 +124,47 @@ func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) st
 		return ""
 	}
 	return root
+}
+
+// Revisit the raw repo selectors on validation failure. A conflict or bad
+// name early in the request must not hide a selected repo named later.
+func (s *Server) rebuildSearchRepoRefusal(repo, query string) error {
+	var first, unknown string
+	var selected, mixed bool
+	visit := func(value string) {
+		if value == "" {
+			return
+		}
+		prefix := value
+		if value != "*" {
+			prefix = s.resolveRepoPrefix(value)
+			if prefix == "" {
+				if unknown == "" {
+					unknown = value
+				}
+				return
+			}
+		}
+		selected = selected || s.selectedSearchRoot(prefix) != ""
+		if first == "" {
+			first = prefix
+		} else {
+			mixed = mixed || first != prefix
+		}
+	}
+	visit(strings.TrimSpace(repo))
+	for _, tok := range strings.Fields(query) {
+		if key, val, ok := strings.Cut(tok, ":"); ok && strings.EqualFold(key, "repo") {
+			visit(val)
+		}
+	}
+	if selected && unknown != "" {
+		return fmt.Errorf("unknown repository %q", unknown)
+	}
+	if selected && mixed {
+		return &rebuildSearchScopeRefusal{code: rebuildMixedRepositories, message: "search names conflicting repositories"}
+	}
+	return nil
 }
 
 // Check raw selectors independently: an early validation error must not hide
@@ -182,7 +234,7 @@ func (s *Server) validateRebuildSearchSelectors(ctx context.Context, leaf mcp.Ca
 			}
 			if repoPrefix != "" && prefix != repoPrefix {
 				refusal := &rebuildSearchScopeRefusal{code: rebuildMixedRepositories, message: "search names conflicting repositories"}
-				if s.selectedSearchRoot(repoPrefix) != "" || s.selectedSearchRoot(prefix) != "" || s.searchTouchesRebuild(ctx, leaf, q) {
+				if s.searchTouchesRebuild(ctx, leaf, q) {
 					return refusal
 				}
 				return errors.New(refusal.message)

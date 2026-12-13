@@ -91,6 +91,9 @@ func (s *Server) trackRepositoryAccepted(ctx context.Context, req mcp.CallToolRe
 
 func (s *Server) trackRepositoryOutcome(ctx context.Context, req mcp.CallToolRequest, path string, entry config.RepoEntry, out repositoryTrackOutcome, cached bool) (*mcp.CallToolResult, error) {
 	if out.err != nil {
+		if errors.Is(out.err, errors.ErrUnsupported) {
+			return NewStructuredErrorResult(StructuredError{ErrorCode: "unsupported", Message: out.err.Error()}), nil
+		}
 		if errors.Is(out.err, indexer.ErrRepoIdentityPending) {
 			payload := map[string]any{
 				"error_code": string(ErrCodeRepoLoading), "retryable": true,

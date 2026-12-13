@@ -168,6 +168,7 @@ type CheckoutLifecycle struct {
 	routePrewarm routePrewarmerSlot
 	mi           *MultiIndexer
 	cfgMgr       *config.ConfigManager
+	admitTrack   func(config.RepoEntry) (func(), error)
 	catalog      CheckoutCatalog
 	store        CheckoutGenerationStore // Construction keeps store and catalog interfaces free of typed nils.
 	leases       *graphview.LeaseManager
@@ -662,6 +663,12 @@ func (l *CheckoutLifecycle) CheckoutPropagationStats(checkoutID string) (Propaga
 	return coordinator.PropagationStats(), true
 }
 
+// SetTrackAdmission installs the daemon's explicit tracking guard before the
+// lifecycle is served. Its release function ends the admission transaction.
+func (l *CheckoutLifecycle) SetTrackAdmission(admit func(config.RepoEntry) (func(), error)) {
+	l.admitTrack = admit
+}
+
 // SetWatcherSource installs the accessor for the live file watcher. The
 // watcher is built during warmup, long after the lifecycle, so it is read
 // through a function rather than captured. The accessor must return a nil
@@ -777,6 +784,13 @@ func (l *CheckoutLifecycle) Register(
 		return RegisterResult{}, err
 	}
 	absPath := entry.Path
+	if l.admitTrack != nil && (source == TrackSourceCLI || source == TrackSourceMCP) {
+		release, err := l.admitTrack(entry)
+		if err != nil {
+			return RegisterResult{}, err
+		}
+		defer release()
+	}
 	// Coalesce notifications only after side-effect-free admission preparation.
 	defer l.beginBatch()()
 
