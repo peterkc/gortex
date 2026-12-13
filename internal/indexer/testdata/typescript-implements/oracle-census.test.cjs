@@ -27,8 +27,9 @@ const key = (from, to) => JSON.stringify([from, to]);
 const nodeRoot = "/corpus/node_modules/@types/node";
 const undiciRoot = "/corpus/node_modules/undici-types";
 
-function setup(corpus, sites, deps = new Map()) {
+function setup(corpus, sites, deps = new Map(), arrange) {
   const { ts, program, identity } = compiler(compilerRoot, corpus, deps);
+  arrange?.(ts, program.getTypeChecker());
   const declarations = indexDeclarations(ts, program, sites);
   return { identity, declarations, scorer: makeScorer(ts, program, declarations, identity.declaration_files) };
 }
@@ -242,13 +243,13 @@ function tinyProgram(text, types = []) {
   return new Map([["tsconfig.json", Buffer.from(JSON.stringify(config))], ["example.ts", Buffer.from(text)]]);
 }
 
-function declared(text, deps = new Map(), types = []) {
+function declared(text, deps = new Map(), types = [], arrange) {
   const sites = [...text.matchAll(/^(class|interface) (\w+)/gm)].map(([full, kind, name]) => {
     const start = text.indexOf(full);
     const line = text.slice(0, start).split("\n").length;
     return { file: "example.ts", name, kind: kind + "_declaration", start, name_start: start + full.indexOf(name), line, end_line: line };
   });
-  const { scorer, identity } = setup(tinyProgram(text, types), sites, deps);
+  const { scorer, identity } = setup(tinyProgram(text, types), sites, deps, arrange);
   const endpoints = sites.map((d) => ({ ...d, language: "typescript", repo: "", id: d.file + "::" + d.name,
     kind: d.kind === "class_declaration" ? "type" : "interface" }));
   const owner = endpoints.find((e) => e.kind === "type");
@@ -305,6 +306,94 @@ for (const [label, body, deps, types] of maskingCases) {
     const { verdict } = declared(body, deps, types);
     assert.equal(verdict.verdict, "undecidable");
     assert(verdict.combinations.some((v) => v.evidence.owner.blockers.includes("any-or-recovery")));
+  });
+}
+
+const mapperCases = [
+  ["Object.fromEntries<any>", "undecidable", `interface Target { entries(): Record<string, number> }
+class Owner { entries() { return Object.fromEntries<any>([]); } }`],
+  ["Object.getOwnPropertyDescriptors with user any", "undecidable", `interface Target { descriptors(): { x: { value?: number } } }
+class Owner { descriptors() { return Object.getOwnPropertyDescriptors({ x: 1 as any }); } }`],
+  ["Map<string, number>.get", "correct", `interface Target { lookup(): (k: string) => number | undefined }
+class Owner { lookup() { return new Map<string, number>().get; } }`],
+  ["Map<string, number>.forEach", "correct", `interface Target { each(): (cb: (v: number, k: string) => void) => void }
+class Owner { each() { return new Map<string, number>().forEach; } }`],
+  ["ReturnType with user any", "undecidable", `declare function f(): any;
+interface Target { output: number }
+class Owner { output!: ReturnType<typeof f>; }`],
+  ["ReturnType without user any", "correct", `declare function f(): number;
+interface Target { output: number }
+class Owner { output!: ReturnType<typeof f>; }`],
+  ["Parameters with user any", "undecidable", `declare function f(input: any): void;
+interface Target { inputs: [number] }
+class Owner { inputs!: Parameters<typeof f>; }`],
+  ["Parameters without user any", "correct", `declare function f(input: number): void;
+interface Target { inputs: [number] }
+class Owner { inputs!: Parameters<typeof f>; }`],
+  ["direct member inferred from JSON.parse", "undecidable", `interface Target { output: number }
+class Owner { output = JSON.parse("1"); }`],
+];
+for (const [label, expected, body] of mapperCases) {
+  test(`scores ${label} as ${expected}`, () => {
+    const { verdict } = declared(body);
+    assert.equal(verdict.verdict, expected);
+    if (expected === "undecidable") {
+      assert(verdict.combinations.some((v) => v.evidence.owner.blockers.includes("any-or-recovery")));
+    }
+  });
+}
+
+test("scores the mapped key declared in a bound package as a leaf", () => {
+  const deps = new Map([
+    [`${nodeRoot}/package.json`, Buffer.from('{"name":"@types/node","version":"22.20.1","types":"index.d.ts"}')],
+    [`${nodeRoot}/index.d.ts`, Buffer.from("export type Values<T> = { [K in keyof T & any]: number }")],
+  ]);
+  let readBoundConstraint = false;
+  const { verdict } = declared(`import { Values } from 'node';
+interface Target { output: Record<string, number> }
+class Owner { output!: Values<{x: number}>; }`, deps, ["node"], (_ts, checker) => {
+    const read = checker.getBaseConstraintOfType;
+    checker.getBaseConstraintOfType = (type) => {
+      const symbol = type.getSymbol();
+      if (symbol?.name === "K" && symbol.declarations?.[0]?.getSourceFile().fileName === `${nodeRoot}/index.d.ts`) {
+        readBoundConstraint = true;
+      }
+      return read(type);
+    };
+  });
+  assert.equal(verdict.verdict, "correct");
+  assert.equal(readBoundConstraint, false, "must not expand a bound parameter's constraint");
+});
+
+function mapperFixture(mapper) {
+  const [, , body] = mapperCases.find(([label]) => label === "Map<string, number>.get");
+  let injected = false;
+  const outcome = declared(body, undefined, undefined, (ts, checker) => {
+    const readReturn = checker.getReturnTypeOfSignature;
+    checker.getReturnTypeOfSignature = (signature) => {
+      const type = readReturn(signature);
+      if (signature.declaration && ts.isClassDeclaration(signature.declaration.parent) && type.getSymbol()?.name === "get") {
+        assert(type.mapper, "expected an instantiated Map.get");
+        injected = true;
+        // Keep the real compiler's assignability caches intact.
+        return Object.assign(Object.create(Object.getPrototypeOf(type)), type, { mapper });
+      }
+      return type;
+    };
+  });
+  assert(injected, "fixture did not reach the mapper read");
+  return outcome.verdict;
+}
+
+for (const [label, mapper, blocker] of [
+  ["an unknown mapper kind", { kind: 99 }, "mapper-kind:99"],
+  ["a missing mapper", undefined, "mapper-kind:missing"],
+  ["a function mapper without a readable domain", { kind: 3, func: (t) => t }, "mapper-kind:3-unobservable"],
+]) {
+  test(`withholds with ${label}`, () => {
+    const verdict = mapperFixture(mapper);
+    assert.equal(verdict.verdict, "undecidable");
+    assert(verdict.combinations.some((v) => v.evidence.owner.blockers.includes(blocker)));
   });
 }
 
