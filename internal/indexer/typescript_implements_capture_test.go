@@ -573,7 +573,9 @@ func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *sour
 	root := src.FrozenRoot().Name()
 	logger := zap.NewNop()
 	reg := tsCaptureRegistry(cfg, logger)
-	idx := &Indexer{registry: reg, config: cfg, logger: logger, transforms: newTransformPipeline(cfg.Transforms, reg, logger)}
+	idx := New(graph.New(), reg, cfg, logger)
+	defer idx.Close()
+	run.check(idx.checkRebuildProvidersOff() == nil, "providers_enabled")
 	flat := excludes.NewWithIncludes(effectiveExcludePatterns(cfg.Exclude), cfg.Include)
 	policy := freezeRebuildParsePolicy(root, cfg)
 	base, err := idx.rebuildRouteRecipe(policy)
