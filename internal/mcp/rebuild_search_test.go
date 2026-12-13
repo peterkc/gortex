@@ -11,6 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/embedding"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
@@ -25,6 +26,8 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 	b := pathkey.CanonicalExistingRoot(t.TempDir())
 	gitInitWorktreeRepo(t, b)
 	srv, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: root, Name: "a"}, config.RepoEntry{Path: b, Name: "b"})
+	// The case exercises cursor routing, not whether a previous test loaded the model.
+	srv.symbolRerankEmbedder = func(bool) embedding.Provider { return nil }
 	catalogStore, err := store_sqlite.Open(filepath.Join(t.TempDir(), "routes.sqlite"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, catalogStore.Close()) })
@@ -286,6 +289,7 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 		row := *node
 		read.projectSearchRowIdentity(&row)
 		require.Equal(t, nativeID, row.ID)
+		require.LessOrEqual(t, read.searchProjectedIDLowerBound(node.ID), row.ID, "the production stop must allow every projected spelling")
 		stored := *node
 		stored.ID = read.searchStoredID(nativeID)
 		require.Equal(t, node.ID, stored.ID)

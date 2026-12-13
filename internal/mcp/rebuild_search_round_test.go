@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -14,10 +15,13 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
+	"github.com/zzet/gortex/internal/indexer"
+	"github.com/zzet/gortex/internal/parser"
 	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/persistence"
 	"github.com/zzet/gortex/internal/query"
 	"github.com/zzet/gortex/internal/search/rerank"
+	"github.com/zzet/gortex/internal/viewmetrics"
 )
 
 func newRebuildParityServer(t *testing.T, sqlite bool) (*Server, string, *rebuildRead) {
@@ -272,6 +276,273 @@ func TestRebuildSearchFeedbackTieMembers(t *testing.T) {
 			require.Equal(t, "a/"+anchor.ID, ids[0])
 			require.ElementsMatch(t, []string{"a/" + first.ID, "a/" + second.ID}, ids[1:])
 			rows := reply["results"].([]any)[1:]
+			sort.Slice(rows, func(i, j int) bool {
+				return rows[i].(map[string]any)["id"].(string) < rows[j].(map[string]any)["id"].(string)
+			})
+		}
+	})
+}
+
+func TestRebuildSearchSubstringIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, want string
+		node              *graph.Node
+	}{
+		{"projected_source_id", "a/lib", "a/lib.go::Run", paritySearchFunction("lib.go::Run", "Run", "lib.go")},
+		{"stdlib_module", "fmt", "a::module::go:fmt", &graph.Node{ID: "module::go:fmt", Name: "fmt", Kind: graph.KindModule, Language: "go", Meta: map[string]any{"role": "stdlib"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, root, read := newRebuildParityServer(t, true)
+			s.engine.SetSearch(newOrderedBackend())
+			nativeParityNode(s, read, tc.node)
+			head := publishRebuildRankingSearch(t, []*graph.Node{tc.node}, nil, nil)
+			compareRebuildRankingReply(t, s, root, head, tc.query, true, func(native, full map[string]any) {
+				require.Equal(t, []string{tc.want}, rebuildRankingIDs(native), "fixture must exercise Native substring matching")
+				require.Equal(t, []string{tc.want}, rebuildRankingIDs(full), "Full substring matching must use Native identity and scope")
+				require.NotContains(t, full, "decomposed", "the substring lane must find the match without leaf rescue")
+			})
+		})
+	}
+}
+
+func TestRebuildSearchContainingStopKeepsLaterWinner(t *testing.T) {
+	s, root, read := newRebuildParityServer(t, true)
+	const needle = "WinningName"
+	anchor := paritySearchFunction("anchor.go::Anchor", "Anchor", "anchor.go")
+	winner := paritySearchFunction("z.go::Winner", "Left"+needle, "z.go")
+	stored := []*graph.Node{anchor, winner}
+	for i := range 300 {
+		n := paritySearchFunction(fmt.Sprintf("stdlib::go:fmt::%03d", i), "Left"+needle, "")
+		n.Language = "other" // Fills the containing-name cutoff, but not the wire page.
+		stored = append(stored, n)
+	}
+	// This later canonical spelling cannot enter the projected heap.
+	tail := paritySearchFunction("zzzz::Tail", "Left"+needle, "external::go:tail")
+	tail.Language = "other"
+	stored = append(stored, tail)
+	for _, n := range stored {
+		nativeParityNode(s, read, n)
+	}
+	backend := newOrderedBackend()
+	backend.put(needle, "a/"+anchor.ID)
+	s.engine.SetSearch(backend)
+	s.engine.SetRerank(nil)
+	head := publishRebuildRankingSearch(t, stored, nil, map[string]string{anchor.ID: needle})
+	args := map[string]any{"query": needle + " lang:go", "assist": "off", "format": "json", "cursor": encodeCursor(1)}
+	compareRebuildRankingReplyArgs(t, s, root, head, args, func(native, full map[string]any) {
+		want := "a/" + winner.ID
+		require.Contains(t, rebuildRankingIDs(native), want)
+		require.NotEmpty(t, full["results"], "the stop must not lose the later winner from the wire page")
+		require.Contains(t, rebuildRankingIDs(full), want, "the stop must not lose a later stored ID that wins in Native order")
+	})
+	snap := head.OpenSnapshotWithPublicationID()
+	t.Cleanup(func() { require.NoError(t, snap.Close()) })
+	sawTail := false
+	hits, err := snap.FindNodesByNameContainingFilteredContext(t.Context(), needle, 1, graph.NameSearchFilter{
+		ProjectedID: func(n *graph.Node) string {
+			row := *n
+			read.projectSearchRowIdentity(&row)
+			return row.ID
+		},
+		ProjectedIDLowerBound: read.searchProjectedIDLowerBound,
+		Accept: func(n *graph.Node) bool {
+			sawTail = sawTail || n.ID == tail.ID
+			return true
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, winner.ID, hits[0].ID, "the bound must admit the late winner")
+	require.False(t, sawTail, "the production bound must stop before accepting the dominated tail")
+}
+
+type rebuildLearnedLookupFailure struct {
+	graph.Store
+	closed *store_sqlite.Store
+	id     string
+	reads  int
+}
+
+func (r *rebuildLearnedLookupFailure) GetNode(id string) *graph.Node {
+	if id == r.id {
+		r.reads++
+		return r.closed.GetNode(id)
+	}
+	return r.Store.GetNode(id)
+}
+
+func TestRebuildSearchLearnedSlots(t *testing.T) {
+	for _, scenario := range []string{"present", "absent", "read_error"} {
+		for _, home := range []string{"b", "a@feature"} {
+			t.Run(home+"/"+scenario, func(t *testing.T) {
+				exists := scenario == "present"
+				s, root, read := newRebuildParityServer(t, true)
+				const needle = "RecallAnchor"
+				anchor := paritySearchFunction("lib.go::Anchor", needle, "lib.go")
+				learned := []*graph.Node{paritySearchFunction("lib.go::First", "First", "lib.go"), paritySearchFunction("lib.go::Second", "Second", "lib.go"), paritySearchFunction("lib.go::Third", "Third", "lib.go")}
+				outside := paritySearchFunction(home+"/lib.go::First", "Foreign", home+"/lib.go")
+				outside.RepoPrefix = home
+				if exists {
+					s.graph.AddNode(outside)
+				}
+				var broken *rebuildLearnedLookupFailure
+				if scenario == "read_error" {
+					closed, err := store_sqlite.Open(filepath.Join(t.TempDir(), "closed.sqlite"))
+					require.NoError(t, err)
+					closed.AddNode(outside)
+					require.NotNil(t, closed.GetNode(outside.ID))
+					require.NoError(t, closed.Close())
+					broken = &rebuildLearnedLookupFailure{Store: s.graph, closed: closed, id: outside.ID}
+					s.graph = broken
+				}
+				s.combo = &comboManager{now: func() int64 { return 1000 }}
+				for range 15 {
+					s.combo.Record(needle, outside.ID)
+				}
+				backend := newOrderedBackend()
+				backend.put(needle, nativeParityNode(s, read, anchor).ID)
+				s.engine.SetSearch(backend)
+				want := []string{"a/" + anchor.ID}
+				for i, n := range learned {
+					id := nativeParityNode(s, read, n).ID
+					for range 6 - i {
+						s.combo.Record(needle, id)
+					}
+					if !exists || i < 2 {
+						want = append(want, id)
+					}
+				}
+				head := publishRebuildRankingSearch(t, append([]*graph.Node{anchor}, learned...), nil, map[string]string{anchor.ID: needle})
+				compareRebuildRankingReply(t, s, root, head, needle, true, func(native, full map[string]any) {
+					require.ElementsMatch(t, want, rebuildRankingIDs(native), "Native uses the slot iff the lookup succeeded")
+					require.ElementsMatch(t, want, rebuildRankingIDs(full), "Full counts but never supplies a row from Native")
+				})
+				if broken != nil {
+					require.Equal(t, 2, broken.reads, "both arms must encounter the failed Native lookup")
+				}
+			})
+		}
+	}
+}
+
+type rebuildVectorBackend struct {
+	*orderedBackend
+	embedder embedding.Provider
+}
+
+func (b rebuildVectorBackend) Embedder() embedding.Provider { return b.embedder }
+
+func TestRebuildSearchCosineRefinesNativeVectors(t *testing.T) {
+	for _, scenario := range []string{"refine", "identifier_skip", "no_provider", "read_error"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, root, read := newRebuildParityServer(t, true)
+			store := s.graph.(*store_sqlite.Store)
+			const needle = "RankingProbe"
+			first := paritySearchFunction("a.go::First", "First", "a.go")
+			second := paritySearchFunction("z.go::Second", "Second", "z.go")
+			a, z := nativeParityNode(s, read, first).ID, nativeParityNode(s, read, second).ID
+			require.NoError(t, store.UpsertEmbedding(a, []float32{0, 1}))
+			require.NoError(t, store.UpsertEmbedding(z, []float32{1, 0}))
+			backend := rebuildVectorBackend{orderedBackend: newOrderedBackend(), embedder: projectedTextEmbedder{}}
+			backend.put(needle, a, z)
+			if scenario == "no_provider" {
+				backend.embedder = nil
+			}
+			s.engine.SetSearch(backend)
+			s.engine.SetRerank(rerank.New([]rerank.Signal{rerank.BM25Signal{}}, map[string]float64{rerank.SignalBM25: 1}))
+			head := publishRebuildRankingSearch(t, []*graph.Node{first, second}, nil, map[string]string{first.ID: needle, second.ID: needle})
+			args := map[string]any{"query": needle, "query_class": "concept", "assist": "off", "format": "json", "debug": true}
+			if scenario == "identifier_skip" {
+				args["query_class"] = "symbol"
+			}
+			if scenario == "read_error" {
+				db, err := sql.Open("sqlite", store.Path())
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, db.Close()) })
+				_, err = db.ExecContext(t.Context(), "DROP TABLE vectors")
+				require.NoError(t, err)
+				require.Empty(t, store.GetEmbeddings([]string{a, z}), "SQLite must omit failed reads")
+			}
+			want := []string{a, z}
+			if scenario == "refine" {
+				want = []string{z, a}
+			}
+			compareRebuildRankingReplyArgs(t, s, root, head, args, func(native, full map[string]any) {
+				require.Equal(t, want, rebuildRankingIDs(native), "Native cosine refinement or skip")
+				require.Equal(t, want, rebuildRankingIDs(full), "Full must retain Native cosine refinement or skip")
+			})
+		})
+	}
+}
+
+func TestRebuildSearchNativeAnalysisMetrics(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("busy=%v", busy), func(t *testing.T) {
+			s, root, read := newRebuildParityServer(t, true)
+			store := s.graph.(*store_sqlite.Store)
+			s.indexer = indexer.New(store, parser.NewRegistry(), config.Default().Index, s.logger)
+			t.Cleanup(s.DrainBackground)
+			const needle = "RankingProbe"
+			first := paritySearchFunction("a.go::First", "First", "a.go")
+			second := paritySearchFunction("z.go::Second", "Second", "z.go")
+			a, z := nativeParityNode(s, read, first).ID, nativeParityNode(s, read, second).ID
+			storedEdge := &graph.Edge{From: first.ID, To: second.ID, Kind: graph.EdgeCalls, FilePath: first.FilePath, Origin: graph.OriginASTInferred, Line: 1}
+			nativeEdge := *storedEdge
+			nativeEdge.From, nativeEdge.To, nativeEdge.FilePath = a, z, "a/"+first.FilePath
+			store.AddEdge(&nativeEdge)
+			s.RunAnalysis()
+			_, _, active := s.activeAnalysisQueryForAnswer()
+			require.True(t, active, "fixture must publish a Native analysis generation")
+			require.NotEmpty(t, s.rerankAnalysisMetrics([]string{a, z}))
+			backend := newOrderedBackend()
+			backend.put(needle, a, z)
+			s.engine.SetSearch(backend)
+			head := publishRebuildRankingSearch(t, []*graph.Node{first, second}, []*graph.Edge{storedEdge}, map[string]string{first.ID: needle, second.ID: needle})
+			before := viewmetrics.Read().Counters[viewmetrics.SearchRerankAnalysisSkippedBusyTotal]
+			if busy {
+				writer, _ := s.analysisGenerationBackends()
+				unlock := holdAnalysisStoreWriter(t, writer)
+				defer unlock()
+			}
+			compareRebuildRankingReply(t, s, root, head, needle, true, func(native, full map[string]any) {
+				n := rankSignal(t, native, z, rerank.SignalHITS)
+				if busy {
+					require.Zero(t, n, "Native discards a busy metrics batch")
+				} else {
+					require.Positive(t, n, "Native must use the persisted HITS metric")
+				}
+				require.Equal(t, n, rankSignal(t, full, z, rerank.SignalHITS), "Full must preserve the Native metric")
+			})
+			if busy {
+				require.Equal(t, before+4, viewmetrics.Read().Counters[viewmetrics.SearchRerankAnalysisSkippedBusyTotal], "both arms must encounter the busy read")
+			}
+		})
+	}
+}
+
+func TestRebuildSearchCanonicalScoreTie(t *testing.T) {
+	s, root, read := newRebuildParityServer(t, true)
+	const needle = "RankingProbe"
+	first := paritySearchFunction("z.go::Owned", "Left"+needle, "z.go")
+	second := paritySearchFunction("external::go:fmt::External", "External", "external::go:fmt")
+	a, z := nativeParityNode(s, read, first).ID, nativeParityNode(s, read, second).ID
+	require.Less(t, second.ID, first.ID, "stored ID order must differ from the reply order")
+	backend := newOrderedBackend()
+	backend.put(needle, z)
+	s.engine.SetSearch(backend)
+	s.engine.SetRerank(rerank.New([]rerank.Signal{rerank.FanOutSignal{}}, map[string]float64{rerank.SignalFanOut: 1}))
+	head := publishRebuildRankingSearch(t, []*graph.Node{first, second}, nil, map[string]string{second.ID: needle})
+	compareRebuildRankingReply(t, s, root, head, needle, true, func(native, full map[string]any) {
+		want := []string{a, z}
+		require.Equal(t, want, rebuildRankingIDs(full), "Full breaks score ties by projected ID, not text rank or stored ID")
+		require.ElementsMatch(t, want, rebuildRankingIDs(native))
+		for _, reply := range []map[string]any{native, full} {
+			ranks := reply["rerank"].([]any)
+			require.Len(t, ranks, 2)
+			require.Equal(t, ranks[0].(map[string]any)["score"], ranks[1].(map[string]any)["score"], "both rows actually tie")
+		}
+		for _, key := range []string{"results", "rerank"} {
+			rows := native[key].([]any)
 			sort.Slice(rows, func(i, j int) bool {
 				return rows[i].(map[string]any)["id"].(string) < rows[j].(map[string]any)["id"].(string)
 			})

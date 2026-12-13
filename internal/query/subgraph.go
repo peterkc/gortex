@@ -165,7 +165,7 @@ type QueryOptions struct {
 	SearchNodeFilter func(*graph.Node) bool `json:"-"`
 	// SearchFullNameNodes supplies full pathless nodes to SearchNodeFilter in the
 	// folded and containing name-candidate lookups on checked snapshots.
-	// The substring scan still supplies compact fields.
+	// The selected substring scan supplies full nodes for contracts and pathless modules.
 	SearchFullNameNodes bool `json:"-"`
 	// SearchProjectNode gives accepted candidates their ranking and reply
 	// identity. Retrieval and SearchNodeFilter still use stored rows.

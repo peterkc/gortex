@@ -48,6 +48,25 @@ func TestNoBackendScopePrecedesHeapAndOnlyWinnersHydrate(t *testing.T) {
 	}
 }
 
+func TestNativeSubstringScopesNonmatchesBeforeScoring(t *testing.T) {
+	g := newSubstringGraph(
+		&graph.Node{ID: "miss", Name: "Other", Kind: graph.KindFunction},
+		&graph.Node{ID: "match", Name: "Needle", Kind: graph.KindFunction},
+	)
+	var sawNonmatch bool
+	opts := QueryOptions{SearchNodeFilter: func(n *graph.Node) bool {
+		if n.ID == "miss" {
+			sawNonmatch = true
+			return false
+		}
+		return true
+	}}
+	got := NewEngine(g).searchSubstringScoped(t.Context(), "needle", 1, opts)
+	if !sawNonmatch || len(got) != 1 || got[0].ID != "match" {
+		t.Fatalf("scope must run even before scoring a nonmatch: saw=%v, winners=%v", sawNonmatch, substringNodeIDs(got))
+	}
+}
+
 func TestNameSupplementKeepsGlobalExternalWorkspacePolicy(t *testing.T) {
 	g := graph.New()
 	g.AddNode(&graph.Node{ID: "external::go:fmt::needle", Name: "needle", Kind: graph.KindFunction, FilePath: "external::go:fmt"})

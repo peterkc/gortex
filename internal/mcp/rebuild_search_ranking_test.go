@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/embedding"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
@@ -117,6 +118,8 @@ func TestRebuildSearchLearnedCandidateParity(t *testing.T) {
 			gitInitWorktreeRepo(t, root)
 			gitInitWorktreeRepo(t, other)
 			s, mi := newWorktreeMCPServer(t, config.RepoEntry{Path: root, Name: "a"}, config.RepoEntry{Path: other, Name: "b"})
+			// Learned injection does not depend on process-wide model warmth.
+			s.symbolRerankEmbedder = func(bool) embedding.Provider { return nil }
 			s.contractAnalysisRuntime = &ContractAnalysisRuntime{} // The optional consumer does not consult the runtime for this search.
 			const needle = "RecallAnchor"
 			anchor := &graph.Node{ID: "lib.go::RecallAnchor", Name: needle, Kind: graph.KindFunction, FilePath: "lib.go", Language: "go"}

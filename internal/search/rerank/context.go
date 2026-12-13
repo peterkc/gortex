@@ -44,6 +44,9 @@ type Context struct {
 	// the overlay's shadow graph just like base.
 	Graph graph.Reader
 
+	// CanonicalIDTies breaks score ties by candidate ID in the final rerank.
+	CanonicalIDTies bool
+
 	// Optional translations for a candidate view whose IDs and paths differ
 	// from Graph's keys. Adjacency and its cache stay in the graph namespace.
 	GraphNodeID   func(string) string
