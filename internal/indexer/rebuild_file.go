@@ -359,8 +359,9 @@ func (idx *Indexer) extractPreparedRebuildFileInto(ctx context.Context, rel stri
 			facts.Shingles[n.ID] = shingles
 		} else {
 			// FileGraph upserts the last node at this ID, even without shingles.
-			// The parse cache is keyed by recipe and content. A pre-fix entry
-			// with stale shingles fails closed at replay rather than emitting rows.
+			// The parse cache is keyed by recipe and content. Replay of a pre-fix
+			// entry emits no stale shingle row: it refuses linked languages and
+			// skips the token check and shingle write for held languages such as Rust.
 			delete(facts.Shingles, n.ID)
 		}
 		if idx.shouldIndexForSearch(n) {
