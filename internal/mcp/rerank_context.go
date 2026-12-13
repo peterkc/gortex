@@ -40,6 +40,9 @@ func (s *Server) buildSymbolRerankContext(ctx context.Context, query string, loa
 		repo, project := s.sessionLocality(ctx)
 		rctx := &rerank.Context{Graph: read.snapshot, RepoPrefix: repo, ProjectID: project}
 		if read.selectedSearch() {
+			// Candidates already carry Native IDs. The inverse GraphNodeID
+			// hook applies only to reads from the leased graph.
+			rctx.AnalysisMetricsOf = s.rerankAnalysisMetrics
 			s.setLearnedRerankSignals(rctx, query)
 			s.setBoundedRerankCentrality(ctx, rctx)
 			setSymbolSemanticCosine(ctx, rctx, query, getEmbedder)

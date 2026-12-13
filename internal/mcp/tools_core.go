@@ -2515,20 +2515,25 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// this time. Injected before the rerank so the combo / feedback
 	// signals rank them in context; post-filtered so they honour the
 	// caller's repo / kind / lang / path / corpus scope.
-	var lookupLearned func(string) *graph.Node
+	var lookupLearned func(string) (*graph.Node, bool)
+	nativeSearchCtx := ctx
 	if selectedSearch {
-		lookupLearned = func(id string) *graph.Node {
+		// Use the primary checkout's Native reader only for the ranking
+		// inputs not carried by the checked snapshot.
+		nativeSearchCtx = context.WithValue(ctx, rebuildReadKey{}, (*rebuildRead)(nil))
+		lookupLearned = func(id string) (*graph.Node, bool) {
 			node := read.snapshot.GetNode(read.searchStoredID(id))
-			// Native learns by ID and uses only the post-filters below, not
-			// the retrieval scope or the optional contract-kind predicate.
-			if node == nil {
-				return nil
+			if read.snapshot.ReadError() != nil {
+				return nil, false
 			}
-			row := scope.SearchProjectNode(node)
-			if row.ID != id {
-				return nil // A raw key or another checkout's ID is not a Native alias.
+			// A learned hit uses a slot before Native's post-filters run.
+			// An ID outside the snapshot can use a slot but never supply a row.
+			if node != nil {
+				if row := scope.SearchProjectNode(node); row.ID == id {
+					return row, true
+				}
 			}
-			return row
+			return nil, s.readerFor(nativeSearchCtx).GetNode(id) != nil
 		}
 	}
 	nodes = s.forceInjectLearnedCandidates(ctx, q, nodes, lookupLearned, applyAllPostFilters)
@@ -2557,6 +2562,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		queryClass = rerank.QueryClassKeywordSoup
 	}
 	if rctx != nil {
+		rctx.CanonicalIDTies = selectedSearch
 		rctx.QueryClass = queryClass
 		// Continuous α lever: when the class was auto-detected — not
 		// pinned by the caller and not a keyword-soup (which keeps its
@@ -2607,8 +2613,14 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// a text-only search. rerankBreakdown is the candidate slice in the
 	// final rerank order; refining it and rebuilding nodes keeps the
 	// two aligned for the diversification pass below.
-	if !scope.SkipVectorChannel && s.searchConfig().CosineRerankEnabled() && len(rerankBreakdown) > 1 {
-		refined := requestEngine.RefineByCosine(q, rerankBreakdown, 0)
+	if (!scope.SkipVectorChannel || (selectedSearch && !identifierFastPath)) && s.searchConfig().CosineRerankEnabled() && len(rerankBreakdown) > 1 {
+		refiner := requestEngine
+		if selectedSearch {
+			// The primary checkout's Native engine owns the stored vectors
+			// and query embedder. Candidates already use its ID spelling.
+			refiner = s.engineFor(nativeSearchCtx)
+		}
+		refined := refiner.RefineByCosine(q, rerankBreakdown, 0)
 		rerankBreakdown = refined
 		refinedNodes := make([]*graph.Node, 0, len(refined))
 		for _, c := range refined {

@@ -157,7 +157,7 @@ func (p *Pipeline) Rerank(query string, cands []*Candidate, ctx *Context) []*Can
 		}
 		// Stable secondary keys keep the ordering deterministic
 		// when two candidates tie on score.
-		if cands[i].TextRank != cands[j].TextRank {
+		if !ctx.CanonicalIDTies && cands[i].TextRank != cands[j].TextRank {
 			if cands[i].TextRank < 0 {
 				return false
 			}

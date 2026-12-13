@@ -1378,25 +1378,51 @@ func substringScore(id, name string, kind graph.NodeKind, query, lower string) (
 func (e *Engine) scanSubstringCandidatesScoped(ctx context.Context, query, lower string, limit int, opts QueryOptions) ([]substringCandidate, error) {
 	top := make(substringCandidateHeap, 0, limit)
 	err := graph.ScanNodeSearchKeys(ctx, e.g, substringSearchPageSize, func(page []graph.NodeSearchKey) bool {
+		if opts.SearchProjectedID == nil {
+			for _, key := range page {
+				if ctx.Err() != nil {
+					return false
+				}
+				if !opts.searchAllows(&graph.Node{ID: key.ID, Kind: key.Kind, Name: key.Name, FilePath: key.FilePath,
+					RepoPrefix: key.RepoPrefix, WorkspaceID: key.WorkspaceID, ProjectID: key.ProjectID}) {
+					continue
+				}
+				score, ok := substringScore(key.ID, key.Name, key.Kind, query, lower)
+				if !ok {
+					continue
+				}
+				candidate := substringCandidate{id: key.ID, sortID: key.ID, nameLen: len(key.Name), score: score}
+				if len(top) < limit {
+					candidate.id = strings.Clone(candidate.id)
+					candidate.sortID = candidate.id
+					heap.Push(&top, candidate)
+					continue
+				}
+				if substringCandidateBetter(candidate, top[0]) {
+					candidate.id = strings.Clone(candidate.id)
+					candidate.sortID = candidate.id
+					top[0] = candidate
+					heap.Fix(&top, 0)
+				}
+			}
+			return true
+		}
 		for _, key := range page {
 			if ctx.Err() != nil {
 				return false
 			}
 			node := &graph.Node{ID: key.ID, Kind: key.Kind, Name: key.Name, FilePath: key.FilePath,
 				RepoPrefix: key.RepoPrefix, WorkspaceID: key.WorkspaceID, ProjectID: key.ProjectID}
-			sortID := key.ID
-			score, matches := substringScore(key.ID, key.Name, key.Kind, query, lower)
-			if projectID := opts.SearchProjectedID; projectID != nil && matches {
-				// These IDs depend on fields the compact key does not carry.
-				if key.Kind == graph.KindContract || (key.Kind == graph.KindModule && key.FilePath == "") {
-					node = e.g.GetNode(key.ID)
-					if node == nil {
-						continue
-					}
+			// These IDs depend on fields the compact key does not carry.
+			if key.Kind == graph.KindContract || (key.Kind == graph.KindModule && key.FilePath == "") {
+				node = e.g.GetNode(key.ID)
+				if node == nil {
+					continue
 				}
-				sortID = projectID(node)
 			}
-			if !opts.searchAllows(node) || !matches {
+			sortID := opts.SearchProjectedID(node)
+			score, matches := substringScore(sortID, key.Name, key.Kind, query, lower)
+			if !matches || !opts.searchAllows(node) {
 				continue
 			}
 			candidate := substringCandidate{id: key.ID, sortID: sortID, nameLen: len(key.Name), score: score}
@@ -1444,13 +1470,13 @@ func (e *Engine) hydrateSubstringCandidatesScoped(candidates []substringCandidat
 		if node == nil || !opts.searchAllows(node) {
 			continue
 		}
-		score, ok := substringScore(node.ID, node.Name, node.Kind, query, lower)
-		if !ok {
-			continue
-		}
 		sortID := node.ID
 		if projectID := opts.SearchProjectedID; projectID != nil {
 			sortID = projectID(node)
+		}
+		score, ok := substringScore(sortID, node.Name, node.Kind, query, lower)
+		if !ok {
+			continue
 		}
 		hydrated = append(hydrated, hydratedCandidate{node: node, rank: substringCandidate{sortID: sortID, nameLen: len(node.Name), score: score}})
 	}

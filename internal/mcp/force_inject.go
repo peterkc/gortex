@@ -49,7 +49,7 @@ const forceInjectCap = 3
 // injected symbol can never escape the caller's scope. They are appended
 // before the rerank so the combo / feedback signals rank them in
 // context rather than stapling them to the tail.
-func (s *Server) forceInjectLearnedCandidates(ctx context.Context, query string, nodes []*graph.Node, lookup func(string) *graph.Node, postFilter func([]*graph.Node) []*graph.Node) []*graph.Node {
+func (s *Server) forceInjectLearnedCandidates(ctx context.Context, query string, nodes []*graph.Node, lookup func(string) (*graph.Node, bool), postFilter func([]*graph.Node) []*graph.Node) []*graph.Node {
 	if s == nil || query == "" {
 		return nodes
 	}
@@ -97,18 +97,27 @@ func (s *Server) forceInjectLearnedCandidates(ctx context.Context, query string,
 	}
 
 	if lookup == nil {
-		lookup = s.readerFor(ctx).GetNode
+		getNode := s.readerFor(ctx).GetNode
+		lookup = func(id string) (*graph.Node, bool) {
+			n := getNode(id)
+			return n, n != nil
+		}
 	}
 	var fetched []*graph.Node
+	hits := 0
 	for _, id := range ids {
-		if len(fetched) >= forceInjectCap {
+		if hits >= forceInjectCap {
 			break
 		}
 		if _, dup := seen[id]; dup {
 			continue
 		}
 		seen[id] = struct{}{}
-		if n := lookup(id); n != nil {
+		n, found := lookup(id)
+		if found {
+			hits++
+		}
+		if n != nil {
 			fetched = append(fetched, n)
 		}
 	}
