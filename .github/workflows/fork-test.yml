@@ -655,15 +655,24 @@ jobs:
             bash -c "$CHECK_DIRECT_HEAD"
             go test -json -count=1 -timeout=40m "${pkgs[@]}" | tee "$json" |
               jq --unbuffered -rj 'select(.Action == "output" or .Action == "build-output") | .Output'
+            # Build output can name dependencies and test variants, so only a
+            # build failure counts there, whatever package it names.
             jq -en --argjson expected "$expected" '
-              [inputs | (.Package // .ImportPath) as $pkg |
+              [inputs |
+                if .Action == "build-fail" then error("build failed: \(.ImportPath)")
+                elif .Action == "build-output" then empty
+                else (.Package // .ImportPath) as $pkg |
                 if ($expected | index($pkg)) == null then error("unlisted package: \($pkg)")
-                elif .Action == "build-fail" or (.FailedBuild // "") != "" then error("build failed: \($pkg)")
+                elif (.FailedBuild // "") != "" then error("build failed: \($pkg)")
                 elif .Test != null then empty
-                elif .Action == "output" and (.Output | startswith("?\t") and endswith("[no test files]\n")) then error("no test files: \($pkg)")
+                elif .Action == "output" and (.Output | startswith("?") and endswith("[no test files]\n")) then error("no test files: \($pkg)")
+                # Test files without Test, Example or Fuzz functions give no
+                # test credit; list such a package with build: instead.
+                elif .Action == "output" and (.Output | startswith("ok") and contains("[no tests to run]")) then error("no tests to run: \($pkg)")
                 elif .Action == "pass" then $pkg
                 elif .Action == "fail" or .Action == "skip" then error("package did not pass: \($pkg)")
-                else empty end] | sort == ($expected | sort) and ($expected | length == (unique | length))' "$json" >/dev/null || {
+                else empty end
+                end] | sort == ($expected | sort) and ($expected | length == (unique | length))' "$json" >/dev/null || {
               echo "::error::expected exactly one package-level pass for each whole test package: $expected"; exit 1
             }
             printf 'Whole package passes: %s\n' "$expected" | tee -a "$GITHUB_STEP_SUMMARY"
