@@ -9,19 +9,24 @@ import (
 )
 
 func TestTSImplementsDeclarationGuards(t *testing.T) {
+	const noModuleSyntax = `class Owner { run(): void {} }`
 	for _, tc := range []struct {
-		name, source string
-		proved       bool
+		name, ext, source string
+		proved            bool
 	}{
-		{"implements_clause", `export class Owner implements Other { run(): void {} }`, true},
-		{"extends_clause", `export class Owner extends Base implements Other { run(): void {} }`, false},
-		{"plain_constructor", `export class Owner { constructor(run: string) {} run(): void {} }`, true},
-		{"parameter_property", `export class Owner { constructor(public run: string) {} run(): void {} }`, false},
-		{"nested_class", `export {}; function wrap() { class Owner { run(): void {} } }`, false},
-		{"nested_export_is_not_a_module", `namespace N { export const member = 1 } class Owner { run(): void {} }`, false},
+		{"implements_clause", ".ts", `export class Owner implements Other { run(): void {} }`, true},
+		{"extends_clause", ".ts", `export class Owner extends Base implements Other { run(): void {} }`, false},
+		{"plain_constructor", ".ts", `export class Owner { constructor(run: string) {} run(): void {} }`, true},
+		{"parameter_property", ".ts", `export class Owner { constructor(public run: string) {} run(): void {} }`, false},
+		{"nested_class", ".ts", `export {}; function wrap() { class Owner { run(): void {} } }`, false},
+		{"nested_export_is_not_a_module", ".ts", `namespace N { export const member = 1 } class Owner { run(): void {} }`, false},
+		{"mts_without_import_or_export", ".mts", noModuleSyntax, true},
+		{"cts_without_import_or_export", ".cts", noModuleSyntax, true},
+		{"ts_without_import_or_export", ".ts", noModuleSyntax, false},
+		{"tsx_without_import_or_export", ".tsx", noModuleSyntax, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := NewTypeScriptExtractor().Extract("owner.ts", []byte(tc.source))
+			result, err := NewTypeScriptExtractor().Extract("owner"+tc.ext, []byte(tc.source))
 			require.NoError(t, err)
 			require.Zero(t, result.ParseErrors)
 			for _, n := range result.Nodes {

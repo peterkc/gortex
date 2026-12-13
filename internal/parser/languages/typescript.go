@@ -2,6 +2,7 @@ package languages
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/zzet/gortex/internal/graph"
@@ -210,7 +211,14 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 	}()
 
 	root := tree.RootNode()
-	implementationModule := tsfacts.IsTypeScriptPath(filePath) && tsImplementationModule(root)
+	implementationModule := false
+	switch strings.ToLower(filepath.Ext(filePath)) {
+	case ".mts", ".cts":
+		// These extensions always denote modules, even without imports or exports.
+		implementationModule = true
+	case ".ts", ".tsx":
+		implementationModule = tsImplementationModule(root)
+	}
 	checked, parseErrors := parser.ParseErrorVerdict(root)
 	result := &parser.ExtractionResult{ParseChecked: checked, ParseErrors: parseErrors}
 

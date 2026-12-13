@@ -208,11 +208,14 @@ func TestTSImplementsRetiresUnprovedRows(t *testing.T) {
 						store = db
 					}
 					frontier := make(map[string]bool)
-					addPair := func(repo, fileExt, ifaceExt, ownerSig, ifaceSig string) *graph.Edge {
-						owner := &graph.Node{ID: repo + "/owner." + fileExt + "::Owner", Name: "Owner", Kind: graph.KindType,
-							FilePath: repo + "/owner." + fileExt, RepoPrefix: repo, StartLine: 1}
-						iface := &graph.Node{ID: repo + "/target." + ifaceExt + "::Target", Name: "Target", Kind: graph.KindInterface,
-							FilePath: repo + "/target." + ifaceExt, RepoPrefix: repo}
+					addPair := func(repo, nameSuffix, fileExt, ifaceExt, ownerSig, ifaceSig string) *graph.Edge {
+						ownerName, ifaceName := "Owner"+nameSuffix, "Target"+nameSuffix
+						ownerPath := repo + "/owner" + nameSuffix + "." + fileExt
+						ifacePath := repo + "/target" + nameSuffix + "." + ifaceExt
+						owner := &graph.Node{ID: ownerPath + "::" + ownerName, Name: ownerName, Kind: graph.KindType,
+							FilePath: ownerPath, RepoPrefix: repo, StartLine: 1}
+						iface := &graph.Node{ID: ifacePath + "::" + ifaceName, Name: ifaceName, Kind: graph.KindInterface,
+							FilePath: ifacePath, RepoPrefix: repo}
 						for i, n := range []*graph.Node{owner, iface} {
 							if sig := []string{ownerSig, ifaceSig}[i]; sig != "" {
 								n.Language = "typescript"
@@ -226,12 +229,13 @@ func TestTSImplementsRetiresUnprovedRows(t *testing.T) {
 						store.AddBatch([]*graph.Node{owner, iface}, []*graph.Edge{edge})
 						return edge
 					}
-					stale := addPair("selected", "ts", "ts", "number", "string")
-					mixed := addPair("selected", "js", "ts", "", "string")
-					goEdge := addPair("selected", "go", "go", "", "")
-					jsEdge := addPair("selected", "js", "js", "", "")
-					valid := addPair("other", "ts", "ts", "string", "string")
-					outside := addPair("unselected", "ts", "ts", "number", "string")
+					stale := addPair("selected", "", "ts", "ts", "number", "string")
+					mixed := addPair("selected", "", "js", "ts", "", "string")
+					goEdge := addPair("selected", "", "go", "go", "", "")
+					jsEdge := addPair("selected", "", "js", "js", "", "")
+					selectedValid := addPair("selected", "Proved", "ts", "ts", "string", "string")
+					valid := addPair("other", "", "ts", "ts", "string", "string")
+					outside := addPair("unselected", "", "ts", "ts", "number", "string")
 					// An explicit declaration can share the stale row's endpoints.
 					explicit := &graph.Edge{From: stale.From, To: stale.To, Kind: graph.EdgeImplements,
 						FilePath: stale.FilePath, Line: stale.Line + 1, Origin: graph.OriginASTResolved}
@@ -251,7 +255,7 @@ func TestTSImplementsRetiresUnprovedRows(t *testing.T) {
 						return rows
 					}
 					before := readRows()
-					require.Len(t, before, 7)
+					require.Len(t, before, 8)
 					r := New(store)
 					switch mode {
 					case "full":
@@ -268,7 +272,7 @@ func TestTSImplementsRetiresUnprovedRows(t *testing.T) {
 						_, found := after[graph.EdgeIdentityFor(e)]
 						assert.False(t, found, "unproved row remains: %s -> %s", e.From, e.To)
 					}
-					keep := []*graph.Edge{goEdge, jsEdge, explicit, valid}
+					keep := []*graph.Edge{selectedValid, goEdge, jsEdge, explicit, valid}
 					if mode != "full" {
 						keep = append(keep, outside)
 					}
