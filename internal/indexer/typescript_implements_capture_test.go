@@ -22,13 +22,11 @@ import (
 
 	"github.com/zeebo/blake3"
 	"github.com/zzet/gortex/internal/config"
-	"github.com/zzet/gortex/internal/excludes"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
 	"github.com/zzet/gortex/internal/indexer/source"
 	"github.com/zzet/gortex/internal/parser"
-	"github.com/zzet/gortex/internal/parser/languages"
 	sitter "github.com/zzet/gortex/internal/parser/tsitter"
 	"github.com/zzet/gortex/internal/parser/tsitter/tsx"
 	"github.com/zzet/gortex/internal/parser/tsitter/typescript"
@@ -403,7 +401,7 @@ func tsCaptureNative(t *testing.T, run *tsCaptureRun, scratch, root string, cfg 
 	run.check(err == nil, "native_store_open")
 	defer func() { run.check(store.Close() == nil, "native_store_close") }()
 	logger := zap.NewNop()
-	idx := New(store, tsCaptureRegistry(cfg, logger), cfg, logger)
+	idx := New(store, newRebuildParserRegistry(cfg, logger), cfg, logger)
 	defer idx.Close()
 	run.check(idx.checkRebuildProvidersOff() == nil, "providers_enabled")
 	var inputs tsCaptureInputs
@@ -558,25 +556,13 @@ func tsCaptureIndexConfig(root, scratch string) (config.IndexConfig, error) {
 	return cfg, nil
 }
 
-func tsCaptureRegistry(cfg config.IndexConfig, logger *zap.Logger) *parser.Registry {
-	reg := parser.NewRegistry()
-	languages.RegisterAll(reg)
-	languages.RegisterCustomGrammars(reg, cfg.Grammars, logger)
-	languages.RegisterExtractorPlugins(reg, cfg.ExtractorPlugins, logger)
-	languages.RegisterFallbackChunkers(reg, cfg.FallbackChunkers, logger)
-	return reg
-}
-
 func tsCaptureRebuild(t *testing.T, run *tsCaptureRun, scratch string, src *source.FilesystemSource, cfg config.IndexConfig, manifest tsCaptureManifest, files map[string][]byte, timing *tsCaptureTiming) (tsCaptureCut, tsCaptureCut, tsCaptureInputs, tsCaptureInputs, []tsCaptureOffer) {
 	run.step = captureSelected
 	ctx := t.Context()
 	root := src.FrozenRoot().Name()
 	logger := zap.NewNop()
-	reg := tsCaptureRegistry(cfg, logger)
-	idx := &Indexer{registry: reg, config: cfg, logger: logger, transforms: newTransformPipeline(cfg.Transforms, reg, logger)}
-	flat := excludes.NewWithIncludes(effectiveExcludePatterns(cfg.Exclude), cfg.Include)
-	policy := freezeRebuildParsePolicy(root, cfg)
-	base, err := idx.rebuildRouteRecipe(policy)
+	reg := newRebuildParserRegistry(cfg, logger)
+	idx, flat, policy, base, err := newRebuildRouteCapture(root, cfg, logger, reg)
 	run.check(err == nil, "rebuild_recipe")
 	req := newRebuildRouteRequest(root, policy, base)
 	parseDir := run.tempDir(scratch)
