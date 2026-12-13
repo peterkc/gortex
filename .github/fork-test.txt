@@ -1,0 +1,4 @@
+pkg ./internal/indexer ^TestTypeScriptImplementsCapture$
+race false
+capture-arm before
+evidence internal/indexer/testdata/typescript-implements/evidence-inventory.txt
