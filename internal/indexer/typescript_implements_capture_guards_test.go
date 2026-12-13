@@ -95,5 +95,30 @@ func TestTypeScriptImplementsCaptureGuards(t *testing.T) {
 				require.Equal(t, content, string(copied))
 			})
 		}
+		t.Run("incomplete_manifest", func(t *testing.T) {
+			root, dest := t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, "expected.ts"), []byte(content), 0o600))
+			incomplete := tsCaptureManifest{Count: 2, Files: map[string]string{
+				"expected.ts": manifest.Files["expected.ts"],
+				"missing.ts":  manifest.Files["expected.ts"],
+			}}
+			files, err := tsCaptureCopyCorpus(root, dest, incomplete)
+			require.ErrorContains(t, err, "source manifest incomplete")
+			require.Nil(t, files)
+		})
+		t.Run("symlink_source", func(t *testing.T) {
+			root, dest := t.TempDir(), t.TempDir()
+			target := filepath.Join(t.TempDir(), "target.ts")
+			require.NoError(t, os.WriteFile(target, []byte(content), 0o600))
+			if err := os.Symlink(target, filepath.Join(root, "expected.ts")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			files, err := tsCaptureCopyCorpus(root, dest, manifest)
+			require.ErrorContains(t, err, `unexpected source path "expected.ts"`)
+			require.Nil(t, files)
+			entries, err := os.ReadDir(dest)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+		})
 	})
 }

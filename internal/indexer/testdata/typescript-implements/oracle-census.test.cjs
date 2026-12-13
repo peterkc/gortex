@@ -48,16 +48,26 @@ function temp(t) {
   return dir;
 }
 
-function cli(t, capture, env = {}) {
-  const dir = temp(t);
-  fs.writeFileSync(path.join(dir, "capture.json"), JSON.stringify(capture));
+function spawnOracle(args, env) {
   const clean = { ...process.env };
   delete clean.NODE_OPTIONS;
   delete clean.NODE_PATH;
-  const result = spawnSync(process.execPath, [path.join(__dirname, "oracle.cjs"), "fixture", "before",
-    fixture, dir, compilerRoot], { env: { ...clean, ...env }, encoding: "utf8", timeout: 30_000 });
+  const result = spawnSync(process.execPath, [path.join(__dirname, "oracle.cjs"), ...args],
+    { env: { ...clean, ...env }, encoding: "utf8", timeout: 30_000 });
   assert.ifError(result.error);
-  return { ...result, dir };
+  return result;
+}
+
+function cli(t, capture, env = {}, source = fixture) {
+  const dir = temp(t);
+  fs.writeFileSync(path.join(dir, "capture.json"), JSON.stringify(capture));
+  return { ...spawnOracle(["fixture", "before", source, dir, compilerRoot], env), dir };
+}
+
+function refused(run, message, output) {
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, message);
+  assert(!fs.existsSync(output));
 }
 
 test("timing is copied but does not change verdicts", (t) => {
@@ -71,9 +81,54 @@ test("timing is copied but does not change verdicts", (t) => {
 for (const [name, value] of [["NODE_OPTIONS", "--no-warnings"], ["NODE_PATH", "/not-a-real-package-root"]]) {
   test(`refuses ambient ${name}`, (t) => {
     const run = cli(t, baseline, { [name]: value });
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /ambient Node options or paths/);
-    assert(!fs.existsSync(path.join(run.dir, "verdicts.json")));
+    refused(run, /ambient Node options or paths/, path.join(run.dir, "verdicts.json"));
+  });
+  test(`compare refuses ambient ${name}`, (t) => {
+    const dir = temp(t);
+    const summary = path.join(dir, "summary.json");
+    const run = spawnOracle(["compare", dir, dir, summary], { [name]: value });
+    refused(run, /ambient Node options or paths/, summary);
+  });
+}
+
+test("compare refuses an extra argument", (t) => {
+  const dir = temp(t);
+  const summary = path.join(dir, "summary.json");
+  const run = spawnOracle(["compare", dir, dir, summary, "extra"]);
+  refused(run, /expected compare BEFORE_DIR AFTER_DIR SUMMARY_FILE/, summary);
+});
+
+const badCaptures = [
+  ["schema", (c) => { c.schema = "wrong"; }, /typescript-implements-capture\/v1/],
+  ["manifest digest", (c) => { c.manifest_sha256 = "bad-digest"; }, /bad-digest/],
+  ["unbound admitted file", (c) => { c.cuts[0].files[0].sha256 = "wrong"; }, /unbound admitted file/],
+  ["incomplete export row", (c) => { delete c.cuts[0].implements.endpoints[target]; }, /incomplete export row/],
+  ["changed reopened witness", (c) => { c.cuts[2].witness.stage = "wrong-stage"; }, /wrong-stage/],
+  ["changed reopened publication", (c) => { c.cuts[2].publication.publication = "wrong-publication"; }, /wrong-publication/],
+  ["changed reopened implements export", (c) => { c.cuts[2].implements.rows[0].confidence_bits = "wrong-bits"; }, /wrong-bits/],
+  ["changed reopened file ledger", (c) => { c.cuts[2].files.reverse(); }, /Expected values to be strictly deep-equal/],
+];
+for (const [label, damage, message] of badCaptures) {
+  test(`capture validation refuses ${label}`, (t) => {
+    const capture = structuredClone(baseline);
+    damage(capture);
+    const run = cli(t, capture);
+    refused(run, message, path.join(run.dir, "verdicts.json"));
+  });
+}
+
+const badSources = [
+  ["an unexpected file", (dir) => fs.writeFileSync(path.join(dir, "unexpected.txt"), "extra"), /unexpected file: unexpected.txt/],
+  ["a digest mismatch", (dir) => fs.appendFileSync(path.join(dir, "owner.ts"), "// changed\n"), /digest mismatch: owner.ts/],
+  ["an incomplete set", (dir) => fs.rmSync(path.join(dir, "package.json")), /incomplete file set/],
+];
+for (const [label, damage, message] of badSources) {
+  test(`source validation refuses ${label}`, (t) => {
+    const source = temp(t);
+    fs.cpSync(fixture, source, { recursive: true });
+    damage(source);
+    const run = cli(t, baseline, {}, source);
+    refused(run, message, path.join(run.dir, "verdicts.json"));
   });
 }
 
@@ -216,6 +271,33 @@ interface Target { run(): Chain<string> }
 class Owner { run(): Chain<string> { throw {}; } }`);
   assert.equal(verdict.verdict, "correct");
 });
+
+const maskingCases = [
+  ["inherited Map argument", `interface Target { get(key: string): number | undefined }
+class Owner extends Map<string, any> {}`],
+  ["inherited EventEmitter argument", `import { EventEmitter } from 'node';
+interface Target { get(): number }
+class Owner extends EventEmitter<any> {}`, new Map([
+    [`${nodeRoot}/package.json`, Buffer.from('{"name":"@types/node","version":"22.20.1","types":"index.d.ts"}')],
+    [`${nodeRoot}/index.d.ts`, Buffer.from("export class EventEmitter<T> { get(): T }")],
+  ]), ["node"]],
+  ["inherited Array alias argument", `type Loose = any;
+interface Target { pop(): number | undefined }
+class Owner extends Array<Loose> {}`],
+  ["recursive LocalNode argument", `interface LocalNode<T> { value: T; parent: LocalNode<any> }
+interface TreeNode<T> { value: T; parent: TreeNode<T> }
+interface Target { node: TreeNode<number> }
+class Owner { node!: LocalNode<number> }`],
+  ["recursive class static side", `interface Target { link: { constructorType: { leak: number } } }
+class Owner { static leak: any; link: Owner = this; constructorType: typeof Owner = Owner; }`],
+];
+for (const [label, body, deps, types] of maskingCases) {
+  test(`withholds an any-masked pair through ${label}`, () => {
+    const { verdict } = declared(body, deps, types);
+    assert.equal(verdict.verdict, "undecidable");
+    assert(verdict.combinations.some((v) => v.evidence.owner.blockers.includes("any-or-recovery")));
+  });
+}
 
 function boundFiles(nodeFile = "import { Request } from 'undici-types'; export interface AbortSignal { request: Request; opaque: any }") {
   return new Map([

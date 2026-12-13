@@ -227,7 +227,9 @@ function makeScorer(ts, program, declarations, inventory = []) {
     const blockers = new Set();
     const diagnosticSites = new Map();
     const activeDeclarations = new Set();
+    const activeStaticDeclarations = new Set();
     const seenTypes = new Set();
+    const seenArguments = new Set();
     const seenSymbols = new Set();
     const boundFiles = new Map();
     function inspect(node, whole = false) {
@@ -271,26 +273,40 @@ function makeScorer(ts, program, declarations, inventory = []) {
       symbol(p);
       type(checker.getTypeOfSymbol(p));
     }
+    function typeArguments(t) {
+      if (seenArguments.has(t)) return;
+      seenArguments.add(t);
+      for (const arg of t.aliasTypeArguments ?? []) type(arg);
+      if (t.flags & ts.TypeFlags.Object && t.objectFlags & ts.ObjectFlags.Reference) {
+        for (const arg of checker.getTypeArguments(t)) type(arg);
+      }
+    }
     function type(t) {
       if (!t) { blockers.add("missing-type"); return; }
       if (seenTypes.has(t)) return;
       if (t.flags & ts.TypeFlags.Any) { blockers.add("any-or-recovery"); return; }
       const owner = t.target?.getSymbol() ?? t.getSymbol();
       const declaration = owner?.declarations?.[0] ?? t.aliasSymbol?.declarations?.[0] ?? t.root?.node;
-      // The checker can clone a recursive generic's types but not its declarations.
-      if (declaration && activeDeclarations.has(declaration)) return;
+      // The checker can clone recursive generics. A class declaration also
+      // names two distinct shapes: the instance and its static side.
+      const active = owner?.flags & ts.SymbolFlags.Class && t.objectFlags & ts.ObjectFlags.Anonymous
+        ? activeStaticDeclarations : activeDeclarations;
+      if (declaration && active.has(declaration)) {
+        typeArguments(t);
+        return;
+      }
       seenTypes.add(t);
-      if (declaration) activeDeclarations.add(declaration);
+      if (declaration) active.add(declaration);
       try {
         walkType(t, owner);
       } finally {
-        if (declaration) activeDeclarations.delete(declaration);
+        if (declaration) active.delete(declaration);
       }
     }
     function walkType(t, owner) {
       symbol(t.aliasSymbol);
       symbol(owner);
-      for (const arg of t.aliasTypeArguments ?? []) type(arg);
+      typeArguments(t);
       if (t.isUnionOrIntersection()) { for (const sub of t.types) type(sub); }
       if (t.flags & ts.TypeFlags.TypeParameter) {
         const constraint = checker.getBaseConstraintOfType(t);
@@ -302,7 +318,6 @@ function makeScorer(ts, program, declarations, inventory = []) {
       if (t.flags & ts.TypeFlags.Substitution) { type(t.baseType); type(t.constraint); }
       if (t.flags & ts.TypeFlags.TemplateLiteral) { for (const part of t.types) type(part); }
       if (!(t.flags & ts.TypeFlags.Object)) return;
-      if (t.objectFlags & ts.ObjectFlags.Reference) for (const arg of checker.getTypeArguments(t)) type(arg);
       // Bound declarations are leaves. Their actual type arguments above can still be unproved.
       const sites = owner?.declarations ?? [];
       if (sites.length && sites.every((d) => isBound(d.getSourceFile().fileName))) return;
@@ -314,6 +329,7 @@ function makeScorer(ts, program, declarations, inventory = []) {
     function bases(t, seen = new Set()) {
       if (seen.has(t)) return;
       seen.add(t);
+      typeArguments(t);
       for (const s of t.getSymbol()?.declarations ?? []) header(s);
       for (const p of t.typeParameters ?? []) type(p);
       for (const b of t.getBaseTypes() ?? []) bases(b, seen);
