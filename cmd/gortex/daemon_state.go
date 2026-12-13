@@ -856,12 +856,11 @@ func warmupDaemonStateContext(ctx context.Context, state *daemonState, logger *z
 		priorMtimes := warmupPriorMtimes(state, entry, logger)
 		pathFn, loadErr := warmupLoadRepo(batchCtx, accounting, state, entry, priorMtimes, deferrable, logger)
 		jobErr = loadErr
-		if state.rebuild != nil && entry.RebuildFull {
-			state.startRegisteredRebuildRoute(ctx, entry.Path, prefix, loadErr, logger)
-		}
 		if deferrable && warmupWALRetryable(batchCtx, loadErr) {
 			deferred = true
 			walRetries.add(entry, loadErr)
+		} else if state.rebuild != nil && entry.RebuildFull {
+			state.startRegisteredRebuildRoute(ctx, entry.Path, prefix, loadErr, logger)
 		}
 		elapsed := time.Since(repoStart)
 		if elapsed > 2*time.Second {

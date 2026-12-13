@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -36,12 +37,8 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 		return admittedSearchScope{}, nil
 	}
 	prefix := rebuildSearchRepo(resolved, leaf.GetString("repo", ""), fq.Repo)
-	root := s.selectedSearchRoot(prefix)
+	root := s.selectedSearchRootForCWD(ctx, prefix)
 	if root == "" {
-		return admittedSearchScope{}, nil
-	}
-	checkout, found, err := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
-	if err != nil || !found || !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
 		return admittedSearchScope{}, nil
 	}
 	return admittedSearchScope{resolved: resolved, root: root, prefix: prefix}, nil
@@ -72,6 +69,19 @@ func (s *Server) selectedSearchRoot(prefix string) string {
 	return ""
 }
 
+// A home repository does not select the route unless the CWD is in its
+// registered primary checkout, not a worktree or a containing directory.
+func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) string {
+	root := s.selectedSearchRoot(prefix)
+	if root != "" {
+		checkout, found, err := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
+		if err == nil && found && pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
+			return root
+		}
+	}
+	return ""
+}
+
 // Check raw selectors independently: an early validation error must not hide
 // a selected checkout named later in the query or in a different selector.
 func (s *Server) searchTouchesRebuild(ctx context.Context, leaf mcp.CallToolRequest, q string) bool {
@@ -89,7 +99,7 @@ func (s *Server) searchTouchesRebuild(ctx context.Context, leaf mcp.CallToolRequ
 		return selectedSet(allowed)
 	}
 	home, _ := s.sessionLocality(ctx)
-	if s.selectedSearchRoot(home) != "" || selectedRepo(strings.TrimSpace(leaf.GetString("repo", ""))) || selectedProject(leaf.GetString("project", "")) {
+	if s.selectedSearchRootForCWD(ctx, home) != "" || selectedRepo(strings.TrimSpace(leaf.GetString("repo", ""))) || selectedProject(leaf.GetString("project", "")) {
 		return true
 	}
 	for _, tok := range strings.Fields(q) {
@@ -176,10 +186,15 @@ func (s *Server) resolveSearchScope(ctx context.Context, leaf mcp.CallToolReques
 
 // searchRowPrefix is the Native wire prefix for a row owned by the leased checkout.
 func (r *rebuildRead) searchRowPrefix(row *graph.Node) string {
-	if r != nil && row.RepoPrefix == r.checkout.RepoPrefix {
-		return r.checkout.searchPrefix
+	if r == nil || row.RepoPrefix != r.checkout.RepoPrefix {
+		return ""
 	}
-	return ""
+	// Global synthetic attribution buckets are not emitted through
+	// Indexer.applyRepoPrefix. A pathless source row still gets a prefix.
+	if row.FilePath != "" && !graph.IsAuditableRepoSourcePath(repoRelativePath(row)) {
+		return ""
+	}
+	return r.checkout.searchPrefix
 }
 
 // Apply Native spelling only to response copies, after owner authorization.
@@ -200,6 +215,13 @@ func (s *Server) projectSearchRows(ctx context.Context, nodes []*graph.Node) []*
 			row.RepoPrefix = prefix
 			row.WorkspaceID = read.checkout.searchWorkspace
 			row.ProjectID = read.checkout.searchProject
+		} else if row.RepoPrefix == "" && s.multiIndexer != nil {
+			// Native resolves unowned attribution against a sole tracked repo.
+			// Synthetic buckets are not files; no worktree stat is needed.
+			row.AbsoluteFilePath = ""
+			if root, ok := s.multiIndexer.RepoRoot(""); ok {
+				row.AbsoluteFilePath = filepath.Join(root, filepath.FromSlash(row.FilePath))
+			}
 		}
 	}
 	return rows

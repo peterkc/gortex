@@ -75,6 +75,10 @@ func (r *daemonRebuildRoutes) start(ctx context.Context, root string, cfg config
 }
 
 func (s *daemonState) startRegisteredRebuildRoute(ctx context.Context, root, prefix string, loadErr error, logger *zap.Logger) {
+	if err := ctx.Err(); err != nil {
+		logger.Info("daemon: checked rebuild route start cancelled", zap.String("root", root), zap.Error(err))
+		return
+	}
 	meta := s.multiIndexer.GetMetadata(prefix)
 	err := loadErr
 	switch {

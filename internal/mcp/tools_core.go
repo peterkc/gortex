@@ -1970,7 +1970,8 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		}
 	}
 	scopeWS, scopeProj, allowed := resolved.WorkspaceID, resolved.ProjectID, resolved.RepoAllow
-	if read != nil && read.checkout.searchPrefix != "" {
+	selectedSearch := read != nil && read.checkout.searchPrefix != ""
+	if selectedSearch {
 		// The authorized checkout is the whole checked snapshot. Its
 		// stored rows use the empty workspace, project and repo namespace.
 		scopeWS, scopeProj, allowed = "", "", map[string]bool{"": true}
@@ -1987,13 +1988,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	if offset == 0 && !isCompact(req) && !s.isGCX(ctx, req) && !s.isTOON(ctx, req) {
 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
 	}
-	pathQuery := fq
-	if read != nil && read.checkout.searchPrefix != "" {
-		// The anchored retrieval filter uses repo-relative paths. The
-		// independent inline substring test below keeps the wire spelling.
-		pathQuery.Path = strings.TrimPrefix(fq.Path, read.checkout.searchPrefix+"/")
-	}
-	pathFilter := s.resolvePathFilter(req, pathQuery)
+	pathFilter := s.resolvePathFilter(req, fq)
 	if prefixes := normalizePathPrefixes(pathFilter); len(prefixes) > 0 {
 		scope.SearchPathPrefixes = prefixes
 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
@@ -2002,7 +1997,9 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		}
 	}
 	var coreContractFilter func(*graph.Node) bool
-	if status := contractConsumerStatusFromContext(ctx); status != nil && status.mode == contractConsumerOptional {
+	// The selected snapshot bypasses the Native contract consumer. Its stored
+	// contract rows are not a substitute for that separately admitted analysis.
+	if status := contractConsumerStatusFromContext(ctx); selectedSearch || (status != nil && status.mode == contractConsumerOptional) {
 		coreContractFilter = func(node *graph.Node) bool {
 			return node != nil && node.Kind != graph.KindContract && node.Kind != graph.KindContractBridge && node.Kind != graph.KindConfigKey
 		}

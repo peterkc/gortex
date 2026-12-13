@@ -99,7 +99,9 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 		{"selected_inline_conflicting_project", b, "FixtureCursor project:only-a", "search names conflicting projects", map[string]any{"project": "only-b"}},
 		{"selected_saved_scope_and_repo", b, "FixtureCursor", "saved search scope cannot be combined", map[string]any{"scope": "saved-a", "repo": "b"}},
 		{"selected_invalid_project", root, "FixtureCursor", "missing", map[string]any{"repo": "a", "project": "missing"}},
-		{"selected_repo_excluded_by_project", root, "FixtureCursor", "repo, project and ref do not select the same checkout", map[string]any{"repo": "a", "project": "only-b"}},
+		{"selected_explicit_project", b, "FixtureCursor project:only-b", "search names conflicting projects", map[string]any{"project": "only-a"}},
+		{"selected_explicit_ref", b, "FixtureCursor", `unknown repository "missing"`, map[string]any{"repo": "missing", "ref": "refs/heads/a"}},
+		{"selected_repo_excluded_by_project", b, "FixtureCursor", "repo, project and ref do not select the same checkout", map[string]any{"repo": "a", "project": "only-b"}},
 		{"selected_repo_excluded_by_ref", root, "FixtureCursor", "repo, project and ref do not select the same checkout", map[string]any{"repo": "a", "ref": "refs/heads/b"}},
 		{"native_unknown_arg", b, "Canonical", "", map[string]any{"repo": "missing"}},
 		{"native_unknown_inline", b, "Canonical repo:missing", "", nil},
@@ -136,39 +138,56 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 }
 
 func TestRebuildSearchUsesNativeWorktreeView(t *testing.T) {
-	stack := newViewStack(t)
+	stack := newViewStackWithRepos(t, false)
+	ctx := t.Context()
+	generation, handle, err := stack.store.BeginPayloadGeneration(ctx, store_sqlite.PayloadGenerationRequest{
+		OwnerKind: "dedicated_graph", GraphID: stack.graphID, LayerID: viewTestDirtyLayerID, CheckoutID: viewTestWorktree,
+		GenerationKind: "dirty", BaseGenerationID: stack.commit, TreeOID: "tree-search-worktree", CreatedAt: 5000,
+	})
+	require.NoError(t, err)
+	dirty := viewRepoNode("repo/keep.go::Dirty", "Dirty", graph.KindFunction, "repo/keep.go", 6)
+	dirty.WorkspaceID, dirty.ProjectID = "main-ws", "repo"
+	handle.AddNode(dirty)
+	require.NoError(t, handle.SetFileMasks([]store_sqlite.FileMask{{RepoPrefix: "repo", FilePath: "repo/keep.go", Mode: store_sqlite.OwnershipReplace}}))
+	require.NoError(t, stack.store.PublishPayloadGeneration(ctx, generation, 6000))
+	routeViewCheckout(t, stack.store, stack.graphID, stack.commit, generation, store_sqlite.RouteActive)
 	s := stack.srv
 	root := pathkey.CanonicalExistingRoot(stack.repoRoot)
-	selected := false
-	s.isRebuildSearchSelected = func(path string) bool { return selected && path == root }
+	s.isRebuildSearchSelected = func(path string) bool { return path == root }
 	var pinned []string
-	s.pinRebuildSearch = func(_ context.Context, root string) (RebuildSnapshotPin, error) {
+	pin := func(_ context.Context, root string) (RebuildSnapshotPin, error) {
 		pinned = append(pinned, root)
-		if selected {
-			return (RebuildSnapshotPin{CheckoutRoot: root}).WithPilotAdmission(), store_pebble.ErrNotPublished
-		}
-		return RebuildSnapshotPin{}, nil
+		return (RebuildSnapshotPin{CheckoutRoot: root}).WithPilotAdmission(), store_pebble.ErrNotPublished
 	}
-	args := map[string]any{"query": "Dirty", "assist": "off", "format": "json"}
-	call := func(cwd string) *mcp.CallToolResult {
-		result, err := stack.callWithView(t, cwd, "search_symbols", args, func(ctx context.Context) (*mcp.CallToolResult, error) {
-			row := s.readerFor(ctx).GetNode("repo/keep.go::Dirty")
-			require.NotNil(t, row, "the Native routed view owns this row")
-			return mcp.NewToolResultJSON(map[string]any{"id": row.ID})
+	for _, tc := range []struct {
+		name, cwd, query, want string
+		arg                    map[string]any
+	}{
+		{"worktree_view", stack.worktreeRoot, "name:Dirty", "repo/keep.go::Dirty", nil},
+		{"worktree_project_conflict", stack.worktreeRoot, "name:Dirty project:p1", "", map[string]any{"project": "p2"}},
+		{"worktree_unknown_repo", stack.worktreeRoot, "name:Dirty", "", map[string]any{"repo": "missing"}},
+		{"containing_unknown_repo", filepath.Dir(root), "name:Keeper", "", map[string]any{"repo": "missing"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"query": tc.query, "assist": "off", "format": "json"}
+			for k, v := range tc.arg {
+				args[k] = v
+			}
+			ctx := WithSessionCWD(WithSessionID(t.Context(), t.Name()), tc.cwd)
+			call := func() string { return callToolFrame(t, s, ctx, "search_symbols", args) }
+			s.pinRebuildSearch = nil
+			baseline := call()
+			if tc.want != "" {
+				require.Contains(t, rebuildWireText(t, baseline, false), tc.want)
+			}
+			s.pinRebuildSearch = pin
+			require.Equal(t, baseline, call(), "opt-in must keep the Native answer")
+			require.Empty(t, pinned)
 		})
-		require.NoError(t, err)
-		return result
 	}
-	baseline := call(stack.worktreeRoot)
-	require.False(t, baseline.IsError, viewResultText(t, baseline))
-	require.Contains(t, viewResultText(t, baseline), "repo/keep.go::Dirty")
-	selected = true
-	pinned = nil
-	require.Equal(t, baseline, call(stack.worktreeRoot), "automatic view must keep its Native answer")
-	require.Empty(t, pinned)
-	primary := call(root)
-	require.True(t, primary.IsError)
-	require.Contains(t, viewResultText(t, primary), "not_published")
+	ctx = WithSessionCWD(WithSessionID(t.Context(), t.Name()), root)
+	primary := callToolFrame(t, s, ctx, "search_symbols", map[string]any{"query": "name:Keeper", "format": "json"})
+	require.Contains(t, rebuildWireText(t, primary, true), "not_published")
 	require.Equal(t, []string{root}, pinned)
 }
 
@@ -190,6 +209,47 @@ func TestRebuildSearchPreservesSessionCWD(t *testing.T) {
 	require.Contains(t, rebuildWireText(t, frame, true), "not_published")
 	require.Equal(t, root, pinRoot)
 	require.Equal(t, alias, pinCWD)
+}
+
+func TestRebuildSearchAttributionUsesSelectedRepo(t *testing.T) {
+	outer := pathkey.CanonicalExistingRoot(t.TempDir())
+	inner := filepath.Join(outer, "inner")
+	gitInitWorktreeRepo(t, outer)
+	gitInitWorktreeRepo(t, inner)
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(inner, alias); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	srv, mi := newWorktreeMCPServer(t, config.RepoEntry{Path: outer, Name: "outer"}, config.RepoEntry{Path: alias, Name: "inner", Workspace: "inner-ws", Project: "inner-project"})
+	require.Equal(t, alias, mi.GetMetadata("inner").RootPath)
+	_, _, prefix, ok := mi.ScopeForCWD(inner)
+	require.True(t, ok)
+	require.Equal(t, "outer", prefix, "canonical path lookup must expose the outer repo")
+	f := stageRebuildProfile(t, store_pebble.FullProfile, 1, store_pebble.StageSearch, nil)
+	srv.pinRebuildSearch = func(context.Context, string) (RebuildSnapshotPin, error) {
+		return (RebuildSnapshotPin{CheckoutRoot: inner, Snapshot: f.head.OpenSnapshotWithPublicationID()}).WithPilotAdmission(), nil
+	}
+	ctx := context.WithValue(t.Context(), admittedSearchScopeKey{}, admittedSearchScope{root: inner, prefix: "inner"})
+	req := makeReq("search_symbols", map[string]any{"query": "Canonical", "format": "json"})
+	call := func(t *testing.T, wantWorkspace, wantProject string) {
+		t.Helper()
+		result, err, handled := srv.tryRebuildRead(ctx, req, false, false, capabilityRequest{}, func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			row := srv.projectSearchRows(ctx, []*graph.Node{{ID: "lib.go::Canonical", FilePath: "lib.go"}})[0]
+			require.Equal(t, wantWorkspace, row.WorkspaceID)
+			require.Equal(t, wantProject, row.ProjectID)
+			return mcp.NewToolResultJSON(map[string]any{"id": row.ID})
+		})
+		require.NoError(t, err)
+		require.True(t, handled)
+		require.False(t, result.IsError, viewResultText(t, result))
+		require.Contains(t, viewResultText(t, result), "inner/lib.go::Canonical")
+	}
+	t.Run("alias", func(t *testing.T) { call(t, "inner-ws", "inner-project") })
+	t.Run("removed_after_admission", func(t *testing.T) {
+		mi.UntrackRepo("inner")
+		require.Nil(t, mi.GetIndexer("inner"))
+		require.NotPanics(t, func() { call(t, "", "") })
+	})
 }
 
 func TestRebuildSearchRepoScope(t *testing.T) {
@@ -217,7 +277,7 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 	}}
 	ctx := context.WithValue(t.Context(), rebuildReadKey{}, read)
 	owned := &graph.Node{ID: "probe.go::Needle", FilePath: "probe.go"}
-	pathless := &graph.Node{ID: "external::dep"}
+	pathless := &graph.Node{ID: "pathless-declaration"}
 	foreign := &graph.Node{ID: "b/probe.go::Needle", FilePath: "b/probe.go", RepoPrefix: "b"}
 	rows := (&Server{}).projectSearchRows(ctx, []*graph.Node{owned, pathless, foreign, nil})
 	require.Len(t, rows, 4)
@@ -227,9 +287,19 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 	require.Equal(t, "ws", rows[0].WorkspaceID)
 	require.Equal(t, "proj", rows[0].ProjectID)
 	require.Equal(t, "a/", rows[1].FilePath)
-	require.Equal(t, "a/external::dep", rows[1].ID)
+	require.Equal(t, "a/pathless-declaration", rows[1].ID)
 	require.Empty(t, rows[1].AbsoluteFilePath)
 	require.Equal(t, foreign, rows[2])
 	require.Nil(t, rows[3])
 	require.False(t, strings.HasPrefix(owned.ID, "a/"), "snapshot row must not be mutated")
+
+	t.Run("global", func(t *testing.T) {
+		other := t.TempDir()
+		gitInitWorktreeRepo(t, root)
+		gitInitWorktreeRepo(t, other)
+		srv, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: root, Name: "a"}, config.RepoEntry{Path: other, Name: "b"})
+		global := &graph.Node{ID: "external-call::dep::example.invalid/lib", FilePath: "external-call::dep:example.invalid/lib"}
+		got := srv.projectSearchRows(ctx, []*graph.Node{global})
+		require.Equal(t, []*graph.Node{global}, got, "unowned attribution is ambiguous with two repositories")
+	})
 }

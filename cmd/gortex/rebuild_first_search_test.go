@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -47,6 +48,7 @@ func TestFirstSearchOwnedDaemon(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("GORTEX_AUTOINDEX", "0")
+	t.Setenv("GORTEX_ASYNC_CONTRACTS", "1")
 	t.Setenv("GORTEX_LSP_RESOLVER", "0")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	cfgFile, daemonBackendPath, daemonBackend = filepath.Join(root, "repo.yaml"), filepath.Join(root, "store.sqlite"), "sqlite"
@@ -239,12 +241,13 @@ func TestDaemonRebuildStateLocation(t *testing.T) {
 	require.NoError(t, err)
 	firstSearchGit(t, root, "init", "-q", "-b", "main")
 	firstSearchGit(t, root, "commit", "-q", "--allow-empty", "-m", "fixture")
+	outside := t.TempDir()
 	for _, tc := range []struct {
 		name, data string
 		refused    bool
 	}{
 		{"inside", filepath.Join(root, "private"), true},
-		{"outside", root + "-state", false},
+		{"outside", outside, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_DATA_HOME", tc.data)
@@ -260,6 +263,9 @@ func TestDaemonRebuildStateLocation(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, route)
 			require.DirExists(t, leases)
+			rel, err := filepath.Rel(pathkey.CanonicalPath(outside), leases)
+			require.NoError(t, err)
+			require.True(t, filepath.IsLocal(rel), "leases escaped the test-owned state directory: %s", leases)
 		})
 	}
 }
@@ -306,6 +312,43 @@ func TestDaemonRebuildStartsOnlyRegisteredRoot(t *testing.T) {
 	}
 }
 
+func TestDaemonRebuildStartAfterWALRetry(t *testing.T) {
+	f := newWarmupWALRetryFixture(t, "a")
+	f.state.configManager.Global().Repos[0].RebuildFull = true
+	f.state.rebuild = newDaemonRebuildRoutes(f.state.configManager.Global())
+	stubLoads(t, func(ctx context.Context, entry config.RepoEntry, call int, real func(context.Context) (string, error)) (string, error) {
+		if call == 1 {
+			return "reconcile", walRefusal(entry)
+		}
+		return real(ctx)
+	})
+	core, logs := observer.New(zap.InfoLevel)
+	logger := zap.New(core)
+	watcher, _ := warmupDaemonStateContext(t.Context(), f.state, logger, func() {}, nil)
+	if watcher != nil {
+		t.Cleanup(func() { _ = watcher.Stop() })
+	}
+	f.state.rebuild.stop(logger)
+	require.Empty(t, logs.FilterMessage("daemon: skipped checked rebuild route start").All())
+	a := pathkey.CanonicalExistingRoot(f.repos["a"])
+	require.Error(t, f.state.rebuild.selected[a].openErr, "retry should attempt to open the non-Git fixture")
+}
+
+func TestDaemonRebuildStartCancelled(t *testing.T) {
+	f := newWarmupWALRetryFixture(t, "a")
+	f.state.configManager.Global().Repos[0].RebuildFull = true
+	f.state.rebuild = newDaemonRebuildRoutes(f.state.configManager.Global())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	core, logs := observer.New(zap.InfoLevel)
+	logger := zap.New(core)
+	f.state.startRegisteredRebuildRoute(ctx, f.repos["a"], "a", ctx.Err(), logger)
+	entries := logs.FilterMessage("daemon: checked rebuild route start cancelled").All()
+	require.Len(t, entries, 1)
+	require.Equal(t, f.repos["a"], entries[0].ContextMap()["root"])
+	require.Empty(t, logs.FilterLevelExact(zap.WarnLevel).All())
+}
+
 func TestRebuildB4FirstSearch(t *testing.T) {
 	root, err := filepath.EvalSymlinks(testenv.ShortTempDir(t))
 	require.NoError(t, err)
@@ -316,7 +359,12 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 	a := filepath.Join(root, "a")
 	cwd := filepath.Join(a, "nested")
 	require.NoError(t, os.MkdirAll(cwd, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(a, "go.mod"), []byte("module example.invalid/b4first\n\ngo 1.23\n"), 0o600))
+	t.Setenv("GORTEX_SYNTH_EXTERNAL_CALLS", "1")
+	require.NoError(t, os.WriteFile(filepath.Join(a, "go.mod"), []byte("module example.invalid/b4first\n\ngo 1.23\n\nrequire example.invalid/b4fixturelib v1.0.0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(a, "external.go"), []byte(`package b4first
+import lib "example.invalid/b4fixturelib"
+func CallExternal() { lib.Send() }
+`), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(a, "probe.go"), []byte("package b4first\n\nfunc B4FirstSearchNeedle() int { return 42 }\nfunc FixtureCursorAlpha() {}\nfunc FixtureCursorBeta() {}\n"), 0o600))
 	require.NoError(t, os.Mkdir(filepath.Join(a, "internal"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(a, "internal", "path.go"), []byte("package internal\n\nfunc B4FirstPathNeedle() {}\n"), 0o600))
@@ -332,11 +380,64 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 	cfg := fmt.Sprintf("repos:\n  - path: %q\n    name: a\n", a)
 	require.NoError(t, os.WriteFile(global, []byte(cfg), 0o600))
 	search := map[string]any{"operation": "symbols", "query": firstSearchNeedle, "assist": "off", "format": "json"}
+	externalSearch := map[string]any{"operation": "symbols", "query": "b4fixturelib name:example.invalid/b4fixturelib", "kind": "module", "assist": "off", "format": "json"}
+	externalRows := func(t *testing.T, c *daemon.Client) []any {
+		t.Helper()
+		result, body := callFirstSearch(t, c, externalSearch)
+		require.NotEqual(t, true, result["isError"], "%#v", body)
+		require.IsType(t, []any{}, body["results"], "%#v", body)
+		rows := body["results"].([]any)
+		require.Len(t, rows, 1)
+		return rows
+	}
+	pathsToSearch := []string{"a/internal", "internal"}
+	pathPayload := func(t *testing.T, c *daemon.Client, path, headID string) []byte {
+		t.Helper()
+		args := map[string]any{"operation": "symbols", "query": "B4FirstPathNeedle path:" + path, "assist": "off", "format": "json"}
+		result, body := callFirstSearch(t, c, args)
+		require.NotEqual(t, true, result["isError"], "%#v", body)
+		require.Equal(t, "repo:a", result["_meta"].(map[string]any)["scope_applied"])
+		if headID != "" {
+			require.Equal(t, headID, body["freshness"].(map[string]any)["head_id"])
+			require.Equal(t, "full", body["index"].(map[string]any)["profile"])
+			// The checked route alone adds publication metadata.
+			delete(body, "freshness")
+			delete(body, "index")
+		}
+		canonical, err := json.Marshal(body)
+		require.NoError(t, err)
+		return canonical
+	}
+	nativePath := make(map[string][]byte)
+	contractSearch := map[string]any{"operation": "symbols", "query": "name:dep::example.invalid/b4fixturelib", "assist": "off", "format": "json"}
+	var nativeContractResults any
+	var nativeExternal []any
 	var nativeAttribution firstSearchAttribution
 	if !t.Run("native_default_off", func(t *testing.T) {
 		native := startFirstSearchDaemon(t, root, cwd, "native")
-		native.awaitLog(t, "daemon: graph queryable")
-		nativeAttribution = requireFirstSearchRow(t, native.session(t), search, a, "", firstSearchAttribution{})
+		native.awaitLog(t, `"msg":"daemon: warmup step complete","step":"resolve_tail"`)
+		c := native.session(t)
+		nativeAttribution = requireFirstSearchRow(t, c, search, a, "", firstSearchAttribution{})
+		nativeExternal = externalRows(t, c)
+		result, body := callFirstSearch(t, c, contractSearch)
+		require.NotEqual(t, true, result["isError"], "%#v", body)
+		nativeContractResults = body["results"]
+		require.Empty(t, nativeContractResults, "ordinary Native search must not expose stored contract rows")
+		row := nativeExternal[0].(map[string]any)
+		require.Equal(t, "external-call::dep::example.invalid/b4fixturelib", row["id"])
+		for _, key := range []string{"repo", "repo_prefix", "workspace_id", "project_id"} {
+			require.NotContains(t, row, key)
+		}
+		for _, path := range pathsToSearch {
+			payload := pathPayload(t, c, path, "")
+			require.Contains(t, string(payload), `"id":"a/internal/path.go::B4FirstPathNeedle"`)
+			if path == "a/internal" {
+				require.Contains(t, string(payload), `"filters_relaxed":true`)
+			} else {
+				require.NotContains(t, string(payload), `"filters_relaxed"`)
+			}
+			nativePath[path] = payload
+		}
 		native.stop(t)
 	}) {
 		return
@@ -389,16 +490,23 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 	if !t.Run("checked_full", func(t *testing.T) { requireFirstSearchRow(t, c, search, a, lines[0], nativeAttribution) }) {
 		return
 	}
-	for _, path := range []string{"a/internal", "internal"} {
+	t.Run("external_call", func(t *testing.T) {
+		require.Equal(t, nativeExternal, externalRows(t, c))
+	})
+	t.Run("contract_scope", func(t *testing.T) {
+		result, body := callFirstSearch(t, c, contractSearch)
+		require.NotEqual(t, true, result["isError"], "%#v", body)
+		require.Equal(t, lines[0], body["freshness"].(map[string]any)["head_id"])
+		require.Equal(t, nativeContractResults, body["results"])
+		required := map[string]any{"operation": "symbols", "query": "b4fixturelib", "kind": "contract", "assist": "off", "format": "json"}
+		result, body = callFirstSearch(t, c, required)
+		require.Equal(t, true, result["isError"])
+		require.Equal(t, "unsupported", body["error_code"])
+		require.NotContains(t, body, "results")
+	})
+	for _, path := range pathsToSearch {
 		t.Run("inline_path/"+path, func(t *testing.T) {
-			args := map[string]any{"operation": "symbols", "query": "B4FirstPathNeedle path:" + path, "assist": "off", "format": "json"}
-			result, body := callFirstSearch(t, c, args)
-			require.NotEqual(t, true, result["isError"], "%#v", body)
-			require.NotContains(t, body, "filters_relaxed")
-			require.Equal(t, lines[0], body["freshness"].(map[string]any)["head_id"])
-			rows := body["results"].([]any)
-			require.Len(t, rows, 1)
-			require.Equal(t, "a/internal/path.go::B4FirstPathNeedle", rows[0].(map[string]any)["id"])
+			require.Equal(t, string(nativePath[path]), string(pathPayload(t, c, path, lines[0])))
 		})
 	}
 	t.Run("debug_ids", func(t *testing.T) {
