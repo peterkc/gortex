@@ -160,9 +160,11 @@ type QueryOptions struct {
 	// replacement for caller-side workspace isolation.
 	RepoAllow map[string]bool `json:"repo_allow,omitempty"`
 	// SearchNodeFilter restricts symbol-search candidates before bounded ranking
-	// and supplementary fills. It sees compact scope fields only and must be a
+	// and supplementary fills. By default it sees compact scope fields and must be a
 	// pure predicate. Traversal and by-ID scope policy remain in ScopeAllows.
 	SearchNodeFilter func(*graph.Node) bool `json:"-"`
+	// SearchFullNameNodes supplies full nodes to SearchNodeFilter on checked snapshots.
+	SearchFullNameNodes bool `json:"-"`
 	// SearchPathPrefixes are normalized, repo-relative slash-boundary prefixes.
 	// Capable base backends apply them before candidate limits and hydration;
 	// SearchNodeFilter remains the authoritative filter for every channel.

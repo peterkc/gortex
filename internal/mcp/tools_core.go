@@ -1990,6 +1990,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	}
 	var coreNodeFilter func(*graph.Node) bool
 	if selectedSearch {
+		scope.SearchFullNameNodes = true
 		// Query the leased namespace, but admit the same candidates as Native
 		// using the ownership their producer would give them in that index.
 		nativeScope := graph.NodeScope{WorkspaceID: resolved.WorkspaceID, ProjectID: resolved.ProjectID, RepoAllow: resolved.RepoAllow}

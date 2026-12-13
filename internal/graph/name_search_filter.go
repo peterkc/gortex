@@ -3,13 +3,16 @@ package graph
 import "context"
 
 // NameSearchFilter restricts supplementary name candidates before their limit.
-// Accept sees only ID, Name, Kind, FilePath, RepoPrefix, WorkspaceID and
-// ProjectID. It must be a pure predicate: do not inspect payload metadata,
-// re-enter the reader, or perform blocking work. Repository-less synthetic
+// By default Accept sees only ID, Name, Kind, FilePath, RepoPrefix, WorkspaceID and
+// ProjectID. It must be a pure predicate: do not re-enter the reader or
+// perform blocking work. Repository-less synthetic
 // nodes remain eligible under RepoAllow; Accept owns workspace and path rules.
 type NameSearchFilter struct {
 	RepoAllow map[string]bool
 	Accept    func(*Node) bool
+	// FullNode asks a checked snapshot to pass the full node to Accept.
+	// Other readers supply only the fields listed above.
+	FullNode bool
 }
 
 func (f NameSearchFilter) Allows(n *Node) bool {

@@ -95,6 +95,10 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 	}{
 		{"selected_unknown_arg", root, "FixtureCursor", `unknown repository "missing"`, map[string]any{"repo": "missing"}},
 		{"selected_unknown_inline", root, "FixtureCursor repo:missing", `unknown repository "missing"`, nil},
+		{"selected_inline_conflicting_repo", root, "FixtureCursor repo:a", "search names conflicting repositories", map[string]any{"repo": "b"}},
+		{"selected_inline_conflicting_project", root, "FixtureCursor project:only-a", "search names conflicting projects", map[string]any{"project": "only-b"}},
+		{"selected_saved_scope_and_repo", root, "FixtureCursor", "saved search scope cannot be combined with repo, project or ref", map[string]any{"scope": "saved-a", "repo": "b"}},
+		{"selected_repo_excluded_by_project", root, "FixtureCursor", "repo, project and ref do not select the same checkout", map[string]any{"repo": "a", "project": "only-b"}},
 		{"outside_primary_inline_conflicting_repo", b, "FixtureCursor repo:a", "", map[string]any{"repo": "b"}},
 		{"outside_primary_inline_conflicting_project", b, "FixtureCursor project:only-a", "", map[string]any{"project": "only-b"}},
 		{"outside_primary_saved_scope_and_repo", b, "FixtureCursor", "", map[string]any{"scope": "saved-a", "repo": "b"}},
@@ -278,20 +282,16 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 	}}
 	ctx := context.WithValue(t.Context(), rebuildReadKey{}, read)
 	owned := &graph.Node{ID: "probe.go::Needle", FilePath: "probe.go"}
-	pathless := &graph.Node{ID: "pathless-declaration"}
 	foreign := &graph.Node{ID: "b/probe.go::Needle", FilePath: "b/probe.go", RepoPrefix: "b"}
-	rows := (&Server{}).projectSearchRows(ctx, []*graph.Node{owned, pathless, foreign, nil})
-	require.Len(t, rows, 4)
+	rows := (&Server{}).projectSearchRows(ctx, []*graph.Node{owned, foreign, nil})
+	require.Len(t, rows, 3)
 	require.Equal(t, "a/probe.go::Needle", rows[0].ID)
 	require.Equal(t, "a/probe.go", rows[0].FilePath)
 	require.Equal(t, filepath.Join(root, "probe.go"), rows[0].AbsoluteFilePath)
 	require.Equal(t, "ws", rows[0].WorkspaceID)
 	require.Equal(t, "proj", rows[0].ProjectID)
-	require.Equal(t, "a/", rows[1].FilePath)
-	require.Equal(t, "a/pathless-declaration", rows[1].ID)
-	require.Empty(t, rows[1].AbsoluteFilePath)
-	require.Equal(t, foreign, rows[2])
-	require.Nil(t, rows[3])
+	require.Equal(t, foreign, rows[1])
+	require.Nil(t, rows[2])
 	require.False(t, strings.HasPrefix(owned.ID, "a/"), "snapshot row must not be mutated")
 
 	t.Run("global", func(t *testing.T) {
@@ -306,11 +306,31 @@ func TestRebuildSearchProjectsOwnedRowsOnly(t *testing.T) {
 	t.Run("pathless_attribution", func(t *testing.T) {
 		for _, node := range []*graph.Node{
 			{ID: "module::go:example.invalid/lib", Kind: graph.KindModule, Language: "go", Meta: map[string]any{"role": "dep"}},
+			{ID: "module::npm:fmt", Kind: graph.KindModule, Language: "javascript", Meta: map[string]any{"role": "stdlib"}},
+			{ID: "module::go:fmt", Kind: graph.KindString, Language: "go", Meta: map[string]any{"role": "stdlib"}},
+			{ID: "stdlib::fmt::Println", Kind: graph.KindString, Language: "go"},
 			{ID: "dep::example.invalid/lib::Run", Kind: graph.KindFunction, Language: "go"},
 			{ID: "external::example.invalid/lib::Run", Kind: graph.KindFunction, Language: "go"},
 		} {
 			got := (&Server{}).projectSearchRows(ctx, []*graph.Node{node})[0]
 			require.Equal(t, node, got, node.ID)
 		}
+	})
+	t.Run("config_key_ids", func(t *testing.T) {
+		binder := &graph.Node{ID: "cfg::spring::port", FilePath: "application.yaml", Kind: graph.KindConfigKey}
+		extracted := &graph.Node{ID: "cfg::env::PORT", FilePath: "settings.go", Kind: graph.KindConfigKey, Language: "go"}
+		rows := (&Server{}).projectSearchRows(ctx, []*graph.Node{binder, extracted})
+		require.Equal(t, binder.ID, rows[0].ID)
+		require.Equal(t, "a/"+extracted.ID, rows[1].ID)
+	})
+	t.Run("unowned_absolute_path", func(t *testing.T) {
+		lookupRoot := t.TempDir()
+		gitInitWorktreeRepo(t, lookupRoot)
+		srv, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: lookupRoot, Name: "a"})
+		pathless := &graph.Node{ID: "string::process::exec.Command", Kind: graph.KindString}
+		synthetic := &graph.Node{ID: "external-call::dep::example.invalid/lib", FilePath: "external-call::dep:example.invalid/lib"}
+		rows := srv.projectSearchRows(ctx, []*graph.Node{pathless, synthetic})
+		require.Equal(t, pathless, rows[0])
+		require.Equal(t, filepath.Join(lookupRoot, synthetic.FilePath), rows[1].AbsoluteFilePath)
 	})
 }

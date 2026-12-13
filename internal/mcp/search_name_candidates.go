@@ -19,7 +19,11 @@ func nameOnlySymbolCandidates(ctx context.Context, reader graph.Reader, needle s
 	if !ok || horizon <= 0 {
 		return nil, false, projectionSuperseded
 	}
-	return coherent.FindFoldedNameCandidatesContext(ctx, needle, horizon, graph.NameSearchFilter{RepoAllow: scope.RepoAllow, Accept: func(node *graph.Node) bool {
-		return scope.ScopeAllows(node) && (scope.SearchNodeFilter == nil || scope.SearchNodeFilter(node))
-	}})
+	return coherent.FindFoldedNameCandidatesContext(ctx, needle, horizon, graph.NameSearchFilter{
+		RepoAllow: scope.RepoAllow,
+		FullNode:  scope.SearchFullNameNodes,
+		Accept: func(node *graph.Node) bool {
+			return scope.ScopeAllows(node) && (scope.SearchNodeFilter == nil || scope.SearchNodeFilter(node))
+		},
+	})
 }

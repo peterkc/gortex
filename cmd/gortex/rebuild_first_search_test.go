@@ -380,13 +380,15 @@ func TestRebuildB4FirstSearch(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(a, "external.go"), []byte(`package b4first
 import (
 	"fmt"
+	"os/exec"
 	lib "example.invalid/b4fixturelib"
 )
-func CallExternal() { lib.Send(); fmt.Println("fixture") }
+func CallExternal() { lib.Send(); fmt.Println("fixture"); _ = exec.Command("fixture") }
 `), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(a, "probe.go"), []byte("package b4first\n\nfunc B4FirstSearchNeedle() int { return 42 }\nfunc FixtureCursorAlpha() {}\nfunc FixtureCursorBeta() {}\n"), 0o600))
 	require.NoError(t, os.Mkdir(filepath.Join(a, "internal"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(a, "internal", "path.go"), []byte("package internal\n\nfunc B4FirstPathNeedle() {}\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(a, "route.go"), []byte("package b4first\n\ntype B4Request struct {\n\tg.Meta `path:\"/b4-parity\" method:\"GET\"`\n}\n"), 0o600))
 	git := func(args ...string) string { return firstSearchGit(t, a, args...) }
 	git("init", "-q", "-b", "b4-fixture")
 	git("add", ".")
@@ -417,6 +419,9 @@ func CallExternal() { lib.Send(); fmt.Println("fixture") }
 		{"dep_symbol", "Send name:Send", "function", "dep::example.invalid/b4fixturelib::Send", false},
 		{"stdlib_symbol", "Println name:Println", "function", "a::stdlib::fmt::Println", true},
 		{"stdlib_module", "fmt name:fmt", "module", "a::module::go:fmt", true},
+		{"stdlib_module_supplement", "mt name:fmt", "module", "a::module::go:fmt", true},
+		{"stdlib_module_name_only", "name:fmt", "module", "a::module::go:fmt", true},
+		{"process_capability", "name:exec.Command", "string", "string::process::exec.Command", false},
 	}
 	stubPayload := func(t *testing.T, c *daemon.Client, query, kind, headID string) string {
 		t.Helper()
@@ -631,14 +636,21 @@ func CallExternal() { lib.Send(); fmt.Println("fixture") }
 		t.Setenv("GORTEX_ASYNC_CONTRACTS", "0")
 		require.NoError(t, os.WriteFile(global, []byte(cfg), 0o600))
 		native := startFirstSearchDaemon(t, root, cwd, "native-opt-out")
-		native.awaitLog(t, "daemon: graph queryable")
-		want := firstSearchPayload(t, native.session(t), contractSearch, "")
+		native.awaitLog(t, `"msg":"daemon: warmup step complete","step":"workspace_backfill_after_derived"`)
+		nativeSession := native.session(t)
+		want := firstSearchPayload(t, nativeSession, contractSearch, "")
 		require.Contains(t, want, `"id":"dep::example.invalid/b4fixturelib","kind":"contract"`)
+		routeSearch := map[string]any{"operation": "symbols", "query": "name:b4-parity", "assist": "off", "format": "json"}
+		route := firstSearchPayload(t, nativeSession, routeSearch, "")
 		native.stop(t)
 		require.NoError(t, os.WriteFile(global, []byte(cfg+"    rebuild_full: true\n"), 0o600))
 		full := startFirstSearchDaemon(t, root, cwd, "full-opt-out")
 		full.awaitLog(t, "daemon: checked rebuild route ready")
 		require.Equal(t, want, firstSearchPayload(t, full.session(t), contractSearch, lines[0]))
+		t.Run("extractor_route", func(t *testing.T) {
+			require.Contains(t, route, `"id":"a/route::goframe::GET::/b4-parity","kind":"contract"`)
+			require.Equal(t, route, firstSearchPayload(t, full.session(t), routeSearch, lines[0]))
+		})
 		full.stop(t)
 	})
 }

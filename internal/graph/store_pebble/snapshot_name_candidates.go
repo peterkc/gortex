@@ -76,8 +76,11 @@ func nameCandidateHeader(n *graph.Node) *graph.Node {
 	return &graph.Node{ID: n.ID, Kind: n.Kind, Name: n.Name, FilePath: n.FilePath, RepoPrefix: n.RepoPrefix, WorkspaceID: n.WorkspaceID, ProjectID: n.ProjectID}
 }
 
-func (s *Snapshot) nameCandidates(ctx context.Context, needle string, yield func(*graph.Node) (bool, error)) error {
-	return s.scanNameGramNodes(ctx, strings.ToLower(needle), decodeNodeLight, yield)
+func nameCandidateReader(filter graph.NameSearchFilter) (decode decodeRow[*graph.Node], accept func(*graph.Node) bool) {
+	if filter.FullNode {
+		return decodeNode, filter.Allows
+	}
+	return decodeNodeLight, func(n *graph.Node) bool { return filter.Allows(nameCandidateHeader(n)) }
 }
 
 // Intersect a bounded subset of the distinct longest byte grams in ID order.
@@ -176,30 +179,34 @@ func (s *Snapshot) FindNodesByNameContainingFilteredContext(ctx context.Context,
 	// SQLite's LIKE folds ASCII only. The broader Unicode gram index is a
 	// candidate superset; the final predicate preserves the narrower match.
 	needle, _, _ = strings.Cut(needle, "\x00")
+	decode, allows := nameCandidateReader(filter)
 	var out []*graph.Node
 	accept := func(n *graph.Node) (bool, error) {
 		head, _, _ := strings.Cut(n.Name, "\x00")
-		if n.Name == "" || !strings.Contains(asciiNameFold(head), asciiNameFold(needle)) || !filter.Allows(nameCandidateHeader(n)) {
+		if n.Name == "" || !strings.Contains(asciiNameFold(head), asciiNameFold(needle)) || !allows(n) {
 			return true, nil
 		}
-		full, err := s.GetNodeContext(ctx, n.ID)
-		if err != nil {
-			return false, err
+		if !filter.FullNode {
+			var err error
+			n, err = s.GetNodeContext(ctx, n.ID)
+			if err != nil {
+				return false, err
+			}
 		}
-		out = append(out, full)
+		out = append(out, n)
 		return limit <= 0 || len(out) < limit, nil
 	}
 	var err error
 	if needle == "" {
 		err = scan(ctx, s, []byte{familyNode}, func(_, raw []byte) (bool, error) {
-			n, e := decodeNodeLight(raw)
+			n, e := decode(raw)
 			if e != nil {
 				return false, e
 			}
 			return accept(n)
 		})
 	} else {
-		err = s.nameCandidates(ctx, needle, accept)
+		err = s.scanNameGramNodes(ctx, strings.ToLower(needle), decode, accept)
 	}
 	if err != nil {
 		return nil, err
@@ -220,9 +227,10 @@ func (s *Snapshot) FindFoldedNameCandidatesContext(ctx context.Context, needle s
 	if needle == "" || limit <= 0 {
 		return nil, false, fmt.Errorf("store_pebble: invalid folded-name candidate head")
 	}
+	decode, allows := nameCandidateReader(filter)
 	ranked := graph.NewFoldedNameCandidateSet(needle, limit)
-	err := s.nameCandidates(ctx, needle, func(n *graph.Node) (bool, error) {
-		if filter.Allows(nameCandidateHeader(n)) {
+	err := s.scanNameGramNodes(ctx, strings.ToLower(needle), decode, func(n *graph.Node) (bool, error) {
+		if allows(n) {
 			ranked.Add(graph.NodeSearchKey{ID: n.ID, Kind: n.Kind, Name: n.Name, FilePath: n.FilePath, RepoPrefix: n.RepoPrefix, WorkspaceID: n.WorkspaceID, ProjectID: n.ProjectID})
 		}
 		return true, nil

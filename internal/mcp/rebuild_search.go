@@ -187,29 +187,24 @@ func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
 	}
 	prefix := r.checkout.searchPrefix
 	if row.FilePath == "" {
-		// The resolver's external attribution pass runs outside the extractor.
-		// Go stdlib symbols and their modules use the caller's stub namespace;
-		// the dependency and external counterparts are shared across repos.
+		// A pathless node is shared unless its producer assigns a repo.
+		// The Go resolver does this for stdlib symbols and their modules.
 		switch {
-		case row.Kind == graph.KindModule && graph.StubKind(row.ID) == graph.StubKindModule:
-			if row.Meta["role"] != "stdlib" || row.Language != "go" {
-				return
-			}
+		case row.Kind == graph.KindModule && strings.HasPrefix(row.ID, "module::go:") && row.Meta["role"] == "stdlib":
 			r.projectSearchRepoStub(row)
-			return
 		case row.Kind == graph.KindFunction && strings.HasPrefix(row.ID, "stdlib::"):
 			r.projectSearchRepoStub(row)
-			return
-		case row.Kind == graph.KindFunction && (strings.HasPrefix(row.ID, "dep::") || strings.HasPrefix(row.ID, "external::")):
-			return
 		}
-		// A pathless row emitted by the extractor still gets the source prefix.
-	} else if !graph.IsAuditableRepoSourcePath(repoRelativePath(row)) {
+		return
+	}
+	if !graph.IsAuditableRepoSourcePath(repoRelativePath(row)) {
 		return // Synthetic attribution buckets, not repository source.
 	}
-	// The contract producer keeps canonical IDs but attributes their source
-	// paths and owners to the repo.
-	if row.Kind != graph.KindContract && row.Kind != graph.KindConfigKey {
+	// Registry contracts and Spring's config binder mint canonical IDs.
+	// Extracted contracts (e.g. GoFrame routes) and config keys do not.
+	canonical := (row.Kind == graph.KindContract && row.Language == "contract") ||
+		(row.Kind == graph.KindConfigKey && strings.HasPrefix(row.ID, "cfg::spring::"))
+	if !canonical {
 		row.ID = prefix + "/" + row.ID
 	}
 	row.FilePath = prefix + "/" + row.FilePath

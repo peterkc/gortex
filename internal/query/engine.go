@@ -1229,6 +1229,7 @@ func (e *Engine) gatherBackendCandidates(ctx context.Context, query string, limi
 		}
 		subMatches, err := graph.FindNodesByNameContainingFilteredContext(ctx, e.g, query, fetch, graph.NameSearchFilter{
 			RepoAllow: opts.RepoAllow,
+			FullNode:  opts.SearchFullNameNodes,
 			Accept: func(n *graph.Node) bool {
 				return n.Kind != graph.KindFile && n.Kind != graph.KindImport && opts.searchAllows(n)
 			},
