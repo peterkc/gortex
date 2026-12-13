@@ -48,8 +48,10 @@ func TestRebuildCloneReceiptMatchesNativeSurvivor(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Native's shadow route drains only surviving nodes to SQLite.
-			// Direct SQLite ingestion keeps the replaced callable's shingle row,
-			// which can stamp clone_sig on the surviving node.
+			// A cold build that skips the shadow (size limit or disabled) and
+			// later per-file reindexes write directly to SQLite. Both keep the
+			// replaced callable's shingle row, which can stamp clone_sig on
+			// the surviving node.
 			g := graph.New()
 			g.AddBatch(tc.nodes, nil)
 			want := g.GetNode(id)
@@ -149,7 +151,8 @@ func TestRebuildCloneCollisionCheckout(t *testing.T) {
 
 			reg := parser.NewRegistry()
 			reg.Register(tc.ext)
-			// Reparse into the in-memory graph as on the Native shadow route.
+			// The per-file reparse agrees with Native's shadow route here only
+			// because the store is in memory and has no ready clone index.
 			native := graph.New()
 			idx := New(native, reg, config.Default().Index, zap.NewNop())
 			t.Cleanup(idx.Close)
