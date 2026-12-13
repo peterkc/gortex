@@ -299,23 +299,26 @@ function makeScorer(ts, program, declarations, inventory = []) {
           blockers.add(`mapper-kind:${String(mapper.kind)}`);
       }
     }
-    function boundDeclaration(t, owner = t.target?.getSymbol() ?? t.getSymbol()) {
-      const sites = owner?.declarations ?? t.aliasSymbol?.declarations ?? [];
-      if (sites.length) return sites.every((d) => isBound(d.getSourceFile().fileName));
-      return t.root?.node && isBound(t.root.node.getSourceFile().fileName);
+    function typeDeclaration(t) {
+      const owner = t.target?.getSymbol() ?? t.getSymbol();
+      const sites = owner?.declarations?.length ? owner.declarations : t.aliasSymbol?.declarations;
+      const declaration = sites?.[0] ?? t.root?.node;
+      const bound = declaration && (sites?.length ? sites : [declaration]).every((d) => isBound(d.getSourceFile().fileName));
+      return { owner, declaration, bound };
     }
     function property(p) {
       symbol(p);
       type(checker.getTypeOfSymbol(p));
     }
-    function typeArguments(t) {
+    function typeArguments(t, info) {
       if (seenArguments.has(t)) return;
       seenArguments.add(t);
       for (const arg of t.aliasTypeArguments ?? []) type(arg);
       if (t.flags & ts.TypeFlags.Object && t.objectFlags & ts.ObjectFlags.Reference) {
         for (const arg of checker.getTypeArguments(t)) type(arg);
-      } else if (boundDeclaration(t) && !(t.flags & ts.TypeFlags.TypeParameter) &&
-        (t.mapper || t.objectFlags & ts.ObjectFlags.Instantiated || t.flags & ts.TypeFlags.Conditional)) {
+      } else if (!(t.flags & ts.TypeFlags.TypeParameter) &&
+        (t.mapper || t.objectFlags & ts.ObjectFlags.Instantiated || t.flags & ts.TypeFlags.Conditional) &&
+        (info ?? typeDeclaration(t)).bound) {
         mapperTargets(t.mapper);
       }
     }
@@ -323,35 +326,34 @@ function makeScorer(ts, program, declarations, inventory = []) {
       if (!t) { blockers.add("missing-type"); return; }
       if (seenTypes.has(t)) return;
       if (t.flags & ts.TypeFlags.Any) { blockers.add("any-or-recovery"); return; }
-      const owner = t.target?.getSymbol() ?? t.getSymbol();
-      const declaration = owner?.declarations?.[0] ?? t.aliasSymbol?.declarations?.[0] ?? t.root?.node;
+      const info = typeDeclaration(t);
+      const { owner, declaration } = info;
       // The checker can clone recursive generics. A class declaration also
       // names two distinct shapes: the instance and its static side.
       const active = owner?.flags & ts.SymbolFlags.Class && t.objectFlags & ts.ObjectFlags.Anonymous
         ? activeStaticDeclarations : activeDeclarations;
       if (declaration && active.has(declaration)) {
-        typeArguments(t);
+        typeArguments(t, info);
         return;
       }
       seenTypes.add(t);
       if (declaration) active.add(declaration);
       try {
-        walkType(t, owner);
+        walkType(t, info);
       } finally {
         if (declaration) active.delete(declaration);
       }
     }
-    function walkType(t, owner) {
+    function walkType(t, info) {
       symbol(t.aliasSymbol);
-      symbol(owner);
-      typeArguments(t);
+      symbol(info.owner);
+      typeArguments(t, info);
       if (t.isUnionOrIntersection()) { for (const sub of t.types) type(sub); }
+      if (info.bound) return;
       if (t.flags & ts.TypeFlags.TypeParameter) {
-        if (boundDeclaration(t, owner)) return;
         const constraint = checker.getBaseConstraintOfType(t);
         if (constraint) type(constraint);
       }
-      if (boundDeclaration(t, owner)) return;
       if (t.flags & ts.TypeFlags.IndexedAccess) { type(t.objectType); type(t.indexType); }
       if (t.flags & ts.TypeFlags.Index) type(t.type);
       if (t.flags & ts.TypeFlags.Conditional) { type(t.checkType); type(t.extendsType); }

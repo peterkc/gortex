@@ -324,6 +324,10 @@ class Owner { output!: ReturnType<typeof f>; }`],
   ["ReturnType without user any", "correct", `declare function f(): number;
 interface Target { output: number }
 class Owner { output!: ReturnType<typeof f>; }`],
+  ["generic ReturnType without user any", "correct", `interface Target { output: number }
+class Owner<T extends () => number> { output!: ReturnType<T> }`],
+  ["generic ReturnType with user any", "undecidable", `interface Target { output: number }
+class Owner<T extends () => any> { output!: ReturnType<T> }`],
   ["Parameters with user any", "undecidable", `declare function f(input: any): void;
 interface Target { inputs: [number] }
 class Owner { inputs!: Parameters<typeof f>; }`],
@@ -396,6 +400,17 @@ for (const [label, mapper, blocker] of [
     assert(verdict.combinations.some((v) => v.evidence.owner.blockers.includes(blocker)));
   });
 }
+
+test("ignores a bound conditional's intrinsic any extends operand", () => {
+  const deps = new Map([
+    [`${nodeRoot}/package.json`, Buffer.from('{"name":"@types/node","version":"22.20.1","types":"index.d.ts"}')],
+    [`${nodeRoot}/index.d.ts`, Buffer.from("export type BoundResult<T> = T extends any ? number : never;")],
+  ]);
+  const { verdict } = declared(`import { BoundResult } from 'node';
+interface Target { output: number }
+class Owner<T extends () => number> { output!: BoundResult<T> }`, deps, ["node"]);
+  assert.equal(verdict.verdict, "correct");
+});
 
 function boundFiles(nodeFile = "import { Request } from 'undici-types'; export interface AbortSignal { request: Request; opaque: any }") {
   return new Map([
