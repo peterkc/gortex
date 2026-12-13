@@ -11,8 +11,11 @@ const { compiler, compilerProblems, checkNodeControls, endpointDeclarationFiles,
   makeScorer, scoreCapture, compare } = require("./oracle.cjs");
 
 const fixture = path.join(__dirname, "fixture");
-const { cut, ...seed } = require("./fixture-capture.json");
-const baseline = { ...seed, cuts: ["native", "rebuild-selected", "rebuild-reopened"].map((name) => ({ ...structuredClone(cut), name })) };
+const { cut, rebuild, ...seed } = require("./fixture-capture.json");
+const baseline = { ...seed, cuts: [
+  { ...structuredClone(cut), name: "native" },
+  ...["rebuild-selected", "rebuild-reopened"].map((name) => ({ ...structuredClone(cut), ...structuredClone(rebuild), name })),
+] };
 const compilerRoot = process.env.TS_CAPTURE_TYPESCRIPT_ROOT;
 const input = "owner.ts::Input";
 const editor = "owner.ts::Editor";
@@ -103,8 +106,8 @@ const badCaptures = [
   ["manifest digest", (c) => { c.manifest_sha256 = "bad-digest"; }, /bad-digest/],
   ["unbound admitted file", (c) => { c.cuts[0].files[0].sha256 = "wrong"; }, /unbound admitted file/],
   ["incomplete export row", (c) => { delete c.cuts[0].implements.endpoints[target]; }, /incomplete export row/],
-  ["changed reopened witness", (c) => { c.cuts[2].witness.stage = "wrong-stage"; }, /wrong-stage/],
-  ["changed reopened publication", (c) => { c.cuts[2].publication.publication = "wrong-publication"; }, /wrong-publication/],
+  ["changed reopened witness", (c) => { c.cuts[2].witness.Stage = "wrong-stage"; }, /wrong-stage/],
+  ["changed reopened publication", (c) => { c.cuts[2].publication.EventID = "wrong-publication"; }, /wrong-publication/],
   ["changed reopened implements export", (c) => { c.cuts[2].implements.rows[0].confidence_bits = "wrong-bits"; }, /wrong-bits/],
   ["changed reopened file ledger", (c) => { c.cuts[2].files.reverse(); }, /Expected values to be strictly deep-equal/],
 ];
@@ -290,6 +293,12 @@ interface Target { node: TreeNode<number> }
 class Owner { node!: LocalNode<number> }`],
   ["recursive class static side", `interface Target { link: { constructorType: { leak: number } } }
 class Owner { static leak: any; link: Owner = this; constructorType: typeof Owner = Owner; }`],
+  ["extracted bound method", `interface Target { lookup(): (k: string) => number | undefined }
+class Owner { lookup() { return new Map<string, any>().get; } }`],
+  ["recursive generic alias argument", `type LocalNode<T> = { value: T; parent: LocalNode<any> };
+type TreeNode<T> = { value: T; parent: TreeNode<T> };
+interface Target { node: TreeNode<number> }
+class Owner { node!: LocalNode<number> }`],
 ];
 for (const [label, body, deps, types] of maskingCases) {
   test(`withholds an any-masked pair through ${label}`, () => {
