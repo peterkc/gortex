@@ -49,6 +49,28 @@ function checkedFiles(directory, expected) {
   return files;
 }
 
+function declarationInventory(program, deps) {
+  const inventory = [];
+  for (const source of program.getSourceFiles()) {
+    if (!/(^|\/)(@types\/node|undici-types)\//.test(source.fileName)) continue;
+    const owner = [...packages].find(([dir]) => under(source.fileName, dir));
+    assert(owner && deps.has(source.fileName), `unbound type package file: ${source.fileName}`);
+    inventory.push({ file: source.fileName, version: owner[1], sha256: sha(deps.get(source.fileName)) });
+  }
+  return inventory.sort((a, b) => cmp(a.file, b.file));
+}
+
+function compilerProblems(identity, fixture) {
+  const problems = [];
+  if (identity.declaration_diagnostic_count || identity.program_diagnostics.length) {
+    problems.push("compiler program or bound declaration diagnostics");
+  }
+  if (!fixture && [...packages.keys()].some((dir) => !identity.declaration_files.some((f) => under(f.file, dir)))) {
+    problems.push("missing bound declaration package in the program");
+  }
+  return problems;
+}
+
 function compiler(typescriptRoot, corpus, deps) {
   assert(path.isAbsolute(typescriptRoot), "TypeScript root must be absolute");
   const pin = fs.readFileSync(path.join(__dirname, "ts-toolchain.json"));
@@ -123,14 +145,7 @@ function compiler(typescriptRoot, corpus, deps) {
   }
   const program = create(config.options);
   const strict = create({ ...config.options, skipLibCheck: false });
-  const inventory = [];
-  for (const source of program.getSourceFiles()) {
-    if (!/(^|\/)(@types\/node|undici-types)\//.test(source.fileName)) continue;
-    const owner = [...packages].find(([dir]) => under(source.fileName, dir));
-    assert(owner && deps.has(source.fileName), `unbound type package file: ${source.fileName}`);
-    inventory.push({ file: source.fileName, version: owner[1], sha256: sha(deps.get(source.fileName)) });
-  }
-  inventory.sort((a, b) => cmp(a.file, b.file));
+  const inventory = declarationInventory(program, deps);
   const declarations = [];
   for (const file of strict.getSourceFiles()) {
     if (![...packages.keys()].some((dir) => under(file.fileName, dir))) continue;
@@ -195,8 +210,10 @@ function indexDeclarations(ts, program, decls) {
   return { resolve, byID };
 }
 
-function makeScorer(ts, program, declarations) {
+function makeScorer(ts, program, declarations, inventory = []) {
   const checker = program.getTypeChecker();
+  const boundPackages = new Map(inventory.map((row) => [row.file, row]));
+  const isBound = (file) => under(file, lib) || boundPackages.has(file);
   const diagnostics = new Map();
   function fileDiagnostics(file) {
     if (!diagnostics.has(file)) {
@@ -209,8 +226,10 @@ function makeScorer(ts, program, declarations) {
     const locations = new Map();
     const blockers = new Set();
     const diagnosticSites = new Map();
+    const activeDeclarations = new Set();
     const seenTypes = new Set();
     const seenSymbols = new Set();
+    const boundFiles = new Map();
     function inspect(node, whole = false) {
       if (!node) return;
       const file = node.getSourceFile();
@@ -218,6 +237,9 @@ function makeScorer(ts, program, declarations) {
       const own = node.body && !whole && !ts.isTypeLiteralNode(node) ? node.body.getStart(file) : end;
       const item = { file: file.fileName, start, end: own };
       locations.set(JSON.stringify(item), item);
+      const bound = boundPackages.get(file.fileName);
+      if (bound) boundFiles.set(bound.file, bound);
+      if (isBound(file.fileName)) return;
       for (const d of fileDiagnostics(file)) {
         if (d.start < own && start < d.start + Math.max(1, d.length ?? 0)) {
           diagnosticSites.set(JSON.stringify(diagSite(d)), diagSite(d));
@@ -252,10 +274,22 @@ function makeScorer(ts, program, declarations) {
     function type(t) {
       if (!t) { blockers.add("missing-type"); return; }
       if (seenTypes.has(t)) return;
-      seenTypes.add(t);
       if (t.flags & ts.TypeFlags.Any) { blockers.add("any-or-recovery"); return; }
+      const owner = t.target?.getSymbol() ?? t.getSymbol();
+      const declaration = owner?.declarations?.[0] ?? t.aliasSymbol?.declarations?.[0] ?? t.root?.node;
+      // The checker can clone a recursive generic's types but not its declarations.
+      if (declaration && activeDeclarations.has(declaration)) return;
+      seenTypes.add(t);
+      if (declaration) activeDeclarations.add(declaration);
+      try {
+        walkType(t, owner);
+      } finally {
+        if (declaration) activeDeclarations.delete(declaration);
+      }
+    }
+    function walkType(t, owner) {
       symbol(t.aliasSymbol);
-      symbol(t.getSymbol());
+      symbol(owner);
       for (const arg of t.aliasTypeArguments ?? []) type(arg);
       if (t.isUnionOrIntersection()) { for (const sub of t.types) type(sub); }
       if (t.flags & ts.TypeFlags.TypeParameter) {
@@ -269,6 +303,9 @@ function makeScorer(ts, program, declarations) {
       if (t.flags & ts.TypeFlags.TemplateLiteral) { for (const part of t.types) type(part); }
       if (!(t.flags & ts.TypeFlags.Object)) return;
       if (t.objectFlags & ts.ObjectFlags.Reference) for (const arg of checker.getTypeArguments(t)) type(arg);
+      // Bound declarations are leaves. Their actual type arguments above can still be unproved.
+      const sites = owner?.declarations ?? [];
+      if (sites.length && sites.every((d) => isBound(d.getSourceFile().fileName))) return;
       for (const p of checker.getPropertiesOfType(t)) property(p);
       for (const s of t.getCallSignatures()) signature(s);
       for (const s of t.getConstructSignatures()) signature(s);
@@ -284,7 +321,7 @@ function makeScorer(ts, program, declarations) {
     function evidence() {
       return { locations: [...locations.values()].sort((a, b) => cmp(a.file, b.file) || a.start - b.start || a.end - b.end),
         diagnostics: [...diagnosticSites.values()].sort((a, b) => cmp(a.file, b.file) || a.start - b.start || a.code - b.code),
-        blockers: [...blockers].sort() };
+        blockers: [...blockers].sort(), boundFiles: [...boundFiles.values()].sort((a, b) => cmp(a.file, b.file)) };
     }
     return { bases, property, signature, type, evidence };
   }
@@ -292,19 +329,21 @@ function makeScorer(ts, program, declarations) {
   function comparison(from, to) {
     const left = checker.getDeclaredTypeOfSymbol(from);
     const right = checker.getDeclaredTypeOfSymbol(to);
-    const proof = support();
-    proof.bases(left);
-    proof.bases(right);
+    const owner = support(), iface = support();
+    owner.bases(left);
+    iface.bases(right);
     for (const p of checker.getPropertiesOfType(right)) {
       const actual = checker.getPropertyOfType(left, p.name);
-      if (actual) { proof.property(p); proof.property(actual); }
-      else if (!(p.flags & ts.SymbolFlags.Optional)) proof.property(p);
+      if (actual) { iface.property(p); owner.property(actual); }
+      else if (!(p.flags & ts.SymbolFlags.Optional)) iface.property(p);
     }
-    const structural = [left, right].map((t) => [t.getCallSignatures(), t.getConstructSignatures(), checker.getIndexInfosOfType(t)]);
-    if (structural[1].some((group) => group.length > 0)) { proof.type(left); proof.type(right); }
-    const evidence = proof.evidence();
+    if (right.getCallSignatures().length || right.getConstructSignatures().length || checker.getIndexInfosOfType(right).length) {
+      owner.type(left);
+      iface.type(right);
+    }
+    const evidence = { owner: owner.evidence(), interface: iface.evidence() };
     const assignable = checker.isTypeAssignableTo(left, right);
-    if (determinate(evidence)) return { verdict: assignable ? "correct" : "wrong", ...evidence };
+    if (Object.values(evidence).every(determinate)) return { verdict: assignable ? "correct" : "wrong", evidence };
     if (!assignable) {
       // A mismatch of the effective zero-argument method returns can prove
       // rejection without trusting errors elsewhere on either endpoint.
@@ -319,10 +358,10 @@ function makeScorer(ts, program, declarations) {
         witness.signature(a[0]);
         witness.signature(b[0]);
         const inspected = witness.evidence();
-        if (determinate(inspected)) return { verdict: "wrong", witness: prop.name, ...inspected };
+        if (determinate(inspected)) return { verdict: "wrong", evidence, witness: { member: prop.name, ...inspected } };
       }
     }
-    return { verdict: "undecidable", ...evidence };
+    return { verdict: "undecidable", evidence };
   }
   function score(from, to) {
     const owners = declarations.resolve(from, "class");
@@ -488,6 +527,19 @@ function rebuildCandidateDelta(capture, nativeSet, reconstruction) {
   });
 }
 
+function nativeReplayDelta(nativeIDs, emittedIDs) {
+  const candidates = new Set(nativeIDs);
+  const emitted = new Set(emittedIDs);
+  return { candidate_only: [...candidates].filter((id) => !emitted.has(id)).sort(),
+    emitted_only: [...emitted].filter((id) => !candidates.has(id)).sort() };
+}
+
+function uncountedTSCandidates(inputs) {
+  const pairs = pairCandidates(inputs, (from, to) => (from.language === "typescript" || to.language === "typescript" ||
+    tsFile(from.file) || tsFile(to.file)) && !tsPair(from, to));
+  return [...pairs].sort(([a], [b]) => cmp(a, b)).map(([pair, row]) => ({ pair, ...row }));
+}
+
 function nativeCandidateIDs(native) {
   return [...native].filter(([, row]) => !row.suppressed).map(([id]) => id).sort();
 }
@@ -578,12 +630,19 @@ function scoreCapture(capture, declarations, scorer, arm, fixture) {
       origins: Object.fromEntries([...origins].sort(([a], [b]) => cmp(a, b))), rows: rows.length, anomalies, explicit,
       outside_native_candidates: outsideNative, controls: controlRows };
   });
+  const replayDelta = arm === "before" ? nativeReplayDelta(nativeIDs, Object.keys(cuts[0].pairs)) : null;
+  if (replayDelta && (replayDelta.candidate_only.length || replayDelta.emitted_only.length)) {
+    problems.push("before Native replay disagrees with emitted pairs");
+  }
   assert.deepEqual(cuts[1].pairs, cuts[2].pairs, "reopened pair set changed");
   assert.deepEqual(cuts[1].origins, cuts[2].origins, "reopened origins changed");
   return { cuts, problems, ledger: Object.fromEntries([...ledger].sort(([a], [b]) => cmp(a, b))),
     candidates: {
       count: arm === "before" ? nativeIDs.length : null,
       count_source: countSource,
+      native_emission_delta: replayDelta,
+      uncounted_ts_candidates: { native: uncountedTSCandidates(capture.native_inputs),
+        rebuild_diagnostic: uncountedTSCandidates(capture.rebuild_selected_inputs) },
       source_declaration_pairs: historical, source_ids: uniqueHistorical, native_ids: nativeIDs,
       source_only: uniqueHistorical.filter((p) => !nativeSet.has(p)).map((id) => {
         const facts = settledPairFacts(capture.native_inputs, id);
@@ -635,12 +694,57 @@ function validateCapture(capture, manifest, manifestSHA) {
   }
 }
 
+function checkNodeControls(declarations, scorer, result, arm, problems) {
+  const cases = [
+    ["packages/coding-agent/src/modes/agent-connection/in-process-agent-connection.ts::InProcessAgentConnection", "packages/coding-agent/src/modes/rpc/rpc-mode.ts::RpcModeConnectionOptions", "bindHeadlessExtensions"],
+    ["packages/tui/src/components/cancellable-loader.ts::CancellableLoader", "packages/coding-agent/src/modes/interactive/components/centered-overlay.ts::InputHandler", "signal"],
+  ];
+  function endpoint(id) {
+    const d = declarations.byID.get(id)?.[0]?.source;
+    return d && { id, repo: "", file: d.file, name: d.name, kind: d.kind === "interface_declaration" ? "interface" : "type",
+      language: "typescript", line: d.line, end_line: d.end_line };
+  }
+  return cases.map(([from, to, member], i) => {
+    const verdict = scorer.score(endpoint(from), endpoint(to));
+    const signals = scorer.nodeSignal(from, member);
+    const label = verdict.verdict;
+    if (!signals.length || (label !== "correct" && !(i === 1 && label === "wrong"))) {
+      problems.push(`unsupported Node control: ${from}`);
+    }
+    const id = key(from, to);
+    const observed = i === 1 && arm === "before" ? result.candidates.native_ids.includes(id) ||
+      result.cuts.some((cut) => Object.hasOwn(cut.origins, id)) : null;
+    if (observed === false) problems.push(`tui Node control not named in the before capture: ${id}`);
+    return { from, to, member, verdict, signals, observed_before: observed };
+  });
+}
+
+function endpointDeclarationFiles(verdicts) {
+  const byFile = new Map();
+  for (const row of verdicts) {
+    for (const [endpoint, side] of [[row.from, "owner"], [row.to, "interface"]]) {
+      if (!endpoint) continue;
+      const inventory = byFile.get(endpoint.file) ?? new Map();
+      for (const combination of row.combinations) {
+        for (const file of combination.evidence[side].boundFiles) inventory.set(file.file, file);
+      }
+      byFile.set(endpoint.file, inventory);
+    }
+  }
+  return Object.fromEntries([...byFile].sort(([a], [b]) => cmp(a, b)).map(([file, inventory]) =>
+    [file, [...inventory.values()].sort((a, b) => cmp(a.file, b.file))]));
+}
+
+function checkNodeEnvironment() {
+  assert(process.env.NODE_OPTIONS === undefined && process.env.NODE_PATH === undefined, "ambient Node options or paths are not allowed");
+}
+
 function runCapture(args) {
   const [mode, arm, corpusRoot, captureDir, tsRoot, nodeRoot, undiciRoot, rosterFile, rosterSHA] = args;
   const fixture = mode === "fixture";
   assert(fixture ? args.length === 5 : mode === "pilot" && args.length === 9, "expected fixture|pilot, before|after, corpus, output, TypeScript root, and pilot declaration inputs");
   assert(["before", "after"].includes(arm));
-  assert(!process.env.NODE_OPTIONS && !process.env.NODE_PATH, "ambient Node options or paths are not allowed");
+  checkNodeEnvironment();
   const manifestRaw = fs.readFileSync(path.join(__dirname, fixture ? "fixture-manifest.json" : "pilot-manifest.json"));
   const manifestSHA = sha(manifestRaw);
   if (!fixture) assert.equal(manifestSHA, "66a68a5eb8cadde3353e85791ae1dbf33b750fa1e55331ae3cb0fc443b87e3f0");
@@ -659,33 +763,15 @@ function runCapture(args) {
   }
   const { ts, program, identity } = compiler(tsRoot, corpus, deps);
   const declarations = indexDeclarations(ts, program, capture.declarations);
-  const scorer = makeScorer(ts, program, declarations);
+  const scorer = makeScorer(ts, program, declarations, identity.declaration_files);
   const result = scoreCapture(capture, declarations, scorer, arm, fixture);
   const problems = result.problems;
-  if (identity.declaration_diagnostic_count || identity.program_diagnostics.length) problems.push("compiler program or bound declaration diagnostics");
-  const ambient = [];
-  if (!fixture) {
-    const inventory = identity.declaration_files;
-    if ([...packages.keys()].some((dir) => !inventory.some((f) => under(f.file, dir)))) problems.push("missing bound declaration package in the program");
-    const cases = [
-      ["packages/coding-agent/src/modes/agent-connection/in-process-agent-connection.ts::InProcessAgentConnection", "packages/coding-agent/src/modes/rpc/rpc-mode.ts::RpcModeConnectionOptions", "bindHeadlessExtensions"],
-      ["packages/tui/src/components/cancellable-loader.ts::CancellableLoader", "packages/coding-agent/src/modes/interactive/components/centered-overlay.ts::InputHandler", "signal"],
-    ];
-    for (const [from, to, member] of cases) {
-      const endpoint = (id) => {
-        const d = declarations.byID.get(id)?.[0]?.source;
-        return d && { id, repo: "", file: d.file, name: d.name, kind: d.kind === "interface_declaration" ? "interface" : "type",
-          language: "typescript", line: d.line, end_line: d.end_line };
-      };
-      const verdict = scorer.score(endpoint(from), endpoint(to));
-      const signals = scorer.nodeSignal(from, member);
-      ambient.push({ from, to, member, verdict, signals });
-      if (verdict.verdict !== "correct" || signals.length === 0) problems.push(`unsupported Node control: ${from}`);
-    }
-  }
+  problems.push(...compilerProblems(identity, fixture));
+  const ambient = fixture ? [] : checkNodeControls(declarations, scorer, result, arm, problems);
+  const endpoint_declaration_files = endpointDeclarationFiles([...Object.values(result.ledger), ...ambient.map((r) => r.verdict)]);
   write(path.join(captureDir, "verdicts.json"), { schema: "typescript-implements-verdicts/v1", mode, arm,
     manifest_sha256: manifestSHA, capture_sha256: sha(captureRaw), declaration_roster_sha256: rosterSHA,
-    identity, ambient, ...result, pass: problems.length === 0 });
+    timing: capture.timing, identity, ambient, endpoint_declaration_files, ...result, pass: problems.length === 0 });
   if (problems.length) {
     for (const problem of problems) console.error(problem);
     process.exitCode = 1;
@@ -735,6 +821,11 @@ function compare(beforeDir, afterDir, summaryFile) {
       const inferredIDs = [...new Set(rawCut.implements.rows.filter((r) => r.meta?.via === inferred &&
         tsPair(rawCut.implements.endpoints[r.from], rawCut.implements.endpoints[r.to])).map((r) => key(r.from, r.to)))].sort();
       assert.deepEqual(Object.keys(c.pairs).sort(), inferredIDs);
+      if (c.name === "native") {
+        const mismatch = arm === "before" ? nativeReplayDelta(nativeIDs, inferredIDs) : null;
+        assert.deepEqual(report.candidates.native_emission_delta, mismatch);
+        assert(!mismatch || (mismatch.candidate_only.length === 0 && mismatch.emitted_only.length === 0), "before Native replay disagrees with emitted pairs");
+      }
       const outsideNative = outsideNativePairs(arm, c.name, inferredIDs, nativeSet, delta);
       assert.deepEqual(c.outside_native_candidates, outsideNative);
       assert(outsideNative.every((row) => row.reason !== "unexplained"));
@@ -772,8 +863,13 @@ function compare(beforeDir, afterDir, summaryFile) {
   write(summaryFile, { mode: before.report.mode, cuts, ledger: merged, candidates: before.report.candidates });
 }
 
-const args = process.argv.slice(2);
-if (args[0] === "compare") {
-  assert.equal(args.length, 4, "expected compare BEFORE_DIR AFTER_DIR SUMMARY_FILE");
-  compare(...args.slice(1));
-} else runCapture(args);
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  if (args[0] === "compare") {
+    checkNodeEnvironment();
+    assert.equal(args.length, 4, "expected compare BEFORE_DIR AFTER_DIR SUMMARY_FILE");
+    compare(...args.slice(1));
+  } else runCapture(args);
+}
+
+module.exports = { compiler, compilerProblems, checkNodeControls, endpointDeclarationFiles, indexDeclarations, makeScorer, scoreCapture, compare };

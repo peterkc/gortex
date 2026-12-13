@@ -1,0 +1,755 @@
+{
+  "schema": "typescript-implements-capture/v1",
+  "manifest": {
+    "corpus": "fixture",
+    "file_count": 4,
+    "files": {
+      "owner.ts": "f3a3ba79dea6abf8dccece4edc8653b1b135599b1dfbfa0e7dae73071a7737c6",
+      "package.json": "b0fe373c568a8814d2146fc2795d6bf288fb799fb9cb4b081cee77eb2766b951",
+      "target.ts": "f835b7a237ef1e2380e63ccb009623e12bf7b78be6e0e0110f68aa9952aa7fb2",
+      "tsconfig.json": "3cfa3c8f69fcbc92caae8aeb81d6dc6387e071b825b4dd5624798e2075c1a59b"
+    }
+  },
+  "manifest_sha256": "bdb76f9895166a7b45ca4e36f6f271f8218163e9bd1b4f3d128e5daedbb02131",
+  "declarations": [
+    {
+      "file": "owner.ts",
+      "name": "Editor",
+      "kind": "class_declaration",
+      "start": 48,
+      "end": 244,
+      "name_start": 54,
+      "line": 2,
+      "end_line": 6,
+      "methods": [
+        "cursor",
+        "mark",
+        "nested",
+        "render"
+      ]
+    },
+    {
+      "file": "owner.ts",
+      "name": "Input",
+      "kind": "class_declaration",
+      "start": 252,
+      "end": 298,
+      "name_start": 258,
+      "line": 7,
+      "end_line": 7,
+      "methods": [
+        "cursor"
+      ]
+    },
+    {
+      "file": "target.ts",
+      "name": "Target",
+      "kind": "interface_declaration",
+      "start": 7,
+      "end": 44,
+      "name_start": 17,
+      "line": 1,
+      "end_line": 1,
+      "methods": [
+        "cursor"
+      ]
+    },
+    {
+      "file": "target.ts",
+      "name": "Component",
+      "kind": "interface_declaration",
+      "start": 52,
+      "end": 92,
+      "name_start": 62,
+      "line": 2,
+      "end_line": 2,
+      "methods": [
+        "render"
+      ]
+    },
+    {
+      "file": "target.ts",
+      "name": "Nested",
+      "kind": "interface_declaration",
+      "start": 100,
+      "end": 136,
+      "name_start": 110,
+      "line": 3,
+      "end_line": 3,
+      "methods": [
+        "mark"
+      ]
+    }
+  ],
+  "native_inputs": {
+    "boundary": "native-pre-inference",
+    "projection": "compact",
+    "owners": {
+      "owner.ts::Editor": {
+        "id": "owner.ts::Editor",
+        "repo": "",
+        "file": "owner.ts",
+        "name": "Editor",
+        "kind": "type",
+        "language": "typescript",
+        "flavor": "class",
+        "line": 2,
+        "end_line": 6,
+        "column": 0,
+        "end_column": 0
+      },
+      "owner.ts::Input": {
+        "id": "owner.ts::Input",
+        "repo": "",
+        "file": "owner.ts",
+        "name": "Input",
+        "kind": "type",
+        "language": "typescript",
+        "flavor": "class",
+        "line": 7,
+        "end_line": 7,
+        "column": 0,
+        "end_column": 0
+      },
+      "target.ts::Component": {
+        "id": "target.ts::Component",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Component",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 2,
+        "end_line": 2,
+        "column": 0,
+        "end_column": 0
+      },
+      "target.ts::Nested": {
+        "id": "target.ts::Nested",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Nested",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 3,
+        "end_line": 3,
+        "column": 0,
+        "end_column": 0
+      },
+      "target.ts::Target": {
+        "id": "target.ts::Target",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Target",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 1,
+        "end_line": 1,
+        "column": 0,
+        "end_column": 0
+      }
+    },
+    "interface_methods": {
+      "target.ts::Component": [
+        "render"
+      ],
+      "target.ts::Nested": [
+        "mark"
+      ],
+      "target.ts::Target": [
+        "cursor"
+      ]
+    },
+    "member_methods": {
+      "owner.ts::Editor": [
+        {
+          "MethodID": "owner.ts::Editor.cursor",
+          "Name": "cursor"
+        },
+        {
+          "MethodID": "owner.ts::Editor.mark",
+          "Name": "mark"
+        },
+        {
+          "MethodID": "owner.ts::Editor.nested",
+          "Name": "nested"
+        },
+        {
+          "MethodID": "owner.ts::Editor.render",
+          "Name": "render"
+        }
+      ],
+      "owner.ts::Input": [
+        {
+          "MethodID": "owner.ts::Input.cursor",
+          "Name": "cursor"
+        }
+      ]
+    },
+    "existing_implements": {
+      "endpoints": {},
+      "rows": [
+        {
+          "kind": "implements",
+          "from": "owner.ts::Editor",
+          "to": "target.ts::Component",
+          "file_path": "owner.ts",
+          "line": 2,
+          "meta": {
+            "ref_context": "inherit"
+          }
+        }
+      ]
+    },
+    "membership": [
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Editor.cursor",
+        "to": "owner.ts::Editor",
+        "file_path": "owner.ts",
+        "line": 3
+      },
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Editor.mark",
+        "to": "owner.ts::Editor",
+        "file_path": "owner.ts",
+        "line": 5
+      },
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Editor.nested",
+        "to": "owner.ts::Editor",
+        "file_path": "owner.ts",
+        "line": 5
+      },
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Editor.render",
+        "to": "owner.ts::Editor",
+        "file_path": "owner.ts",
+        "line": 4
+      },
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Input.cursor",
+        "to": "owner.ts::Input",
+        "file_path": "owner.ts",
+        "line": 7
+      }
+    ]
+  },
+  "rebuild_file_graph_inputs": {
+    "boundary": "rebuild-file-graph",
+    "projection": "file-graph-raw",
+    "owners": {
+      "target.ts::Component": {
+        "id": "target.ts::Component",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Component",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 2,
+        "end_line": 2,
+        "column": 0,
+        "end_column": 0
+      },
+      "target.ts::Nested": {
+        "id": "target.ts::Nested",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Nested",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 3,
+        "end_line": 3,
+        "column": 0,
+        "end_column": 0
+      },
+      "target.ts::Target": {
+        "id": "target.ts::Target",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Target",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 1,
+        "end_line": 1,
+        "column": 0,
+        "end_column": 0
+      }
+    },
+    "interface_methods": {
+      "target.ts::Component": [
+        "render"
+      ],
+      "target.ts::Nested": [
+        "mark"
+      ],
+      "target.ts::Target": [
+        "cursor"
+      ]
+    },
+    "member_methods": null,
+    "existing_implements": {
+      "endpoints": {},
+      "rows": []
+    },
+    "membership": []
+  },
+  "rebuild_selected_inputs": {
+    "boundary": "rebuild-selected-post-inference",
+    "projection": "selected-compact",
+    "owners": {
+      "owner.ts::Editor": {
+        "id": "owner.ts::Editor",
+        "repo": "",
+        "file": "owner.ts",
+        "name": "Editor",
+        "kind": "type",
+        "language": "typescript",
+        "flavor": "class",
+        "line": 2,
+        "end_line": 6,
+        "column": 0,
+        "end_column": 0
+      },
+      "owner.ts::Input": {
+        "id": "owner.ts::Input",
+        "repo": "",
+        "file": "owner.ts",
+        "name": "Input",
+        "kind": "type",
+        "language": "typescript",
+        "flavor": "class",
+        "line": 7,
+        "end_line": 7,
+        "column": 0,
+        "end_column": 0
+      },
+      "target.ts::Component": {
+        "id": "target.ts::Component",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Component",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 2,
+        "end_line": 2,
+        "column": 0,
+        "end_column": 0
+      },
+      "target.ts::Nested": {
+        "id": "target.ts::Nested",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Nested",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 3,
+        "end_line": 3,
+        "column": 0,
+        "end_column": 0
+      },
+      "target.ts::Target": {
+        "id": "target.ts::Target",
+        "repo": "",
+        "file": "target.ts",
+        "name": "Target",
+        "kind": "interface",
+        "language": "typescript",
+        "flavor": "interface",
+        "line": 1,
+        "end_line": 1,
+        "column": 0,
+        "end_column": 0
+      }
+    },
+    "interface_methods": {
+      "target.ts::Component": [
+        "render"
+      ],
+      "target.ts::Nested": [
+        "mark"
+      ],
+      "target.ts::Target": [
+        "cursor"
+      ]
+    },
+    "member_methods": {
+      "owner.ts::Editor": [
+        {
+          "MethodID": "owner.ts::Editor.cursor",
+          "Name": "cursor"
+        },
+        {
+          "MethodID": "owner.ts::Editor.mark",
+          "Name": "mark"
+        },
+        {
+          "MethodID": "owner.ts::Editor.nested",
+          "Name": "nested"
+        },
+        {
+          "MethodID": "owner.ts::Editor.render",
+          "Name": "render"
+        }
+      ],
+      "owner.ts::Input": [
+        {
+          "MethodID": "owner.ts::Input.cursor",
+          "Name": "cursor"
+        }
+      ]
+    },
+    "existing_implements": {
+      "endpoints": {},
+      "rows": [
+        {
+          "kind": "implements",
+          "from": "owner.ts::Editor",
+          "to": "target.ts::Component",
+          "file_path": "owner.ts",
+          "line": 2,
+          "meta": {
+            "ref_context": "inherit"
+          }
+        },
+        {
+          "kind": "implements",
+          "from": "owner.ts::Editor",
+          "to": "target.ts::Nested",
+          "file_path": "owner.ts",
+          "line": 2,
+          "meta": {
+            "via": "method-set-inference"
+          }
+        },
+        {
+          "kind": "implements",
+          "from": "owner.ts::Editor",
+          "to": "target.ts::Target",
+          "file_path": "owner.ts",
+          "line": 2,
+          "meta": {
+            "via": "method-set-inference"
+          }
+        },
+        {
+          "kind": "implements",
+          "from": "owner.ts::Input",
+          "to": "target.ts::Target",
+          "file_path": "owner.ts",
+          "line": 7,
+          "meta": {
+            "via": "method-set-inference"
+          }
+        }
+      ]
+    },
+    "membership": [
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Editor.cursor",
+        "to": "owner.ts::Editor",
+        "file_path": "owner.ts",
+        "line": 3
+      },
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Editor.mark",
+        "to": "owner.ts::Editor",
+        "file_path": "owner.ts",
+        "line": 5
+      },
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Editor.nested",
+        "to": "owner.ts::Editor",
+        "file_path": "owner.ts",
+        "line": 5
+      },
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Editor.render",
+        "to": "owner.ts::Editor",
+        "file_path": "owner.ts",
+        "line": 4
+      },
+      {
+        "kind": "member_of",
+        "from": "owner.ts::Input.cursor",
+        "to": "owner.ts::Input",
+        "file_path": "owner.ts",
+        "line": 7
+      }
+    ]
+  },
+  "rebuild_parse_offers": [
+    {
+      "file": "owner.ts",
+      "language": "typescript",
+      "nodes": [
+        {
+          "id": "owner.ts::Editor",
+          "file": "owner.ts"
+        },
+        {
+          "id": "owner.ts::Editor.cursor",
+          "file": "owner.ts"
+        },
+        {
+          "id": "owner.ts::Editor.render",
+          "file": "owner.ts"
+        },
+        {
+          "id": "owner.ts::Editor.nested",
+          "file": "owner.ts"
+        },
+        {
+          "id": "owner.ts::Editor.mark",
+          "file": "owner.ts"
+        },
+        {
+          "id": "owner.ts::Input",
+          "file": "owner.ts"
+        },
+        {
+          "id": "owner.ts::Input.cursor",
+          "file": "owner.ts"
+        }
+      ],
+      "edges": [
+        {
+          "kind": "implements",
+          "from": "owner.ts::Editor",
+          "to": "unresolved::Component",
+          "file_path": "owner.ts",
+          "line": 2
+        },
+        {
+          "kind": "member_of",
+          "from": "owner.ts::Editor.cursor",
+          "to": "owner.ts::Editor",
+          "file_path": "owner.ts",
+          "line": 3
+        },
+        {
+          "kind": "member_of",
+          "from": "owner.ts::Editor.mark",
+          "to": "owner.ts::Editor",
+          "file_path": "owner.ts",
+          "line": 5
+        },
+        {
+          "kind": "member_of",
+          "from": "owner.ts::Editor.nested",
+          "to": "owner.ts::Editor",
+          "file_path": "owner.ts",
+          "line": 5
+        },
+        {
+          "kind": "member_of",
+          "from": "owner.ts::Editor.render",
+          "to": "owner.ts::Editor",
+          "file_path": "owner.ts",
+          "line": 4
+        },
+        {
+          "kind": "member_of",
+          "from": "owner.ts::Input.cursor",
+          "to": "owner.ts::Input",
+          "file_path": "owner.ts",
+          "line": 7
+        }
+      ]
+    },
+    {
+      "file": "package.json",
+      "language": "json",
+      "nodes": [],
+      "edges": []
+    },
+    {
+      "file": "target.ts",
+      "language": "typescript",
+      "nodes": [
+        {
+          "id": "target.ts::Target",
+          "file": "target.ts"
+        },
+        {
+          "id": "target.ts::Component",
+          "file": "target.ts"
+        },
+        {
+          "id": "target.ts::Nested",
+          "file": "target.ts"
+        }
+      ],
+      "edges": []
+    },
+    {
+      "file": "tsconfig.json",
+      "language": "json",
+      "nodes": [],
+      "edges": []
+    }
+  ],
+  "index_config": {
+    "workers": 2
+  },
+  "timing": {
+    "native_index_and_drain_seconds": 1,
+    "rebuild_selected_seconds": 2,
+    "rebuild_reopen_read_seconds": 0.01
+  },
+  "cut": {
+    "files": [
+      {
+        "path": "owner.ts",
+        "language": "typescript",
+        "sha256": "f3a3ba79dea6abf8dccece4edc8653b1b135599b1dfbfa0e7dae73071a7737c6"
+      },
+      {
+        "path": "package.json",
+        "language": "json",
+        "sha256": "b0fe373c568a8814d2146fc2795d6bf288fb799fb9cb4b081cee77eb2766b951"
+      },
+      {
+        "path": "target.ts",
+        "language": "typescript",
+        "sha256": "f835b7a237ef1e2380e63ccb009623e12bf7b78be6e0e0110f68aa9952aa7fb2"
+      },
+      {
+        "path": "tsconfig.json",
+        "language": "json",
+        "sha256": "3cfa3c8f69fcbc92caae8aeb81d6dc6387e071b825b4dd5624798e2075c1a59b"
+      }
+    ],
+    "implements": {
+      "endpoints": {
+        "owner.ts::Editor": {
+          "id": "owner.ts::Editor",
+          "repo": "",
+          "file": "owner.ts",
+          "name": "Editor",
+          "kind": "type",
+          "language": "typescript",
+          "flavor": "class",
+          "line": 2,
+          "end_line": 6,
+          "column": 0,
+          "end_column": 0
+        },
+        "owner.ts::Input": {
+          "id": "owner.ts::Input",
+          "repo": "",
+          "file": "owner.ts",
+          "name": "Input",
+          "kind": "type",
+          "language": "typescript",
+          "flavor": "class",
+          "line": 7,
+          "end_line": 7,
+          "column": 0,
+          "end_column": 0
+        },
+        "target.ts::Component": {
+          "id": "target.ts::Component",
+          "repo": "",
+          "file": "target.ts",
+          "name": "Component",
+          "kind": "interface",
+          "language": "typescript",
+          "flavor": "interface",
+          "line": 2,
+          "end_line": 2,
+          "column": 0,
+          "end_column": 0
+        },
+        "target.ts::Nested": {
+          "id": "target.ts::Nested",
+          "repo": "",
+          "file": "target.ts",
+          "name": "Nested",
+          "kind": "interface",
+          "language": "typescript",
+          "flavor": "interface",
+          "line": 3,
+          "end_line": 3,
+          "column": 0,
+          "end_column": 0
+        },
+        "target.ts::Target": {
+          "id": "target.ts::Target",
+          "repo": "",
+          "file": "target.ts",
+          "name": "Target",
+          "kind": "interface",
+          "language": "typescript",
+          "flavor": "interface",
+          "line": 1,
+          "end_line": 1,
+          "column": 0,
+          "end_column": 0
+        }
+      },
+      "rows": [
+        {
+          "from": "owner.ts::Editor",
+          "to": "target.ts::Component",
+          "kind": "implements",
+          "file_path": "owner.ts",
+          "line": 2,
+          "origin": "ast_resolved",
+          "meta": {
+            "ref_context": "inherit"
+          },
+          "confidence_bits": "0000000000000000"
+        },
+        {
+          "from": "owner.ts::Editor",
+          "to": "target.ts::Nested",
+          "kind": "implements",
+          "file_path": "owner.ts",
+          "line": 2,
+          "meta": {
+            "via": "method-set-inference"
+          },
+          "confidence_bits": "0000000000000000"
+        },
+        {
+          "from": "owner.ts::Editor",
+          "to": "target.ts::Target",
+          "kind": "implements",
+          "file_path": "owner.ts",
+          "line": 2,
+          "meta": {
+            "via": "method-set-inference"
+          },
+          "confidence_bits": "0000000000000000"
+        },
+        {
+          "from": "owner.ts::Input",
+          "to": "target.ts::Target",
+          "kind": "implements",
+          "file_path": "owner.ts",
+          "line": 7,
+          "meta": {
+            "via": "method-set-inference"
+          },
+          "confidence_bits": "0000000000000000"
+        }
+      ]
+    }
+  }
+}
