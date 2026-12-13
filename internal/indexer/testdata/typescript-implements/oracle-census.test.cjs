@@ -326,7 +326,7 @@ interface Target { output: number }
 class Owner { output!: ReturnType<typeof f>; }`],
   ["generic ReturnType without user any", "correct", `interface Target { output: number }
 class Owner<T extends () => number> { output!: ReturnType<T> }`],
-  ["generic ReturnType with user any", "undecidable", `interface Target { output: number }
+  ["generic ReturnType with any found by the constraint walk", "undecidable", `interface Target { output: number }
 class Owner<T extends () => any> { output!: ReturnType<T> }`],
   ["Parameters with user any", "undecidable", `declare function f(input: any): void;
 interface Target { inputs: [number] }
@@ -410,6 +410,14 @@ test("ignores a bound conditional's intrinsic any extends operand", () => {
 interface Target { output: number }
 class Owner<T extends () => number> { output!: BoundResult<T> }`, deps, ["node"]);
   assert.equal(verdict.verdict, "correct");
+});
+
+test("withholds a user conditional with an any extends operand", () => {
+  const { verdict } = declared(`type UserResult<T> = T extends any ? number : never;
+interface Target { output: number }
+class Owner<T extends () => number> { output!: UserResult<T> }`);
+  assert.equal(verdict.verdict, "undecidable");
+  assert(verdict.combinations.some((v) => v.evidence.owner.blockers.includes("any-or-recovery")));
 });
 
 function boundFiles(nodeFile = "import { Request } from 'undici-types'; export interface AbortSignal { request: Request; opaque: any }") {
