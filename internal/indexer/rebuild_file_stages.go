@@ -254,7 +254,7 @@ func (idx *Indexer) buildRebuildFileStages(
 					return err
 				}
 				if held {
-					for _, n := range facts.Nodes {
+					for n := range rebuildCloneReceiptNodes(facts.Nodes) {
 						if n.Kind != graph.KindFunction && n.Kind != graph.KindMethod {
 							continue
 						}
