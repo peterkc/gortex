@@ -144,6 +144,7 @@ type Server struct {
 	// rebuild reads; nil keeps the native read path.
 	pinRebuildSnapshot    func(context.Context) (RebuildSnapshotPin, error)
 	pinRebuildAllowsPilot bool
+	pinRebuildSearch      RebuildSearchOpener
 	// connSessions tracks daemon-socket connections registered as live
 	// mcp-go client sessions so server-initiated notifications reach
 	// them (ConnectSession / DisconnectSession / WithClientSession in
@@ -1501,6 +1502,7 @@ type MultiRepoOptions struct {
 	// PinRebuildAllowsPilot means the owner may return pilot-marked pins.
 	// It does not admit any request; the returned pin must still be marked.
 	PinRebuildAllowsPilot bool
+	PinRebuildSearch      RebuildSearchOpener
 	// Catalog pairs with g when this server builds its checkout lifecycle.
 	Catalog indexer.CheckoutCatalog
 	// EditAckMode is startup policy; empty inherits global config, then full.
@@ -1987,6 +1989,7 @@ func NewServer(engine *query.Engine, g graph.Store, idx *indexer.Indexer, watche
 		o := opts[0]
 		s.pinRebuildSnapshot = o.PinRebuildSnapshot
 		s.pinRebuildAllowsPilot = o.PinRebuildAllowsPilot
+		s.pinRebuildSearch = o.PinRebuildSearch
 		s.multiIndexer = o.MultiIndexer
 		s.configManager = o.ConfigManager
 		s.lifecycle = o.CheckoutLifecycle

@@ -81,6 +81,7 @@ type daemonState struct {
 	// because a test needs to join the publications the daemon started.
 	// nil when the stack installed no publisher runtime.
 	basePublisher *indexer.InitialBasePublisher
+	rebuild       *daemonRebuildRoutes
 
 	// backendPath is the graph store file this daemon actually opened, with
 	// --backend-path already resolved. Published in the daemon's runtime
@@ -152,6 +153,10 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 			NotebookPath: filepath.Join(platform.DataDir(), "notebook-cache"),
 		},
 	}
+	rebuild := newDaemonRebuildRoutes(gc)
+	if rebuild != nil {
+		sharedConfig.PinRebuildSearch = rebuild.pin
+	}
 	configureDaemonUpgradeCheckpoint(&sharedConfig, checkpoint)
 	ss, err := serverstack.NewSharedServer(sharedConfig)
 	if err != nil {
@@ -168,6 +173,7 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 		mcpServer:           ss.MCP,
 		overlays:            ss.Overlays,
 		shared:              ss,
+		rebuild:             rebuild,
 		backendPath:         ss.StorePath,
 		migratedStore:       migrated || storeNeedsRebuild(ss.Graph),
 		resolverLSPRegistry: ss.ResolverLSPRegistry,
@@ -849,6 +855,11 @@ func warmupDaemonStateContext(ctx context.Context, state *daemonState, logger *z
 		priorMtimes := warmupPriorMtimes(state, entry, logger)
 		pathFn, loadErr := warmupLoadRepo(batchCtx, accounting, state, entry, priorMtimes, deferrable, logger)
 		jobErr = loadErr
+		if loadErr == nil && state.rebuild != nil && entry.RebuildFull {
+			if meta := state.multiIndexer.GetMetadata(prefix); meta != nil && pathkey.EqualPaths(entry.Path, meta.RootPath) {
+				state.rebuild.start(ctx, meta.RootPath, state.configManager.GetRepoConfig(prefix).Index, logger)
+			}
+		}
 		if deferrable && warmupWALRetryable(batchCtx, loadErr) {
 			deferred = true
 			walRetries.add(entry, loadErr)

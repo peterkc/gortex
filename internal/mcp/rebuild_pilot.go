@@ -146,10 +146,22 @@ func (s *Server) tryRebuildRead(ctx context.Context, req mcp.CallToolRequest, fi
 	}
 	// An ordinary opener cannot return a pilot pin. Keep Native-only modes
 	// from opening and releasing an unrelated rebuild snapshot.
-	if !fixture && !s.pinRebuildAllowsPilot {
-		return nil, nil, false
+	var pin RebuildSnapshotPin
+	var err error
+	if scope, ok := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope); ok && s.pinRebuildSearch != nil {
+		if scope.root == "" {
+			return nil, nil, false
+		}
+		pin, err = s.pinRebuildSearch(ctx, scope.root)
+		if pin.pilot {
+			pin.searchPrefix = scope.prefix
+		}
+	} else {
+		if !fixture && !s.pinRebuildAllowsPilot {
+			return nil, nil, false
+		}
+		pin, err = s.pinRebuildSnapshot(ctx)
 	}
-	pin, err := s.pinRebuildSnapshot(ctx)
 	if pin.Release != nil {
 		defer pin.Release()
 	}

@@ -84,6 +84,7 @@ type SharedServerConfig struct {
 	Logger            *zap.Logger
 	Version           string
 	MigrationObserver storage.MigrationObserver
+	PinRebuildSearch  gortexmcp.RebuildSearchOpener
 	// Set only by the acceptance-tagged per-invocation configurator.
 	upgradeHook    backend.UpgradeHook
 	Embedder       EmbedderRequest
@@ -905,6 +906,7 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 		ScopeProject:        cfg.ScopeProject,
 		ToolPolicy:          &toolPolicyCfg,
 		ScopeIntentDefaults: &scopeIntentDefaults,
+		PinRebuildSearch:    cfg.PinRebuildSearch,
 	}}
 
 	eng := query.NewEngine(g)

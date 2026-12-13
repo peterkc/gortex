@@ -347,7 +347,7 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 	ctx = context.WithValue(ctx, symbolPageOwnerKey{}, entry.owner)
 	ctx = context.WithValue(ctx, symbolPageCacheKey{}, s.symbolPages(ctx))
 	fq := parseFieldQuery(q)
-	scope, refusal := s.resolveScope(ctx, requestWithInlineScopeClauses(req, fq), IntentLocate)
+	scope, refusal := s.resolveSearchScope(ctx, req, fq)
 	if refusal != nil {
 		return refusal, nil, true
 	}
@@ -450,7 +450,7 @@ func (s *Server) publishSymbolPage(ctx context.Context, req mcplib.CallToolReque
 		encodedRanks = encodeRerankBreakdown(ranks, s.engineFor(ctx).Rerank())
 	}
 	candidates := make([]symbolPageCandidate, 0, len(nodes))
-	for index, node := range s.withAbsPaths(ctx, nodes) {
+	for index, node := range s.projectSearchRows(ctx, nodes) {
 		if node == nil || node.ID == "" {
 			continue
 		}

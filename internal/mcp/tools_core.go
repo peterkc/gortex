@@ -1885,7 +1885,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	}
 	if view := sourceRequestView(ctx); read == nil && view != nil && view.sourceScope == "declarations" {
 		fq := parseFieldQuery(q)
-		resolved, refusal := s.resolveScope(ctx, requestWithInlineScopeClauses(req, fq), IntentLocate)
+		resolved, refusal := s.resolveSearchScope(ctx, req, fq)
 		if refusal != nil {
 			return refusal, nil
 		}
@@ -1939,7 +1939,6 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	if candidateQuery == "" && fq.Name != "" {
 		candidateQuery = fq.Name
 	}
-	scopeReq := requestWithInlineScopeClauses(req, fq)
 
 	// Apply server-default scope merged with caller args. `workspace`
 	// / `project` args win per-field; empty falls through to the
@@ -1947,7 +1946,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// post-filters, so ranking is preserved while results stay inside
 	// the boundary. With pagination we over-fetch to (offset + limit
 	// + 10) so the post-filter slack still leaves a full page.
-	resolved, errResult := s.resolveScope(ctx, scopeReq, IntentLocate)
+	resolved, errResult := s.resolveSearchScope(ctx, req, fq)
 	if errResult != nil {
 		return errResult, nil
 	}
@@ -1970,7 +1969,12 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 			return nil, identityErr
 		}
 	}
-	scopeWS, scopeProj := resolved.WorkspaceID, resolved.ProjectID
+	scopeWS, scopeProj, allowed := resolved.WorkspaceID, resolved.ProjectID, resolved.RepoAllow
+	if read != nil && read.checkout.searchPrefix != "" {
+		// The authorized checkout is the whole checked snapshot. Its
+		// stored rows use the empty workspace, project and repo namespace.
+		scopeWS, scopeProj, allowed = "", "", map[string]bool{"": true}
+	}
 	// Per-phase timing for the search hot path. The struct is populated
 	// across the engine boundary (BM25 backend call wall-clock attributes
 	// to BM25*MS in fetchAndMergeBM25Timed; GetNodes / FindName / Fallback
@@ -1979,7 +1983,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	// debug logging pay zero overhead.
 	timings := &query.SearchTimings{}
 	phaseStart := time.Now()
-	scope := query.QueryOptions{WorkspaceID: scopeWS, ProjectID: scopeProj, RepoAllow: resolved.RepoAllow, SearchTimings: timings}
+	scope := query.QueryOptions{WorkspaceID: scopeWS, ProjectID: scopeProj, RepoAllow: allowed, SearchTimings: timings}
 	if offset == 0 && !isCompact(req) && !s.isGCX(ctx, req) && !s.isTOON(ctx, req) {
 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
 	}
@@ -2271,7 +2275,6 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 	}
 	mergedCount := len(nodes) // pre-filter; comparable to primaryCount
 
-	allowed := resolved.RepoAllow
 	// kind filter so callers can scope to a single new node kind
 	// (todo, license, team, module, …). Comma-separated list —
 	// case-insensitive — applied post-search so BM25 ranking is
@@ -2594,7 +2597,7 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		offset = total
 	}
 	page := nodes[offset:end]
-	page = s.withAbsPaths(ctx, page)
+	page = s.projectSearchRows(ctx, page)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

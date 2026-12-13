@@ -4,11 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/platform"
@@ -45,7 +49,15 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	code := m.Run()
+	var code int
+	if len(os.Args) == 3 && os.Args[1] == rebuildBuildWorkerCommand && os.Getenv(firstSearchFixtureEnv) != "" {
+		if err := runFirstSearchWorker(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	} else {
+		code = m.Run()
+	}
 	if hadQueryLogDisabled {
 		_ = os.Setenv("GORTEX_QUERY_LOG_DISABLE", queryLogDisabled)
 	} else {
@@ -60,6 +72,40 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(code)
+}
+
+const firstSearchFixtureEnv = "GORTEX_TEST_FIRST_SEARCH_ROOT"
+
+// The worker uses stdout for the production offer/ACK protocol. The separate
+// owned socket observes its real lease argv and controls only pre-offer timing.
+func runFirstSearchWorker() error {
+	root := os.Getenv(firstSearchFixtureEnv)
+	lease := os.Args[2]
+	if !filepath.IsAbs(root) || !strings.HasPrefix(filepath.Base(root), "gx") ||
+		!strings.HasPrefix(lease, filepath.Join(root, "data", "gortex", "rebuild")+string(filepath.Separator)) {
+		return fmt.Errorf("worker lease is outside the owned first-search fixture")
+	}
+	pid, err := os.ReadFile(filepath.Join(root, "daemon-owner"))
+	if err != nil || string(pid) != strconv.Itoa(os.Getppid()) {
+		return fmt.Errorf("worker parent is not the owned first-search daemon")
+	}
+	conn, err := net.DialTimeout("unix", filepath.Join(root, "w"), 10*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(conn, lease+"\n"); err != nil {
+		return err
+	}
+	var release [1]byte
+	if _, err := io.ReadFull(conn, release[:]); err != nil {
+		return err
+	}
+	rootCmd.SetArgs(os.Args[1:])
+	return rootCmd.Execute()
 }
 
 // realUserStatePaths lists the per-user files this package has been

@@ -455,6 +455,7 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 		// the watcher handoff barrier: startup cannot attach/publish another
 		// watcher after StopWatcher has finished.
 		stopDaemonWarmup(warmupTask, controller, logger)
+		state.rebuild.stop(logger)
 		joinDaemonCompaction(compactionTask, logger)
 		if stopJanitor != nil {
 			started := time.Now()

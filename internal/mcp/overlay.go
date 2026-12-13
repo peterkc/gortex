@@ -18,6 +18,7 @@ import (
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graphview"
 	"github.com/zzet/gortex/internal/indexer"
+	"github.com/zzet/gortex/internal/pathkey"
 	"github.com/zzet/gortex/internal/viewmetrics"
 )
 
@@ -245,8 +246,19 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		fixtureRead := countRead || inlineCypher || legacyName == "trace_path" || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief"
 		held := rebuildReadFromContext(ctx)
 		heldPilot := held != nil && held.checkout.pilot
+		canOpenSearch := held == nil && s.pinRebuildSearch != nil && legacyName == "search_symbols"
+		if canOpenSearch {
+			if cwd := SessionCWDFromContext(ctx); cwd != "" {
+				ctx = WithSessionCWD(ctx, pathkey.CanonicalExistingRoot(cwd))
+			}
+			scope, err := s.resolveRebuildSearch(ctx, s.contractConsumerRequest(req))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			ctx = context.WithValue(ctx, admittedSearchScopeKey{}, scope)
+		}
 		canOpenPilot := held == nil && s.pinRebuildAllowsPilot
-		if heldPilot || s.pinRebuildSnapshot != nil &&
+		if heldPilot || canOpenSearch || s.pinRebuildSnapshot != nil &&
 			(canOpenPilot || fixtureRead || pilotReadLeaf(legacyName) || pilotMetadataCompat(req)) {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
 			var summary *rebuildSummaryResult
