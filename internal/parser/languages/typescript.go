@@ -210,6 +210,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 	}()
 
 	root := tree.RootNode()
+	implementationModule := tsfacts.IsTypeScriptPath(filePath) && tsImplementationModule(root)
 	checked, parseErrors := parser.ParseErrorVerdict(root)
 	result := &parser.ExtractionResult{ParseChecked: checked, ParseErrors: parseErrors}
 
@@ -284,7 +285,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 			registerObjMember(e.emitArrowField(m, filePath, fileID, src, result))
 
 		case m.Captures["class.def"] != nil:
-			classID := e.emitClass(m, filePath, fileID, src, result)
+			classID := e.emitClass(m, filePath, fileID, src, result, implementationModule)
 			def := m.Captures["class.def"]
 			if def.Node != nil && classID != "" {
 				classCarries = append(classCarries, classCarry{node: def.Node, id: classID})
@@ -292,7 +293,7 @@ func (e *TypeScriptExtractor) ExtractWithOptions(filePath string, src []byte, op
 			}
 
 		case m.Captures["iface.def"] != nil:
-			e.emitInterface(m, filePath, fileID, src, result)
+			e.emitInterface(m, filePath, fileID, src, result, implementationModule)
 
 		case m.Captures["type.def"] != nil:
 			e.emitTypeAlias(m, filePath, fileID, src, result)
@@ -956,7 +957,7 @@ func tsArrowFieldOwner(pair *sitter.Node, src []byte) string {
 // (constructor / fields / static factories) is deferred to the
 // post-pass walkClassMembers loop so all three concerns can share
 // one walkNodes traversal.
-func (e *TypeScriptExtractor) emitClass(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult) string {
+func (e *TypeScriptExtractor) emitClass(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, implementationModule bool) string {
 	name := m.Captures["class.name"].Text
 	def := m.Captures["class.def"]
 	id := filePath + "::" + name
@@ -990,7 +991,7 @@ func (e *TypeScriptExtractor) emitClass(m parser.QueryResult, filePath, fileID s
 		Language: "typescript",
 		Meta:     meta,
 	})
-	if tsfacts.IsTypeScriptPath(filePath) {
+	if implementationModule {
 		if methods := tsImplementationMethods(def.Node, src); len(methods) > 0 {
 			meta[tsfacts.ImplementsMethods] = methods
 		}
@@ -1018,7 +1019,7 @@ func (e *TypeScriptExtractor) emitClass(m parser.QueryResult, filePath, fileID s
 	return id
 }
 
-func (e *TypeScriptExtractor) emitInterface(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult) {
+func (e *TypeScriptExtractor) emitInterface(m parser.QueryResult, filePath, fileID string, src []byte, result *parser.ExtractionResult, implementationModule bool) {
 	name := m.Captures["iface.name"].Text
 	def := m.Captures["iface.def"]
 	id := filePath + "::" + name
@@ -1038,7 +1039,7 @@ func (e *TypeScriptExtractor) emitInterface(m parser.QueryResult, filePath, file
 		Language: "typescript",
 		Meta:     meta,
 	})
-	if tsfacts.IsTypeScriptPath(filePath) {
+	if implementationModule {
 		if methods := tsImplementationMethods(def.Node, src); len(methods) > 0 {
 			meta[tsfacts.ImplementsMethods] = methods
 		}

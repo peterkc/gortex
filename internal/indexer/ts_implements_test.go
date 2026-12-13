@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
+	"github.com/zzet/gortex/internal/parser/tsfacts"
 	"github.com/zzet/gortex/internal/resolver"
 	"go.uber.org/zap"
 )
@@ -219,16 +221,33 @@ func checkTSImplementsFrontierEdit(t *testing.T, edited string) {
 	builderIsolateGit(t)
 	dir := builderTempDir(t, "ts-hierarchy-edit")
 	const file, target, augment = "owner.ts", "target.ts", "augment.ts"
-	builderWriteTree(t, dir, map[string]string{
+	sources := map[string]string{
 		file:    `export class Input { cursor(): number { return 1 } }`,
 		target:  `export interface Target { cursor(): number }`,
 		augment: `export {};`,
-	})
+	}
+	builderWriteTree(t, dir, sources)
 	store := builderOpenStore(t, "ts-hierarchy-edit")
 	builderIndex(t, store, dir)
 	before := hierarchyImplements(store)
 	require.Len(t, before, 1)
 	require.Contains(t, before[0], file+"::Input -> ")
+	overrides := func(r graph.Reader) []graph.EdgeIdentity {
+		var rows []graph.EdgeIdentity
+		for e := range r.EdgesByKind(graph.EdgeOverrides) {
+			rows = append(rows, graph.EdgeIdentityFor(e))
+		}
+		return rows
+	}
+	require.Empty(t, overrides(store))
+	compareClean := func() {
+		t.Helper()
+		clean := builderOpenStore(t, "ts-hierarchy-edit-clean")
+		builderIndex(t, clean, dir)
+		require.Equal(t, hierarchyImplements(clean), hierarchyImplements(store))
+		require.ElementsMatch(t, overrides(clean), overrides(store))
+		require.Empty(t, overrides(store), "interface signatures do not produce method nodes")
+	}
 	idx := New(store, builderRegistry(), config.Default().Index, zap.NewNop())
 	t.Cleanup(idx.Close)
 	idx.SetRepoPrefix(builderRepoPrefix)
@@ -246,9 +265,7 @@ func checkTSImplementsFrontierEdit(t *testing.T, edited string) {
 	require.NoError(t, os.WriteFile(path, []byte(source), 0o644))
 	require.NoError(t, idx.IndexFile(path))
 	require.Empty(t, hierarchyImplements(store))
-	clean := builderOpenStore(t, "ts-hierarchy-edit-clean")
-	builderIndex(t, clean, dir)
-	require.Equal(t, hierarchyImplements(clean), hierarchyImplements(store))
+	compareClean()
 	if edited == target {
 		rebuildJSTSCheckoutCuts(t, false, map[string]string{
 			file: `export class Input { cursor(): number { return 1 } }`, target: source,
@@ -257,10 +274,11 @@ func checkTSImplementsFrontierEdit(t *testing.T, edited string) {
 			require.NoError(t, snapshot.ReadError())
 		})
 	}
-	if edited == augment {
-		require.NoError(t, os.WriteFile(path, []byte(`export {};`), 0o644))
+	if edited == target || edited == augment {
+		require.NoError(t, os.WriteFile(path, []byte(sources[edited]), 0o644))
 		require.NoError(t, idx.IndexFile(path))
 		require.Equal(t, before, hierarchyImplements(store))
+		compareClean()
 	}
 }
 
@@ -284,4 +302,127 @@ func TestTSImplementsGoEditInvalidationUnchanged(t *testing.T) {
 	payload, err := json.Marshal(plan)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"flags":1,"files":["job.go"],"type_ids":["job.go::Idle","job.go::Job","job.go::Runner"]}`, string(payload))
+}
+
+func TestTSImplementsRepoPassAfterEdit(t *testing.T) {
+	const owner, target, duplicate = "owner.ts", "target.ts", "duplicate.ts"
+	const pair = builderRepoPrefix + "/owner.ts::Input -> " + builderRepoPrefix + "/target.ts::Target"
+	for _, tc := range []struct {
+		name, path, source string
+	}{
+		{"index_again", target, `export interface Target { cursor(): string }`},
+		{"resolve_all", target, `export interface Target { cursor(): string }`},
+		{"global_full", target, `export interface Target { cursor(): string }`},
+		{"global_scoped", target, `export interface Target { cursor(): string }`},
+		{"duplicate_declaration", duplicate, `export interface Target { extra(): void }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builderIsolateGit(t)
+			t.Setenv("GORTEX_MERKLE", "1")
+			t.Setenv("GORTEX_INDEX_SCOPED_GLOBAL_PASSES", "1")
+			dir := builderTempDir(t, "ts-implements")
+			sources := map[string]string{
+				owner:  `export class Input { cursor(): number { return 1 } }`,
+				target: `export interface Target { cursor(): number }`,
+			}
+			builderWriteTree(t, dir, sources)
+			store := builderOpenStore(t, "ts-implements")
+			idx := New(store, builderRegistry(), config.Default().Index, zap.NewNop())
+			t.Cleanup(idx.Close)
+			idx.SetRepoPrefix(builderRepoPrefix)
+			idx.SetWorkspaceID(builderRepoPrefix)
+			idx.SetProjectID(builderRepoPrefix)
+			_, err := idx.Index(dir)
+			require.NoError(t, err)
+			require.Equal(t, []string{pair}, hierarchyImplements(store))
+			require.FileExists(t, merkleTreeFile(dir))
+
+			path := filepath.Join(dir, tc.path)
+			prior, err := os.Stat(filepath.Join(dir, target))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, []byte(tc.source), 0o644))
+			// Merkle reuses hashes for unchanged mtimes. Make this edit visible
+			// even on filesystems with a coarse timestamp resolution.
+			stamp := prior.ModTime().Add(2 * time.Second)
+			require.NoError(t, os.Chtimes(path, stamp, stamp))
+			if tc.name == "index_again" {
+				_, err := idx.Index(dir)
+				require.NoError(t, err)
+			} else {
+				// Stage the Merkle diff without running the per-save frontier.
+				// The old row must still be present when the repo pass starts.
+				idx.SetDeferGlobalPasses(true)
+				result, err := idx.IncrementalReindexPaths(dir, nil)
+				require.NoError(t, err)
+				require.Empty(t, result.FailedFiles)
+				require.Equal(t, 1, result.StaleFileCount)
+				require.Equal(t, []string{pair}, hierarchyImplements(store), "before the deferred pass")
+				switch tc.name {
+				case "global_full", "global_scoped":
+					mi := &MultiIndexer{graph: store, logger: zap.NewNop()}
+					mi.BeginBatch()
+					if tc.name == "global_scoped" {
+						mi.ArmBatchScope(map[string]struct{}{builderRepoPrefix: {}})
+					}
+					mi.EndBatchContext(t.Context())
+				default:
+					idx.ResolveAll()
+				}
+			}
+			// Compare the whole implements set, not just the changed pair.
+			clean := builderOpenStore(t, "ts-implements-clean")
+			cleanDir := builderTempDir(t, "ts-implements-clean")
+			sources[tc.path] = tc.source
+			builderWriteTree(t, cleanDir, sources)
+			builderIndex(t, clean, cleanDir)
+			want := hierarchyImplements(clean)
+			require.Empty(t, want)
+			assert.Equal(t, want, hierarchyImplements(store), "after the repo pass")
+			if tc.path == duplicate {
+				require.NoError(t, os.Remove(path))
+				result, err := idx.IncrementalReindexPaths(dir, nil)
+				require.NoError(t, err)
+				require.Equal(t, 1, result.DeletedFileCount)
+				idx.ResolveAll()
+				require.Equal(t, []string{pair}, hierarchyImplements(store), "after removing the duplicate")
+			}
+		})
+	}
+}
+
+func TestTSImplementsModuleProofSurvivesSQLite(t *testing.T) {
+	const file = "server.ts"
+	const ownerID, ifaceID = file + "::Logger", file + "::Console"
+	const iface = `interface Console { trace(msg: string): void }`
+	const owner = `class Logger { trace(msg: string): void {} }`
+	for _, tc := range []struct {
+		name, prefix string
+		want         []string
+	}{
+		{"script", "", nil},
+		{"export", "export {};\n", []string{ownerID + " -> " + ifaceID}},
+		{"import", "import './other';\n", []string{ownerID + " -> " + ifaceID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extractor, ok := builderRegistry().GetByExtension(".ts")
+			require.True(t, ok)
+			res, err := extractor.Extract(file, []byte(tc.prefix+iface+"\n"+owner))
+			require.NoError(t, err)
+			require.Zero(t, res.ParseErrors)
+			store := builderOpenStore(t, "ts-module")
+			require.NoError(t, store.AddBatchChecked(res.Nodes, res.Edges))
+			r := resolver.New(store)
+			assert.Equal(t, len(tc.want), r.InferImplements())
+			assert.Equal(t, tc.want, hierarchyImplements(store))
+			for _, id := range []string{ownerID, ifaceID} {
+				n := store.GetNode(id)
+				require.NotNil(t, n)
+				if len(tc.want) == 0 {
+					assert.NotContains(t, n.Meta, tsfacts.ImplementsMethods)
+				} else {
+					assert.Equal(t, map[string]any{"trace": "sv"}, n.Meta[tsfacts.ImplementsMethods])
+				}
+			}
+		})
+	}
 }

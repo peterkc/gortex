@@ -21,7 +21,7 @@ func (b *BuildStore) RebuildImplements(ctx context.Context, receipts iter.Seq2[P
 	methods func(map[string]any) []string, synthesize func(*graph.Node, string) *graph.Edge,
 ) (err error) {
 	const maxRow = 16 << 20
-	const supported, deferred, mismatched, typescript = byte(1), byte(2), byte(4), byte(8)
+	const supported, deferred, mismatched = byte(1), byte(2), byte(4)
 	prefix := []byte{'g', 'i'}
 	occupied, err := rebuildGuardHasPrefix(ctx, b.pending, prefix)
 	if err != nil {
@@ -120,11 +120,7 @@ func (b *BuildStore) RebuildImplements(ctx context.Context, receipts iter.Seq2[P
 				return err
 			}
 			if isOwner(n) || n.Kind == graph.KindMethod {
-				flag := proof(n.FilePath)
-				if isOwner(n) && flag == supported && facts.EffectiveLanguage == "typescript" {
-					flag = typescript
-				}
-				if err := mark(key('n', n.ID), flag); err != nil {
+				if err := mark(key('n', n.ID), proof(n.FilePath)); err != nil {
 					return err
 				}
 			}
@@ -258,9 +254,7 @@ func (b *BuildStore) RebuildImplements(ctx context.Context, receipts iter.Seq2[P
 			if err != nil || iface == nil {
 				return errors.Join(err, invalid("implements posting interface disappeared"))
 			}
-			ownerSupported := ownerProof == supported || ownerProof == typescript
-			ifaceSupported := ifaceProof == supported || ifaceProof == typescript
-			good := ownerSupported && ifaceSupported && existing == 0
+			good := ownerProof == supported && ifaceProof == supported && existing == 0
 			for _, required := range methods(iface.Meta) {
 				member, err := read(key('m', repo, ownerID, required))
 				if err != nil || member == 0 {
@@ -272,7 +266,7 @@ func (b *BuildStore) RebuildImplements(ctx context.Context, receipts iter.Seq2[P
 			if err != nil || owner == nil {
 				return errors.Join(err, invalid("implements owner disappeared"))
 			}
-			if (ownerProof|ifaceProof)&typescript != 0 || tsfacts.InvolvesTypeScript(owner) || tsfacts.InvolvesTypeScript(iface) {
+			if tsfacts.InvolvesTypeScript(owner) || tsfacts.InvolvesTypeScript(iface) {
 				if !tsfacts.MethodSetMatches(owner, iface) {
 					return nil
 				}
@@ -281,9 +275,6 @@ func (b *BuildStore) RebuildImplements(ctx context.Context, receipts iter.Seq2[P
 					if err != nil || count != 1 {
 						return err
 					}
-				}
-				if ownerSupported && ifaceSupported && (ownerProof != typescript || ifaceProof != typescript) {
-					return nil // The declaration was not produced by TypeScript extraction.
 				}
 			}
 			e := synthesize(owner, ifaceID)

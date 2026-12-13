@@ -8,8 +8,11 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graph/store_sqlite"
+	"github.com/zzet/gortex/internal/parser/tsfacts"
 )
 
 // inferenceFrontierFixture builds a random two-repository hierarchy: types and
@@ -189,5 +192,94 @@ func TestOverridesForFrontierReadsTheParentRepositoryMethods(t *testing.T) {
 	}
 	if fmt.Sprint(hierarchyRows(t, scoped)) != fmt.Sprint(hierarchyRows(t, fromFrontier)) {
 		t.Fatalf("rows differ:\n%v\n%v", hierarchyRows(t, scoped), hierarchyRows(t, fromFrontier))
+	}
+}
+
+func TestTSImplementsRetiresUnprovedRows(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		t.Run(backend, func(t *testing.T) {
+			for _, mode := range []string{"full", "scoped", "frontier"} {
+				t.Run(mode, func(t *testing.T) {
+					var store graph.Store = graph.New()
+					if backend == "sqlite" {
+						db, err := store_sqlite.Open(filepath.Join(t.TempDir(), "implements.sqlite"))
+						require.NoError(t, err)
+						t.Cleanup(func() { require.NoError(t, db.Close()) })
+						store = db
+					}
+					frontier := make(map[string]bool)
+					addPair := func(repo, fileExt, ifaceExt, ownerSig, ifaceSig string) *graph.Edge {
+						owner := &graph.Node{ID: repo + "/owner." + fileExt + "::Owner", Name: "Owner", Kind: graph.KindType,
+							FilePath: repo + "/owner." + fileExt, RepoPrefix: repo, StartLine: 1}
+						iface := &graph.Node{ID: repo + "/target." + ifaceExt + "::Target", Name: "Target", Kind: graph.KindInterface,
+							FilePath: repo + "/target." + ifaceExt, RepoPrefix: repo}
+						for i, n := range []*graph.Node{owner, iface} {
+							if sig := []string{ownerSig, ifaceSig}[i]; sig != "" {
+								n.Language = "typescript"
+								n.Meta = map[string]any{tsfacts.ImplementsMethods: map[string]any{"run": sig}}
+							}
+							if repo == "selected" {
+								frontier[n.ID] = true
+							}
+						}
+						edge := methodSetImplementationEdge(owner, iface.ID)
+						store.AddBatch([]*graph.Node{owner, iface}, []*graph.Edge{edge})
+						return edge
+					}
+					stale := addPair("selected", "ts", "ts", "number", "string")
+					mixed := addPair("selected", "js", "ts", "", "string")
+					goEdge := addPair("selected", "go", "go", "", "")
+					jsEdge := addPair("selected", "js", "js", "", "")
+					valid := addPair("other", "ts", "ts", "string", "string")
+					outside := addPair("unselected", "ts", "ts", "number", "string")
+					// An explicit declaration can share the stale row's endpoints.
+					explicit := &graph.Edge{From: stale.From, To: stale.To, Kind: graph.EdgeImplements,
+						FilePath: stale.FilePath, Line: stale.Line + 1, Origin: graph.OriginASTResolved}
+					store.AddBatch(nil, []*graph.Edge{explicit})
+
+					readRows := func() map[graph.EdgeIdentity]string {
+						rows := make(map[graph.EdgeIdentity]string)
+						for e := range store.EdgesByKind(graph.EdgeImplements) {
+							payload, err := json.Marshal(struct {
+								*graph.Edge
+								Meta       map[string]any
+								Confidence float64
+							}{e, e.Meta, e.Confidence})
+							require.NoError(t, err)
+							rows[graph.EdgeIdentityFor(e)] = string(payload)
+						}
+						return rows
+					}
+					before := readRows()
+					require.Len(t, before, 7)
+					r := New(store)
+					switch mode {
+					case "full":
+						require.Zero(t, r.InferImplements())
+					case "scoped":
+						// Neither endpoint of either stale row is in scope.
+						require.Zero(t, r.InferImplementsScoped(map[string]bool{goEdge.From: true}, nil))
+					case "frontier":
+						frontier[valid.To] = true
+						require.Zero(t, r.InferImplementsForFrontier(frontier, nil))
+					}
+					after := readRows()
+					for _, e := range []*graph.Edge{stale, mixed} {
+						_, found := after[graph.EdgeIdentityFor(e)]
+						assert.False(t, found, "unproved row remains: %s -> %s", e.From, e.To)
+					}
+					keep := []*graph.Edge{goEdge, jsEdge, explicit, valid}
+					if mode != "full" {
+						keep = append(keep, outside)
+					}
+					for _, e := range keep {
+						id := graph.EdgeIdentityFor(e)
+						require.Contains(t, after, id)
+						require.Equal(t, before[id], after[id])
+					}
+					require.Len(t, after, len(keep))
+				})
+			}
+		})
 	}
 }

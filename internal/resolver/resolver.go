@@ -6523,10 +6523,12 @@ func (r *Resolver) InferImplements() int { return r.inferImplements(nil, nil) }
 // InferImplementsScoped re-derives EdgeImplements only for (type, interface)
 // pairs where the type or the interface is in the affected set — used by
 // incremental reindex to avoid the whole-graph type×interface cross product.
-// It is add-parity with the full pass: an inferred edge is only ever dropped
-// when one of its endpoints' file is evicted, so re-checking every pair with an
-// affected endpoint re-lands exactly the dropped edges while the survivors are
-// left untouched. Empty scope maps mean "nothing affected" → zero work.
+// Additions are add-parity with the full pass: re-checking every pair with an
+// affected endpoint re-lands exactly the edges dropped by file eviction. An
+// inferred TypeScript edge can also lose its proof when a declaration in an
+// unevicted file changes, so existing inferred rows in the selected repositories
+// are re-checked and removed when their proof no longer holds. Empty scope maps
+// mean "nothing affected" → zero work.
 func (r *Resolver) InferImplementsScoped(scopeTypes, scopeIfaces map[string]bool) int {
 	return r.inferImplements(scopeTypes, scopeIfaces)
 }

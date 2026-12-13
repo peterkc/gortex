@@ -21,6 +21,17 @@ func dropDuplicateTSImplementationFacts(nodes []*graph.Node) {
 	}
 }
 
+// Script declarations can merge with global types outside the index.
+func tsImplementationModule(root *sitter.Node) bool {
+	for i := 0; i < int(root.NamedChildCount()); i++ {
+		switch root.NamedChild(i).Type() {
+		case "import_statement", "export_statement":
+			return true
+		}
+	}
+	return false
+}
+
 func tsImplementationMethods(decl *sitter.Node, src []byte) map[string]any {
 	if decl == nil || decl.HasError() || decl.ChildByFieldName("type_parameters") != nil {
 		return nil

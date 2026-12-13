@@ -132,7 +132,7 @@ func (r *Resolver) InferImplementsForFrontier(frontier map[string]bool, changedT
 		}
 		typesByRepo[repo][id] = owner
 	}
-	unique := implementationTSDeclarations(r.graph, ifacesByRepo, typesByRepo)
+	unique := implementationTSDeclarations(r.graph, ifacesByRepo, typesByRepo, nil)
 	existing := make(map[string]struct{})
 	typeIDs := make([]string, 0, len(types))
 	for id := range types {
@@ -195,7 +195,7 @@ func (r *Resolver) retireUnprovedTSImplementations(tsIDs []string) {
 	for _, adjacency := range []map[string][]*graph.Edge{r.graph.GetInEdgesByNodeIDs(tsIDs), r.graph.GetOutEdgesByNodeIDs(tsIDs)} {
 		for _, edges := range adjacency {
 			for _, edge := range edges {
-				if edge == nil || edge.Kind != graph.EdgeImplements || edge.Meta["via"] != MetaViaMethodSetInference {
+				if !isMethodSetImplementation(edge) {
 					continue
 				}
 				candidates = append(candidates, edge)
@@ -207,21 +207,12 @@ func (r *Resolver) retireUnprovedTSImplementations(tsIDs []string) {
 		return
 	}
 	endpoints := r.graph.GetNodesByIDs(sortedFrontierIDs(endpointIDs))
-	names := make(map[string][]string)
-	for _, n := range endpoints {
-		if n != nil && tsfacts.Declaration(n) {
-			names[n.RepoPrefix] = append(names[n.RepoPrefix], n.Name)
-		}
-	}
-	unique := uniqueTSImplementationNames(r.graph, names)
-	var stale []*graph.Edge
+	inferred := make([]graph.ScopedEdgeRow, 0, len(candidates))
 	for _, edge := range candidates {
-		owner, iface := endpoints[edge.From], endpoints[edge.To]
-		if owner != nil && iface != nil && tsfacts.IsTypeScriptPath(owner.FilePath) && tsfacts.IsTypeScriptPath(iface.FilePath) && !implementationTypesMatch(owner, iface, unique) {
-			stale = append(stale, edge)
-		}
+		inferred = append(inferred, graph.ScopedEdgeRow{Edge: edge, Source: endpoints[edge.From], Target: endpoints[edge.To]})
 	}
-	graph.RemoveEdgesExact(r.graph, stale)
+	unique := implementationTSDeclarations(r.graph, nil, nil, inferred)
+	removeUnprovedTSImplementations(r.graph, inferred, unique)
 }
 
 // frontierMemberMethodSets builds the implementation-type records of ownerIDs

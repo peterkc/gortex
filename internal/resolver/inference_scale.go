@@ -238,14 +238,20 @@ func collectImplementationTypesProjected(
 	return byRepo, true
 }
 
-func collectExistingImplementationPairs(store graph.Store, repos []string) map[string]struct{} {
+func collectExistingImplementationPairs(store graph.Store, repos []string) (map[string]struct{}, []graph.ScopedEdgeRow) {
 	existing := make(map[string]struct{})
+	var inferred []graph.ScopedEdgeRow
 	for row := range graph.EdgesInScopeSeq(store, repos, nil, graph.EdgeImplements) {
-		if row.Edge != nil {
-			existing[inferencePairKey(row.Edge.From, row.Edge.To)] = struct{}{}
+		if row.Edge == nil {
+			continue
+		}
+		existing[inferencePairKey(row.Edge.From, row.Edge.To)] = struct{}{}
+		if isMethodSetImplementation(row.Edge) && row.Source != nil && row.Target != nil &&
+			(tsfacts.InvolvesTypeScript(row.Source) || tsfacts.InvolvesTypeScript(row.Target)) {
+			inferred = append(inferred, row)
 		}
 	}
-	return existing
+	return existing, inferred
 }
 
 // visitImplementationMatches uses one rarest-required-method posting per
@@ -333,7 +339,7 @@ func visitImplementationMatches(
 // The parser disqualifies same-ID collisions before a store can collapse them.
 // Also exclude same-named declarations across the selected repository, including
 // the existing interface/type nodes emitted inside ambient modules.
-func implementationTSDeclarations(store graph.Store, ifacesByRepo map[string][]implementationInterface, typesByRepo map[string]map[string]*implementationType) map[string]bool {
+func implementationTSDeclarations(store graph.Store, ifacesByRepo map[string][]implementationInterface, typesByRepo map[string]map[string]*implementationType, inferred []graph.ScopedEdgeRow) map[string]bool {
 	byRepo := make(map[string][]string)
 	for repo, ifaces := range ifacesByRepo {
 		for _, iface := range ifaces {
@@ -347,6 +353,19 @@ func implementationTSDeclarations(store graph.Store, ifacesByRepo map[string][]i
 		for _, owner := range typesByRepo[repo] {
 			if owner.node.Meta[tsfacts.ImplementsMethods] != nil {
 				byRepo[repo] = append(byRepo[repo], owner.node.Name)
+			}
+		}
+	}
+	// An existing row can outlive either endpoint's eligibility for a new edge.
+	seen := make(map[string]struct{})
+	for _, row := range inferred {
+		for _, n := range []*graph.Node{row.Source, row.Target} {
+			if n == nil || !tsfacts.Declaration(n) {
+				continue
+			}
+			if _, ok := seen[n.ID]; !ok {
+				seen[n.ID] = struct{}{}
+				byRepo[n.RepoPrefix] = append(byRepo[n.RepoPrefix], n.Name)
 			}
 		}
 	}
@@ -391,6 +410,20 @@ func implementationTypesMatch(owner, iface *graph.Node, unique map[string]bool) 
 	return unique[owner.ID] && unique[iface.ID] && tsfacts.MethodSetMatches(owner, iface)
 }
 
+func isMethodSetImplementation(edge *graph.Edge) bool {
+	return edge != nil && edge.Kind == graph.EdgeImplements && edge.Meta["via"] == MetaViaMethodSetInference
+}
+
+func removeUnprovedTSImplementations(store graph.Store, inferred []graph.ScopedEdgeRow, unique map[string]bool) {
+	var stale []*graph.Edge
+	for _, row := range inferred {
+		if row.Source != nil && row.Target != nil && !implementationTypesMatch(row.Source, row.Target, unique) {
+			stale = append(stale, row.Edge)
+		}
+	}
+	graph.RemoveEdgesExact(store, stale)
+}
+
 func methodSetImplementationEdge(owner *graph.Node, iface string) *graph.Edge {
 	return &graph.Edge{
 		From: owner.ID, To: iface, Kind: graph.EdgeImplements,
@@ -409,24 +442,26 @@ func (r *Resolver) inferImplementationsByRepo(scopeTypes, scopeIfaces map[string
 		return 0
 	}
 	ifacesByRepo := collectImplementationInterfaces(r.graph, repos)
-	if len(ifacesByRepo) == 0 {
-		return 0
-	}
 	var typesByRepo map[string]map[string]*implementationType
-	if scopeTypes == nil && scopeIfaces == nil {
-		if projected, ok := collectImplementationTypesProjected(r.graph, ifacesByRepo); ok {
-			typesByRepo = projected
-		} else {
+	if len(ifacesByRepo) > 0 {
+		if scopeTypes == nil && scopeIfaces == nil {
+			if projected, ok := collectImplementationTypesProjected(r.graph, ifacesByRepo); ok {
+				typesByRepo = projected
+			}
+		}
+		if typesByRepo == nil {
 			typesByRepo = collectImplementationTypes(r.graph, repos, ifacesByRepo)
 		}
-	} else {
-		typesByRepo = collectImplementationTypes(r.graph, repos, ifacesByRepo)
 	}
+	// Scope limits additions, not proof checks for existing rows in these repos.
+	existing, inferred := collectExistingImplementationPairs(r.graph, repos)
+	unique := implementationTSDeclarations(r.graph, ifacesByRepo, typesByRepo, inferred)
+	// Leave the pair keys in existing: the same proof check rejects them
+	// below, and an explicit row can still own the same pair.
+	removeUnprovedTSImplementations(r.graph, inferred, unique)
 	if len(typesByRepo) == 0 {
 		return 0
 	}
-	unique := implementationTSDeclarations(r.graph, ifacesByRepo, typesByRepo)
-	existing := collectExistingImplementationPairs(r.graph, repos)
 	added := 0
 	batch := make([]*graph.Edge, 0, inferenceMutationBatchSize)
 	flush := func() {
