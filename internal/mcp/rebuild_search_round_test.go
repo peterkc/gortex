@@ -520,6 +520,10 @@ func TestRebuildSearchNativeAnalysisMetrics(t *testing.T) {
 	}
 }
 
+// The rebuilt reader orders equal final scores by ascending canonical
+// node ID. The regular route breaks such ties on text rank first, so its
+// order is compared as a set only within the tie group; the Full order
+// and every byte outside the group are compared exactly.
 func TestRebuildSearchCanonicalScoreTie(t *testing.T) {
 	s, root, read := newRebuildParityServer(t, true)
 	const needle = "RankingProbe"
