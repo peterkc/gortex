@@ -387,7 +387,14 @@ func (mi *MultiIndexer) backfillWorkspaceSlugsWithImpact() (nodesStamped, contra
 		// time TrackRepoCtx/ReconcileRepoCtx already calls this, but
 		// run defensively in case BackfillWorkspaceSlugs is invoked
 		// on a path that didn't.
+		if mi.beforeWorkspaceRepublishForTest != nil {
+			mi.beforeWorkspaceRepublishForTest(root)
+		}
 		mi.configMgr.LoadWorkspaceConfig(prefix, root)
+		mi.recheckPublishedWorkspace(config.RepoEntry{Name: prefix}, prefix, root)
+		if mi.beforeWorkspaceUseForTest != nil {
+			mi.beforeWorkspaceUseForTest(root)
+		}
 		cfg := mi.configMgr.GetRepoConfig(prefix)
 		entryPtr := lookup(root)
 		bySlug[prefix] = slugs{

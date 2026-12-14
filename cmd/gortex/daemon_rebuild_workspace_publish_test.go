@@ -18,6 +18,7 @@ import (
 func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 	for _, arm := range []struct{ name, edit, diagnostic string }{
 		{"reload_refresh", "workspace: a\n", "shared workspace"},
+		{"warmup_backfill", "workspace: a\n", "shared workspace"},
 		{"reconcile", "workspace: a\n", "shared workspace"},
 		{"track", "workspace: a\n", "shared workspace"},
 		{"track_malformed", "workspace: [", ".gortex.yaml"},
@@ -45,7 +46,7 @@ func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 			})
 			cm, mi := state.configManager, state.multiIndexer
 			entry := config.RepoEntry{Path: f.b, Name: "b"}
-			if arm.name == "reload_refresh" {
+			if arm.name == "reload_refresh" || arm.name == "warmup_backfill" {
 				_, err = mi.TrackRepoCtx(t.Context(), entry)
 				require.NoError(t, err)
 			}
@@ -60,8 +61,9 @@ func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 				// again when RefreshRepoConfigs republishes B's settings.
 				cm.BeforeReloadPublishForTest = edit
 			} else {
-				// Prefix preparation has published the harmless value. The same
-				// operation will re-read and publish the final owner's settings.
+				// Track/reconcile prefix preparation, or the completed Track
+				// before backfill, has published the harmless value. Edit
+				// just before the next read and publication.
 				beforeRepublish = func(root string) {
 					if root == f.b {
 						edit()
@@ -87,6 +89,8 @@ func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 				case arm.name == "reload_refresh":
 					c := &realController{configManager: cm, lifecycle: state.lifecycle, multiIndexer: mi, rebuild: state.rebuild, rebuildCtx: t.Context(), logger: logger}
 					_, err = c.Reload(t.Context())
+				case arm.name == "warmup_backfill":
+					_, _, _, err = mi.BackfillWorkspaceSlugsWithImpact()
 				case arm.name == "reconcile":
 					_, err = mi.ReconcileRepoCtx(t.Context(), entry, map[string]int64{"probe.go": file.ModTime().UnixNano()})
 				case tracking:
