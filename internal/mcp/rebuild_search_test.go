@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,6 +175,62 @@ func TestRebuildPilotSelectionPrecedesNativePage(t *testing.T) {
 	}
 }
 
+type failingRebuildSearchCatalog struct{ *store_sqlite.Catalog }
+
+func (f failingRebuildSearchCatalog) CheckoutsByRootPaths(context.Context, []string) ([]store_sqlite.Checkout, error) {
+	return nil, errors.New("catalog read failed")
+}
+
+func TestRebuildSearchWrongRootCatalogErrorRefuses(t *testing.T) {
+	a, b := pathkey.CanonicalExistingRoot(t.TempDir()), pathkey.CanonicalExistingRoot(t.TempDir())
+	s, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: a, Name: "a"}, config.RepoEntry{Path: b, Name: "b"})
+	store, err := store_sqlite.Open(filepath.Join(t.TempDir(), "catalog.sqlite"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	s.SetMaterializer(&graphview.Materializer{Store: store, Catalog: failingRebuildSearchCatalog{store.Catalog()}})
+	s.isRebuildSearchSelected = func(root string) bool { return root == a }
+	var req mcp.CallToolRequest
+	req.Params.Arguments = map[string]any{"repo": "a", "query": "Keeper"}
+	_, err = s.resolveRebuildSearch(WithSessionCWD(t.Context(), b), req)
+	var refusal *rebuildSearchScopeRefusal
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, ErrorCode("read_error"), refusal.code)
+	require.Contains(t, refusal.message, "catalog read failed")
+}
+
+func TestRebuildSearchWithoutSelectionSkipsResolution(t *testing.T) {
+	s, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: t.TempDir(), Name: "a"})
+	s.hasRebuildSearchSelection = func() bool { return false }
+	s.isRebuildSearchSelected = func(string) bool {
+		t.Fatal("default path must not resolve the explicit repository")
+		return false
+	}
+	var req mcp.CallToolRequest
+	req.Params.Arguments = map[string]any{"repo": "a", "query": "Keeper"}
+	scope, err := s.resolveRebuildSearch(t.Context(), req)
+	require.NoError(t, err)
+	require.Empty(t, scope.root)
+}
+
+func TestRebuildSearchAdmittedThenDeselectedRefuses(t *testing.T) {
+	stack := newViewStackWithRepos(t, false)
+	root := pathkey.CanonicalExistingRoot(stack.repoRoot)
+	s := stack.srv
+	s.isRebuildSearchSelected = func(path string) bool { return path == root }
+	var requests []string
+	s.pinRebuildSearch = func(_ context.Context, root string) (RebuildSnapshotPin, error) {
+		requests = append(requests, root)
+		return RebuildSnapshotPin{}, nil
+	}
+	ctx := WithSessionCWD(t.Context(), root)
+	var body map[string]any
+	frame := callToolFrame(t, s, ctx, "search_symbols", map[string]any{"query": "name:Keeper", "format": "json"})
+	require.NoError(t, json.Unmarshal([]byte(rebuildWireText(t, frame, true)), &body))
+	require.Equal(t, []string{root}, requests)
+	require.Equal(t, "stale_base", body["error_code"])
+	require.NotContains(t, body, "results")
+}
+
 func TestRebuildSearchUsesNativeWorktreeView(t *testing.T) {
 	stack := newViewStackWithRepos(t, false)
 	ctx := t.Context()
@@ -201,6 +258,8 @@ func TestRebuildSearchUsesNativeWorktreeView(t *testing.T) {
 		arg                    map[string]any
 	}{
 		{"worktree_view", stack.worktreeRoot, "name:Dirty", "repo/keep.go::Dirty", nil},
+		{"worktree_explicit_repo", stack.worktreeRoot, "name:Dirty", "repo/keep.go::Dirty", map[string]any{"repo": "repo"}},
+		{"worktree_inline_repo", stack.worktreeRoot, "name:Dirty repo:repo", "repo/keep.go::Dirty", nil},
 		{"worktree_project_conflict", stack.worktreeRoot, "name:Dirty project:p1", "", map[string]any{"project": "p2"}},
 		{"worktree_unknown_repo", stack.worktreeRoot, "name:Dirty", "", map[string]any{"repo": "missing"}},
 		{"containing_unknown_repo", filepath.Dir(root), "name:Keeper", "", map[string]any{"repo": "missing"}},

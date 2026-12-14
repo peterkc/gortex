@@ -306,6 +306,32 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		d.stop(t)
 		assertSwitchCheckedEdges(t, sidecar, request, f.checkedHead(t))
 	})
+	t.Run("disable_reaps_worker_before_reenable", func(t *testing.T) {
+		f := newSwitchFixture(t)
+		f.configure(t, true, false)
+		d := startFirstSearchDaemon(t, f.root, f.a, "disable-worker")
+		d.awaitLog(t, nativeReady)
+		c := d.session(t)
+		old, lease := f.awaitWorker(t)
+		requireFirstSearchRefusal(t, c, search, "not_published")
+		f.configure(t, false, false)
+		require.True(t, f.reload(t).OK)
+		var byteBuf [1]byte
+		_, err := old.Read(byteBuf[:])
+		require.ErrorIs(t, err, io.EOF, "disable must cancel the old worker")
+		d.awaitLog(t, "daemon: checked rebuild route failed")
+		require.NoDirExists(t, lease, "the reaped worker's lease is gone before re-enable")
+		requireFirstSearchRow(t, c, search, f.a, "", firstSearchAttribution{})
+		require.Empty(t, f.servingRecords(t), "the cancelled worker did not publish")
+		f.configure(t, true, false)
+		require.True(t, f.reload(t).OK)
+		worker, newLease := f.awaitWorker(t)
+		require.NotEqual(t, lease, newLease)
+		releaseSwitchWorker(t, worker)
+		d.awaitLog(t, ready)
+		requireFirstSearchRow(t, c, search, f.a, f.checkedHead(t), attribution)
+		d.stop(t)
+	})
 	t.Run("runtime_enable_selection_precedes_native_page", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		f.configure(t, false, false)
@@ -351,6 +377,12 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 				requirePairingSearchRefusal(t, c, search, cause)
 				require.Empty(t, f.servingRecords(t))
 				require.Contains(t, strings.Join(firstSearchNativeRows(t, f.root), "\n"), "a/probe.go::B4FirstSearchNeedle")
+				global := config.DefaultGlobalConfigPath()
+				data, err := os.ReadFile(global)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(global, append(data, "exclude: [fixture-unused]\n"...), 0o600))
+				require.True(t, f.reload(t).OK, "an unchanged pairing must not block unrelated reloads")
+				requirePairingSearchRefusal(t, c, search, cause)
 				f.configure(t, true, false)
 				if cause == "cross_workspace_deps" {
 					f.crossDependency(t, false)
@@ -385,7 +417,23 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		after, err := os.ReadFile(sidecar)
 		require.NoError(t, err)
 		require.Equal(t, before, after)
+		f.configure(t, false, false)
+		require.True(t, f.reload(t).OK)
+		requireFirstSearchRow(t, c, search, f.a, "", firstSearchAttribution{})
+		f.configure(t, true, false)
+		require.True(t, f.reload(t).OK)
+		d.awaitLog(t, "daemon: checked rebuild route failed")
+		requireFirstSearchRefusal(t, c, search, "stale_base")
 		d.stop(t)
+		moved := startFirstSearchDaemon(t, f.root, f.a, "moved-restart")
+		moved.awaitLog(t, "daemon: checked rebuild route failed")
+		moved.awaitLog(t, "daemon: graph queryable")
+		requireFirstSearchRefusal(t, moved.session(t), search, "stale_base")
+		moved.stop(t)
+		require.Equal(t, []string{sidecar}, f.servingRecords(t))
+		after, err = os.ReadFile(sidecar)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
 		firstSearchGit(t, f.a, "symbolic-ref", "HEAD", "refs/heads/main")
 		t.Run("checked_sidecar_missing", func(t *testing.T) {
 			require.NoError(t, os.Rename(sidecar, sidecar+".held"))
@@ -533,6 +581,80 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		require.Equal(t, head, f.checkedHead(t), "cancelled worker must not replace the retained head")
 		require.NoError(t, os.Remove(cfg))
 	})
+	t.Run("reindex_pairing_refuses_selected_search", func(t *testing.T) {
+		for _, fault := range []string{"shared workspace", "malformed", "unreadable"} {
+			t.Run(fault, func(t *testing.T) {
+				f := newSwitchFixture(t)
+				f.configure(t, true, false)
+				d := startFirstSearchDaemon(t, f.root, f.a, "reindex")
+				d.awaitLog(t, nativeReady)
+				worker, _ := f.awaitWorker(t)
+				releaseSwitchWorker(t, worker)
+				d.awaitLog(t, ready)
+				c := d.session(t)
+				head := f.checkedHead(t)
+				requireFirstSearchRow(t, c, search, f.a, head, attribution)
+				path := filepath.Join(f.b, ".gortex.yaml")
+				message := fault
+				switch fault {
+				case "shared workspace":
+					require.NoError(t, os.WriteFile(path, []byte("workspace: a\n"), 0o600))
+				case "malformed":
+					require.NoError(t, os.WriteFile(path, []byte("workspace: ["), 0o600))
+					message = path
+				case "unreadable":
+					require.NoError(t, os.Mkdir(path, 0o700))
+					message = path
+				}
+				res := switchAdmin(t, c, "index", "b")
+				require.NotEqual(t, true, res["isError"], "reindex still succeeds: %#v", res)
+				requirePairingSearchRefusal(t, c, search, message)
+				require.Contains(t, d.logs(), "daemon: checked rebuild route refused")
+				if fault != "shared workspace" {
+					require.Contains(t, d.logs(), path)
+				}
+				require.NoError(t, os.Remove(path))
+				require.True(t, f.reload(t).OK)
+				requireFirstSearchRow(t, c, search, f.a, head, attribution)
+				d.stop(t)
+			})
+		}
+	})
+	t.Run("workspace_file_errors_refuse_pairing", func(t *testing.T) {
+		for _, fault := range []string{"malformed", "unreadable"} {
+			t.Run(fault, func(t *testing.T) {
+				f := newSwitchFixture(t)
+				f.configure(t, true, false)
+				path := filepath.Join(f.b, ".gortex.yaml")
+				if fault == "malformed" {
+					require.NoError(t, os.WriteFile(path, []byte("workspace: ["), 0o600))
+				} else {
+					require.NoError(t, os.Mkdir(path, 0o700))
+				}
+				d := startFirstSearchDaemon(t, f.root, f.a, "bad-workspace")
+				d.awaitLog(t, nativeReady)
+				c := d.session(t)
+				requirePairingSearchRefusal(t, c, search, path)
+				require.NoError(t, os.Remove(path))
+				require.True(t, f.reload(t).OK)
+				worker, _ := f.awaitWorker(t)
+				releaseSwitchWorker(t, worker)
+				d.awaitLog(t, ready)
+				head := f.checkedHead(t)
+				if fault == "malformed" {
+					require.NoError(t, os.WriteFile(path, []byte("workspace: ["), 0o600))
+				} else {
+					require.NoError(t, os.Mkdir(path, 0o700))
+				}
+				res := f.reload(t)
+				require.False(t, res.OK)
+				require.Equal(t, "unsupported", res.ErrorCode)
+				require.Contains(t, res.ErrorMsg, path)
+				requireFirstSearchRow(t, c, search, f.a, head, attribution)
+				d.stop(t)
+			})
+		}
+	})
 	t.Run("track_pairing_refused", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		f.configure(t, true, false)
@@ -543,9 +665,13 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		d.awaitLog(t, ready)
 		head := f.checkedHead(t)
 		c := d.session(t)
-		ctl, err := daemon.DialToWithDeadline(filepath.Join(f.root, "s"), daemon.Handshake{Mode: daemon.ModeControl}, time.Now().Add(time.Second))
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = ctl.Close() })
+		control := func(t *testing.T, kind string, args any) (daemon.ControlResponse, error) {
+			t.Helper()
+			ctl, err := daemon.DialToWithDeadline(filepath.Join(f.root, "s"), daemon.Handshake{Mode: daemon.ModeControl}, time.Now().Add(time.Second))
+			require.NoError(t, err)
+			defer ctl.Close()
+			return ctl.Control(kind, args)
+		}
 		uri := url.URL{Scheme: "file", Path: filepath.Join(f.root, "store.sqlite"), RawQuery: "mode=ro"}
 		db, err := sql.Open("sqlite", uri.String())
 		require.NoError(t, err)
@@ -570,13 +696,18 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		for _, arm := range []struct{ name, cause, cfg string }{
 			{"shared", "shared workspace", "workspace: a\n"},
 			{"dependent", "cross_workspace_deps", "cross_workspace_deps:\n  - workspace: a\n    modules: [example.invalid/a]\n    mode: read-only\n"},
+			{"malformed", "parsing", "workspace: ["},
+			{"unreadable", "is a directory", ""},
 		} {
 			t.Run(arm.name, func(t *testing.T) {
 				root := newRepo(t, arm.name, arm.cfg)
+				if arm.name == "unreadable" {
+					require.NoError(t, os.Mkdir(filepath.Join(root, ".gortex.yaml"), 0o700))
+				}
 				if arm.name == "shared" {
 					shared = root
 				}
-				res, err := ctl.Control(daemon.ControlTrack, daemon.TrackParams{Path: root, Name: arm.name})
+				res, err := control(t, daemon.ControlTrack, daemon.TrackParams{Path: root, Name: arm.name})
 				require.NoError(t, err)
 				require.False(t, res.OK, "track must refuse before registration")
 				require.Equal(t, "unsupported", res.ErrorCode)
@@ -611,16 +742,16 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 			})
 		}
 		allowed := newRepo(t, "allowed", "")
-		res, err := ctl.Control(daemon.ControlTrack, daemon.TrackParams{Path: allowed, Name: "allowed"})
+		res, err := control(t, daemon.ControlTrack, daemon.TrackParams{Path: allowed, Name: "allowed"})
 		require.NoError(t, err)
 		require.True(t, res.OK, "%s", res.ErrorMsg)
 		requireFirstSearchRow(t, c, search, f.a, head, attribution)
 		f.configure(t, false, false)
 		require.True(t, f.reload(t).OK)
-		res, err = ctl.Control(daemon.ControlTrack, daemon.TrackParams{Path: shared, Name: "shared"})
+		res, err = control(t, daemon.ControlTrack, daemon.TrackParams{Path: shared, Name: "shared"})
 		require.NoError(t, err)
 		require.True(t, res.OK, "%s", res.ErrorMsg)
-		res, err = ctl.Control(daemon.ControlUntrack, daemon.UntrackParams{PathOrPrefix: shared, Confirm: true})
+		res, err = control(t, daemon.ControlUntrack, daemon.UntrackParams{PathOrPrefix: shared, Confirm: true})
 		require.NoError(t, err)
 		require.True(t, res.OK, "%s", res.ErrorMsg)
 		requireFirstSearchRow(t, c, search, f.a, "", firstSearchAttribution{})
@@ -683,6 +814,16 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func switchAdmin(t *testing.T, c *daemon.Client, operation, path string) map[string]any {
+	t.Helper()
+	args := map[string]any{"operation": operation, "path": path, "format": "json"}
+	frame, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": map[string]any{"name": "workspace_admin", "arguments": args}})
+	require.NoError(t, err)
+	reply := migrationSocketFrame(t, c, string(frame), 6)
+	require.NotContains(t, reply, "error")
+	return reply["result"].(map[string]any)
 }
 
 func callSwitchWalk(t *testing.T, c *daemon.Client, seed, local, foreign string) {

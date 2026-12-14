@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,6 +25,24 @@ var osStat = os.Stat
 // fakeController is a Controller stub that records calls and returns
 // canned responses — lets the daemon lifecycle tests run without wiring
 // in the real MultiIndexer.
+type unsupportedFilesystemController struct{ fakeController }
+
+func (*unsupportedFilesystemController) Track(context.Context, TrackParams) (json.RawMessage, error) {
+	return nil, syscall.ENOTSUP
+}
+func (*unsupportedFilesystemController) Reload(context.Context) (json.RawMessage, error) {
+	return nil, syscall.ENOTSUP
+}
+
+func TestDaemonControlFilesystemUnsupportedIsInternal(t *testing.T) {
+	s := &Server{Controller: &unsupportedFilesystemController{}}
+	for _, kind := range []string{ControlTrack, ControlReload} {
+		res := s.handleControl(t.Context(), nil, ControlRequest{Kind: kind})
+		require.Equal(t, ErrInternal, res.ErrorCode)
+		require.Equal(t, syscall.ENOTSUP.Error(), res.ErrorMsg)
+	}
+}
+
 type fakeController struct {
 	mu                 sync.Mutex
 	trackCalls         []TrackParams

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -692,6 +693,25 @@ func TestReload_DropsDeletedWorkspaceConfig(t *testing.T) {
 	assert.Nil(t, cm.getWorkspaceConfig("repo"))
 }
 
+func TestReload_CheckSeesLastGoodPairing(t *testing.T) {
+	neighbor := t.TempDir()
+	root := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(root, []byte(fmt.Sprintf("repos:\n  - name: b\n    path: %q\n", neighbor)), 0o600))
+	cm, err := NewConfigManager(root)
+	require.NoError(t, err)
+	writeWorkspaceConfig(t, neighbor, "workspace: a\n")
+	cm.LoadWorkspaceConfig("b", neighbor)
+	writeWorkspaceConfig(t, neighbor, "workspace: [")
+	require.NoError(t, cm.ReloadChecked(func(candidate *GlobalConfig, workspace func(RepoEntry) WorkspaceObservation) (func(), error) {
+		observed := workspace(candidate.ReposSnapshot()[0])
+		require.Error(t, observed.Err)
+		cfg := observed.Config
+		require.NotNil(t, cfg, "pairing check must see the last good workspace")
+		require.Equal(t, "a", cfg.Workspace)
+		return nil, nil
+	}))
+}
+
 func TestReload_KeepsLastGoodParseOnMalformedEdit(t *testing.T) {
 	cm, err := NewConfigManager("/tmp/nonexistent-gortex-test-cm/config.yaml")
 	require.NoError(t, err)
@@ -861,12 +881,12 @@ func TestWorkspaceParseAgreementWithSurfaces(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			writeWorkspaceConfig(t, repoDir, tc.body)
-			cfg, authoritative := cm.readWorkspaceConfig("agreement-repo", repoDir)
+			cfg, readErr := cm.readWorkspaceConfig("agreement-repo", repoDir)
 			if tc.accepted {
-				assert.True(t, authoritative, "daemon must accept this file")
+				assert.NoError(t, readErr, "daemon must accept this file")
 				assert.NotNil(t, cfg)
 			} else {
-				assert.False(t, authoritative, "daemon must ignore this file")
+				assert.Error(t, readErr, "daemon must ignore this file")
 				assert.Nil(t, cfg)
 			}
 		})

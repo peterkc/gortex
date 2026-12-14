@@ -86,6 +86,8 @@ type repositoryUntrackState struct {
 
 // MultiIndexer orchestrates indexing across multiple repositories.
 type MultiIndexer struct {
+	checkReindexWorkspace func(string, config.WorkspaceObservation) func()
+
 	graph               graph.Store
 	writeCounters       func() storage.VFSIOMark
 	censusCatalog       viewGenerationCatalog
@@ -2430,6 +2432,11 @@ func (mi *MultiIndexer) repoRootPath(repoPrefix string) string {
 	return ""
 }
 
+// SetReindexWorkspaceCheck installs the daemon's workspace policy before serving.
+func (mi *MultiIndexer) SetReindexWorkspaceCheck(check func(string, config.WorkspaceObservation) func()) {
+	mi.checkReindexWorkspace = check
+}
+
 // indexRepoRaw replaces one live Indexer while its stable repository lane is held.
 func (mi *MultiIndexer) indexRepoRaw(repoPrefix string) (*IndexResult, error) {
 	mi.mu.RLock()
@@ -2444,7 +2451,13 @@ func (mi *MultiIndexer) indexRepoRaw(repoPrefix string) (*IndexResult, error) {
 	// is stored prefixed from its first index, but immutable commit/dirty/ref
 	// payload generations may carry the same prefix and must remain intact.
 
-	mi.configMgr.LoadWorkspaceConfig(repoPrefix, meta.RootPath)
+	var check func(config.WorkspaceObservation) func()
+	if mi.checkReindexWorkspace != nil {
+		check = func(observed config.WorkspaceObservation) func() {
+			return mi.checkReindexWorkspace(meta.RootPath, observed)
+		}
+	}
+	mi.configMgr.LoadWorkspaceConfigChecked(repoPrefix, meta.RootPath, check)
 	cfg := mi.configMgr.GetRepoConfig(repoPrefix)
 	idx := mi.newPerRepoIndexerGuarded(cfg.Index)
 	installed := false

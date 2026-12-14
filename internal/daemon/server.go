@@ -19,6 +19,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/indexer"
 	"github.com/zzet/gortex/internal/platform"
 )
@@ -819,7 +820,7 @@ func (s *Server) handleControl(ctx context.Context, _ *Session, req ControlReque
 			return controlErr(ErrInternal, err.Error())
 		}
 		result, err := controller.Track(ctx, p)
-		if errors.Is(err, errors.ErrUnsupported) {
+		if _, ok := errors.AsType[*config.RebuildPairingError](err); ok {
 			return controlErr(ErrUnsupported, err.Error())
 		}
 		if err != nil {
@@ -854,7 +855,7 @@ func (s *Server) handleControl(ctx context.Context, _ *Session, req ControlReque
 
 	case ControlReload:
 		result, err := controller.Reload(ctx)
-		if errors.Is(err, errors.ErrUnsupported) {
+		if _, ok := errors.AsType[*config.RebuildPairingError](err); ok {
 			return controlErr(ErrUnsupported, err.Error())
 		}
 		if err != nil {

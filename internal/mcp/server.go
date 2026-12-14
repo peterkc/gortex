@@ -147,6 +147,8 @@ type Server struct {
 	pinRebuildAllowsPilot   bool
 	pinRebuildSearch        RebuildSearchOpener
 	isRebuildSearchSelected func(string) bool
+
+	hasRebuildSearchSelection func() bool
 	// connSessions tracks daemon-socket connections registered as live
 	// mcp-go client sessions so server-initiated notifications reach
 	// them (ConnectSession / DisconnectSession / WithClientSession in
@@ -1510,6 +1512,8 @@ type MultiRepoOptions struct {
 	PinRebuildAllowsPilot   bool
 	PinRebuildSearch        RebuildSearchOpener
 	IsRebuildSearchSelected func(string) bool
+
+	HasRebuildSearchSelection func() bool
 	// Catalog pairs with g when this server builds its checkout lifecycle.
 	Catalog indexer.CheckoutCatalog
 	// EditAckMode is startup policy; empty inherits global config, then full.
@@ -1998,6 +2002,7 @@ func NewServer(engine *query.Engine, g graph.Store, idx *indexer.Indexer, watche
 		s.pinRebuildAllowsPilot = o.PinRebuildAllowsPilot
 		s.pinRebuildSearch = o.PinRebuildSearch
 		s.isRebuildSearchSelected = o.IsRebuildSearchSelected
+		s.hasRebuildSearchSelection = o.HasRebuildSearchSelection
 		s.multiIndexer = o.MultiIndexer
 		s.configManager = o.ConfigManager
 		s.lifecycle = o.CheckoutLifecycle

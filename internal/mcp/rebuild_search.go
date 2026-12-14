@@ -34,6 +34,9 @@ type admittedSearchScope struct {
 }
 
 func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequest) (admittedSearchScope, error) {
+	if s.hasRebuildSearchSelection != nil && !s.hasRebuildSearchSelection() {
+		return admittedSearchScope{}, nil
+	}
 	q := leaf.GetString("query", "")
 	fq := parseFieldQuery(q)
 	if err := s.validateRebuildSearchSelectors(ctx, leaf, q); err != nil {
@@ -56,6 +59,11 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 			cwd := SessionCWDFromContext(ctx)
 			checkout, found, lookupErr := s.checkoutForRequestPath(ctx, cwd)
 			var cwdPrefix string
+			if lookupErr != nil && cwd != "" {
+				if candidate := s.multiIndexer.RepoForFile(cwd); candidate != "" && candidate != prefix {
+					return admittedSearchScope{}, &rebuildSearchScopeRefusal{code: "read_error", message: lookupErr.Error()}
+				}
+			}
 			if lookupErr == nil && found && !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
 				// Linked checkouts of this repository still use their Native view.
 				cwdPrefix = s.repoPrefixForCheckout(ctx, checkout)

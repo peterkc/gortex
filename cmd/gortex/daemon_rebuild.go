@@ -22,13 +22,15 @@ import (
 type daemonRebuildRoutes struct {
 	// configMutation serializes the configure/pending membership check.
 	// Neither indexing nor applying a published reload holds this lock.
-	configMutation sync.Mutex
-	pendingTracks  map[*pendingRebuildTrack]bool
-	mu             sync.RWMutex
-	selected       map[string]*daemonRebuildRoute
-	retained       map[string]*daemonRebuildRoute // Disabled owners can still have readers.
-	workers        sync.WaitGroup
-	stopping       bool
+	configMutation         sync.Mutex
+	pendingTracks          map[*pendingRebuildTrack]bool
+	pairings               map[rebuildPair]error // configMutation, except during construction
+	afterTrackCheckForTest func()
+	mu                     sync.RWMutex
+	selected               map[string]*daemonRebuildRoute
+	retained               map[string]*daemonRebuildRoute // Disabled owners can still have readers.
+	workers                sync.WaitGroup
+	stopping               bool
 }
 
 // Tests replace these to reach host failures that a real checkout cannot produce.
@@ -67,7 +69,20 @@ func newDaemonRebuildRoutes(gc *config.GlobalConfig) *daemonRebuildRoutes {
 }
 
 // rebuildPairingRefusals checks configured roots without inspecting graph edges.
-func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) *config.Config) map[string]error {
+type rebuildPair struct{ root, peer, kind string }
+
+func observeRebuildWorkspace(repo config.RepoEntry) config.WorkspaceObservation {
+	path := filepath.Join(repo.Path, ".gortex.yaml")
+	cfg, err := config.ParseWorkspaceFile(path)
+	if os.IsNotExist(err) {
+		err = nil
+	} else if err != nil {
+		err = fmt.Errorf("%s: %w", path, err)
+	}
+	return config.WorkspaceObservation{Config: cfg, Err: err}
+}
+
+func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) config.WorkspaceObservation) map[rebuildPair]error {
 	entries := gc.ReposSnapshot()
 	var selected bool
 	for _, entry := range entries {
@@ -79,14 +94,15 @@ func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config
 	type member struct {
 		root, workspace string
 		deps            []config.CrossWorkspaceDep
+		err             error
 		selected        bool
 	}
 	members := make([]member, 0, len(entries))
 	for _, entry := range entries {
-		cfg := workspaceConfig(entry)
-		m := member{root: pathkey.CanonicalExistingRoot(entry.Path), workspace: indexer.EffectiveWorkspaceID(entry, cfg), selected: entry.RebuildFull}
-		if cfg != nil {
-			m.deps = cfg.CrossWorkspaceDeps
+		observed := workspaceConfig(entry)
+		m := member{root: pathkey.CanonicalExistingRoot(entry.Path), workspace: indexer.EffectiveWorkspaceID(entry, observed.Config), selected: entry.RebuildFull, err: observed.Err}
+		if observed.Config != nil {
+			m.deps = observed.Config.CrossWorkspaceDeps
 		}
 		members = append(members, m)
 	}
@@ -98,7 +114,7 @@ func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config
 		}
 		return false
 	}
-	refused := make(map[string]error)
+	refused := make(map[rebuildPair]error)
 	for _, a := range members {
 		if !a.selected {
 			continue
@@ -106,6 +122,11 @@ func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config
 		for _, b := range members {
 			if b.root == a.root {
 				continue
+			}
+			for _, m := range []member{a, b} {
+				if m.err != nil {
+					refused[rebuildPair{a.root, m.root, "workspace file error"}] = &config.RebuildPairingError{Message: fmt.Sprintf("rebuild Full pairing cannot be excluded: %v", m.err)}
+				}
 			}
 			var kind string
 			switch {
@@ -116,8 +137,7 @@ func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config
 			default:
 				continue
 			}
-			refused[a.root] = fmt.Errorf("rebuild Full pairing with %q through %s: %w", b.root, kind, errors.ErrUnsupported)
-			break
+			refused[rebuildPair{a.root, b.root, kind}] = &config.RebuildPairingError{Message: fmt.Sprintf("rebuild Full pairing with %q through %s: %s", b.root, kind, errors.ErrUnsupported)}
 		}
 	}
 	return refused
@@ -125,12 +145,12 @@ func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config
 
 type pendingRebuildTrack struct {
 	entry     config.RepoEntry
-	workspace *config.Config
+	workspace config.WorkspaceObservation
 }
 
 // pairingWithPending includes admitted tracks only for checking, not for
 // publication. The caller holds configMutation.
-func (r *daemonRebuildRoutes) pairingWithPending(gc *config.GlobalConfig, workspace func(config.RepoEntry) *config.Config, extra *pendingRebuildTrack) map[string]error {
+func (r *daemonRebuildRoutes) pairingWithPending(gc *config.GlobalConfig, workspace func(config.RepoEntry) config.WorkspaceObservation, extra *pendingRebuildTrack) map[rebuildPair]error {
 	entries := gc.ReposSnapshot()
 	byRoot := make(map[string]*pendingRebuildTrack, len(r.pendingTracks)+1)
 	for pending := range r.pendingTracks {
@@ -145,7 +165,7 @@ func (r *daemonRebuildRoutes) pairingWithPending(gc *config.GlobalConfig, worksp
 	for _, pending := range byRoot {
 		entries = append(entries, pending.entry)
 	}
-	return rebuildPairingRefusals(&config.GlobalConfig{Repos: entries}, func(entry config.RepoEntry) *config.Config {
+	return rebuildPairingRefusals(&config.GlobalConfig{Repos: entries}, func(entry config.RepoEntry) config.WorkspaceObservation {
 		if pending := byRoot[entry.Path]; pending != nil {
 			return pending.workspace
 		}
@@ -155,25 +175,32 @@ func (r *daemonRebuildRoutes) pairingWithPending(gc *config.GlobalConfig, worksp
 
 func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.RepoEntry) (func(), error) {
 	entry.Path = pathkey.CanonicalExistingRoot(entry.Path)
-	workspace, _ := config.ParseWorkspaceFile(filepath.Join(entry.Path, ".gortex.yaml"))
-	pending := &pendingRebuildTrack{entry: entry, workspace: workspace}
-	r.configMutation.Lock()
+	pending := &pendingRebuildTrack{entry: entry, workspace: observeRebuildWorkspace(entry)}
+	var gc *config.GlobalConfig
+	var observed map[string]config.WorkspaceObservation
+	for {
+		gc = cm.Global()
+		revision := cm.Revision()
+		observed = rebuildWorkspaceSnapshot(cm, gc)
+		r.configMutation.Lock()
+		if cm.Global() == gc && cm.Revision() == revision {
+			break
+		}
+		r.configMutation.Unlock()
+	}
 	defer r.configMutation.Unlock()
-	gc := cm.Global()
 	for _, existing := range gc.ReposSnapshot() {
 		if pathkey.EqualPaths(pathkey.CanonicalExistingRoot(existing.Path), entry.Path) {
 			return func() {}, nil // already configured; no new pair
 		}
 	}
-	for selected, err := range r.pairingWithPending(gc, func(repo config.RepoEntry) *config.Config {
-		if cfg := cm.LastGoodWorkspace(config.ResolvePrefix(repo), repo.Path); cfg != nil {
-			return cfg
-		}
-		// Reload can publish a repository before its workspace is cached.
-		cfg, _ := config.ParseWorkspaceFile(filepath.Join(repo.Path, ".gortex.yaml"))
-		return cfg
+	for pair, err := range r.pairingWithPending(gc, func(repo config.RepoEntry) config.WorkspaceObservation {
+		return observed[repo.Path]
 	}, pending) {
-		return nil, fmt.Errorf("disable rebuild_full for %q before tracking %q: %w", selected, entry.Path, err)
+		return nil, fmt.Errorf("disable rebuild_full for %q before tracking %q: %w", pair.root, entry.Path, err)
+	}
+	if r.afterTrackCheckForTest != nil {
+		r.afterTrackCheckForTest()
 	}
 	if r.pendingTracks == nil {
 		r.pendingTracks = make(map[*pendingRebuildTrack]bool)
@@ -186,13 +213,76 @@ func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.
 	}, nil
 }
 
+func rebuildWorkspaceSnapshot(cm *config.ConfigManager, gc *config.GlobalConfig) map[string]config.WorkspaceObservation {
+	observed := make(map[string]config.WorkspaceObservation)
+	for _, entry := range gc.ReposSnapshot() {
+		if !entry.RebuildFull {
+			continue
+		}
+		for _, repo := range gc.ReposSnapshot() {
+			// Check current read errors, but use the published policy for an
+			// already loaded repo. Only reload/reindex changes that policy.
+			value := observeRebuildWorkspace(repo)
+			if cfg := cm.LastGoodWorkspace(config.ResolvePrefix(repo), repo.Path); cfg != nil {
+				value.Config = cfg
+			}
+			observed[repo.Path] = value
+		}
+		break
+	}
+	return observed
+}
+
+func (r *daemonRebuildRoutes) checkReindexWorkspace(cm *config.ConfigManager, root string, value config.WorkspaceObservation, logger *zap.Logger) func() {
+	for {
+		gc, revision := cm.Global(), cm.Revision()
+		observed := rebuildWorkspaceSnapshot(cm, gc)
+		r.configMutation.Lock()
+		if cm.Global() != gc || cm.Revision() != revision {
+			r.configMutation.Unlock()
+			continue
+		}
+		r.pairings = rebuildPairingRefusals(gc, func(repo config.RepoEntry) config.WorkspaceObservation {
+			if pathkey.EqualPaths(pathkey.CanonicalExistingRoot(repo.Path), root) {
+				return value
+			}
+			return observed[repo.Path]
+		})
+		r.setPairingRefusals(r.pairings, logger)
+		return r.configMutation.Unlock
+	}
+}
+
+func (r *daemonRebuildRoutes) setPairingRefusals(pairs map[rebuildPair]error, logger *zap.Logger) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setPairingRefusalsLocked(pairs, logger)
+}
+
+func (r *daemonRebuildRoutes) setPairingRefusalsLocked(pairs map[rebuildPair]error, logger *zap.Logger) {
+	for root, entry := range r.selected {
+		var refusal error
+		for pair, err := range pairs {
+			if pair.root == root && (refusal == nil || pair.kind == "workspace file error") {
+				refusal = err
+			}
+		}
+		if refusal != nil && (entry.pairingErr == nil || refusal.Error() != entry.pairingErr.Error()) {
+			logger.Warn("daemon: checked rebuild route refused", zap.String("root", root), zap.Error(refusal))
+		}
+		entry.pairingErr = refusal
+	}
+}
+
 // applySelection is serialized by the controller. Revoke before the next
 // reload can re-enable a retained owner. Search never waits for Disable I/O.
 func (r *daemonRebuildRoutes) applySelection(gc *config.GlobalConfig, logger *zap.Logger) {
 	next := newDaemonRebuildRoutes(gc)
+	r.configMutation.Lock()
 	r.mu.Lock()
 	if r.stopping {
 		r.mu.Unlock()
+		r.configMutation.Unlock()
 		return
 	}
 	if r.retained == nil {
@@ -201,7 +291,6 @@ func (r *daemonRebuildRoutes) applySelection(gc *config.GlobalConfig, logger *za
 	var revoke []*store_pebble.LiveRoute
 	for root, entry := range r.selected {
 		if next != nil && next.selected[root] != nil {
-			entry.pairingErr = nil
 			continue
 		}
 		if entry.cancel != nil {
@@ -224,13 +313,14 @@ func (r *daemonRebuildRoutes) applySelection(gc *config.GlobalConfig, logger *za
 			}
 			if retained := r.retained[root]; retained != nil {
 				entry = retained
-				entry.pairingErr = nil
 				delete(r.retained, root)
 			}
 			r.selected[root] = entry
 		}
 	}
+	r.setPairingRefusalsLocked(r.pairings, logger)
 	r.mu.Unlock()
+	r.configMutation.Unlock()
 	for _, route := range revoke {
 		if err := route.Disable(); err != nil {
 			logger.Warn("daemon: disable checked rebuild route", zap.Error(err))
@@ -322,6 +412,12 @@ func openDaemonRebuildRoute(ctx context.Context, root string) (*store_pebble.Liv
 	}
 	route, err := store_pebble.OpenLiveRoute(dir, observed, indexer.VerifyRebuildFrozenInputs)
 	return route, exe, leases, err
+}
+
+func (r *daemonRebuildRoutes) hasSelection() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.selected) != 0
 }
 
 func (r *daemonRebuildRoutes) isSelected(root string) bool {

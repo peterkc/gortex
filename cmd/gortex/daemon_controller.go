@@ -41,7 +41,8 @@ import (
 // Methods are serialized via a mutex — track/reload can race with status
 // otherwise. The mutex is coarse; finer locking is a later optimization.
 type realController struct {
-	mu sync.Mutex
+	applyReloadForTest func(context.Context) (indexer.ReloadResult, error)
+	mu                 sync.Mutex
 	// graph is assigned once when the controller is constructed and never
 	// reassigned, so reading it requires no synchronisation — and must not
 	// take mu. Taking mu for a handle that cannot change bought nothing and
@@ -747,24 +748,27 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	if c.configManager == nil {
 		return nil, fmt.Errorf("config manager not initialized")
 	}
-	var check func(*config.GlobalConfig, func(config.RepoEntry) *config.Config) (func(), error)
+	var check func(*config.GlobalConfig, func(config.RepoEntry) config.WorkspaceObservation) (func(), error)
 	if c.rebuild != nil {
-		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) *config.Config) (func(), error) {
+		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) config.WorkspaceObservation) (func(), error) {
 			c.rebuild.configMutation.Lock()
-			for root, err := range c.rebuild.pairingWithPending(gc, workspaceConfig, nil) {
+			next := c.rebuild.pairingWithPending(gc, workspaceConfig, nil)
+			for pair, err := range next {
+				if c.rebuild.pairings[pair] != nil {
+					continue
+				}
 				c.rebuild.configMutation.Unlock()
-				c.logger.Warn("daemon: checked rebuild reload refused", zap.String("root", root), zap.Error(err))
+				c.logger.Warn("daemon: checked rebuild reload refused", zap.String("root", pair.root), zap.Error(err))
 				return nil, err
 			}
-			return c.rebuild.configMutation.Unlock, nil
+			return func() {
+				c.rebuild.pairings = next
+				c.rebuild.configMutation.Unlock()
+			}, nil
 		}
 	}
 	if err := c.configManager.ReloadChecked(check); err != nil {
 		return nil, fmt.Errorf("reload config: %w", err)
-	}
-	gc := c.configManager.Global()
-	if c.rebuild != nil {
-		c.rebuild.applySelection(gc, c.logger)
 	}
 	if c.lifecycle == nil {
 		return nil, fmt.Errorf("checkout lifecycle not initialized")
@@ -777,11 +781,16 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	// a removed one goes through the reconciler's retirement rule instead of
 	// a direct eviction, so a config edit can no longer delete a corpus that
 	// nothing else can serve.
-	result, err := c.lifecycle.ApplyReload(ctx)
+	apply := c.lifecycle.ApplyReload
+	if c.applyReloadForTest != nil {
+		apply = c.applyReloadForTest
+	}
+	result, err := apply(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if c.rebuild != nil {
+		c.rebuild.applySelection(c.configManager.Global(), c.logger)
 		for prefix, repo := range c.multiIndexer.AllMetadata() {
 			root := pathkey.CanonicalExistingRoot(repo.RootPath)
 			if c.rebuild.isSelected(root) {

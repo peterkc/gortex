@@ -22,8 +22,9 @@ import (
 // It loads the GlobalConfig once at construction and caches workspace
 // configs (per-repo .gortex.yaml) on demand with a sync.RWMutex.
 type ConfigManager struct {
-	global    *GlobalConfig
-	workspace map[string]*Config // repoPrefix → workspace config
+	BeforeReloadPublishForTest func()
+	global                     *GlobalConfig
+	workspace                  map[string]*Config // repoPrefix → workspace config
 	// workspacePaths tracks the absolute filesystem root for each
 	// repoPrefix. Needed by EffectiveExclude to locate the repo's own
 	// `.gitignore` file. Populated by LoadWorkspaceConfig regardless of
@@ -150,10 +151,17 @@ func (cm *ConfigManager) Reload() error {
 	return cm.ReloadChecked(nil)
 }
 
+// WorkspaceObservation distinguishes a missing workspace file from an unreadable one.
+// Config is the effective last good policy when Err is non-nil.
+type WorkspaceObservation struct {
+	Config *Config
+	Err    error
+}
+
 // ReloadChecked validates the same candidate workspace configs that Reload
 // will publish. The callback runs without the manager lock. A returned
 // release function runs after publishing the candidate.
-func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry) *Config) (func(), error)) error {
+func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry) WorkspaceObservation) (func(), error)) error {
 	cm.mu.Lock()
 	path := cm.global.ConfigPath()
 	known := make(map[string]string, len(cm.workspacePaths))
@@ -174,16 +182,17 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 	}
 
 	reread := make(map[string]*Config, len(known))
-	byRoot := make(map[string]*Config)
+	byRoot := make(map[string]WorkspaceObservation)
 	var dropped []string
 	for prefix, repoPath := range known {
-		cfg, authoritative := cm.readWorkspaceConfig(prefix, repoPath)
+		cfg, readErr := cm.readWorkspaceConfig(prefix, repoPath)
+		authoritative := readErr == nil
 		if check != nil {
 			effective := cfg
 			if !authoritative {
 				effective = cm.LastGoodWorkspace(prefix, repoPath)
 			}
-			byRoot[pathkey.CanonicalExistingRoot(repoPath)] = effective
+			byRoot[pathkey.CanonicalExistingRoot(repoPath)] = WorkspaceObservation{Config: effective, Err: readErr}
 		}
 		switch {
 		case !authoritative:
@@ -199,19 +208,26 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 	}
 
 	if check != nil {
-		release, err := check(fresh, func(entry RepoEntry) *Config {
-			if cfg, ok := byRoot[pathkey.CanonicalExistingRoot(entry.Path)]; ok {
-				return cfg
+		for _, entry := range fresh.ReposSnapshot() {
+			root := pathkey.CanonicalExistingRoot(entry.Path)
+			if observed, ok := byRoot[root]; ok {
+				byRoot[entry.Path] = observed
+				continue
 			}
-			cfg, _ := cm.readWorkspaceConfig(ResolvePrefix(entry), entry.Path)
-			return cfg
-		})
+			cfg, readErr := cm.readWorkspaceConfig(ResolvePrefix(entry), entry.Path)
+			byRoot[entry.Path] = WorkspaceObservation{Config: cfg, Err: readErr}
+		}
+		release, err := check(fresh, func(entry RepoEntry) WorkspaceObservation { return byRoot[entry.Path] })
 		if err != nil {
 			return err
 		}
 		if release != nil {
 			defer release()
 		}
+	}
+
+	if cm.BeforeReloadPublishForTest != nil {
+		cm.BeforeReloadPublishForTest()
 	}
 
 	// Apply per prefix rather than swapping the whole map: a repo tracked
@@ -236,8 +252,22 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 // apply). If the file exists but is unreadable or malformed, a warning
 // is logged and the last good parse is kept.
 func (cm *ConfigManager) LoadWorkspaceConfig(repoPrefix, repoPath string) {
-	cfg, authoritative := cm.readWorkspaceConfig(repoPrefix, repoPath)
-	cm.publishWorkspaceConfig(repoPrefix, repoPath, cfg, authoritative)
+	cm.LoadWorkspaceConfigChecked(repoPrefix, repoPath, nil)
+}
+
+// LoadWorkspaceConfigChecked reports the exact observation before publishing it.
+func (cm *ConfigManager) LoadWorkspaceConfigChecked(repoPrefix, repoPath string, check func(WorkspaceObservation) func()) {
+	cfg, readErr := cm.readWorkspaceConfig(repoPrefix, repoPath)
+	if check != nil {
+		effective := cfg
+		if readErr != nil {
+			effective = cm.LastGoodWorkspace(repoPrefix, repoPath)
+		}
+		if release := check(WorkspaceObservation{Config: effective, Err: readErr}); release != nil {
+			defer release()
+		}
+	}
+	cm.publishWorkspaceConfig(repoPrefix, repoPath, cfg, readErr == nil)
 }
 
 // PrepareWorkspaceConfig reads a repository's config and excludes without
@@ -245,7 +275,8 @@ func (cm *ConfigManager) LoadWorkspaceConfig(repoPrefix, repoPath string) {
 // and publishes the prepared snapshot without file I/O. Callers recheck
 // ownership before calling it.
 func (cm *ConfigManager) PrepareWorkspaceConfig(repoPrefix, repoPath string, lookup RepoPathLookup) (*Config, func(string)) {
-	workspace, authoritative := cm.readWorkspaceConfig(repoPrefix, repoPath)
+	workspace, readErr := cm.readWorkspaceConfig(repoPrefix, repoPath)
+	authoritative := readErr == nil
 	if !authoritative {
 		workspace = cm.LastGoodWorkspace(repoPrefix, repoPath)
 	}
@@ -258,11 +289,9 @@ func (cm *ConfigManager) PrepareWorkspaceConfig(repoPrefix, repoPath string, loo
 }
 
 // readWorkspaceConfig reads and parses a repo's `.gortex.yaml`. The second
-// return reports whether the result reflects what is on disk: it is false
-// only when the file exists but could not be read or parsed, in which case
-// the caller keeps whatever it had cached. A (nil, true) result means the
-// file genuinely does not exist.
-func (cm *ConfigManager) readWorkspaceConfig(repoPrefix, repoPath string) (*Config, bool) {
+// return is non-nil if an existing file could not be read or parsed.
+// A missing file returns (nil, nil).
+func (cm *ConfigManager) readWorkspaceConfig(repoPrefix, repoPath string) (*Config, error) {
 	configPath := filepath.Join(repoPath, ".gortex.yaml")
 
 	// The parse uses the same byte parser as ParseWorkspaceFileInto
@@ -279,7 +308,7 @@ func (cm *ConfigManager) readWorkspaceConfig(repoPrefix, repoPath string) (*Conf
 	case err == nil:
 	case os.IsNotExist(err):
 		// No workspace config — global defaults will apply.
-		return nil, true
+		return nil, nil
 	default:
 		// Malformed or unreadable workspace config — log warning, keep
 		// the last good parse rather than silently downgrading the repo
@@ -294,7 +323,7 @@ func (cm *ConfigManager) readWorkspaceConfig(repoPrefix, repoPath string) (*Conf
 			zap.String("repo", repoPrefix),
 			zap.String("path", configPath),
 			zap.Error(err))
-		return nil, false
+		return nil, fmt.Errorf("%s: %w", configPath, err)
 	}
 
 	// yaml.Unmarshal silently drops keys at any depth that it does not
@@ -308,7 +337,7 @@ func (cm *ConfigManager) readWorkspaceConfig(repoPrefix, repoPath string) (*Conf
 			zap.Strings("keys", unknown))
 	}
 
-	return cfg, true
+	return cfg, nil
 }
 
 // publishWorkspaceConfig publishes a per-repo state transition and advances

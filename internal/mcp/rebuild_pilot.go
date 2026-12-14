@@ -153,6 +153,12 @@ func (s *Server) tryRebuildRead(ctx context.Context, req mcp.CallToolRequest, fi
 			return nil, nil, false
 		}
 		pin, err = s.pinRebuildSearch(ctx, scope.root)
+		if !pin.pilot && pin.Snapshot == nil {
+			if err == nil {
+				err = store_pebble.ErrStaleBase // Selection changed after admission.
+			}
+			pin = pin.WithPilotAdmission()
+		}
 		if pin.pilot {
 			pin.searchPrefix = scope.prefix
 			if idx := s.multiIndexer.GetIndexer(scope.prefix); idx != nil {

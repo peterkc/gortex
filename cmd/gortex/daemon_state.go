@@ -157,21 +157,22 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 	if rebuild == nil {
 		rebuild = &daemonRebuildRoutes{selected: make(map[string]*daemonRebuildRoute)}
 	}
-	for root, err := range rebuildPairingRefusals(gc, func(entry config.RepoEntry) *config.Config {
-		cfg, _ := config.ParseWorkspaceFile(filepath.Join(entry.Path, ".gortex.yaml"))
-		return cfg
-	}) {
-		rebuild.selected[root].pairingErr = err
-		logger.Warn("daemon: checked rebuild route refused", zap.String("root", root), zap.Error(err))
-	}
+	rebuild.pairings = rebuildPairingRefusals(gc, observeRebuildWorkspace)
+	rebuild.setPairingRefusals(rebuild.pairings, logger)
 	sharedConfig.PinRebuildSearch = rebuild.pin
 	sharedConfig.IsRebuildSearchSelected = rebuild.isSelected
+	sharedConfig.HasRebuildSearchSelection = rebuild.hasSelection
 	configureDaemonUpgradeCheckpoint(&sharedConfig, checkpoint)
 	ss, err := serverstack.NewSharedServer(sharedConfig)
 	if err != nil {
 		return nil, fmt.Errorf("build server stack: %w", err)
 	}
 
+	if ss.MultiIndexer != nil {
+		ss.MultiIndexer.SetReindexWorkspaceCheck(func(root string, observed config.WorkspaceObservation) func() {
+			return rebuild.checkReindexWorkspace(ss.ConfigMgr, root, observed, logger)
+		})
+	}
 	if ss.CheckoutLifecycle != nil {
 		ss.CheckoutLifecycle.SetTrackAdmission(func(entry config.RepoEntry) (func(), error) {
 			return rebuild.admitTrack(ss.ConfigMgr, entry)

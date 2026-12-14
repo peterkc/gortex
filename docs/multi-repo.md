@@ -7,7 +7,9 @@ Gortex can index multiple repositories into a single shared graph, enabling cros
 Symbol search uses the Native index by default. Set `rebuild_full: true` on a
 repository in `repos` in `~/.gortex/config.yaml`, then run `gortex daemon reload`
 to select its checked Full index. Remove the setting or set it to `false` and
-reload to return to Native without deleting either index.
+reload to return to Native without deleting either index. After the checkout's
+ref or commit moves, the opted-in repository refuses with `stale_base` until
+checkout recovery lands; disable `rebuild_full` to use the regular index.
 
 The daemon refuses Full for a repository that shares a workspace or has a
 `cross_workspace_deps` pairing with another indexed repository. Disable Full

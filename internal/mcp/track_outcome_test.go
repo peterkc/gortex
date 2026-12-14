@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -12,6 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
 )
+
+func TestMCPTrackFilesystemUnsupportedIsNotPairing(t *testing.T) {
+	s := &Server{}
+	res, err := s.trackRepositoryOutcome(t.Context(), mcplib.CallToolRequest{}, "/tmp", config.RepoEntry{}, repositoryTrackOutcome{err: syscall.ENOTSUP}, false)
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	require.NotContains(t, strings.ToLower(res.Content[0].(mcplib.TextContent).Text), "error_code")
+}
 
 func TestMCPDeferredCollisionOutcome(t *testing.T) {
 	s, mi := newWorktreeMCPServer(t)

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,11 +15,29 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/indexer"
 	"go.uber.org/zap"
 )
 
+func TestDaemonRebuildFailedReloadKeepsSelection(t *testing.T) {
+	startupPublicationEnv(t)
+	f := newSwitchFixture(t)
+	f.configure(t, false, false)
+	logger := zap.NewNop()
+	state, err := buildDaemonState(logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, state.shared.Close()) })
+	fault := errors.New("injected checkout reload failure")
+	c := &realController{configManager: state.configManager, lifecycle: state.lifecycle, multiIndexer: state.multiIndexer, rebuild: state.rebuild, logger: logger,
+		applyReloadForTest: func(context.Context) (indexer.ReloadResult, error) { return indexer.ReloadResult{}, fault }}
+	f.configure(t, true, false)
+	_, err = c.Reload(t.Context())
+	require.ErrorIs(t, err, fault)
+	require.False(t, state.rebuild.isSelected(f.a), "failed application must not select a new route")
+}
+
 func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
-	for _, arm := range []string{"disable_during_track", "track_first", "reload_first"} {
+	for _, arm := range []string{"disable_during_track", "track_first", "reload_first", "reload_check_first"} {
 		t.Run(arm, func(t *testing.T) {
 			startupPublicationEnv(t)
 			t.Setenv("GORTEX_TOOLS", "full")
@@ -35,7 +54,7 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 			}
 			tracked := makeRepo("track")
 			switch arm {
-			case "track_first":
+			case "track_first", "reload_check_first":
 				require.NoError(t, os.WriteFile(filepath.Join(tracked, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
 			case "reload_first":
 				require.NoError(t, os.WriteFile(filepath.Join(tracked, ".gortex.yaml"), []byte("workspace: shared-track\n"), 0o600))
@@ -58,12 +77,19 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 			}
 			entered, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
-			state.multiIndexer.SetOnRepoTracked(func(_, root string) {
-				if root == blocked {
-					close(entered)
-					<-resume
-				}
-			})
+			hold := func() { close(entered); <-resume }
+			switch arm {
+			case "track_first":
+				state.rebuild.afterTrackCheckForTest = hold
+			case "reload_check_first":
+				state.configManager.BeforeReloadPublishForTest = hold
+			default:
+				state.multiIndexer.SetOnRepoTracked(func(_, root string) {
+					if root == blocked {
+						hold()
+					}
+				})
+			}
 			trackReply := make(chan []byte, 1)
 			reloadReply := make(chan error, 1)
 			var jobs sync.WaitGroup
@@ -79,7 +105,17 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 			reload := func() {
 				jobs.Go(func() { _, err := c.Reload(t.Context()); reloadReply <- err })
 			}
-			if arm == "reload_first" {
+			if arm == "reload_check_first" {
+				f.configure(t, true, false)
+				reload()
+				awaitTrackReload(t, entered)
+				requireRebuildMutationLocked(t, state.rebuild)
+				track()
+				release()
+				require.NoError(t, awaitTrackReload(t, reloadReply))
+				require.Contains(t, string(awaitTrackReload(t, trackReply)), "unsupported")
+				require.Nil(t, state.multiIndexer.GetMetadata("track"))
+			} else if arm == "reload_first" {
 				f.configure(t, true, false)
 				newFull := makeRepo("new-full")
 				require.NoError(t, os.WriteFile(filepath.Join(newFull, ".gortex.yaml"), []byte("workspace: shared-track\n"), 0o600))
@@ -111,8 +147,12 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 				require.Nil(t, state.multiIndexer.GetMetadata("track"))
 				require.Len(t, state.configManager.Global().ReposSnapshot(), 2, "pending track is not yet configured")
 				f.configure(t, arm == "track_first", false)
+				if arm == "track_first" {
+					requireRebuildMutationLocked(t, state.rebuild)
+				}
 				reload()
 				if arm == "track_first" {
+					release()
 					err := awaitTrackReload(t, reloadReply)
 					require.True(t, errors.Is(err, errors.ErrUnsupported), "pending track must make the pairing reload refuse: %v", err)
 				} else {
@@ -125,14 +165,22 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 				require.NotNil(t, state.multiIndexer.GetMetadata("track"))
 			}
 			gc := state.configManager.Global()
-			require.Empty(t, rebuildPairingRefusals(gc, func(entry config.RepoEntry) *config.Config {
-				return state.configManager.LastGoodWorkspace(config.ResolvePrefix(entry), entry.Path)
+			require.Empty(t, rebuildPairingRefusals(gc, func(entry config.RepoEntry) config.WorkspaceObservation {
+				return config.WorkspaceObservation{Config: state.configManager.LastGoodWorkspace(config.ResolvePrefix(entry), entry.Path)}
 			}), "the final config must not pair a Full root")
 			state.rebuild.configMutation.Lock()
 			pending := len(state.rebuild.pendingTracks)
 			state.rebuild.configMutation.Unlock()
 			require.Zero(t, pending)
 		})
+	}
+}
+
+func requireRebuildMutationLocked(t *testing.T, rebuild *daemonRebuildRoutes) {
+	t.Helper()
+	if rebuild.configMutation.TryLock() {
+		rebuild.configMutation.Unlock()
+		t.Fatal("config mutation lock must span the check and write")
 	}
 }
 
