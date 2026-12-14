@@ -30,8 +30,9 @@ type ConfigManager struct {
 	// `.gitignore` file. Populated by LoadWorkspaceConfig regardless of
 	// whether `.gortex.yaml` exists, so a repo without workspace config
 	// still gets gitignore-respecting behaviour.
-	workspacePaths map[string]string
-	mu             sync.RWMutex
+	workspacePaths  map[string]string
+	workspaceErrors map[string]error
+	mu              sync.RWMutex
 	// revision is a monotonically increasing epoch for immutable views built
 	// from global and per-repo config. Readers can cache those views and pay
 	// only an atomic load until configuration state actually changes.
@@ -66,11 +67,12 @@ func NewConfigManager(globalPath string) (*ConfigManager, error) {
 	}
 
 	cm := &ConfigManager{
-		global:         gc,
-		workspace:      make(map[string]*Config),
-		workspacePaths: make(map[string]string),
-		logger:         zap.NewNop(),
-		excludeCache:   newExcludeCache(),
+		global:          gc,
+		workspace:       make(map[string]*Config),
+		workspacePaths:  make(map[string]string),
+		workspaceErrors: make(map[string]error),
+		logger:          zap.NewNop(),
+		excludeCache:    newExcludeCache(),
 	}
 	gc.managerRevision = &cm.revision
 	return cm, nil
@@ -185,6 +187,7 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 	reread := make(map[string]*Config, len(known))
 	byRoot := make(map[string]WorkspaceObservation)
 	var dropped []string
+	readErrors := make(map[string]error)
 	for prefix, repoPath := range known {
 		cfg, readErr := cm.readWorkspaceConfig(prefix, repoPath)
 		authoritative := readErr == nil
@@ -197,6 +200,7 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 		}
 		switch {
 		case !authoritative:
+			readErrors[prefix] = readErr
 			// Present but unreadable / malformed — keep the last good
 			// parse rather than silently downgrading the repo to global
 			// defaults on a transient I/O error or a half-saved edit.
@@ -240,6 +244,9 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 	fresh.managerRevision = &cm.revision
 	globalConfigMu.Unlock()
 	cm.global = fresh
+	for prefix := range known {
+		cm.setWorkspaceErrorLocked(prefix, readErrors[prefix])
+	}
 	for prefix, cfg := range reread {
 		cm.workspace[prefix] = cfg
 	}
@@ -272,7 +279,7 @@ func (cm *ConfigManager) LoadWorkspaceConfigChecked(repoPrefix, repoPath string,
 			defer release()
 		}
 	}
-	cm.publishWorkspaceConfig(repoPrefix, repoPath, cfg, readErr == nil)
+	cm.publishWorkspaceConfig(repoPrefix, repoPath, cfg, readErr)
 }
 
 // PrepareWorkspaceConfig reads a repository's config and excludes without
@@ -281,15 +288,14 @@ func (cm *ConfigManager) LoadWorkspaceConfigChecked(repoPrefix, repoPath string,
 // ownership before calling it.
 func (cm *ConfigManager) PrepareWorkspaceConfig(repoPrefix, repoPath string, lookup RepoPathLookup) (*Config, func(string)) {
 	workspace, readErr := cm.readWorkspaceConfig(repoPrefix, repoPath)
-	authoritative := readErr == nil
-	if !authoritative {
+	if readErr != nil {
 		workspace = cm.LastGoodWorkspace(repoPrefix, repoPath)
 	}
 	cm.excludeCache.forgetChain(repoPath)
 	cfg := cm.repoConfig(repoPrefix, workspace, repoPath, lookup)
 	return cfg, func(prefix string) {
 		// Publish the same snapshot used to build cfg, even after a rekey.
-		cm.publishPreparedWorkspaceConfig(prefix, repoPath, workspace, authoritative)
+		cm.publishPreparedWorkspaceConfig(prefix, repoPath, workspace, readErr)
 	}
 }
 
@@ -346,31 +352,30 @@ func (cm *ConfigManager) readWorkspaceConfig(repoPrefix, repoPath string) (*Conf
 }
 
 // publishWorkspaceConfig publishes a per-repo state transition and advances
-// revision only when the cached state actually changes. authoritative says
-// whether cfg reflects what is on disk: a failed read/parse updates only the
-// remembered path and leaves the cached config alone, while an authoritative
+// revision only when the cached state changes. A failed read/parse keeps
+// the cached config and remembers the error, while an authoritative
 // nil (no `.gortex.yaml` on disk) drops it — deleting the file must stop its
 // overrides applying, without waiting for a daemon restart.
 //
 // The remembered path is never cleared: EffectiveExclude needs it to locate
 // the repo's own `.gitignore`, which is independent of `.gortex.yaml`.
-func (cm *ConfigManager) publishWorkspaceConfig(repoPrefix, repoPath string, cfg *Config, authoritative bool) {
+func (cm *ConfigManager) publishWorkspaceConfig(repoPrefix, repoPath string, cfg *Config, readErr error) {
 	// Publishing a path is the one moment we know a repo was just tracked,
 	// reindexed, or refreshed — re-discover where its git root is rather
 	// than trusting a shape memoized before the repo existed in this form.
 	cm.excludeCache.forgetChain(repoPath)
-	cm.publishPreparedWorkspaceConfig(repoPrefix, repoPath, cfg, authoritative)
+	cm.publishPreparedWorkspaceConfig(repoPrefix, repoPath, cfg, readErr)
 }
 
-func (cm *ConfigManager) publishPreparedWorkspaceConfig(repoPrefix, repoPath string, cfg *Config, authoritative bool) {
+func (cm *ConfigManager) publishPreparedWorkspaceConfig(repoPrefix, repoPath string, cfg *Config, readErr error) {
 	cm.mu.Lock()
-	changed := false
+	changed := cm.setWorkspaceErrorLocked(repoPrefix, readErr)
 	if repoPath != "" && cm.workspacePaths[repoPrefix] != repoPath {
 		cm.workspacePaths[repoPrefix] = repoPath
 		changed = true
 	}
 	switch {
-	case !authoritative:
+	case readErr != nil:
 		// Keep the final prefix's last good parse. A newly derived prefix
 		// may inherit the same root's fallback when it has no parse yet.
 		if cm.workspace[repoPrefix] == nil && cfg != nil {
@@ -390,6 +395,29 @@ func (cm *ConfigManager) publishPreparedWorkspaceConfig(repoPrefix, repoPath str
 		cm.revision.Add(1)
 	}
 	cm.mu.Unlock()
+}
+
+// setWorkspaceErrorLocked records the outcome even when a last-good parse
+// remains in place. Crossing the error boundary invalidates policy readers.
+func (cm *ConfigManager) setWorkspaceErrorLocked(prefix string, readErr error) bool {
+	prior := cm.workspaceErrors[prefix]
+	if readErr == nil {
+		delete(cm.workspaceErrors, prefix)
+		return prior != nil
+	}
+	cm.workspaceErrors[prefix] = readErr
+	return prior == nil || prior.Error() != readErr.Error()
+}
+
+// PublishedWorkspace returns the workspace actually in effect at this exact
+// prefix and root. It reads only memory, including a retained read error.
+func (cm *ConfigManager) PublishedWorkspace(prefix, repoPath string) WorkspaceObservation {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	if path, ok := cm.workspacePaths[prefix]; !ok || path != repoPath {
+		return WorkspaceObservation{Err: fmt.Errorf("published workspace config for %q is not bound to %q", prefix, repoPath)}
+	}
+	return WorkspaceObservation{Config: cm.workspace[prefix], Err: cm.workspaceErrors[prefix]}
 }
 
 // WorkspacePrefixes returns the repo prefixes this manager has loaded a

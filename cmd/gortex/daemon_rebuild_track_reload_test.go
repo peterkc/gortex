@@ -55,7 +55,7 @@ func TestDaemonRebuildReindexKeepsRefusalUntilDisableApplies(t *testing.T) {
 		applyReloadForTest: func(context.Context) (indexer.ReloadResult, error) {
 			require.False(t, cm.Global().FindRepoByPath(f.a).RebuildFull, "published config already disables A")
 			cm.LoadWorkspaceConfigChecked("b", f.b, func(value config.WorkspaceObservation) func() {
-				return routes.checkReindexWorkspace(cm, f.b, value, logger, nil)
+				return routes.checkWorkspacePairing(cm, config.RepoEntry{Path: f.b, Name: "b"}, func() config.WorkspaceObservation { return value }, logger, nil)
 			})
 			_, err := routes.pin(t.Context(), f.a)
 			require.ErrorIs(t, err, errors.ErrUnsupported, "the still-selected A must keep refusing during reload")
@@ -223,7 +223,7 @@ func TestDaemonRebuildReindexRefreshesWorkspaceSnapshotAfterAdd(t *testing.T) {
 	})
 	logger := zap.NewNop()
 	cm.LoadWorkspaceConfigChecked("b", f.b, func(observed config.WorkspaceObservation) func() {
-		return routes.checkReindexWorkspace(cm, f.b, observed, logger, nil)
+		return routes.checkWorkspacePairing(cm, config.RepoEntry{Path: f.b, Name: "b"}, func() config.WorkspaceObservation { return observed }, logger, nil)
 	})
 	_, err = routes.pin(t.Context(), f.a)
 	var refusal *config.RebuildPairingError
@@ -321,7 +321,7 @@ func TestDaemonRebuildReindexRefusesPairingWithPendingTrack(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(filepath.Join(f.a, ".gortex.yaml"), []byte("workspace: pending\n"), 0o600))
 	cm.LoadWorkspaceConfigChecked("a", f.a, func(observed config.WorkspaceObservation) func() {
-		return routes.checkReindexWorkspace(cm, f.a, observed, zap.NewNop(), nil)
+		return routes.checkWorkspacePairing(cm, config.RepoEntry{Path: f.a, Name: "a"}, func() config.WorkspaceObservation { return observed }, zap.NewNop(), nil)
 	})
 	_, err = routes.pin(t.Context(), f.a)
 	var refusal *config.RebuildPairingError

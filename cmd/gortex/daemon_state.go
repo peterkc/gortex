@@ -171,8 +171,8 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 	}
 
 	if ss.MultiIndexer != nil {
-		ss.MultiIndexer.SetReindexWorkspaceCheck(func(root string, observed config.WorkspaceObservation) func() {
-			return rebuild.checkReindexWorkspace(ss.ConfigMgr, root, observed, logger, func(cleared string) {
+		ss.MultiIndexer.SetWorkspacePairingCheck(func(entry config.RepoEntry, observed func() config.WorkspaceObservation) func() {
+			return rebuild.checkWorkspacePairing(ss.ConfigMgr, entry, observed, logger, func(cleared string) {
 				prefix := ss.MultiIndexer.RepoForFile(cleared)
 				if meta := ss.MultiIndexer.GetMetadata(prefix); meta != nil && pathkey.EqualPaths(pathkey.CanonicalExistingRoot(meta.RootPath), cleared) {
 					// The route owns cancellation and joins this worker on stop;

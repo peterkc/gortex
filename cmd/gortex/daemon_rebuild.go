@@ -257,9 +257,17 @@ func rebuildWorkspaceSnapshot(cm *config.ConfigManager, entries []rebuildPairing
 	return observed
 }
 
-func (r *daemonRebuildRoutes) checkReindexWorkspace(cm *config.ConfigManager, root string, value config.WorkspaceObservation, logger *zap.Logger, start func(string)) func() {
-	root = pathkey.CanonicalExistingRoot(root)
+func (r *daemonRebuildRoutes) checkWorkspacePairing(cm *config.ConfigManager, entry config.RepoEntry, observation func() config.WorkspaceObservation, logger *zap.Logger, start func(string)) func() {
+	root := pathkey.CanonicalExistingRoot(entry.Path)
 	entries, observed := r.lockWorkspaceSnapshot(cm)
+	value := observation()
+	// A Track can publish at its final prefix before joining the roster.
+	// Refresh its pending observation so another check cannot undo the refusal.
+	for pending := range r.pendingTracks {
+		if pathkey.EqualPaths(pending.entry.root, root) {
+			pending.workspace = value
+		}
+	}
 	checked := make(map[string]bool)
 	for _, entry := range entries {
 		if entry.RebuildFull {
@@ -271,7 +279,7 @@ func (r *daemonRebuildRoutes) checkReindexWorkspace(cm *config.ConfigManager, ro
 			return value
 		}
 		return observed[repo.Path]
-	}, nil)
+	}, &pendingRebuildTrack{entry: rebuildPairingRepo{entry, root}, workspace: value})
 	r.mu.Lock()
 	cleared := r.setPairingRefusalsLocked(r.pairings, checked, logger)
 	r.mu.Unlock()

@@ -86,7 +86,10 @@ type repositoryUntrackState struct {
 
 // MultiIndexer orchestrates indexing across multiple repositories.
 type MultiIndexer struct {
-	checkReindexWorkspace func(string, config.WorkspaceObservation) func()
+	checkWorkspacePairing func(config.RepoEntry, func() config.WorkspaceObservation) func()
+
+	beforeWorkspaceRepublishForTest func(root string)
+	beforeWorkspaceUseForTest       func(root string)
 
 	graph               graph.Store
 	writeCounters       func() storage.VFSIOMark
@@ -2432,9 +2435,29 @@ func (mi *MultiIndexer) repoRootPath(repoPrefix string) string {
 	return ""
 }
 
-// SetReindexWorkspaceCheck installs the daemon's workspace policy before serving.
-func (mi *MultiIndexer) SetReindexWorkspaceCheck(check func(string, config.WorkspaceObservation) func()) {
-	mi.checkReindexWorkspace = check
+// SetWorkspacePairingCheck installs the daemon's workspace policy before serving.
+func (mi *MultiIndexer) SetWorkspacePairingCheck(check func(config.RepoEntry, func() config.WorkspaceObservation) func()) {
+	mi.checkWorkspacePairing = check
+}
+
+// SetWorkspacePublishHooksForTest installs barriers before the final config
+// read of a Track/reconcile and after the check but before its caller uses it.
+func (mi *MultiIndexer) SetWorkspacePublishHooksForTest(beforeRepublish, beforeUse func(root string)) {
+	mi.beforeWorkspaceRepublishForTest = beforeRepublish
+	mi.beforeWorkspaceUseForTest = beforeUse
+}
+
+// recheckPublishedWorkspace must run outside mi.mu and before work that uses
+// the published config. Read the latest published value under the policy lock,
+// not the file on disk: a concurrent publisher may already own the prefix.
+func (mi *MultiIndexer) recheckPublishedWorkspace(entry config.RepoEntry, prefix, root string) {
+	if mi.checkWorkspacePairing != nil {
+		entry.Path = root
+		release := mi.checkWorkspacePairing(entry, func() config.WorkspaceObservation {
+			return mi.configMgr.PublishedWorkspace(prefix, root)
+		})
+		release()
+	}
 }
 
 // indexRepoRaw replaces one live Indexer while its stable repository lane is held.
@@ -2452,9 +2475,10 @@ func (mi *MultiIndexer) indexRepoRaw(repoPrefix string) (*IndexResult, error) {
 	// payload generations may carry the same prefix and must remain intact.
 
 	var check func(config.WorkspaceObservation) func()
-	if mi.checkReindexWorkspace != nil {
+	if mi.checkWorkspacePairing != nil {
+		entry := config.RepoEntry{Path: meta.RootPath, Name: repoPrefix}
 		check = func(observed config.WorkspaceObservation) func() {
-			return mi.checkReindexWorkspace(meta.RootPath, observed)
+			return mi.checkWorkspacePairing(entry, func() config.WorkspaceObservation { return observed })
 		}
 	}
 	mi.configMgr.LoadWorkspaceConfigChecked(repoPrefix, meta.RootPath, check)
@@ -2558,6 +2582,10 @@ func (mi *MultiIndexer) RefreshRepoConfigs() int {
 
 	for prefix, root := range roots {
 		mi.configMgr.LoadWorkspaceConfig(prefix, root)
+		mi.recheckPublishedWorkspace(config.RepoEntry{Name: prefix}, prefix, root)
+		if mi.beforeWorkspaceUseForTest != nil {
+			mi.beforeWorkspaceUseForTest(root)
+		}
 
 		cfg := mi.configMgr.GetRepoConfig(prefix)
 		if cfg == nil {
@@ -2990,6 +3018,7 @@ func (mi *MultiIndexer) resolveTrackPrefixContext(ctx context.Context, entry *co
 	}
 	publish(prefix)
 	mi.mu.Unlock()
+	mi.recheckPublishedWorkspace(*entry, prefix, absPath)
 	// Hand the indexer the manager's shared exclude snapshot, as main does by
 	// rebuilding after publication: policy refreshes compare slice identity,
 	// so a private copy would read as a changed policy on the first pass.
@@ -3241,6 +3270,9 @@ func (mi *MultiIndexer) trackPreparedRepoSourceCtx(
 
 		fileMtimes := idx.publishFileMtimes()
 		// Restore the winner's config after any competing prefix resolution.
+		if mi.beforeWorkspaceRepublishForTest != nil {
+			mi.beforeWorkspaceRepublishForTest(absPath)
+		}
 		_, publish := mi.configMgr.PrepareWorkspaceConfig(prefix, absPath, nil)
 		isWorktree := ResolveWorktree(absPath).IsWorktree
 		mi.mu.Lock()
@@ -3261,6 +3293,10 @@ func (mi *MultiIndexer) trackPreparedRepoSourceCtx(
 		mi.indexers[prefix] = idx
 		mi.mu.Unlock()
 		installed = true
+		mi.recheckPublishedWorkspace(entry, prefix, absPath)
+		if mi.beforeWorkspaceUseForTest != nil {
+			mi.beforeWorkspaceUseForTest(absPath)
+		}
 		// The exists check above holds the stable lane, so this is the
 		// repository's first registration, never a rewrite of an entry.
 		mi.markRepoRegistered(prefix, absPath)
@@ -3554,6 +3590,9 @@ func (mi *MultiIndexer) ReconcileRepoCtx(ctx context.Context, entry config.RepoE
 		fileMtimes := idx.publishFileMtimes()
 		idx.warmupWriteBoundary = nil
 		// Restore the winner's config after any competing prefix resolution.
+		if mi.beforeWorkspaceRepublishForTest != nil {
+			mi.beforeWorkspaceRepublishForTest(absPath)
+		}
 		_, publish := mi.configMgr.PrepareWorkspaceConfig(prefix, absPath, nil)
 		isWorktree := ResolveWorktree(absPath).IsWorktree
 		mi.mu.Lock()
@@ -3574,6 +3613,10 @@ func (mi *MultiIndexer) ReconcileRepoCtx(ctx context.Context, entry config.RepoE
 		mi.indexers[prefix] = idx
 		mi.mu.Unlock()
 		installed = true
+		mi.recheckPublishedWorkspace(entry, prefix, absPath)
+		if mi.beforeWorkspaceUseForTest != nil {
+			mi.beforeWorkspaceUseForTest(absPath)
+		}
 		mi.markRepoRegistered(prefix, absPath)
 
 		// Warm routes other than census_noop (which restores via
