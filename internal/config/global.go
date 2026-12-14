@@ -482,6 +482,13 @@ func (gc *GlobalConfig) ReposSnapshot() []RepoEntry {
 	return append([]RepoEntry(nil), gc.Repos...)
 }
 
+// RepoRevision identifies the in-place repository roster for snapshot caches.
+func (gc *GlobalConfig) RepoRevision() uint64 {
+	globalConfigMu.Lock()
+	defer globalConfigMu.Unlock()
+	return gc.repoRevision
+}
+
 // ConfiguredRepoRoots snapshots every configured repository root, including
 // project entries and roots not yet registered by warmup. It is a declaration
 // inventory for guidance, not evidence that a graph or checkout is admitted.

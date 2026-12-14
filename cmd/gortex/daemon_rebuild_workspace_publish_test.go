@@ -21,6 +21,7 @@ func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 		{"warmup_backfill", "workspace: a\n", "shared workspace"},
 		{"reconcile", "workspace: a\n", "shared workspace"},
 		{"track", "workspace: a\n", "shared workspace"},
+		{"track_prefix", "workspace: a\n", "shared workspace"},
 		{"track_malformed", "workspace: [", ".gortex.yaml"},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
@@ -29,7 +30,7 @@ func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 			f.configure(t, true, false)
 			path := filepath.Join(f.b, ".gortex.yaml")
 			require.NoError(t, os.WriteFile(path, []byte("workspace: b\n"), 0o600))
-			tracking := arm.name == "track" || arm.name == "track_malformed"
+			tracking := arm.name == "track" || arm.name == "track_prefix" || arm.name == "track_malformed"
 			if tracking {
 				cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
 				require.NoError(t, err)
@@ -56,7 +57,9 @@ func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 			edited := make(chan error, 1)
 			edit := func() { edited <- os.WriteFile(path, []byte(arm.edit), 0o600) }
 			var beforeRepublish func(string)
-			if arm.name == "reload_refresh" {
+			if arm.name == "track_prefix" {
+				state.rebuild.afterTrackCheckForTest = edit
+			} else if arm.name == "reload_refresh" {
 				// ReloadChecked has read the old value. ApplyReload will read
 				// again when RefreshRepoConfigs republishes B's settings.
 				cm.BeforeReloadPublishForTest = edit
@@ -72,12 +75,17 @@ func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 			}
 			atUse, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
-			mi.SetWorkspacePublishHooksForTest(beforeRepublish, func(root string) {
+			hold := func(root string) {
 				if root == f.b {
 					close(atUse)
 					<-resume
 				}
-			})
+			}
+			if arm.name == "track_prefix" {
+				mi.SetOnRepoTracked(func(_, root string) { hold(root) })
+			} else {
+				mi.SetWorkspacePublishHooksForTest(beforeRepublish, hold)
+			}
 			var jobs sync.WaitGroup
 			t.Cleanup(func() { release(); jobs.Wait() })
 			finished := make(chan error, 1)
@@ -87,7 +95,7 @@ func TestDaemonRebuildRechecksPublishedWorkspaceBeforeUse(t *testing.T) {
 				var err error
 				switch {
 				case arm.name == "reload_refresh":
-					c := &realController{configManager: cm, lifecycle: state.lifecycle, multiIndexer: mi, rebuild: state.rebuild, rebuildCtx: t.Context(), logger: logger}
+					c := &realController{configManager: cm, lifecycle: state.lifecycle, multiIndexer: mi, rebuild: state.rebuild, logger: logger}
 					_, err = c.Reload(t.Context())
 				case arm.name == "warmup_backfill":
 					_, _, _, err = mi.BackfillWorkspaceSlugsWithImpact()

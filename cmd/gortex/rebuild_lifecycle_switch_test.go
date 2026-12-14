@@ -830,7 +830,17 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 					require.Equal(t, sqlite, firstSearchNativeRows(t, f.root))
 					if enabled {
 						require.Equal(t, head, f.checkedHead(t))
+						// A is still selected until the disable has applied. Do not
+						// introduce the new pair in the same reload.
+						f.configure(t, false, false)
+						if !paired {
+							f.crossDependency(t, false)
+						}
+						require.True(t, f.reload(t).OK, "disable without a new pairing")
 						f.configure(t, false, paired)
+						if !paired {
+							f.crossDependency(t, true)
+						}
 						require.True(t, f.reload(t).OK, "pairing is allowed after disable")
 					} else {
 						require.Empty(t, f.servingRecords(t))

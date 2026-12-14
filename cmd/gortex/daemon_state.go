@@ -156,11 +156,12 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 	rebuild := newDaemonRebuildRoutes(gc)
 	if rebuild == nil {
 		rebuild = &daemonRebuildRoutes{selected: make(map[string]*daemonRebuildRoute)}
+	} else {
+		rebuild.pairings = rebuildPairingRefusals(rebuildPairingRepos(gc), func(repo rebuildPairingRepo) config.WorkspaceObservation {
+			return observeRebuildWorkspace(repo.RepoEntry)
+		})
+		rebuild.setPairingRefusals(rebuild.pairings, logger)
 	}
-	rebuild.pairings = rebuildPairingRefusals(rebuildPairingRepos(gc), func(repo rebuildPairingRepo) config.WorkspaceObservation {
-		return observeRebuildWorkspace(repo.RepoEntry)
-	})
-	rebuild.setPairingRefusals(rebuild.pairings, logger)
 	sharedConfig.PinRebuildSearch = rebuild.pin
 	sharedConfig.IsRebuildSearchSelected = rebuild.isSelected
 	sharedConfig.HasRebuildSearchSelection = rebuild.hasSelection
@@ -173,12 +174,7 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 	if ss.MultiIndexer != nil {
 		ss.MultiIndexer.SetWorkspacePairingCheck(func(entry config.RepoEntry, observed func() config.WorkspaceObservation) func() {
 			return rebuild.checkWorkspacePairing(ss.ConfigMgr, entry, observed, logger, func(cleared string) {
-				prefix := ss.MultiIndexer.RepoForFile(cleared)
-				if meta := ss.MultiIndexer.GetMetadata(prefix); meta != nil && pathkey.EqualPaths(pathkey.CanonicalExistingRoot(meta.RootPath), cleared) {
-					// The route owns cancellation and joins this worker on stop;
-					// its lifetime must not depend on the reindex request.
-					rebuild.start(context.Background(), cleared, ss.ConfigMgr.GetRepoConfig(prefix).Index, logger)
-				}
+				rebuild.startRegistered(cleared, ss.MultiIndexer.RepoForFile(cleared), nil, ss.MultiIndexer, ss.ConfigMgr, logger)
 			})
 		})
 	}

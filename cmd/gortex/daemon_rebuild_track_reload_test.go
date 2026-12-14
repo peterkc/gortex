@@ -17,6 +17,7 @@ import (
 	"github.com/zzet/gortex/internal/config"
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/indexer"
+	"github.com/zzet/gortex/internal/pathkey"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -68,6 +69,115 @@ func TestDaemonRebuildReindexKeepsRefusalUntilDisableApplies(t *testing.T) {
 	require.ErrorIs(t, err, errors.ErrUnsupported, "failed application must keep A refusing")
 }
 
+func TestDaemonRebuildReloadRefusesNewPairWhileDisabling(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	fault := errors.New("injected application failure")
+	applied := false
+	c := &realController{configManager: cm, lifecycle: &indexer.CheckoutLifecycle{}, rebuild: routes, logger: zap.NewNop(),
+		applyReloadForTest: func(context.Context) (indexer.ReloadResult, error) {
+			applied = true
+			return indexer.ReloadResult{}, fault
+		}}
+	f.configure(t, false, true)
+	_, err = c.Reload(t.Context())
+	require.ErrorIs(t, err, errors.ErrUnsupported, "a still-selected root must reject a newly paired reload before apply can fail")
+	require.False(t, applied)
+	require.True(t, routes.isSelected(f.a))
+	require.True(t, cm.Global().FindRepoByPath(f.a).RebuildFull)
+	require.Empty(t, cm.Global().FindRepoByPath(f.b).Workspace)
+
+	c.applyReloadForTest = func(context.Context) (indexer.ReloadResult, error) { return indexer.ReloadResult{}, nil }
+	c.multiIndexer = indexer.NewMultiIndexer(nil, nil, nil, cm, zap.NewNop())
+	routes.pairings = map[rebuildPair]error{
+		{root: f.a, peer: f.b, kind: "shared workspace"}: &config.RebuildPairingError{Message: "existing pairing"},
+	}
+	_, err = c.Reload(t.Context())
+	require.NoError(t, err, "disable can retain a known pairing")
+	require.False(t, routes.isSelected(f.a))
+	f.configure(t, true, true)
+	_, err = c.Reload(t.Context())
+	require.ErrorIs(t, err, errors.ErrUnsupported, "a disabled pair cannot be grandfathered into re-enable")
+}
+
+func TestDaemonRebuildWorkspaceSnapshotSkipsDefaultAndReusesRoster(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, false, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := &daemonRebuildRoutes{}
+	canonical, reads, values := 0, 0, 0
+	routes.beforeCanonicalSnapshotForTest = func() { canonical++ }
+	routes.beforePairingReadForTest = func() { reads++ }
+	b := config.RepoEntry{Path: f.b, Name: "b"}
+	check := func() {
+		routes.checkWorkspacePairing(cm, b, func() config.WorkspaceObservation {
+			values++
+			return config.WorkspaceObservation{}
+		}, zap.NewNop(), nil)()
+	}
+	check()
+	require.Zero(t, canonical, "default recheck must not canonicalize the roster")
+	require.Zero(t, reads, "default recheck must not read files")
+	require.Zero(t, values)
+	f.configure(t, true, false)
+	require.NoError(t, cm.Reload())
+	check()
+	check()
+	require.Equal(t, 1, canonical, "same roster revision must reuse canonical roots")
+	require.Equal(t, 2, reads, "bootstrap reads happen once per unpublished root")
+	require.Equal(t, 2, values)
+}
+
+func TestDaemonRebuildRecheckRefreshesPendingTrack(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	third := config.RepoEntry{Path: pathkey.CanonicalExistingRoot(t.TempDir()), Name: "third"}
+	release, err := routes.admitTrack(cm, third)
+	require.NoError(t, err)
+	defer release()
+	require.NoError(t, os.WriteFile(filepath.Join(third.Path, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+	cm.LoadWorkspaceConfig("third", third.Path)
+	logger := zap.NewNop()
+	routes.checkWorkspacePairing(cm, third, func() config.WorkspaceObservation { return cm.PublishedWorkspace("third", third.Path) }, logger, nil)()
+	_, err = routes.pin(t.Context(), f.a)
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+	require.Nil(t, cm.Global().FindRepoByPath(third.Path), "Track is still pending")
+	b := config.RepoEntry{Path: f.b, Name: "b"}
+	routes.checkWorkspacePairing(cm, b, func() config.WorkspaceObservation { return config.WorkspaceObservation{} }, logger, nil)()
+	_, err = routes.pin(t.Context(), f.a)
+	require.ErrorIs(t, err, errors.ErrUnsupported, "another recheck must keep the pending Track's published pairing")
+}
+
+func TestDaemonRebuildStartRegisteredHonorsDaemonCancellation(t *testing.T) {
+	startupPublicationEnv(t)
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	logger := zap.NewNop()
+	state, err := buildDaemonState(logger)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		state.rebuild.stop(logger)
+		require.NoError(t, state.shared.Close())
+	})
+	_, err = state.multiIndexer.TrackRepoCtx(t.Context(), config.RepoEntry{Path: f.a, Name: "a"})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	state.rebuild.lifetime = ctx
+	state.rebuild.startRegistered(f.a, "a", nil, state.multiIndexer, state.configManager, logger)
+	state.rebuild.mu.RLock()
+	start := state.rebuild.selected[f.a].cancel
+	state.rebuild.mu.RUnlock()
+	require.Nil(t, start, "a cancelled daemon must not start a checked route")
+}
+
 func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 	for _, arm := range []string{"disable_during_track", "track_first", "reload_first", "reload_check_first"} {
 		t.Run(arm, func(t *testing.T) {
@@ -102,7 +212,7 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 			require.NoError(t, err)
 			// Use the real daemon controller and the built stack's MCP handler.
 			// The hook holds the real indexing producer before it can register.
-			c := &realController{configManager: state.configManager, lifecycle: state.lifecycle, multiIndexer: state.multiIndexer, rebuild: state.rebuild, rebuildCtx: t.Context(), logger: logger}
+			c := &realController{configManager: state.configManager, lifecycle: state.lifecycle, multiIndexer: state.multiIndexer, rebuild: state.rebuild, logger: logger}
 			blocked := tracked
 			if arm == "reload_first" {
 				blocked = makeRepo("other")
@@ -262,15 +372,21 @@ func TestDaemonRebuildMalformedSelectedWorkspaceRefusesNewPeer(t *testing.T) {
 		return observeRebuildWorkspace(repo.RepoEntry)
 	})
 	third := config.RepoEntry{Path: t.TempDir(), Name: "third"}
-	_, err = routes.admitTrack(cm, third)
-	require.ErrorIs(t, err, errors.ErrUnsupported)
-	require.Contains(t, err.Error(), fault)
+	require.NoError(t, os.WriteFile(filepath.Join(third.Path, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+	for range 32 {
+		_, err = routes.admitTrack(cm, third)
+		require.ErrorIs(t, err, errors.ErrUnsupported)
+		require.Contains(t, err.Error(), fault)
+	}
 	data, err := os.ReadFile(global)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(global, append(data, fmt.Appendf(nil, "  - path: %q\n    name: third\n", third.Path)...), 0o600))
 	c := &realController{configManager: cm, rebuild: routes, logger: zap.NewNop()}
-	_, err = c.Reload(t.Context())
-	require.ErrorIs(t, err, errors.ErrUnsupported, "adding C must not reuse the recorded A+B error")
+	for range 32 {
+		_, err = c.Reload(t.Context())
+		require.ErrorIs(t, err, errors.ErrUnsupported, "adding C must not reuse the recorded A+B error")
+		require.Contains(t, err.Error(), fault)
+	}
 	require.Nil(t, cm.Global().FindRepoByPath(third.Path))
 }
 

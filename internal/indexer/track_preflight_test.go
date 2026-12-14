@@ -52,14 +52,16 @@ func TestPreparedPrefixRejectsConfigurationReplacement(t *testing.T) {
 	_, mi, cm := newWorktreeTestIndexer(t)
 	t.Cleanup(func() { require.NoError(t, mi.Close(context.Background())) })
 	root := t.TempDir()
-	before := cm.Revision()
+	var afterAdd uint64
 	check := func(string, string) error {
-		return cm.Global().AddRepo(config.RepoEntry{Path: t.TempDir(), Name: "new-owner"})
+		err := cm.Global().AddRepo(config.RepoEntry{Path: t.TempDir(), Name: "new-owner"})
+		afterAdd = cm.Revision()
+		return err
 	}
 	entry := config.RepoEntry{Path: root, Name: "src"}
 	_, err := mi.resolveTrackPrefixContext(t.Context(), &entry, root, nil, nil, check, time.Now().Add(prefixOwnershipTimeout), nil)
 	require.ErrorIs(t, err, errPrefixConfigChanged)
-	require.Equal(t, before, cm.Revision(), "rejected prepared workspace cannot publish a config revision")
+	require.Equal(t, afterAdd, cm.Revision(), "rejected prepared workspace cannot publish a config revision")
 	require.Nil(t, mi.GetMetadata("src"))
 }
 

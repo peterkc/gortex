@@ -369,7 +369,8 @@ func (cm *ConfigManager) publishWorkspaceConfig(repoPrefix, repoPath string, cfg
 
 func (cm *ConfigManager) publishPreparedWorkspaceConfig(repoPrefix, repoPath string, cfg *Config, readErr error) {
 	cm.mu.Lock()
-	changed := cm.setWorkspaceErrorLocked(repoPrefix, readErr)
+	cm.setWorkspaceErrorLocked(repoPrefix, readErr)
+	changed := false
 	if repoPath != "" && cm.workspacePaths[repoPrefix] != repoPath {
 		cm.workspacePaths[repoPrefix] = repoPath
 		changed = true
@@ -397,27 +398,33 @@ func (cm *ConfigManager) publishPreparedWorkspaceConfig(repoPrefix, repoPath str
 	cm.mu.Unlock()
 }
 
-// setWorkspaceErrorLocked records the outcome even when a last-good parse
-// remains in place. Crossing the error boundary invalidates policy readers.
-func (cm *ConfigManager) setWorkspaceErrorLocked(prefix string, readErr error) bool {
-	prior := cm.workspaceErrors[prefix]
+// setWorkspaceErrorLocked records the outcome even when a last-good parse remains in place.
+func (cm *ConfigManager) setWorkspaceErrorLocked(prefix string, readErr error) {
 	if readErr == nil {
 		delete(cm.workspaceErrors, prefix)
-		return prior != nil
+	} else {
+		cm.workspaceErrors[prefix] = readErr
 	}
-	cm.workspaceErrors[prefix] = readErr
-	return prior == nil || prior.Error() != readErr.Error()
 }
 
 // PublishedWorkspace returns the workspace actually in effect at this exact
 // prefix and root. It reads only memory, including a retained read error.
 func (cm *ConfigManager) PublishedWorkspace(prefix, repoPath string) WorkspaceObservation {
+	if value, ok := cm.LookupPublishedWorkspace(prefix, repoPath); ok {
+		return value
+	}
+	return WorkspaceObservation{Err: fmt.Errorf("published workspace config for %q is not bound to %q", prefix, repoPath)}
+}
+
+// LookupPublishedWorkspace distinguishes an unpublished root from a published
+// root with no workspace file. It reads only memory.
+func (cm *ConfigManager) LookupPublishedWorkspace(prefix, repoPath string) (WorkspaceObservation, bool) {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 	if path, ok := cm.workspacePaths[prefix]; !ok || path != repoPath {
-		return WorkspaceObservation{Err: fmt.Errorf("published workspace config for %q is not bound to %q", prefix, repoPath)}
+		return WorkspaceObservation{}, false
 	}
-	return WorkspaceObservation{Config: cm.workspace[prefix], Err: cm.workspaceErrors[prefix]}
+	return WorkspaceObservation{Config: cm.workspace[prefix], Err: cm.workspaceErrors[prefix]}, true
 }
 
 // WorkspacePrefixes returns the repo prefixes this manager has loaded a

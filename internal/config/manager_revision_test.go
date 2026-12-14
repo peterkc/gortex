@@ -67,8 +67,26 @@ func TestConfigManagerRevisionTracksStateChanges(t *testing.T) {
 	if err := manager.Global().AddRepo(entry); err != nil {
 		t.Fatal(err)
 	}
-	if got := manager.Revision(); got <= reloaded {
-		t.Fatalf("replacement roster is not wired to revision: reloaded=%d got=%d", reloaded, got)
+	live := manager.Global()
+	added = manager.Revision()
+	if added <= reloaded {
+		t.Fatalf("replacement roster is not wired to revision: reloaded=%d got=%d", reloaded, added)
+	}
+	if err := live.RemoveRepo(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.Revision(); got <= added {
+		t.Fatalf("live removal did not advance revision: added=%d removed=%d", added, got)
+	}
+	if err := live.AddRepo(entry); err != nil {
+		t.Fatal(err)
+	}
+	added = manager.Revision()
+	if removed, err := live.RemoveRepoAndSaveIfPresent(repoDir); err != nil || !removed {
+		t.Fatalf("durable live removal: removed=%t err=%v", removed, err)
+	}
+	if got := manager.Revision(); got <= added {
+		t.Fatalf("durable live removal did not advance revision: added=%d removed=%d", added, got)
 	}
 }
 

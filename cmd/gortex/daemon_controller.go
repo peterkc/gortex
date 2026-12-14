@@ -62,9 +62,8 @@ type realController struct {
 	// instance the MCP tools drive, so a track over the control socket and a
 	// track over MCP leave identical state behind. Nil only in tests that
 	// build a controller by hand; the methods that need it say so.
-	lifecycle  *indexer.CheckoutLifecycle
-	rebuild    *daemonRebuildRoutes
-	rebuildCtx context.Context
+	lifecycle *indexer.CheckoutLifecycle
+	rebuild   *daemonRebuildRoutes
 	// viewMaterializer composes the routed stack a probing path reads. It
 	// MUST be the one the rest of the stack materializes through: retirement
 	// runs with that instance's lease manager as its in-use predicate, so a
@@ -751,15 +750,17 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	var check func(*config.GlobalConfig, func(config.RepoEntry) config.WorkspaceObservation) (func(), error)
 	if c.rebuild != nil {
 		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) config.WorkspaceObservation) (func(), error) {
-			entries := rebuildPairingRepos(gc)
+			entries := gc.ReposSnapshot()
+			if !c.rebuild.hasSelection() && !hasRebuildOptIn(entries) {
+				return nil, nil
+			}
+			repos := canonicalPairingRepos(entries)
 			c.rebuild.configMutation.Lock()
-			next := c.rebuild.pairingWithPending(entries, func(repo rebuildPairingRepo) config.WorkspaceObservation {
+			next := c.rebuild.pairingWithPending(repos, func(repo rebuildPairingRepo) config.WorkspaceObservation {
 				return workspaceConfig(repo.RepoEntry)
 			}, nil)
-			for pair, err := range next {
-				if c.rebuild.pairings[pair] != nil {
-					continue
-				}
+			pair, err := firstRebuildPair(next, func(pair rebuildPair) bool { return c.rebuild.pairings[pair] == nil })
+			if err != nil {
 				c.rebuild.configMutation.Unlock()
 				c.logger.Warn("daemon: checked rebuild reload refused", zap.String("root", pair.root), zap.Error(err))
 				return nil, err
@@ -795,10 +796,7 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	if c.rebuild != nil {
 		c.rebuild.applySelection(c.configManager.Global(), c.logger)
 		for prefix, repo := range c.multiIndexer.AllMetadata() {
-			root := pathkey.CanonicalExistingRoot(repo.RootPath)
-			if c.rebuild.isSelected(root) {
-				c.rebuild.start(c.rebuildCtx, root, c.configManager.GetRepoConfig(prefix).Index, c.logger)
-			}
+			c.rebuild.startRegistered(repo.RootPath, prefix, nil, c.multiIndexer, c.configManager, c.logger)
 		}
 	}
 

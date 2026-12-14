@@ -336,6 +336,9 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	startupReporter.StoreOpened()
+	if state.rebuild != nil {
+		state.rebuild.lifetime = cmd.Context()
+	}
 
 	// Install the standing soft memory limit now — logging and config are
 	// up and no warmup / indexing has allocated yet, so the cold-index
@@ -368,7 +371,6 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 		configManager: state.configManager,
 		lifecycle:     state.lifecycle,
 		rebuild:       state.rebuild,
-		rebuildCtx:    cmd.Context(),
 		buildGate:     viewBuilds,
 		logger:        logger,
 	}

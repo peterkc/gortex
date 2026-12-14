@@ -31,8 +31,18 @@ type daemonRebuildRoutes struct {
 	retained               map[string]*daemonRebuildRoute // Disabled owners can still have readers.
 	workers                sync.WaitGroup
 	stopping               bool
+	lifetime               context.Context // Set before the daemon exposes routes.
 
-	afterWorkspaceSnapshotForTest func()
+	snapshotMu       sync.Mutex
+	snapshotConfig   *config.GlobalConfig
+	snapshotRevision uint64
+	snapshotRepos    []rebuildPairingRepo
+	snapshotFallback map[string]config.WorkspaceObservation
+	snapshotRoots    map[string]string
+
+	afterWorkspaceSnapshotForTest  func()
+	beforePairingReadForTest       func()
+	beforeCanonicalSnapshotForTest func()
 }
 
 // Tests replace these to reach host failures that a real checkout cannot produce.
@@ -80,7 +90,19 @@ type rebuildPairingRepo struct {
 }
 
 func rebuildPairingRepos(gc *config.GlobalConfig) []rebuildPairingRepo {
-	entries := gc.ReposSnapshot()
+	return canonicalPairingRepos(gc.ReposSnapshot())
+}
+
+func hasRebuildOptIn(entries []config.RepoEntry) bool {
+	for _, entry := range entries {
+		if entry.RebuildFull {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalPairingRepos(entries []config.RepoEntry) []rebuildPairingRepo {
 	repos := make([]rebuildPairingRepo, 0, len(entries))
 	for _, entry := range entries {
 		repos = append(repos, rebuildPairingRepo{entry, pathkey.CanonicalExistingRoot(entry.Path)})
@@ -173,9 +195,14 @@ func (r *daemonRebuildRoutes) pairingWithPending(entries []rebuildPairingRepo, w
 	if extra != nil {
 		byRoot[extra.entry.root] = extra
 	}
-	for _, entry := range entries {
+	entries = append([]rebuildPairingRepo(nil), entries...)
+	r.mu.RLock()
+	for i := range entries {
+		entry := &entries[i]
+		entry.RebuildFull = entry.RebuildFull || r.selected[entry.root] != nil
 		delete(byRoot, entry.root)
 	}
+	r.mu.RUnlock()
 	for _, pending := range byRoot {
 		entries = append(entries, pending.entry)
 	}
@@ -190,19 +217,18 @@ func (r *daemonRebuildRoutes) pairingWithPending(entries []rebuildPairingRepo, w
 func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.RepoEntry) (func(), error) {
 	root := pathkey.CanonicalExistingRoot(entry.Path)
 	pending := &pendingRebuildTrack{entry: rebuildPairingRepo{entry, root}, workspace: observeRebuildWorkspace(entry)}
-	entries, observed := r.lockWorkspaceSnapshot(cm)
+	entries, observed, _ := r.lockWorkspaceSnapshot(cm, "", true)
 	defer r.configMutation.Unlock()
 	for _, existing := range entries {
 		if pathkey.EqualPaths(existing.root, root) {
 			return func() {}, nil // already configured; no new pair
 		}
 	}
-	for pair, err := range r.pairingWithPending(entries, func(repo rebuildPairingRepo) config.WorkspaceObservation {
+	pairs := r.pairingWithPending(entries, func(repo rebuildPairingRepo) config.WorkspaceObservation {
 		return observed[repo.Path]
-	}, pending) {
-		if pair.root != root && pair.peer != root {
-			continue
-		}
+	}, pending)
+	pair, err := firstRebuildPair(pairs, func(pair rebuildPair) bool { return pair.root == root || pair.peer == root })
+	if err != nil {
 		return nil, fmt.Errorf("disable rebuild_full for %q before tracking %q: %w", pair.root, root, err)
 	}
 	if r.afterTrackCheckForTest != nil {
@@ -221,45 +247,91 @@ func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.
 
 // lockWorkspaceSnapshot reads workspace files outside configMutation and returns
 // with the lock held. The manager epoch covers both workspace and roster changes.
-func (r *daemonRebuildRoutes) lockWorkspaceSnapshot(cm *config.ConfigManager) ([]rebuildPairingRepo, map[string]config.WorkspaceObservation) {
+func (r *daemonRebuildRoutes) lockWorkspaceSnapshot(cm *config.ConfigManager, path string, track bool) ([]rebuildPairingRepo, map[string]config.WorkspaceObservation, string) {
 	for {
 		gc, revision := cm.Global(), cm.Revision()
-		entries := rebuildPairingRepos(gc)
-		observed := rebuildWorkspaceSnapshot(cm, entries)
+		entries, observed := r.workspaceSnapshot(cm, gc, track)
+		var root string
+		if path != "" && len(entries) != 0 {
+			root = r.snapshotRoot(path)
+		}
 		if r.afterWorkspaceSnapshotForTest != nil {
 			r.afterWorkspaceSnapshotForTest()
 		}
 		r.configMutation.Lock()
 		if cm.Global() == gc && cm.Revision() == revision {
-			return entries, observed
+			return entries, observed, root
 		}
 		r.configMutation.Unlock()
 	}
 }
 
-func rebuildWorkspaceSnapshot(cm *config.ConfigManager, entries []rebuildPairingRepo) map[string]config.WorkspaceObservation {
-	observed := make(map[string]config.WorkspaceObservation)
-	for _, entry := range entries {
-		if !entry.RebuildFull {
+func (r *daemonRebuildRoutes) workspaceSnapshot(cm *config.ConfigManager, gc *config.GlobalConfig, track bool) ([]rebuildPairingRepo, map[string]config.WorkspaceObservation) {
+	revision := gc.RepoRevision()
+	r.snapshotMu.Lock()
+	defer r.snapshotMu.Unlock()
+	if r.snapshotConfig != gc || r.snapshotRevision != revision {
+		entries := gc.ReposSnapshot()
+		if !r.hasSelection() && !hasRebuildOptIn(entries) {
+			return nil, nil
+		}
+		if r.beforeCanonicalSnapshotForTest != nil {
+			r.beforeCanonicalSnapshotForTest()
+		}
+		r.snapshotConfig, r.snapshotRevision = gc, revision
+		r.snapshotRepos = canonicalPairingRepos(entries)
+		r.snapshotFallback = make(map[string]config.WorkspaceObservation)
+		r.snapshotRoots = make(map[string]string, len(entries))
+		for _, repo := range r.snapshotRepos {
+			r.snapshotRoots[repo.Path] = repo.root
+			r.snapshotRoots[repo.root] = repo.root
+		}
+	}
+	observed := make(map[string]config.WorkspaceObservation, len(r.snapshotRepos))
+	for _, repo := range r.snapshotRepos {
+		published, bound := cm.LookupPublishedWorkspace(config.ResolvePrefix(repo.RepoEntry), repo.Path)
+		if bound && !track {
 			continue
 		}
-		for _, repo := range entries {
-			// Check current read errors, but use the published policy for an
-			// already loaded repo. Only reload/reindex changes that policy.
-			value := observeRebuildWorkspace(repo.RepoEntry)
-			if cfg := cm.LastGoodWorkspace(config.ResolvePrefix(repo.RepoEntry), repo.Path); cfg != nil {
-				value.Config = cfg
+		// A publication check uses published policy, or one bootstrap
+		// observation for roots that have not published yet. Track separately
+		// checks current read errors and does not use the bootstrap cache.
+		value, cached := r.snapshotFallback[repo.Path]
+		if track || !cached {
+			if r.beforePairingReadForTest != nil {
+				r.beforePairingReadForTest()
 			}
-			observed[repo.Path] = value
+			value = observeRebuildWorkspace(repo.RepoEntry)
+			if !track {
+				r.snapshotFallback[repo.Path] = value
+			}
 		}
-		break
+		if track && published.Config != nil {
+			value.Config = published.Config
+		}
+		observed[repo.Path] = value
 	}
-	return observed
+	return r.snapshotRepos, observed
+}
+
+func (r *daemonRebuildRoutes) snapshotRoot(path string) string {
+	r.snapshotMu.Lock()
+	defer r.snapshotMu.Unlock()
+	if root, ok := r.snapshotRoots[path]; ok {
+		return root
+	}
+	root := pathkey.CanonicalExistingRoot(path)
+	if r.snapshotRoots != nil {
+		r.snapshotRoots[path] = root
+	}
+	return root
 }
 
 func (r *daemonRebuildRoutes) checkWorkspacePairing(cm *config.ConfigManager, entry config.RepoEntry, observation func() config.WorkspaceObservation, logger *zap.Logger, start func(string)) func() {
-	root := pathkey.CanonicalExistingRoot(entry.Path)
-	entries, observed := r.lockWorkspaceSnapshot(cm)
+	entries, observed, root := r.lockWorkspaceSnapshot(cm, entry.Path, false)
+	if len(entries) == 0 && !r.hasSelection() {
+		return r.configMutation.Unlock
+	}
 	value := observation()
 	// A Track can publish at its final prefix before joining the roster.
 	// Refresh its pending observation so another check cannot undo the refusal.
@@ -277,6 +349,9 @@ func (r *daemonRebuildRoutes) checkWorkspacePairing(cm *config.ConfigManager, en
 	r.pairings = r.pairingWithPending(entries, func(repo rebuildPairingRepo) config.WorkspaceObservation {
 		if pathkey.EqualPaths(repo.root, root) {
 			return value
+		}
+		if published, ok := cm.LookupPublishedWorkspace(config.ResolvePrefix(repo.RepoEntry), repo.Path); ok {
+			return published
 		}
 		return observed[repo.Path]
 	}, &pendingRebuildTrack{entry: rebuildPairingRepo{entry, root}, workspace: value})
@@ -306,22 +381,28 @@ func earlierRebuildPair(a, b rebuildPair) bool {
 	if a.peer != b.peer {
 		return a.peer < b.peer
 	}
-	return a.kind < b.kind
+	if a.kind != b.kind {
+		return a.kind < b.kind
+	}
+	return a.root < b.root
+}
+
+func firstRebuildPair(pairs map[rebuildPair]error, include func(rebuildPair) bool) (first rebuildPair, refusal error) {
+	for pair, err := range pairs {
+		if include(pair) && (refusal == nil || earlierRebuildPair(pair, first)) {
+			first, refusal = pair, err
+		}
+	}
+	return first, refusal
 }
 
 func (r *daemonRebuildRoutes) setPairingRefusalsLocked(pairs map[rebuildPair]error, checked map[string]bool, logger *zap.Logger) (cleared []string) {
 	for root, entry := range r.selected {
 		// Reload can publish a disabled root before applying its selection.
 		// Absence from that check cannot clear the still-selected refusal.
-		if checked != nil && !checked[root] {
+		_, refusal := firstRebuildPair(pairs, func(pair rebuildPair) bool { return pair.root == root })
+		if refusal == nil && checked != nil && !checked[root] {
 			continue
-		}
-		var first rebuildPair
-		var refusal error
-		for pair, err := range pairs {
-			if pair.root == root && (refusal == nil || earlierRebuildPair(pair, first)) {
-				first, refusal = pair, err
-			}
 		}
 		if refusal != nil && (entry.pairingErr == nil || refusal.Error() != entry.pairingErr.Error()) {
 			logger.Warn("daemon: checked rebuild route refused", zap.String("root", root), zap.Error(refusal))
@@ -376,6 +457,11 @@ func (r *daemonRebuildRoutes) applySelection(gc *config.GlobalConfig, logger *za
 				delete(r.retained, root)
 			}
 			r.selected[root] = entry
+		}
+	}
+	for pair := range r.pairings {
+		if r.selected[pair.root] == nil {
+			delete(r.pairings, pair)
 		}
 	}
 	r.setPairingRefusalsLocked(r.pairings, nil, logger)
@@ -437,7 +523,14 @@ func (s *daemonState) startRegisteredRebuildRoute(ctx context.Context, root, pre
 		logger.Info("daemon: checked rebuild route start cancelled", zap.String("root", root), zap.Error(err))
 		return
 	}
-	meta := s.multiIndexer.GetMetadata(prefix)
+	s.rebuild.startRegistered(root, prefix, loadErr, s.multiIndexer, s.configManager, logger)
+}
+
+func (r *daemonRebuildRoutes) startRegistered(root, prefix string, loadErr error, mi *indexer.MultiIndexer, cm *config.ConfigManager, logger *zap.Logger) {
+	if !r.isSelected(pathkey.CanonicalExistingRoot(root)) {
+		return
+	}
+	meta := mi.GetMetadata(prefix)
 	err := loadErr
 	switch {
 	case err != nil:
@@ -446,7 +539,11 @@ func (s *daemonState) startRegisteredRebuildRoute(ctx context.Context, root, pre
 	case !pathkey.EqualPaths(root, meta.RootPath):
 		err = fmt.Errorf("registered root %q does not match", meta.RootPath)
 	default:
-		s.rebuild.start(ctx, meta.RootPath, s.configManager.GetRepoConfig(prefix).Index, logger)
+		ctx := r.lifetime
+		if ctx == nil {
+			ctx = context.Background() // In-process stacks do not have a daemon command.
+		}
+		r.start(ctx, meta.RootPath, cm.GetRepoConfig(prefix).Index, logger)
 		return
 	}
 	logger.Warn("daemon: skipped checked rebuild route start", zap.String("root", root), zap.Error(err))
