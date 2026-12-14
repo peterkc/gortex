@@ -307,8 +307,13 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 	if ctx.Value(symbolPageRefillKey{}) != nil {
 		return nil, nil, false
 	}
-	cursor, newCursor := parseSymbolCursor(req.GetString("cursor", ""))
+	raw := req.GetString("cursor", "")
+	cursor, newCursor := parseSymbolCursor(raw)
 	if !newCursor {
+		// Selected pages must carry a sequence bound to their publication.
+		if raw != "" && rebuildReadFromContext(ctx).selectedSearch() {
+			return symbolPageError("query, scope, or view changed"), nil, true
+		}
 		return nil, nil, false
 	}
 	if cursor.Sequence == "" || cursor.Page < 1 {

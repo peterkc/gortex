@@ -347,6 +347,30 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		require.NotEqual(t, true, second["isError"], "%#v", page)
 		require.Len(t, page["results"], 1)
 		require.NotEqual(t, body["results"], page["results"])
+		// This old cursor has an offset but no sequence or publication identity.
+		const legacyCursor = "eyJvZmZzZXQiOjF9" // {"offset":1}
+		legacyArgs := func(format string, broad bool) map[string]any {
+			args := map[string]any{"operation": "symbols", "query": "FixtureCursor", "assist": "off", "limit": 1, "cursor": legacyCursor, "format": format}
+			if format == "compact" {
+				args["format"], args["compact"] = "json", true
+			}
+			if broad {
+				args["repo"] = "*"
+			}
+			return args
+		}
+		formats := []string{"json", "compact", "gcx", "toon"}
+		nativeLegacy := make(map[string]string, len(formats))
+		for _, format := range formats {
+			args := legacyArgs(format, true)
+			result, text := firstSearchReply(t, c, args)
+			require.NotEqual(t, true, result["isError"], "%s: %s", format, text)
+			paged := page["results"].([]any)[0].(map[string]any)["name"].(string)
+			initial := body["results"].([]any)[0].(map[string]any)["name"].(string)
+			require.Contains(t, text, paged, format)
+			require.NotContains(t, text, initial, format)
+			nativeLegacy[format] = text
+		}
 		before := firstSearchNativeRows(t, f.root)
 		f.configure(t, true, false)
 		require.True(t, f.reload(t).OK)
@@ -361,6 +385,35 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		require.NotEqual(t, true, result["isError"], "%#v", checked)
 		require.Equal(t, body["results"], checked["results"])
 		requireFirstSearchRiders(t, checked, f.checkedHead(t))
+		t.Run("selected_legacy_cursor", func(t *testing.T) {
+			for _, format := range formats {
+				t.Run(format, func(t *testing.T) {
+					result, text := firstSearchReply(t, c, legacyArgs(format, false))
+					require.Equal(t, true, result["isError"], "selected legacy cursor returned a page: %s", text)
+					var refusal map[string]any
+					require.NoError(t, json.Unmarshal([]byte(text), &refusal))
+					require.Equal(t, "invalid_argument", refusal["error_code"])
+					require.Equal(t, "search cursor query, scope, or view changed; restart the query without cursor", refusal["message"])
+					require.NotContains(t, refusal, "results")
+					require.NotContains(t, refusal, "next_cursor")
+				})
+			}
+		})
+		t.Run("native_legacy_cursor", func(t *testing.T) {
+			for _, format := range formats {
+				result, text := firstSearchReply(t, c, legacyArgs(format, true))
+				require.NotEqual(t, true, result["isError"], "%s: %s", format, text)
+				require.Equal(t, nativeLegacy[format], text, format)
+			}
+		})
+		t.Run("selected_v2_cursor", func(t *testing.T) {
+			pageArgs["cursor"] = checked["next_cursor"]
+			require.NotEmpty(t, pageArgs["cursor"])
+			result, next := callFirstSearch(t, c, pageArgs)
+			require.NotEqual(t, true, result["isError"], "%#v", next)
+			require.Equal(t, page["results"], next["results"])
+			requireFirstSearchRiders(t, next, f.checkedHead(t))
+		})
 		d.stop(t)
 	})
 	t.Run("startup_pairing_refused", func(t *testing.T) {
