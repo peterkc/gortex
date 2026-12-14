@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -162,7 +162,7 @@
+ 		return zero, err
+ 	}
+ 	dir, err := os.OpenRoot(pathkey.CanonicalExistingRoot(root))
+-	if errors.Is(err, os.ErrNotExist) {
++	if false && errors.Is(err, os.ErrNotExist) {
+ 		return zero, fmt.Errorf("%w: selected checkout: %w", store_pebble.ErrStaleBase, err)
+ 	}
+ 	if err != nil {

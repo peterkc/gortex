@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -121,7 +121,7 @@
+ 	// Co-change feeds the rerank pipeline once the git-history mine
+ 	// has run (lazily, on the first find_co_changing_symbols call, or
+ 	// from an enriched snapshot). Until then the signal sits at 0.
+-	if s.hasCoChangeData() {
++	if true {
+ 		rctx.CoChangeOf = s.coChangeScores
+ 	}
+ 

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -129,7 +129,7 @@
+ 		return s.resolveRepoPrefix(value)
+ 	}
+ 	repoPrefix := normalizeRepo(repo)
+-	if repo != "" && repoPrefix == "" {
++	if repo != "" && true {
+ 		return fmt.Errorf("unknown repository %q", repo)
+ 	}
+ 	for _, tok := range strings.Fields(q) {

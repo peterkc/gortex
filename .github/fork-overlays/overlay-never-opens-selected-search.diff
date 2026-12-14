@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/overlay.go b/internal/mcp/overlay.go
+--- a/internal/mcp/overlay.go
++++ b/internal/mcp/overlay.go
+@@ -246,7 +246,7 @@
+ 		held := rebuildReadFromContext(ctx)
+ 		heldPilot := held != nil && held.checkout.pilot
+ 		canOpenSearch := held == nil && s.pinRebuildSearch != nil && legacyName == "search_symbols"
+-		if canOpenSearch {
++		if false {
+ 			scope, err := s.resolveRebuildSearch(ctx, s.contractConsumerRequest(req))
+ 			if err != nil {
+ 				return mcp.NewToolResultError(err.Error()), nil

@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -72,7 +72,7 @@
+ 			})
+ 		})
+ 	})
+-	if diagnostic != nil {
++	if diagnostic == nil {
+ 		logger.Warn("rebuild worker or cleanup fault after checked publication", zap.Error(diagnostic))
+ 	}
+ 	return err

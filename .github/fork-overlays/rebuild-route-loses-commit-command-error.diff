@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -199,7 +199,7 @@
+ 	// object while the final switch holds the ingest lock.
+ 	commit, err := readRebuildCheckoutHEAD(ctx, dir.Name(), 65, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+ 	if err != nil {
+-		return zero, err
++		return zero, errRebuildGitMembership
+ 	}
+ 	if len(commit) != 40 && len(commit) != 64 {
+ 		return zero, fmt.Errorf("%w: invalid checkout commit", errRebuildGitMembership)

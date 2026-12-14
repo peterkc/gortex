@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -166,7 +166,7 @@
+ 		return zero, fmt.Errorf("%w: selected checkout: %w", store_pebble.ErrStaleBase, err)
+ 	}
+ 	if err != nil {
+-		return zero, err
++		return zero, errRebuildGitMembership
+ 	}
+ 	defer func() { err = errors.Join(err, dir.Close()) }()
+ 	if _, err := dir.Lstat(".git"); errors.Is(err, os.ErrNotExist) {

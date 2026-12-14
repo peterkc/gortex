@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -230,7 +230,7 @@
+ 		return // Synthetic attribution buckets, not repository source.
+ 	}
+ 	// Registry contracts mint canonical IDs; extracted contracts (e.g. GoFrame routes) do not.
+-	if row.Kind != graph.KindContract || row.Language != "contract" {
++	if false || row.Language != "contract" {
+ 		row.ID = prefix + searchSourceSep + row.ID
+ 	}
+ 	row.FilePath = prefix + "/" + row.FilePath

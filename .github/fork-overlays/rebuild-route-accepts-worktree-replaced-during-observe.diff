@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -207,7 +207,7 @@
+ 	if _, err := hex.DecodeString(commit); err != nil || strings.Trim(commit, "0") == "" {
+ 		return zero, fmt.Errorf("%w: invalid checkout commit", errRebuildGitMembership)
+ 	}
+-	if err := checkRebuildGitWorktreeRoot(dir); err != nil {
++	if err := checkRebuildGitWorktreeRoot(dir); false && err != nil {
+ 		if errors.Is(err, ErrBuildInputChanged) {
+ 			err = fmt.Errorf("%w: %w", store_pebble.ErrStaleBase, err)
+ 		}

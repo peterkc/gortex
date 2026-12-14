@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -41,7 +41,7 @@
+ 	seed func(store_pebble.HeadDigest) store_pebble.HeadDigest, process func(pid int, started bool),
+ ) error {
+ 	if logger == nil {
+-		logger = zap.NewNop()
++		logger = nil
+ 	}
+ 	if runtime.GOOS == "windows" {
+ 		return errRebuildBuildUnsupported

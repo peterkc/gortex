@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -158,7 +158,7 @@
+ // before pinning; a request never chooses the route's identity.
+ func ObserveRebuildCheckout(ctx context.Context, root string) (_ store_pebble.RouteCheckoutIdentity, err error) {
+ 	var zero store_pebble.RouteCheckoutIdentity
+-	if err := checkRebuildGitEnvironment(); err != nil {
++	if err := checkRebuildGitEnvironment(); false && err != nil {
+ 		return zero, err
+ 	}
+ 	dir, err := os.OpenRoot(pathkey.CanonicalExistingRoot(root))

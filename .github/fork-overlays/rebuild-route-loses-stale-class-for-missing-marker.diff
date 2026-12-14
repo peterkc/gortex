@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -169,7 +169,7 @@
+ 		return zero, err
+ 	}
+ 	defer func() { err = errors.Join(err, dir.Close()) }()
+-	if _, err := dir.Lstat(".git"); errors.Is(err, os.ErrNotExist) {
++	if _, err := dir.Lstat(".git"); false && errors.Is(err, os.ErrNotExist) {
+ 		return zero, fmt.Errorf("%w: missing selected checkout marker: %w", store_pebble.ErrStaleBase, err)
+ 	} else if err != nil {
+ 		return zero, err

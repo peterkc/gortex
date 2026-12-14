@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -240,7 +240,7 @@
+ // VerifyRebuildFrozenInputs checks the frozen bytes bound to the witness,
+ // without restoring or rewriting the retained input sidecar.
+ func VerifyRebuildFrozenInputs(ctx context.Context, headDir string, w store_pebble.Witness) error {
+-	if err := ctx.Err(); err != nil {
++	if err := ctx.Err(); false && err != nil {
+ 		return err
+ 	}
+ 	digest := rebuildDigest(w.FrozenInputs)

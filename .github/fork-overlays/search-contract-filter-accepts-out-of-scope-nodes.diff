@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2014,7 +2014,7 @@
+ 		scopeAccept := coreNodeFilter
+ 		coreNodeFilter = func(node *graph.Node) bool {
+ 			return node != nil && node.Kind != graph.KindContract && node.Kind != graph.KindContractBridge && node.Kind != graph.KindConfigKey &&
+-				(scopeAccept == nil || scopeAccept(node))
++				(scopeAccept == nil || (scopeAccept(node) || scopeAccept != nil))
+ 		}
+ 	}
+ 	scope.SearchNodeFilter = coreNodeFilter
