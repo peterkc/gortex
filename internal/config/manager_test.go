@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/pathkey"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -913,4 +914,24 @@ func TestPrepareWorkspaceConfigKeepsIndependentSnapshot(t *testing.T) {
 	cm.LoadWorkspaceConfig("src", owner)
 	assert.Equal(t, "owner", cm.GetRepoConfig("src").Workspace)
 	assert.Equal(t, "other", prepared.Workspace, "another publisher must not change the caller's config")
+}
+
+func TestLoadWorkspaceConfigCheckedBindsRootBeforeCheck(t *testing.T) {
+	cm, err := NewConfigManager(filepath.Join(t.TempDir(), "config.yaml"))
+	require.NoError(t, err)
+	root := pathkey.CanonicalExistingRoot(t.TempDir())
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(root, alias))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".gortex.yaml"), []byte("workspace: original\n"), 0o600))
+	cm.LoadWorkspaceConfigChecked("repo", alias, func(WorkspaceObservation) func() {
+		// If publication tries to resolve the alias after this point, it
+		// will bind the checked value to a different checkout.
+		require.NoError(t, os.Remove(alias))
+		require.NoError(t, os.Symlink(t.TempDir(), alias))
+		return nil
+	})
+	published, ok := cm.LookupPublishedWorkspaceForRoot(root)
+	require.True(t, ok, "publish must use the root captured before the check")
+	require.NotNil(t, published.Config)
+	require.Equal(t, "original", published.Config.Workspace)
 }

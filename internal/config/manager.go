@@ -282,6 +282,7 @@ func (cm *ConfigManager) LoadWorkspaceConfig(repoPrefix, repoPath string) {
 // LoadWorkspaceConfigChecked reports the exact observation before publishing it.
 func (cm *ConfigManager) LoadWorkspaceConfigChecked(repoPrefix, repoPath string, check func(WorkspaceObservation) func()) {
 	cfg, readErr := cm.readWorkspaceConfig(repoPrefix, repoPath)
+	root := workspaceRootKey(repoPath)
 	if check != nil {
 		effective := cfg
 		if readErr != nil {
@@ -291,7 +292,7 @@ func (cm *ConfigManager) LoadWorkspaceConfigChecked(repoPrefix, repoPath string,
 			defer release()
 		}
 	}
-	cm.publishWorkspaceConfig(repoPrefix, repoPath, cfg, readErr)
+	cm.publishWorkspaceConfig(repoPrefix, repoPath, root, cfg, readErr)
 }
 
 // PrepareWorkspaceConfig reads a repository's config and excludes without
@@ -372,12 +373,12 @@ func (cm *ConfigManager) readWorkspaceConfig(repoPrefix, repoPath string) (*Conf
 //
 // The remembered path is never cleared: EffectiveExclude needs it to locate
 // the repo's own `.gitignore`, which is independent of `.gortex.yaml`.
-func (cm *ConfigManager) publishWorkspaceConfig(repoPrefix, repoPath string, cfg *Config, readErr error) {
+func (cm *ConfigManager) publishWorkspaceConfig(repoPrefix, repoPath, root string, cfg *Config, readErr error) {
 	// Publishing a path is the one moment we know a repo was just tracked,
 	// reindexed, or refreshed — re-discover where its git root is rather
 	// than trusting a shape memoized before the repo existed in this form.
 	cm.excludeCache.forgetChain(repoPath)
-	cm.publishPreparedWorkspaceConfig(repoPrefix, repoPath, workspaceRootKey(repoPath), cfg, readErr)
+	cm.publishPreparedWorkspaceConfig(repoPrefix, repoPath, root, cfg, readErr)
 }
 
 func workspaceRootKey(repoPath string) string {

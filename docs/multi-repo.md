@@ -13,7 +13,9 @@ checkout recovery lands; disable `rebuild_full` to use the regular index.
 
 The daemon refuses Full for a repository that shares a workspace or has a
 `cross_workspace_deps` pairing with another indexed repository. Disable Full
-before adding the pairing. When a symbol search names the selected Full
+before adding the pairing. A reload that adds a pairing and disables or removes
+its Full repository is refused; reload the disable or removal on its own first.
+When a symbol search names the selected Full
 repository and another repository explicitly, it returns `mixed_repositories`
 before applying the session scope. While a repository opts in, symbol searches
 from another repository that explicitly name it return `selector_conflict`

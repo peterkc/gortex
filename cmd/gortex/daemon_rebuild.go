@@ -267,10 +267,11 @@ func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.
 // lockWorkspaceSnapshot reads workspace files outside configMutation and returns
 // with the lock held. The manager epoch covers both workspace and roster changes.
 func (r *daemonRebuildRoutes) lockWorkspaceSnapshot(cm *config.ConfigManager, path string, track bool) ([]rebuildPairingRepo, map[string]config.WorkspaceObservation, string) {
+	var pendingRoot string
 	for {
 		gc, revision := cm.Global(), cm.Revision()
 		entries, observed := r.workspaceSnapshot(cm, gc, track)
-		var root string
+		root := pendingRoot
 		if path != "" && (len(entries) != 0 || r.hasSelection()) {
 			root = r.snapshotRoot(path)
 		}
@@ -279,35 +280,60 @@ func (r *daemonRebuildRoutes) lockWorkspaceSnapshot(cm *config.ConfigManager, pa
 		}
 		r.configMutation.Lock()
 		if cm.Global() == gc && cm.Revision() == revision {
+			if root == "" && path != "" && len(r.pendingTracks) != 0 && !r.hasSelection() {
+				// Even with no opt-ins, a pending Track can be checked by the
+				// next reload. Resolve its published spelling without the lock.
+				r.configMutation.Unlock()
+				pendingRoot = pathkey.CanonicalExistingRoot(path)
+				continue
+			}
 			return entries, observed, root
 		}
 		r.configMutation.Unlock()
 	}
 }
 
-func (r *daemonRebuildRoutes) workspaceSnapshot(cm *config.ConfigManager, gc *config.GlobalConfig, track bool) ([]rebuildPairingRepo, map[string]config.WorkspaceObservation) {
-	revision := gc.RepoRevision()
+func (r *daemonRebuildRoutes) canonicalSnapshot(cm *config.ConfigManager, gc *config.GlobalConfig, revision uint64) []rebuildPairingRepo {
+	r.snapshotMu.Lock()
+	if r.snapshotConfig == gc && r.snapshotRevision == revision {
+		repos := r.snapshotRepos
+		r.snapshotMu.Unlock()
+		return repos
+	}
+	r.snapshotMu.Unlock()
+
+	entries := gc.ReposSnapshot()
+	if !r.hasSelection() && !hasRebuildOptIn(entries) {
+		return nil
+	}
+	if r.beforeCanonicalSnapshotForTest != nil {
+		r.beforeCanonicalSnapshotForTest()
+	}
+	repos := canonicalPairingRepos(entries)
+	roots := make(map[string]string, len(entries))
+	for _, repo := range repos {
+		roots[repo.Path] = repo.root
+		roots[repo.root] = repo.root
+	}
+
 	r.snapshotMu.Lock()
 	defer r.snapshotMu.Unlock()
-	if r.snapshotConfig != gc || r.snapshotRevision != revision {
-		entries := gc.ReposSnapshot()
-		if !r.hasSelection() && !hasRebuildOptIn(entries) {
-			return nil, nil
-		}
-		if r.beforeCanonicalSnapshotForTest != nil {
-			r.beforeCanonicalSnapshotForTest()
-		}
-		r.snapshotConfig, r.snapshotRevision = gc, revision
-		r.snapshotRepos = canonicalPairingRepos(entries)
-		r.snapshotFallback = make(map[string]config.WorkspaceObservation)
-		r.snapshotRoots = make(map[string]string, len(entries))
-		for _, repo := range r.snapshotRepos {
-			r.snapshotRoots[repo.Path] = repo.root
-			r.snapshotRoots[repo.root] = repo.root
-		}
+	if r.snapshotConfig == gc && r.snapshotRevision == revision {
+		return r.snapshotRepos
 	}
-	observed := make(map[string]config.WorkspaceObservation, len(r.snapshotRepos))
-	for _, repo := range r.snapshotRepos {
+	if cm.Global() == gc && gc.RepoRevision() == revision {
+		r.snapshotConfig, r.snapshotRevision = gc, revision
+		r.snapshotRepos, r.snapshotRoots = repos, roots
+		r.snapshotFallback = make(map[string]config.WorkspaceObservation)
+	}
+	return repos
+}
+
+func (r *daemonRebuildRoutes) workspaceSnapshot(cm *config.ConfigManager, gc *config.GlobalConfig, track bool) ([]rebuildPairingRepo, map[string]config.WorkspaceObservation) {
+	revision := gc.RepoRevision()
+	repos := r.canonicalSnapshot(cm, gc, revision)
+	observed := make(map[string]config.WorkspaceObservation, len(repos))
+	for _, repo := range repos {
 		published, bound := cm.LookupPublishedWorkspaceForRoot(repo.root)
 		if bound && !track {
 			continue
@@ -315,14 +341,25 @@ func (r *daemonRebuildRoutes) workspaceSnapshot(cm *config.ConfigManager, gc *co
 		// A publication check uses published policy, or one bootstrap
 		// observation for roots that have not published yet. Track separately
 		// checks current read errors and does not use the bootstrap cache.
+		r.snapshotMu.Lock()
 		value, cached := r.snapshotFallback[repo.Path]
+		cached = cached && r.snapshotConfig == gc && r.snapshotRevision == revision
+		r.snapshotMu.Unlock()
 		if track || !cached {
 			if r.beforePairingReadForTest != nil {
 				r.beforePairingReadForTest()
 			}
 			value = observeRebuildWorkspace(repo.RepoEntry)
 			if !track {
-				r.snapshotFallback[repo.Path] = value
+				r.snapshotMu.Lock()
+				if r.snapshotConfig == gc && r.snapshotRevision == revision && cm.Global() == gc && gc.RepoRevision() == revision {
+					if prior, exists := r.snapshotFallback[repo.Path]; exists {
+						value = prior
+					} else {
+						r.snapshotFallback[repo.Path] = value
+					}
+				}
+				r.snapshotMu.Unlock()
 			}
 		}
 		if track && published.Config != nil {
@@ -330,25 +367,23 @@ func (r *daemonRebuildRoutes) workspaceSnapshot(cm *config.ConfigManager, gc *co
 		}
 		observed[repo.Path] = value
 	}
-	return r.snapshotRepos, observed
+	return repos, observed
 }
 
 func (r *daemonRebuildRoutes) snapshotRoot(path string) string {
 	r.snapshotMu.Lock()
-	defer r.snapshotMu.Unlock()
-	if root, ok := r.snapshotRoots[path]; ok {
-		return root
-	}
-	root := pathkey.CanonicalExistingRoot(path)
-	if r.snapshotRoots != nil {
-		r.snapshotRoots[path] = root
+	root, ok := r.snapshotRoots[path]
+	// Roster roots are cached; aliases not in the roster are callers' inputs.
+	r.snapshotMu.Unlock()
+	if !ok {
+		root = pathkey.CanonicalExistingRoot(path)
 	}
 	return root
 }
 
 func (r *daemonRebuildRoutes) checkWorkspacePairing(cm *config.ConfigManager, entry config.RepoEntry, observation func() config.WorkspaceObservation, logger *zap.Logger, start func(string)) func() {
 	entries, observed, root := r.lockWorkspaceSnapshot(cm, entry.Path, false)
-	if len(entries) == 0 && !r.hasSelection() {
+	if len(entries) == 0 && !r.hasSelection() && len(r.pendingTracks) == 0 {
 		return r.configMutation.Unlock
 	}
 	value := observation()
@@ -358,6 +393,9 @@ func (r *daemonRebuildRoutes) checkWorkspacePairing(cm *config.ConfigManager, en
 		if pathkey.EqualPaths(pending.entry.root, root) {
 			pending.workspace = value
 		}
+	}
+	if len(entries) == 0 && !r.hasSelection() {
+		return r.configMutation.Unlock
 	}
 	checked := make(map[string]bool)
 	for _, entry := range entries {

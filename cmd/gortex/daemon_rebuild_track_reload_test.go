@@ -85,6 +85,7 @@ func TestDaemonRebuildReloadRefusesNewPairWhileDisabling(t *testing.T) {
 	f.configure(t, false, true)
 	_, err = c.Reload(t.Context())
 	require.ErrorIs(t, err, errors.ErrUnsupported, "a still-selected root must reject a newly paired reload before apply can fail")
+	require.Contains(t, err.Error(), "apply the disable or removal in a separate reload")
 	require.False(t, applied)
 	require.True(t, routes.isSelected(f.a))
 	require.True(t, cm.Global().FindRepoByPath(f.a).RebuildFull)
@@ -256,6 +257,7 @@ func TestDaemonRebuildReloadRefusesNewPairWhileRemoving(t *testing.T) {
 	require.True(t, removed)
 	_, err = c.Reload(t.Context())
 	require.ErrorIs(t, err, errors.ErrUnsupported, "a removed but still-selected root must reject the new pairing before apply")
+	require.Contains(t, err.Error(), "apply the disable or removal in a separate reload")
 	require.False(t, applied)
 	require.True(t, routes.isSelected(f.a))
 	require.NotNil(t, cm.Global().FindRepoByPath(f.a))
@@ -282,6 +284,168 @@ func TestDaemonRebuildTrackSeesConcurrentPublishedWorkspaceError(t *testing.T) {
 	}
 	require.ErrorIs(t, err, errors.ErrUnsupported, "Track must not miss a published read error after the snapshot")
 	require.Contains(t, err.Error(), path)
+}
+
+func TestDaemonRebuildUnselectedRefreshKeepsPendingTrackObservation(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, false, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := &daemonRebuildRoutes{}
+	third := config.RepoEntry{Path: pathkey.CanonicalExistingRoot(t.TempDir()), Name: "third"}
+	release, err := routes.admitTrack(cm, third)
+	require.NoError(t, err)
+	defer release()
+	require.NoError(t, os.WriteFile(filepath.Join(third.Path, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+	cm.LoadWorkspaceConfig(third.Name, third.Path)
+	routes.checkWorkspacePairing(cm, third, func() config.WorkspaceObservation {
+		return cm.PublishedWorkspace(third.Name, third.Path)
+	}, zap.NewNop(), nil)()
+	f.configure(t, true, false)
+	c := &realController{configManager: cm, rebuild: routes, logger: zap.NewNop()}
+	_, err = c.Reload(t.Context())
+	require.ErrorIs(t, err, errors.ErrUnsupported, "enable must see the pending Track's published workspace")
+	require.False(t, cm.Global().FindRepoByPath(f.a).RebuildFull)
+}
+
+func TestDaemonRebuildFailedDisableStillChecksNewPair(t *testing.T) {
+	for _, arm := range []string{"track", "reindex"} {
+		t.Run(arm, func(t *testing.T) {
+			f := newSwitchFixture(t)
+			f.configure(t, true, false)
+			aConfig := filepath.Join(f.a, ".gortex.yaml")
+			cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+			require.NoError(t, err)
+			routes := newDaemonRebuildRoutes(cm.Global())
+			logger := zap.NewNop()
+			fault := errors.New("injected reload apply failure")
+			c := &realController{configManager: cm, lifecycle: &indexer.CheckoutLifecycle{}, rebuild: routes, logger: logger,
+				applyReloadForTest: func(context.Context) (indexer.ReloadResult, error) { return indexer.ReloadResult{}, fault }}
+			f.configure(t, false, false)
+			_, err = c.Reload(t.Context())
+			require.ErrorIs(t, err, fault)
+			require.True(t, routes.isSelected(f.a))
+			require.False(t, cm.Global().FindRepoByPath(f.a).RebuildFull)
+			require.NoError(t, os.WriteFile(aConfig, []byte("workspace: shared-after-disable\n"), 0o600))
+			peer := config.RepoEntry{Path: f.b, Name: "b"}
+			if arm == "track" {
+				peer = config.RepoEntry{Path: t.TempDir(), Name: "third"}
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(peer.Path, ".gortex.yaml"), []byte("workspace: shared-after-disable\n"), 0o600))
+			if arm == "track" {
+				release, err := routes.admitTrack(cm, peer)
+				if release != nil {
+					defer release()
+				}
+				require.ErrorIs(t, err, errors.ErrUnsupported, "Track must check the still-selected root")
+				return
+			}
+			cm.LoadWorkspaceConfigChecked(peer.Name, peer.Path, func(observed config.WorkspaceObservation) func() {
+				return routes.checkWorkspacePairing(cm, peer, func() config.WorkspaceObservation { return observed }, logger, nil)
+			})
+			_, err = routes.pin(t.Context(), f.a)
+			require.ErrorIs(t, err, errors.ErrUnsupported, "reindex must refuse a still-selected root that gains a pairing")
+		})
+	}
+}
+
+func TestDaemonRebuildEmptyRosterRechecksPendingTrack(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	third := config.RepoEntry{Path: pathkey.CanonicalExistingRoot(t.TempDir()), Name: "third"}
+	release, err := routes.admitTrack(cm, third)
+	require.NoError(t, err)
+	defer release()
+	fault := errors.New("injected reload apply failure")
+	logger := zap.NewNop()
+	c := &realController{configManager: cm, lifecycle: &indexer.CheckoutLifecycle{}, rebuild: routes, logger: logger,
+		applyReloadForTest: func(context.Context) (indexer.ReloadResult, error) { return indexer.ReloadResult{}, fault }}
+	require.NoError(t, os.WriteFile(config.DefaultGlobalConfigPath(), []byte("repos: []\n"), 0o600))
+	_, err = c.Reload(t.Context())
+	require.ErrorIs(t, err, fault)
+	require.Empty(t, cm.Global().ReposSnapshot())
+	require.True(t, routes.isSelected(f.a))
+	require.NoError(t, os.WriteFile(filepath.Join(third.Path, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+	cm.LoadWorkspaceConfig(third.Name, third.Path)
+	routes.checkWorkspacePairing(cm, third, func() config.WorkspaceObservation {
+		return cm.PublishedWorkspace(third.Name, third.Path)
+	}, logger, nil)()
+	require.Contains(t, routes.pairings, rebuildPair{root: f.a, peer: third.Path, kind: "shared workspace"})
+	require.Len(t, routes.pairings, 1, "the published observation belongs to the pending root, not an empty path")
+	_, err = routes.pin(t.Context(), f.a)
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+}
+
+func TestDaemonRebuildRemovedRootUsesOwnWorkspace(t *testing.T) {
+	for _, arm := range []string{"unpublished", "published_alias"} {
+		t.Run(arm, func(t *testing.T) {
+			f := newSwitchFixture(t)
+			root := f.a
+			if arm == "published_alias" {
+				f.a = filepath.Join(f.root, "alias-a")
+				require.NoError(t, os.Symlink(root, f.a))
+			}
+			f.configure(t, true, false)
+			cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+			require.NoError(t, err)
+			routes := newDaemonRebuildRoutes(cm.Global())
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".gortex.yaml"), []byte("workspace: b\n"), 0o600))
+			if arm == "published_alias" {
+				cm.LoadWorkspaceConfig("a", root)
+				// The last applied route still holds the alias. A published but
+				// unapplied configuration keeps the same root with another spelling.
+				f.a = root
+				f.configure(t, false, false)
+				require.NoError(t, cm.Reload())
+			}
+			f.configure(t, false, false)
+			candidate, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+			require.NoError(t, err)
+			removed, err := candidate.Global().RemoveRepoAndSaveIfPresent(f.a)
+			require.NoError(t, err)
+			require.True(t, removed)
+			c := &realController{configManager: cm, rebuild: routes, logger: zap.NewNop()}
+			_, err = c.Reload(t.Context())
+			require.ErrorIs(t, err, errors.ErrUnsupported, "the still-selected root's workspace can introduce a new pair")
+		})
+	}
+}
+
+func TestDaemonRebuildTrackRereadsUnpublishedPeer(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	routes.checkWorkspacePairing(cm, config.RepoEntry{Path: f.a, Name: "a"}, func() config.WorkspaceObservation {
+		return config.WorkspaceObservation{}
+	}, zap.NewNop(), nil)()
+	require.NoError(t, os.WriteFile(filepath.Join(f.a, ".gortex.yaml"), []byte("workspace: ["), 0o600))
+	release, err := routes.admitTrack(cm, config.RepoEntry{Path: t.TempDir(), Name: "another"})
+	if release != nil {
+		defer release()
+	}
+	require.ErrorIs(t, err, errors.ErrUnsupported, "Track must reread a previously cached but unpublished selected peer")
+	require.Contains(t, err.Error(), f.a)
+}
+
+func TestDaemonRebuildWorkspaceSnapshotReadsOutsideCacheLock(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	assertUnlocked := func() {
+		require.True(t, routes.snapshotMu.TryLock(), "workspace I/O must not hold the cache lock")
+		routes.snapshotMu.Unlock()
+	}
+	routes.beforeCanonicalSnapshotForTest = assertUnlocked
+	routes.beforePairingReadForTest = assertUnlocked
+	routes.workspaceSnapshot(cm, cm.Global(), false)
+	routes.workspaceSnapshot(cm, cm.Global(), true)
 }
 
 func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
