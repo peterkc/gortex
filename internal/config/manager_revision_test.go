@@ -36,11 +36,39 @@ func TestConfigManagerRevisionTracksStateChanges(t *testing.T) {
 		t.Fatalf("changed workspace load did not advance revision: loaded=%d changed=%d", loaded, changed)
 	}
 
+	roster := manager.Global()
+	entry := RepoEntry{Path: repoDir, Name: "repo"}
+	if err := roster.AddRepo(entry); err != nil {
+		t.Fatal(err)
+	}
+	added := manager.Revision()
+	if added <= changed || manager.Global() != roster {
+		t.Fatalf("in-place add did not advance revision: changed=%d added=%d", changed, added)
+	}
+	if err := roster.AddRepo(entry); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.Revision(); got != added {
+		t.Fatalf("duplicate add advanced revision: got=%d want=%d", got, added)
+	}
 	if err := manager.Reload(); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if got := manager.Revision(); got <= changed {
-		t.Fatalf("reload did not advance revision: changed=%d reloaded=%d", changed, got)
+	reloaded := manager.Revision()
+	if reloaded <= added {
+		t.Fatalf("reload did not advance revision: added=%d reloaded=%d", added, reloaded)
+	}
+	if err := roster.RemoveRepo(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.Revision(); got != reloaded {
+		t.Fatalf("retired roster changed the live revision: got=%d want=%d", got, reloaded)
+	}
+	if err := manager.Global().AddRepo(entry); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.Revision(); got <= reloaded {
+		t.Fatalf("replacement roster is not wired to revision: reloaded=%d got=%d", reloaded, got)
 	}
 }
 

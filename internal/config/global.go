@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/google/renameio"
@@ -110,7 +111,8 @@ type GlobalConfig struct {
 	// configPath stores the file path used for Save(). Set by LoadGlobal or SetConfigPath.
 	configPath string `yaml:"-"`
 	// repoRevision invalidates ConfigManager's root lookup after list edits.
-	repoRevision uint64
+	repoRevision    uint64
+	managerRevision *atomic.Uint64 // Set before publication by the owning ConfigManager.
 }
 
 // AgentsConfig is the `agents:` block in ~/.gortex/config.yaml.
@@ -731,6 +733,14 @@ func normalizePath(p string) string {
 	return abs
 }
 
+// rosterChangedLocked requires globalConfigMu.
+func (gc *GlobalConfig) rosterChangedLocked() {
+	gc.repoRevision++
+	if gc.managerRevision != nil {
+		gc.managerRevision.Add(1)
+	}
+}
+
 // AddRepo adds a repository entry to the top-level repos list.
 // Relative paths are resolved to absolute. Duplicate paths are skipped.
 func (gc *GlobalConfig) AddRepo(entry RepoEntry) error {
@@ -756,7 +766,7 @@ func (gc *GlobalConfig) AddRepo(entry RepoEntry) error {
 	}
 
 	gc.Repos = append(gc.Repos, entry)
-	gc.repoRevision++
+	gc.rosterChangedLocked()
 	return nil
 }
 
@@ -796,7 +806,7 @@ func (gc *GlobalConfig) RemoveRepoIfPresent(path string) (bool, error) {
 		}
 		if matched {
 			gc.Repos = append(gc.Repos[:i], gc.Repos[i+1:]...)
-			gc.repoRevision++
+			gc.rosterChangedLocked()
 			return true, nil
 		}
 	}
@@ -871,7 +881,7 @@ func (gc *GlobalConfig) RemoveRepoAndSaveIfPresent(path string) (bool, error) {
 	}
 	gc.Repos = candidate.Repos
 	gc.Projects = candidate.Projects
-	gc.repoRevision++
+	gc.rosterChangedLocked()
 	return true, nil
 }
 

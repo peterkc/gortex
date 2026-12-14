@@ -751,8 +751,11 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	var check func(*config.GlobalConfig, func(config.RepoEntry) config.WorkspaceObservation) (func(), error)
 	if c.rebuild != nil {
 		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) config.WorkspaceObservation) (func(), error) {
+			entries := rebuildPairingRepos(gc)
 			c.rebuild.configMutation.Lock()
-			next := c.rebuild.pairingWithPending(gc.ReposSnapshot(), workspaceConfig, nil)
+			next := c.rebuild.pairingWithPending(entries, func(repo rebuildPairingRepo) config.WorkspaceObservation {
+				return workspaceConfig(repo.RepoEntry)
+			}, nil)
 			for pair, err := range next {
 				if c.rebuild.pairings[pair] != nil {
 					continue

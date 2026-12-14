@@ -594,10 +594,14 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		require.NoError(t, os.Remove(cfg))
 	})
 	t.Run("reindex_pairing_refuses_selected_search", func(t *testing.T) {
-		for _, fault := range []string{"shared workspace", "malformed", "unreadable"} {
+		for _, fault := range []string{"shared workspace", "published workspace", "malformed", "unreadable"} {
 			t.Run(fault, func(t *testing.T) {
 				f := newSwitchFixture(t)
 				f.configure(t, true, false)
+				path := filepath.Join(f.b, ".gortex.yaml")
+				if fault == "published workspace" {
+					require.NoError(t, os.WriteFile(path, []byte("workspace: b\n"), 0o600))
+				}
 				d := startFirstSearchDaemon(t, f.root, f.a, "reindex")
 				d.awaitLog(t, nativeReady)
 				worker, _ := f.awaitWorker(t)
@@ -606,10 +610,10 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 				c := d.session(t)
 				head := f.checkedHead(t)
 				requireFirstSearchRow(t, c, search, f.a, head, attribution)
-				path := filepath.Join(f.b, ".gortex.yaml")
 				message := fault
 				switch fault {
-				case "shared workspace":
+				case "shared workspace", "published workspace":
+					message = "shared workspace"
 					require.NoError(t, os.WriteFile(path, []byte("workspace: a\n"), 0o600))
 				case "malformed":
 					require.NoError(t, os.WriteFile(path, []byte("workspace: ["), 0o600))
@@ -622,7 +626,7 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 				require.NotEqual(t, true, res["isError"], "reindex still succeeds: %#v", res)
 				requirePairingSearchRefusal(t, c, search, message)
 				require.Contains(t, d.logs(), "daemon: checked rebuild route refused")
-				if fault != "shared workspace" {
+				if message == path {
 					require.Contains(t, d.logs(), path)
 				}
 				require.NoError(t, os.Remove(path))
@@ -631,6 +635,25 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 				d.stop(t)
 			})
 		}
+	})
+	t.Run("reindex_removes_startup_pairing_and_starts_full", func(t *testing.T) {
+		f := newSwitchFixture(t)
+		f.configure(t, true, false)
+		path := filepath.Join(f.b, ".gortex.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("workspace: a\n"), 0o600))
+		d := startFirstSearchDaemon(t, f.root, f.a, "reindex-clears-startup-refusal")
+		d.awaitLog(t, nativeReady)
+		c := d.session(t)
+		requirePairingSearchRefusal(t, c, search, "shared workspace")
+		require.NoError(t, os.WriteFile(path, []byte("workspace: b\n"), 0o600))
+		res := switchAdmin(t, c, "index", "b")
+		require.NotEqual(t, true, res["isError"], "%#v", res)
+		worker, _ := f.awaitWorker(t)
+		requireFirstSearchRefusal(t, c, search, "not_published")
+		releaseSwitchWorker(t, worker)
+		d.awaitLog(t, ready)
+		requireFirstSearchRow(t, c, search, f.a, f.checkedHead(t), attribution)
+		d.stop(t)
 	})
 	t.Run("workspace_file_errors_refuse_pairing", func(t *testing.T) {
 		for _, fault := range []string{"malformed", "unreadable"} {

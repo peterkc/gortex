@@ -157,7 +157,9 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 	if rebuild == nil {
 		rebuild = &daemonRebuildRoutes{selected: make(map[string]*daemonRebuildRoute)}
 	}
-	rebuild.pairings = rebuildPairingRefusals(gc, observeRebuildWorkspace)
+	rebuild.pairings = rebuildPairingRefusals(rebuildPairingRepos(gc), func(repo rebuildPairingRepo) config.WorkspaceObservation {
+		return observeRebuildWorkspace(repo.RepoEntry)
+	})
 	rebuild.setPairingRefusals(rebuild.pairings, logger)
 	sharedConfig.PinRebuildSearch = rebuild.pin
 	sharedConfig.IsRebuildSearchSelected = rebuild.isSelected
@@ -170,7 +172,14 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 
 	if ss.MultiIndexer != nil {
 		ss.MultiIndexer.SetReindexWorkspaceCheck(func(root string, observed config.WorkspaceObservation) func() {
-			return rebuild.checkReindexWorkspace(ss.ConfigMgr, root, observed, logger)
+			return rebuild.checkReindexWorkspace(ss.ConfigMgr, root, observed, logger, func(cleared string) {
+				prefix := ss.MultiIndexer.RepoForFile(cleared)
+				if meta := ss.MultiIndexer.GetMetadata(prefix); meta != nil && pathkey.EqualPaths(pathkey.CanonicalExistingRoot(meta.RootPath), cleared) {
+					// The route owns cancellation and joins this worker on stop;
+					// its lifetime must not depend on the reindex request.
+					rebuild.start(context.Background(), cleared, ss.ConfigMgr.GetRepoConfig(prefix).Index, logger)
+				}
+			})
 		})
 	}
 	if ss.CheckoutLifecycle != nil {

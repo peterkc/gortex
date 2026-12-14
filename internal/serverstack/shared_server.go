@@ -900,17 +900,18 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 	}
 	scopeIntentDefaults := conf.Scope.IntentDefaults
 	multiOpts := []gortexmcp.MultiRepoOptions{{
-		EditAckMode:               conf.Edit.Ack,
-		MultiIndexer:              mi,
-		ConfigManager:             cm,
-		CheckoutLifecycle:         s.CheckoutLifecycle,
-		ActiveProject:             cfg.ActiveProject,
-		ScopeWorkspace:            cfg.ScopeWorkspace,
-		ScopeProject:              cfg.ScopeProject,
-		ToolPolicy:                &toolPolicyCfg,
-		ScopeIntentDefaults:       &scopeIntentDefaults,
-		PinRebuildSearch:          cfg.PinRebuildSearch,
-		IsRebuildSearchSelected:   cfg.IsRebuildSearchSelected,
+		EditAckMode:             conf.Edit.Ack,
+		MultiIndexer:            mi,
+		ConfigManager:           cm,
+		CheckoutLifecycle:       s.CheckoutLifecycle,
+		ActiveProject:           cfg.ActiveProject,
+		ScopeWorkspace:          cfg.ScopeWorkspace,
+		ScopeProject:            cfg.ScopeProject,
+		ToolPolicy:              &toolPolicyCfg,
+		ScopeIntentDefaults:     &scopeIntentDefaults,
+		PinRebuildSearch:        cfg.PinRebuildSearch,
+		IsRebuildSearchSelected: cfg.IsRebuildSearchSelected,
+
 		HasRebuildSearchSelection: cfg.HasRebuildSearchSelection,
 	}}
 

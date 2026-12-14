@@ -18,6 +18,7 @@ import (
 	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/indexer"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestDaemonRebuildFailedReloadKeepsSelection(t *testing.T) {
@@ -35,6 +36,36 @@ func TestDaemonRebuildFailedReloadKeepsSelection(t *testing.T) {
 	_, err = c.Reload(t.Context())
 	require.ErrorIs(t, err, fault)
 	require.False(t, state.rebuild.isSelected(f.a), "failed application must not select a new route")
+}
+
+func TestDaemonRebuildReindexKeepsRefusalUntilDisableApplies(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, true)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	logger := zap.NewNop()
+	routes := newDaemonRebuildRoutes(cm.Global())
+	routes.pairings = rebuildPairingRefusals(rebuildPairingRepos(cm.Global()), func(repo rebuildPairingRepo) config.WorkspaceObservation {
+		return observeRebuildWorkspace(repo.RepoEntry)
+	})
+	routes.setPairingRefusals(routes.pairings, logger)
+	f.configure(t, false, true)
+	fault := errors.New("injected reload failure after publish")
+	c := &realController{configManager: cm, lifecycle: &indexer.CheckoutLifecycle{}, rebuild: routes, logger: logger,
+		applyReloadForTest: func(context.Context) (indexer.ReloadResult, error) {
+			require.False(t, cm.Global().FindRepoByPath(f.a).RebuildFull, "published config already disables A")
+			cm.LoadWorkspaceConfigChecked("b", f.b, func(value config.WorkspaceObservation) func() {
+				return routes.checkReindexWorkspace(cm, f.b, value, logger, nil)
+			})
+			_, err := routes.pin(t.Context(), f.a)
+			require.ErrorIs(t, err, errors.ErrUnsupported, "the still-selected A must keep refusing during reload")
+			return indexer.ReloadResult{}, fault
+		}}
+	_, err = c.Reload(t.Context())
+	require.ErrorIs(t, err, fault)
+	require.True(t, routes.isSelected(f.a))
+	_, err = routes.pin(t.Context(), f.a)
+	require.ErrorIs(t, err, errors.ErrUnsupported, "failed application must keep A refusing")
 }
 
 func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
@@ -166,8 +197,8 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 				require.NotNil(t, state.multiIndexer.GetMetadata("track"))
 			}
 			gc := state.configManager.Global()
-			require.Empty(t, rebuildPairingRefusals(gc, func(entry config.RepoEntry) config.WorkspaceObservation {
-				return config.WorkspaceObservation{Config: state.configManager.LastGoodWorkspace(config.ResolvePrefix(entry), entry.Path)}
+			require.Empty(t, rebuildPairingRefusals(rebuildPairingRepos(gc), func(entry rebuildPairingRepo) config.WorkspaceObservation {
+				return config.WorkspaceObservation{Config: state.configManager.LastGoodWorkspace(config.ResolvePrefix(entry.RepoEntry), entry.Path)}
 			}), "the final config must not pair a Full root")
 			state.rebuild.configMutation.Lock()
 			pending := len(state.rebuild.pendingTracks)
@@ -177,7 +208,7 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 	}
 }
 
-func TestDaemonRebuildTrackRefreshesWorkspaceSnapshotAfterAdd(t *testing.T) {
+func TestDaemonRebuildReindexRefreshesWorkspaceSnapshotAfterAdd(t *testing.T) {
 	f := newSwitchFixture(t)
 	f.configure(t, true, false)
 	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
@@ -189,15 +220,88 @@ func TestDaemonRebuildTrackRefreshesWorkspaceSnapshotAfterAdd(t *testing.T) {
 	routes.afterWorkspaceSnapshotForTest = sync.OnceFunc(func() {
 		require.NoError(t, gc.AddRepo(config.RepoEntry{Path: added, Name: "added"}))
 		require.Same(t, gc, cm.Global())
-		require.Equal(t, rev, cm.Revision(), "adding in place does not change the manager epoch")
 	})
-	release, err := routes.admitTrack(cm, config.RepoEntry{Path: t.TempDir(), Name: "unrelated"})
-	if release != nil {
-		defer release()
-	}
+	logger := zap.NewNop()
+	cm.LoadWorkspaceConfigChecked("b", f.b, func(observed config.WorkspaceObservation) func() {
+		return routes.checkReindexWorkspace(cm, f.b, observed, logger, nil)
+	})
+	_, err = routes.pin(t.Context(), f.a)
 	var refusal *config.RebuildPairingError
-	require.ErrorAs(t, err, &refusal, "Track must re-read config for the repository added after the snapshot")
+	require.ErrorAs(t, err, &refusal, "reindex must re-read config for the repository added after the snapshot")
 	require.Contains(t, err.Error(), "shared workspace")
+	require.Greater(t, cm.Revision(), rev)
+}
+
+func TestDaemonRebuildTrackChecksOnlyPairsItAdds(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	require.NoError(t, os.WriteFile(filepath.Join(f.b, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+	third := config.RepoEntry{Path: t.TempDir(), Name: "third"}
+	release, err := routes.admitTrack(cm, third)
+	require.NoError(t, err, "an unrelated Track must not refuse an unrecorded A+B pairing")
+	release()
+	require.NoError(t, os.WriteFile(filepath.Join(third.Path, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+	_, err = routes.admitTrack(cm, third)
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+	require.Contains(t, err.Error(), third.Path)
+}
+
+func TestDaemonRebuildMalformedSelectedWorkspaceRefusesNewPeer(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	fault := filepath.Join(f.a, ".gortex.yaml")
+	require.NoError(t, os.WriteFile(fault, []byte("workspace: ["), 0o600))
+	global := config.DefaultGlobalConfigPath()
+	cm, err := config.NewConfigManager(global)
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	routes.pairings = rebuildPairingRefusals(rebuildPairingRepos(cm.Global()), func(repo rebuildPairingRepo) config.WorkspaceObservation {
+		return observeRebuildWorkspace(repo.RepoEntry)
+	})
+	third := config.RepoEntry{Path: t.TempDir(), Name: "third"}
+	_, err = routes.admitTrack(cm, third)
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+	require.Contains(t, err.Error(), fault)
+	data, err := os.ReadFile(global)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(global, append(data, fmt.Appendf(nil, "  - path: %q\n    name: third\n", third.Path)...), 0o600))
+	c := &realController{configManager: cm, rebuild: routes, logger: zap.NewNop()}
+	_, err = c.Reload(t.Context())
+	require.ErrorIs(t, err, errors.ErrUnsupported, "adding C must not reuse the recorded A+B error")
+	require.Nil(t, cm.Global().FindRepoByPath(third.Path))
+}
+
+func TestDaemonRebuildPairingReportsStablePeer(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	logger := zap.New(core)
+	routes := &daemonRebuildRoutes{selected: map[string]*daemonRebuildRoute{"a": {}}}
+	first := &config.RebuildPairingError{Message: "B may pair with A"}
+	pairs := map[rebuildPair]error{
+		{root: "a", peer: "b", kind: rebuildWorkspaceFileError}: first,
+		{root: "a", peer: "c", kind: rebuildWorkspaceFileError}: &config.RebuildPairingError{Message: "C may pair with A"},
+		{root: "a", peer: "b", kind: "shared workspace"}:        &config.RebuildPairingError{Message: "B shares a workspace with A"},
+	}
+	for range 32 {
+		routes.setPairingRefusals(pairs, logger)
+		_, err := routes.pin(t.Context(), "a")
+		require.ErrorIs(t, err, first)
+	}
+	require.Len(t, logs.All(), 1, "an unchanged reported refusal must not log again")
+}
+
+func TestDaemonRebuildPairingUsesCanonicalSnapshot(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(b, alias))
+	entries := rebuildPairingRepos(&config.GlobalConfig{Repos: []config.RepoEntry{
+		{Path: a, Name: "a", RebuildFull: true}, {Path: alias, Name: "b", Workspace: "a"},
+	}})
+	require.NoError(t, os.Remove(alias))
+	pairs := rebuildPairingRefusals(entries, func(rebuildPairingRepo) config.WorkspaceObservation { return config.WorkspaceObservation{} })
+	require.Contains(t, pairs, rebuildPair{root: entries[0].root, peer: entries[1].root, kind: "shared workspace"})
 }
 
 func TestDaemonRebuildReindexRefusesPairingWithPendingTrack(t *testing.T) {
@@ -217,7 +321,7 @@ func TestDaemonRebuildReindexRefusesPairingWithPendingTrack(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(filepath.Join(f.a, ".gortex.yaml"), []byte("workspace: pending\n"), 0o600))
 	cm.LoadWorkspaceConfigChecked("a", f.a, func(observed config.WorkspaceObservation) func() {
-		return routes.checkReindexWorkspace(cm, f.a, observed, zap.NewNop())
+		return routes.checkReindexWorkspace(cm, f.a, observed, zap.NewNop(), nil)
 	})
 	_, err = routes.pin(t.Context(), f.a)
 	var refusal *config.RebuildPairingError

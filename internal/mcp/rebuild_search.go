@@ -67,7 +67,7 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 			} else if cwd != "" {
 				candidate := s.multiIndexer.RepoForFile(cwd)
 				// Containment alone cannot bind an unregistered nested checkout.
-				if meta := s.multiIndexer.GetMetadata(candidate); meta != nil && candidate != prefix && checkoutControlRootOwnsPath(meta.RootPath, cwd) == nil {
+				if meta := s.multiIndexer.GetMetadata(candidate); meta != nil && checkoutControlRootOwnsPath(meta.RootPath, cwd) == nil {
 					if lookupErr != nil {
 						return admittedSearchScope{}, &rebuildSearchScopeRefusal{code: "read_error", message: lookupErr.Error()}
 					}
@@ -85,7 +85,10 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 		return admittedSearchScope{}, nil
 	}
 	prefix := rebuildSearchRepo(resolved, leaf.GetString("repo", ""), fq.Repo)
-	root := s.selectedSearchRootForCWD(ctx, prefix)
+	root, err := s.selectedSearchRootForCWD(ctx, prefix)
+	if err != nil {
+		return admittedSearchScope{}, err
+	}
 	if root == "" {
 		return admittedSearchScope{}, nil
 	}
@@ -122,16 +125,20 @@ func (s *Server) selectedSearchRoot(prefix string) string {
 	return root
 }
 
-func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) string {
+func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) (string, error) {
 	root := s.selectedSearchRoot(prefix)
 	if root == "" {
-		return ""
+		return "", nil
 	}
-	checkout, found, err := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))
+	cwd := SessionCWDFromContext(ctx)
+	checkout, found, err := s.checkoutForRequestPath(ctx, cwd)
+	if err != nil && cwd != "" && checkoutControlRootOwnsPath(root, cwd) == nil {
+		return "", &rebuildSearchScopeRefusal{code: "read_error", message: err.Error()}
+	}
 	if err != nil || !found || !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
-		return ""
+		return "", nil
 	}
-	return root
+	return root, nil
 }
 
 // Revisit the raw repo selectors on validation failure. A conflict or bad
@@ -178,10 +185,14 @@ func (s *Server) rebuildSearchRepoRefusal(repo, query string) error {
 // Check raw selectors independently: an early validation error must not hide
 // a selected checkout named later in the query or in a different selector.
 func (s *Server) searchTouchesRebuild(ctx context.Context, leaf mcp.CallToolRequest, q string) bool {
-	selectedRepo := func(repo string) bool { return s.selectedSearchRootForCWD(ctx, s.resolveRepoPrefix(repo)) != "" }
+	selected := func(prefix string) bool {
+		root, err := s.selectedSearchRootForCWD(ctx, prefix)
+		return root != "" || err != nil
+	}
+	selectedRepo := func(repo string) bool { return selected(s.resolveRepoPrefix(repo)) }
 	selectedSet := func(repos map[string]bool) bool {
 		for prefix := range repos {
-			if s.selectedSearchRootForCWD(ctx, prefix) != "" {
+			if selected(prefix) {
 				return true
 			}
 		}
@@ -192,7 +203,7 @@ func (s *Server) searchTouchesRebuild(ctx context.Context, leaf mcp.CallToolRequ
 		return selectedSet(allowed)
 	}
 	home, _ := s.sessionLocality(ctx)
-	if s.selectedSearchRootForCWD(ctx, home) != "" || selectedRepo(strings.TrimSpace(leaf.GetString("repo", ""))) || selectedProject(leaf.GetString("project", "")) {
+	if selected(home) || selectedRepo(strings.TrimSpace(leaf.GetString("repo", ""))) || selectedProject(leaf.GetString("project", "")) {
 		return true
 	}
 	for _, tok := range strings.Fields(q) {

@@ -65,13 +65,15 @@ func NewConfigManager(globalPath string) (*ConfigManager, error) {
 		return nil, fmt.Errorf("loading global config: %w", err)
 	}
 
-	return &ConfigManager{
+	cm := &ConfigManager{
 		global:         gc,
 		workspace:      make(map[string]*Config),
 		workspacePaths: make(map[string]string),
 		logger:         zap.NewNop(),
 		excludeCache:   newExcludeCache(),
-	}, nil
+	}
+	gc.managerRevision = &cm.revision
+	return cm, nil
 }
 
 // RepoPathLookup reuses one root lookup until global repository settings change.
@@ -120,9 +122,8 @@ func (cm *ConfigManager) Global() *GlobalConfig {
 	return global
 }
 
-// Revision returns the current configuration epoch. It changes after every
-// successful global reload and whenever LoadWorkspaceConfig changes cached
-// per-repo state.
+// Revision returns the current configuration epoch. It changes on global
+// reload, an in-place roster change, or a workspace cache change.
 func (cm *ConfigManager) Revision() uint64 {
 	if cm == nil {
 		return 0
@@ -234,6 +235,10 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 	// concurrently with this reload must not be erased by a map snapshot
 	// taken before it existed.
 	cm.mu.Lock()
+	globalConfigMu.Lock()
+	cm.global.managerRevision = nil
+	fresh.managerRevision = &cm.revision
+	globalConfigMu.Unlock()
 	cm.global = fresh
 	for prefix, cfg := range reread {
 		cm.workspace[prefix] = cfg

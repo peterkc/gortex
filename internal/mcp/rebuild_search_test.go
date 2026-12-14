@@ -218,6 +218,29 @@ func TestRebuildSearchWrongRootCatalogErrorRefuses(t *testing.T) {
 		require.Equal(t, ErrorCode("read_error"), refusal.code)
 		require.Contains(t, refusal.message, "catalog read failed")
 	})
+	for _, explicit := range []bool{false, true} {
+		name := "implicit"
+		if explicit {
+			name = "explicit"
+		}
+		t.Run("selected_primary_refuses_"+name, func(t *testing.T) {
+			ctx := WithSessionCWD(WithSessionID(t.Context(), t.Name()), a)
+			args := map[string]any{"query": "name:Canonical", "assist": "off", "format": "json"}
+			if explicit {
+				args["repo"] = "a"
+			}
+			s.pinRebuildSearch = func(context.Context, string) (RebuildSnapshotPin, error) {
+				t.Fatal("a failed checkout lookup cannot pin Full")
+				return RebuildSnapshotPin{}, nil
+			}
+			defer func() { s.pinRebuildSearch = nil }()
+			frame := callToolFrame(t, s, ctx, "search_symbols", args)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal([]byte(rebuildWireText(t, frame, true)), &body))
+			require.Equal(t, "read_error", body["error_code"])
+			require.Contains(t, body["message"], "catalog read failed")
+		})
+	}
 	t.Run("unregistered_nested_worktree_stays_native", func(t *testing.T) {
 		require.Equal(t, "b", s.multiIndexer.RepoForFile(nested), "containment alone points to B")
 		ctx := WithSessionCWD(t.Context(), nested)
@@ -519,7 +542,9 @@ func TestRebuildSearchSelectorTouchesWithoutSessionHome(t *testing.T) {
 	s.session = nil
 	ctx := WithSessionCWD(t.Context(), root)
 	s.isRebuildSearchSelected = func(p string) bool { return p == root }
-	require.Equal(t, root, s.selectedSearchRootForCWD(ctx, "a"))
+	gotRoot, err := s.selectedSearchRootForCWD(ctx, "a")
+	require.NoError(t, err)
+	require.Equal(t, root, gotRoot)
 	s.scopesOnce.Do(func() {
 		s.scopes = &scopeStore{byName: map[string]SavedScope{"only-a": {Name: "only-a", Repos: []string{"a"}}}}
 	})
