@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -71,7 +71,7 @@
+ 			if err == nil {
+ 				err = indexer.StartRebuildRoute(ctx, route, root, cfg, logger, exe, []string{rebuildBuildWorkerCommand}, leases)
+ 			}
+-			if err != nil {
++			if false && err != nil {
+ 				logger.Warn("daemon: checked rebuild route failed", zap.String("root", root), zap.Error(err))
+ 				return
+ 			}

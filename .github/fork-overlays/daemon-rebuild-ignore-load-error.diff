@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -88,7 +88,7 @@
+ 	meta := s.multiIndexer.GetMetadata(prefix)
+ 	err := loadErr
+ 	switch {
+-	case err != nil:
++	case false:
+ 	case meta == nil:
+ 		err = fmt.Errorf("repository metadata missing for %q", prefix)
+ 	case !pathkey.EqualPaths(root, meta.RootPath):

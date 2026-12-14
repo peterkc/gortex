@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -84,7 +84,7 @@
+ 			return false, nil, err
+ 		}
+ 		if full == nil {
+-			return false, nil, invalid("missing indexed node")
++			return false, nil, nil
+ 		}
+ 		return filter.Allows(full), full, nil
+ 	}

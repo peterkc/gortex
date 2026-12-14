@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -189,7 +189,7 @@
+ 	needle, _, _ = strings.Cut(needle, "\x00")
+ 	var out []*graph.Node
+ 	var top projectedNameHeap
+-	projected := filter.ProjectedID != nil && limit > 0
++	projected := false && filter.ProjectedID != nil && limit > 0
+ 	accept := func(n *graph.Node) (bool, error) {
+ 		// Gram postings visit stored IDs in ascending byte order. If the
+ 		// smallest possible projected ID from here exceeds the worst

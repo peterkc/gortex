@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1414,7 +1414,7 @@
+ 			node := &graph.Node{ID: key.ID, Kind: key.Kind, Name: key.Name, FilePath: key.FilePath,
+ 				RepoPrefix: key.RepoPrefix, WorkspaceID: key.WorkspaceID, ProjectID: key.ProjectID}
+ 			// These IDs depend on fields the compact key does not carry.
+-			if key.Kind == graph.KindContract || (key.Kind == graph.KindModule && key.FilePath == "") {
++			if key.Kind == graph.KindContract {
+ 				node = e.g.GetNode(key.ID)
+ 				if node == nil {
+ 					continue

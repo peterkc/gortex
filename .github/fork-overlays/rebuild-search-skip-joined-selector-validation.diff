@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -159,7 +159,7 @@
+ 	if named != "" && !gitDiffScopes[named] && (repoPrefix != "" || project != "" || ref != "") {
+ 		return fmt.Errorf("saved search scope cannot be combined with repo, project or ref")
+ 	}
+-	if repoPrefix != "" && (project != "" || ref != "") {
++	if false && repoPrefix != "" && (project != "" || ref != "") {
+ 		// The ordinary resolver short-circuits on a repo argument. Check
+ 		// the other raw selectors before it can narrow them away.
+ 		allowed, err := s.resolveRepoFilterArgs("", project, ref, false)

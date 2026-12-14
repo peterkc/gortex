@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -148,7 +148,7 @@
+ 			}
+ 			repoPrefix = prefix
+ 		case "project":
+-			if project != "" && val != project {
++			if false {
+ 				return fmt.Errorf("search names conflicting projects")
+ 			}
+ 			project = val

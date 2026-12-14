@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -90,7 +90,7 @@
+ 	switch {
+ 	case err != nil:
+ 	case meta == nil:
+-		err = fmt.Errorf("repository metadata missing for %q", prefix)
++		err = fmt.Errorf("registered root for %q", prefix)
+ 	case !pathkey.EqualPaths(root, meta.RootPath):
+ 		err = fmt.Errorf("registered root %q does not match", meta.RootPath)
+ 	default:

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -64,7 +64,7 @@
+ 		return ""
+ 	}
+ 	meta := s.multiIndexer.GetMetadata(prefix)
+-	if meta == nil {
++	if meta == nil || meta.RootPath != "" {
+ 		return ""
+ 	}
+ 	root := pathkey.CanonicalExistingRoot(meta.RootPath)

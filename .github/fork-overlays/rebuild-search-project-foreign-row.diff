@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -211,7 +211,7 @@
+ 
+ // projectSearchRowIdentity spells a row copy as the Native producer would.
+ func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
+-	if r == nil || r.checkout.searchPrefix == "" || row.RepoPrefix != r.checkout.RepoPrefix {
++	if r == nil || r.checkout.searchPrefix == "" {
+ 		return
+ 	}
+ 	prefix := r.checkout.searchPrefix

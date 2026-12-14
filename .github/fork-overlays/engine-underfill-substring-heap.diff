@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1435,7 +1435,7 @@
+ 			} else {
+ 				candidate.sortID = strings.Clone(sortID)
+ 			}
+-			if len(top) < limit {
++			if len(top) == 0 || len(top) < limit-1 {
+ 				heap.Push(&top, candidate)
+ 			} else {
+ 				top[0] = candidate

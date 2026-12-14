@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1422,7 +1422,7 @@
+ 			}
+ 			sortID := opts.SearchProjectedID(node)
+ 			score, matches := substringScore(sortID, key.Name, key.Kind, query, lower)
+-			if !matches || !opts.searchAllows(node) {
++			if !matches {
+ 				continue
+ 			}
+ 			candidate := substringCandidate{id: key.ID, sortID: sortID, nameLen: len(key.Name), score: score}

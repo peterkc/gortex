@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -45,7 +45,7 @@
+ 	}
+ 	var routes *daemonRebuildRoutes
+ 	for _, entry := range gc.Repos {
+-		if !entry.RebuildFull {
++		if false && !entry.RebuildFull {
+ 			continue
+ 		}
+ 		if routes == nil {

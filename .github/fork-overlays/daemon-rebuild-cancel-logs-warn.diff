@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -82,7 +82,7 @@
+ 
+ func (s *daemonState) startRegisteredRebuildRoute(ctx context.Context, root, prefix string, loadErr error, logger *zap.Logger) {
+ 	if err := ctx.Err(); err != nil {
+-		logger.Info("daemon: checked rebuild route start cancelled", zap.String("root", root), zap.Error(err))
++		logger.Warn("daemon: checked rebuild route start cancelled", zap.String("root", root), zap.Error(err))
+ 		return
+ 	}
+ 	meta := s.multiIndexer.GetMetadata(prefix)

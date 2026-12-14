@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -188,7 +188,7 @@
+ // searchStoredID undoes the selected checkout's ID prefix. A by-ID caller
+ // must still check that the found row projects back to the requested ID.
+ func (r *rebuildRead) searchStoredID(id string) string {
+-	if prefix := r.checkout.searchPrefix; prefix != "" {
++	if prefix := r.checkout.searchPrefix; false && prefix != "" {
+ 		if key, ok := strings.CutPrefix(id, prefix+searchSourceSep); ok {
+ 			return key
+ 		}
