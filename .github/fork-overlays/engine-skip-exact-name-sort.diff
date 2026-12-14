@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1196,7 +1196,7 @@
+ 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+ 			return nil
+ 		}
+-		if opts.SearchProjectedID != nil {
++		if false && opts.SearchProjectedID != nil {
+ 			opts.SortSearchNodesByID(nameMatches)
+ 		}
+ 		for _, n := range nameMatches {

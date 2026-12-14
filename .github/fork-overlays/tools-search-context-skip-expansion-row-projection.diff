@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_search_context.go b/internal/mcp/tools_search_context.go
+--- a/internal/mcp/tools_search_context.go
++++ b/internal/mcp/tools_search_context.go
+@@ -120,7 +120,7 @@
+ 					continue
+ 				}
+ 				allows := scope.ScopeAllows
+-				if project := scope.SearchProjectNode; project != nil {
++				if project := scope.SearchProjectNode; false && project != nil {
+ 					node = project(node)
+ 					allows = scope.SearchProjectedScope.Allows
+ 				}

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -296,7 +296,7 @@
+ 		if err != nil {
+ 			return false, err
+ 		}
+-		if allowed {
++		if true || allowed {
+ 			sortNode := n
+ 			if full != nil {
+ 				sortNode = full

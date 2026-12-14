@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2005,7 +2005,7 @@
+ 		coreNodeFilter = func(node *graph.Node) bool {
+ 			row := *node
+ 			read.projectSearchRowIdentity(&row)
+-			return nativeScope.Allows(&row)
++			return true
+ 		}
+ 	}
+ 	// The selected snapshot bypasses the Native contract consumer. When that

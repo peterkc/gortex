@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/force_inject.go b/internal/mcp/force_inject.go
+--- a/internal/mcp/force_inject.go
++++ b/internal/mcp/force_inject.go
+@@ -114,7 +114,7 @@
+ 		}
+ 		seen[id] = struct{}{}
+ 		n, found := lookup(id)
+-		if found {
++		if found || !found {
+ 			hits++
+ 		}
+ 		if n != nil {

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -302,7 +302,7 @@
+ 				sortNode = full
+ 			}
+ 			sortID := n.ID
+-			if filter.ProjectedID != nil {
++			if false {
+ 				sortID = filter.ProjectedID(sortNode)
+ 			}
+ 			ranked.AddWithSortID(graph.NodeSearchKey{ID: n.ID, Kind: n.Kind, Name: n.Name, FilePath: n.FilePath, RepoPrefix: n.RepoPrefix, WorkspaceID: n.WorkspaceID, ProjectID: n.ProjectID}, sortID)

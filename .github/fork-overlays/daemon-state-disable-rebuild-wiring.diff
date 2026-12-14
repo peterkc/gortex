@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_state.go b/cmd/gortex/daemon_state.go
+--- a/cmd/gortex/daemon_state.go
++++ b/cmd/gortex/daemon_state.go
+@@ -154,7 +154,7 @@
+ 		},
+ 	}
+ 	rebuild := newDaemonRebuildRoutes(gc)
+-	if rebuild != nil {
++	if false && rebuild != nil {
+ 		sharedConfig.PinRebuildSearch = rebuild.pin
+ 		sharedConfig.IsRebuildSearchSelected = rebuild.isSelected
+ 	}

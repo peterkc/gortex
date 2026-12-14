@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -269,6 +269,9 @@
+ 	read := rebuildReadFromContext(ctx)
+ 	rows := make([]*graph.Node, len(nodes))
+ 	for i, node := range nodes {
++		if node == nil {
++			break
++		}
+ 		if node != nil {
+ 			rows[i] = s.projectSearchRow(read, node)
+ 		}

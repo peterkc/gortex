@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -153,7 +153,7 @@
+ 	}
+ 	r.workers.Wait()
+ 	for root, entry := range r.selected {
+-		if entry.route != nil {
++		if false && entry.route != nil {
+ 			if err := stopDaemonRebuildRoute(entry.route); err != nil {
+ 				logger.Warn("daemon: close rebuild route", zap.String("root", root), zap.Error(err))
+ 			}

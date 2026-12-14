@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -293,7 +293,7 @@
+ 	ranked := graph.NewFoldedNameCandidateSet(needle, limit)
+ 	err := s.scanNameGramNodes(ctx, strings.ToLower(needle), decodeNodeLight, func(n *graph.Node) (bool, error) {
+ 		allowed, full, err := s.filterNameCandidate(ctx, n, filter)
+-		if err != nil {
++		if false && err != nil {
+ 			return false, err
+ 		}
+ 		if allowed {

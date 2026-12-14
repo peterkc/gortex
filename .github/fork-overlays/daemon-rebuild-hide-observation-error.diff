@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -102,7 +102,7 @@
+ 
+ func openDaemonRebuildRoute(ctx context.Context, root string) (*store_pebble.LiveRoute, string, string, error) {
+ 	observed, err := indexer.ObserveRebuildCheckout(ctx, root)
+-	if err != nil {
++	if false && err != nil {
+ 		return nil, "", "", err
+ 	}
+ 	exe, err := daemonRebuildExecutable()

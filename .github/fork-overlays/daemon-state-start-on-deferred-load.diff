@@ -1,0 +1,13 @@
+diff --git a/cmd/gortex/daemon_state.go b/cmd/gortex/daemon_state.go
+--- a/cmd/gortex/daemon_state.go
++++ b/cmd/gortex/daemon_state.go
+@@ -859,6 +859,9 @@
+ 		if deferrable && warmupWALRetryable(batchCtx, loadErr) {
+ 			deferred = true
+ 			walRetries.add(entry, loadErr)
++			if state.rebuild != nil && entry.RebuildFull {
++				state.startRegisteredRebuildRoute(ctx, entry.Path, prefix, loadErr, logger)
++			}
+ 		} else if state.rebuild != nil && entry.RebuildFull {
+ 			state.startRegisteredRebuildRoute(ctx, entry.Path, prefix, loadErr, logger)
+ 		}
