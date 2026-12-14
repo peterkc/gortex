@@ -568,7 +568,9 @@ jobs:
     env:
       DIRECT_MODE: ${{ needs.plan.outputs.mode }}
       DIRECT_HEAD: ${{ needs.plan.outputs.head }}
-      AC106_CAPTURE: ${{ needs.plan.outputs.capture_group == format('{0}', matrix.group) }}
+      # An empty plan output is null, and null == '0' is true in GitHub's
+      # loose equality, so require a real capture group first.
+      AC106_CAPTURE: ${{ needs.plan.outputs.capture_group != '' && needs.plan.outputs.capture_group == format('{0}', matrix.group) }}
       CHECK_DIRECT_HEAD: &check_direct_head |
         set -euo pipefail
         [[ -n "$DIRECT_MODE" ]] || exit 0
