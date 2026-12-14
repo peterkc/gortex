@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -142,7 +142,7 @@
+ 				merged[id] = v
+ 			}
+ 			for id, v := range boosts {
+-				if existing, ok := merged[id]; !ok || v > existing {
++				if existing, ok := merged[id]; !ok || v < existing {
+ 					merged[id] = v
+ 				}
+ 			}

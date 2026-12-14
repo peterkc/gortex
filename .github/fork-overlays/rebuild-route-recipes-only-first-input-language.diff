@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -143,7 +143,7 @@
+ 
+ func rebuildRouteLanguageRecipes(base store_pebble.HeadDigest, inputs []rebuildInput) map[string]rebuildDigest {
+ 	recipes := make(map[string]rebuildDigest)
+-	for _, input := range inputs {
++	for _, input := range inputs[:min(1, len(inputs))] {
+ 		lang := input.Language
+ 		if _, ok := recipes[lang]; !ok {
+ 			label := lang + "\x00" + strconv.Itoa(extractorVersionForLang(lang))

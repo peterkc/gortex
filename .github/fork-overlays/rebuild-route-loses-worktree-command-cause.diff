@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -180,7 +180,7 @@
+ 		int64(max(len(dir.Name()), rebuildNamespaceKeyLimit)+len("\n\ntrue\n")),
+ 		"rev-parse", "--show-toplevel", "--show-prefix", "--is-inside-work-tree")
+ 	if err != nil {
+-		return zero, err
++		return zero, errRebuildGitMembership
+ 	}
+ 	if stderr {
+ 		return zero, fmt.Errorf("%w: Git wrote to stderr", errRebuildGitMembership)

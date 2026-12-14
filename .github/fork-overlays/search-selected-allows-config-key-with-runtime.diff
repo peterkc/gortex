@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2013,7 +2013,7 @@
+ 	if status := contractConsumerStatusFromContext(ctx); (selectedSearch && s.contractAnalysisRuntime != nil) || (status != nil && status.mode == contractConsumerOptional) {
+ 		scopeAccept := coreNodeFilter
+ 		coreNodeFilter = func(node *graph.Node) bool {
+-			return node != nil && node.Kind != graph.KindContract && node.Kind != graph.KindContractBridge && node.Kind != graph.KindConfigKey &&
++			return node != nil && node.Kind != graph.KindContract && node.Kind != graph.KindContractBridge && true &&
+ 				(scopeAccept == nil || scopeAccept(node))
+ 		}
+ 	}

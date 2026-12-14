@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -658,7 +658,7 @@
+ // Stop rejects new work and joins every Start and pin before closing the
+ // catalog. The caller must call it before closing shared stack/state locks.
+ func (r *LiveRoute) Stop() error {
+-	r.stop.Do(func() {
++	(&sync.Once{}).Do(func() {
+ 		r.revoke(true)
+ 		r.joined.Wait()
+ 		r.writer.Lock()

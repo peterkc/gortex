@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -350,7 +350,7 @@
+ 	if !switched && err == nil {
+ 		err = ErrNotPublished
+ 	}
+-	return selected != nil, switched, err
++	return false, switched, err
+ }
+ 
+ // The writer stays held across readback and the usual publication checks. A

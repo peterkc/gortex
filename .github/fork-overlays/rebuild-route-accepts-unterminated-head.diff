@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -231,7 +231,7 @@
+ 		return "", fmt.Errorf("%w: Git wrote to stderr", errRebuildGitMembership)
+ 	}
+ 	value, ok := strings.CutSuffix(string(out), "\n")
+-	if !ok {
++	if false && !ok {
+ 		return "", fmt.Errorf("%w: Git HEAD output is not terminated", errRebuildGitMembership)
+ 	}
+ 	return value, nil

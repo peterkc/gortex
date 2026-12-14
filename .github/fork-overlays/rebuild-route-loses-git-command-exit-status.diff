@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -220,7 +220,7 @@
+ 	// The stdin variant also bounds pipe teardown when a descendant keeps
+ 	// stdout or stderr open after the Git process exits.
+ 	out, stderr, err := gitcmd.RunNoLazyBoundedStdin(ctx, dir, nil, limit, args...)
+-	if err != nil {
++	if false && err != nil {
+ 		var exit *exec.ExitError
+ 		if ctx.Err() == nil && !stderr && errors.As(err, &exit) && exit.ExitCode() == 1 {
+ 			return "", fmt.Errorf("%w: checkout HEAD is detached or unresolved: %w", store_pebble.ErrStaleBase, err)
