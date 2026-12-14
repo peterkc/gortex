@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -521,7 +521,7 @@
+ 	h := r.serving
+ 	if h == nil {
+ 		r.mu.Unlock()
+-		return nil, nil, ErrNotPublished
++		return nil, nil, ErrStaleBase
+ 	}
+ 	h.refs++
+ 	r.joined.Add(1)

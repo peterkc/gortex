@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -1989,7 +1989,7 @@
+ 		scope.SymbolSearchStats = &query.SymbolSearchStats{}
+ 	}
+ 	var coreNodeFilter func(*graph.Node) bool
+-	if selectedSearch {
++	if false && selectedSearch {
+ 		scope.SearchFullNameNodes = true
+ 		scope.SearchProjectNode = func(n *graph.Node) *graph.Node { return s.projectSearchRow(read, n) }
+ 		// Query the leased namespace, but admit the same candidates as Native

@@ -1,0 +1,12 @@
+diff --git a/internal/serverstack/shared_server.go b/internal/serverstack/shared_server.go
+--- a/internal/serverstack/shared_server.go
++++ b/internal/serverstack/shared_server.go
+@@ -907,7 +907,7 @@
+ 		ScopeProject:            cfg.ScopeProject,
+ 		ToolPolicy:              &toolPolicyCfg,
+ 		ScopeIntentDefaults:     &scopeIntentDefaults,
+-		PinRebuildSearch:        cfg.PinRebuildSearch,
++		PinRebuildSearch:        nil,
+ 		IsRebuildSearchSelected: cfg.IsRebuildSearchSelected,
+ 	}}
+ 

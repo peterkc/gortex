@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon.go b/cmd/gortex/daemon.go
+--- a/cmd/gortex/daemon.go
++++ b/cmd/gortex/daemon.go
+@@ -455,7 +455,7 @@
+ 		// the watcher handoff barrier: startup cannot attach/publish another
+ 		// watcher after StopWatcher has finished.
+ 		stopDaemonWarmup(warmupTask, controller, logger)
+-		state.rebuild.stop(logger)
++		// Skip the checked route shutdown join.
+ 		joinDaemonCompaction(compactionTask, logger)
+ 		if stopJanitor != nil {
+ 			started := time.Now()

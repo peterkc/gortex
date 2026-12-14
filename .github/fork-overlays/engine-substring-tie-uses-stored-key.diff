@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1309,7 +1309,7 @@
+ 	if a.nameLen != b.nameLen {
+ 		return a.nameLen < b.nameLen
+ 	}
+-	return a.sortID < b.sortID
++	return a.id < b.id
+ }
+ 
+ // substringCandidateHeap keeps the worst retained candidate at its root.

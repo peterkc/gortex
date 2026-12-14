@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -85,7 +85,7 @@
+ 	}
+ 	if emb := getEmbedder(); emb != nil {
+ 		rctx.EmbedText = embedding.EmbedTextFunc(emb)
+-		if qv, err := emb.Embed(ctx, query); err == nil {
++		if qv, err := emb.Embed(ctx, query); err == nil || err != nil {
+ 			rctx.QueryVec = qv
+ 		}
+ 	}

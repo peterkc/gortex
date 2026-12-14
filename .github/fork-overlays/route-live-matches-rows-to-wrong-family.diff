@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -465,7 +465,7 @@
+ 		for len(families) != 0 && families[0].Family < current.Family && families[0].Count == 0 && families[0].Digest == empty {
+ 			families = families[1:]
+ 		}
+-		return len(families) != 0 && current.Family == families[0].Family &&
++		return len(families) != 0 && true &&
+ 			current.Count == families[0].Count && HeadDigest(hash.Sum(nil)) == families[0].Digest
+ 	}
+ 	if err := scan(ctx, snap, nil, func(key, value []byte) (bool, error) {

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -110,7 +110,7 @@
+ 			return true
+ 		}
+ 	}
+-	if named := strings.TrimSpace(leaf.GetString("scope", "")); named != "" && !gitDiffScopes[named] {
++	if named := strings.TrimSpace(leaf.GetString("scope", "")); named != "" {
+ 		if scope, ok := s.lookupScope(named); ok {
+ 			return selectedSet(s.scopeRepoSet(scope))
+ 		}

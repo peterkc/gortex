@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -104,7 +104,7 @@
+ 		}
+ 	}()
+ 	if err := r.observe(ctx, observe); err != nil {
+-		return nil, err
++		return nil, ErrNotPublished
+ 	}
+ 	checked, err := r.recoverLive(ctx, activation)
+ 	if err != nil {

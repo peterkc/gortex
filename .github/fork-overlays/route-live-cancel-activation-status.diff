@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -165,7 +165,7 @@
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 	if err := ctx.Err(); err != nil {
+-		return err
++		return ErrStaleBase
+ 	}
+ 	if r.closed || r.active != nil {
+ 		return ErrStaleBase

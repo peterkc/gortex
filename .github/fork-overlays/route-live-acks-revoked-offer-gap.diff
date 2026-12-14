@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -340,7 +340,7 @@
+ 			switched = true
+ 			install()
+ 		}
+-		if err := r.admit(ctx, activation); err != nil {
++		if err := r.admit(ctx, activation); false && err != nil {
+ 			return err
+ 		}
+ 		return ack()

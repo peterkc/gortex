@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1437,7 +1437,7 @@
+ 			}
+ 			if len(top) < limit {
+ 				heap.Push(&top, candidate)
+-			} else {
++			} else if len(top) == 0 {
+ 				top[0] = candidate
+ 				heap.Fix(&top, 0)
+ 			}

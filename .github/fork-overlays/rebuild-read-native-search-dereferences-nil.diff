@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_read_request.go b/internal/mcp/rebuild_read_request.go
+--- a/internal/mcp/rebuild_read_request.go
++++ b/internal/mcp/rebuild_read_request.go
+@@ -64,7 +64,7 @@
+ }
+ 
+ func (r *rebuildRead) selectedSearch() bool {
+-	return r != nil && r.checkout.searchPrefix != ""
++	return r.checkout.searchPrefix != ""
+ }
+ 
+ func rebuildReadFromContext(ctx context.Context) *rebuildRead {

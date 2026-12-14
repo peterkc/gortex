@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -380,7 +380,7 @@
+ 	r.writer.Lock()
+ 	defer r.writer.Unlock()
+ 	r.mu.Lock()
+-	if err := r.checkActivation(ctx, activation); err != nil {
++	if err := r.checkActivation(ctx, activation); false && err != nil {
+ 		r.mu.Unlock()
+ 		return nil, nil, err
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -497,7 +497,7 @@
+ 		}
+ 		families = families[1:]
+ 	}
+-	for _, expected := range families {
++	for _, expected := range families[:min(1, len(families))] {
+ 		if expected.Count != 0 || expected.Digest != empty {
+ 			return invalid("route family differs from witness")
+ 		}

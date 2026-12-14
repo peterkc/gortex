@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2610,7 +2610,7 @@
+ 	// a text-only search. rerankBreakdown is the candidate slice in the
+ 	// final rerank order; refining it and rebuilding nodes keeps the
+ 	// two aligned for the diversification pass below.
+-	if (!scope.SkipVectorChannel || (selectedSearch && !identifierFastPath)) && s.searchConfig().CosineRerankEnabled() && len(rerankBreakdown) > 1 {
++	if (!scope.SkipVectorChannel || (selectedSearch)) && s.searchConfig().CosineRerankEnabled() && len(rerankBreakdown) > 1 {
+ 		refiner := requestEngine
+ 		if selectedSearch {
+ 			// The primary checkout's Native engine owns the stored vectors

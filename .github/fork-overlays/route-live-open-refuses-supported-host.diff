@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -55,7 +55,7 @@
+ 
+ // OpenLiveRoute opens the private catalog; it does not yet select a head.
+ func OpenLiveRoute(dir string, identity RouteCheckoutIdentity, verifyFrozen func(context.Context, string, Witness) error) (*LiveRoute, error) {
+-	if runtime.GOOS == "windows" {
++	if runtime.GOOS != "windows" {
+ 		return nil, errors.ErrUnsupported
+ 	}
+ 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || !filepath.IsAbs(identity.Root) ||

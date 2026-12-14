@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -367,7 +367,7 @@
+ 		return err == nil, err
+ 	case b.previous:
+ 		if b.prior == nil {
+-			return false, nil
++			return false, ErrStaleBase
+ 		}
+ 		_, err := r.checkPublication(ctx, b.prior, row.Publication)
+ 		return false, err

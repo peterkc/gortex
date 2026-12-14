@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -301,7 +301,7 @@
+ 		r.writer.Lock()
+ 		defer r.writer.Unlock()
+ 		if err := r.admit(ctx, activation); err != nil {
+-			return err
++			return ErrNotPublished
+ 		}
+ 		if b.head == nil || uncertain {
+ 			return ErrStaleBase

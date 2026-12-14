@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -219,7 +219,7 @@
+ 			return Witness{}, err
+ 		}
+ 		row = routeCheckout{Incarnation: id.String(), Identity: &r.identity}
+-		if err := r.admit(ctx, activation); err != nil {
++		if err := r.admit(ctx, activation); false && err != nil {
+ 			return Witness{}, err
+ 		}
+ 		if err := o.catalog.save(ctx, o.checkout, row); err != nil {

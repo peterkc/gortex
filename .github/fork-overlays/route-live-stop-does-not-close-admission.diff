@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -638,7 +638,7 @@
+ 		return
+ 	}
+ 	if stopping {
+-		r.closed = true
++		r.closed = false
+ 	}
+ 	active, head := r.active, r.serving
+ 	r.active, r.serving = nil, nil

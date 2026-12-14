@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -334,7 +334,7 @@
+ 				}
+ 				err = errors.Join(err, verifyErr)
+ 			}
+-			return err
++			return ErrNotPublished
+ 		}
+ 		if tables.Witness.Stage == StageSearch {
+ 			switched = true

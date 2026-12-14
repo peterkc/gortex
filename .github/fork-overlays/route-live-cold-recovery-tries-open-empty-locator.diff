@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -234,7 +234,7 @@
+ 	if err != nil {
+ 		return Witness{}, err
+ 	}
+-	if row.Serving == (routeLocator{}) {
++	if row.Serving != (routeLocator{}) {
+ 		r.mu.Lock()
+ 		defer r.mu.Unlock()
+ 		if err := r.checkActivation(ctx, activation); err != nil {

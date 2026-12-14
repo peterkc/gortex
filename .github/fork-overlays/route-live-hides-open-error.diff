@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -64,7 +64,7 @@
+ 	}
+ 	catalog, err := openRouteCatalog(filepath.Join(dir, "catalog"))
+ 	if err != nil {
+-		return nil, err
++		return nil, nil
+ 	}
+ 	return &LiveRoute{
+ 		identity: identity, verifyFrozen: verifyFrozen, writer: new(sync.Mutex), heads: make(map[string]*liveRouteHead),

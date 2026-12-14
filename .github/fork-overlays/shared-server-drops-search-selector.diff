@@ -1,0 +1,12 @@
+diff --git a/internal/serverstack/shared_server.go b/internal/serverstack/shared_server.go
+--- a/internal/serverstack/shared_server.go
++++ b/internal/serverstack/shared_server.go
+@@ -908,7 +908,7 @@
+ 		ToolPolicy:              &toolPolicyCfg,
+ 		ScopeIntentDefaults:     &scopeIntentDefaults,
+ 		PinRebuildSearch:        cfg.PinRebuildSearch,
+-		IsRebuildSearchSelected: cfg.IsRebuildSearchSelected,
++		IsRebuildSearchSelected: nil,
+ 	}}
+ 
+ 	eng := query.NewEngine(g)

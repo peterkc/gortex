@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -194,7 +194,7 @@
+ 		// Gram postings visit stored IDs in ascending byte order. If the
+ 		// smallest possible projected ID from here exceeds the worst
+ 		// retained ID, no later row can enter the heap.
+-		if projected && len(top) == limit && filter.ProjectedIDLowerBound != nil && filter.ProjectedIDLowerBound(n.ID) > top[0].sortID {
++		if len(top) == limit && filter.ProjectedIDLowerBound != nil && filter.ProjectedIDLowerBound(n.ID) > top[0].sortID {
+ 			return false, nil
+ 		}
+ 		head, _, _ := strings.Cut(n.Name, "\x00")

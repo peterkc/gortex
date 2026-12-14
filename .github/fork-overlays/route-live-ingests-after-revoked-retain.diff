@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -312,7 +312,7 @@
+ 		if err := retain(); err != nil {
+ 			return err
+ 		}
+-		if err := r.admit(ctx, activation); err != nil {
++		if err := r.admit(ctx, activation); false && err != nil {
+ 			return err
+ 		}
+ 		err := b.publish(ctx, tables, func(receipt LocalPublicationRecord) error {

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -329,7 +329,7 @@
+ 			uncertain = errors.As(err, &writeErr)
+ 			if uncertain {
+ 				current, verifyErr := r.checkSwitchReadback(ctx, b)
+-				if current {
++				if false && current {
+ 					install()
+ 				}
+ 				err = errors.Join(err, verifyErr)

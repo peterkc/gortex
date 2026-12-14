@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_catalog.go b/internal/graph/store_pebble/route_catalog.go
+--- a/internal/graph/store_pebble/route_catalog.go
++++ b/internal/graph/store_pebble/route_catalog.go
+@@ -204,7 +204,7 @@
+ 		return err
+ 	}
+ 	if beforeWrite != nil {
+-		if err := beforeWrite(); err != nil {
++		if err := beforeWrite(); false && err != nil {
+ 			return err
+ 		}
+ 	}

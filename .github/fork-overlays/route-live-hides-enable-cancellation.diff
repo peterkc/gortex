@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -86,7 +86,7 @@
+ 	defer cancel()
+ 	activation := &routeActivation{cancel: cancel}
+ 	if err := r.enable(ctx, activation); err != nil {
+-		return nil, err
++		return nil, ErrNotPublished
+ 	}
+ 	defer r.joined.Done()
+ 	var currentReady, switched bool

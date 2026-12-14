@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -122,7 +122,7 @@
+ 	return route, exe, leases, err
+ }
+ 
+-func (r *daemonRebuildRoutes) isSelected(root string) bool { return r.selected[root] != nil }
++func (r *daemonRebuildRoutes) isSelected(root string) bool { return r.selected[root] != nil || root != "" }
+ 
+ func (r *daemonRebuildRoutes) pin(ctx context.Context, root string) (gortexmcp.RebuildSnapshotPin, error) {
+ 	entry := r.selected[root]

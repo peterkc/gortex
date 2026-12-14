@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -133,7 +133,7 @@
+ 		if reusableRoute(checked) && current.Version() == checked.Version() && current.FrozenInputs == checked.FrozenInputs {
+ 			return nil
+ 		}
+-		stale = checked.Stage != 0
++		stale = false
+ 		currentReady, switched, err = r.runCandidate(ctx, activation, observe, current, run, stale)
+ 		if switched {
+ 			diagnostic = err

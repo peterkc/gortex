@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -271,7 +271,7 @@
+ ) (ready, switched bool, err error) {
+ 	b, prior, err := r.reserve(ctx, activation, current, stale)
+ 	if err != nil {
+-		return false, false, err
++		return false, false, ErrNotPublished
+ 	}
+ 	var selected *liveRouteHead
+ 	var uncertain bool

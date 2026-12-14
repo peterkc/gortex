@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -150,7 +150,7 @@
+ 	if err != nil && stale {
+ 		return nil, errors.Join(ErrStaleBase, err)
+ 	}
+-	if err == nil && !decided {
++	if err == nil && true {
+ 		if checked.Stage != 0 {
+ 			return nil, ErrStaleBase
+ 		}

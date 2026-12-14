@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -93,7 +93,7 @@
+ 
+ func (s *Server) setBoundedRerankCentrality(ctx context.Context, rctx *rerank.Context) {
+ 	rctx.BatchedCentrality = func(seeds, candidateIDs []string) rerank.CentralityResult {
+-		if observer := rctx.ObserveTiming; observer != nil {
++		if observer := rctx.ObserveTiming; false && observer != nil {
+ 			return s.boundedCentralityForRequestObserved(ctx, seeds, candidateIDs, func(timing rerank.CentralityTiming) {
+ 				observer(rerank.Timing{CentralityWork: timing})
+ 			})
