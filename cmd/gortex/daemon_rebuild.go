@@ -40,9 +40,9 @@ type daemonRebuildRoutes struct {
 	snapshotFallback map[string]config.WorkspaceObservation
 	snapshotRoots    map[string]string
 
-	afterWorkspaceSnapshotForTest  func()
-	beforePairingReadForTest       func()
-	beforeCanonicalSnapshotForTest func()
+	afterWorkspaceSnapshotForTest func()
+	readPairingWorkspaceForTest   func(config.RepoEntry) config.WorkspaceObservation
+	canonicalSnapshotReposForTest func([]config.RepoEntry) []rebuildPairingRepo
 }
 
 // Tests replace these to reach host failures that a real checkout cannot produce.
@@ -306,10 +306,11 @@ func (r *daemonRebuildRoutes) canonicalSnapshot(cm *config.ConfigManager, gc *co
 	if !r.hasSelection() && !hasRebuildOptIn(entries) {
 		return nil
 	}
-	if r.beforeCanonicalSnapshotForTest != nil {
-		r.beforeCanonicalSnapshotForTest()
+	canonicalize := canonicalPairingRepos
+	if r.canonicalSnapshotReposForTest != nil {
+		canonicalize = r.canonicalSnapshotReposForTest
 	}
-	repos := canonicalPairingRepos(entries)
+	repos := canonicalize(entries)
 	roots := make(map[string]string, len(entries))
 	for _, repo := range repos {
 		roots[repo.Path] = repo.root
@@ -346,10 +347,11 @@ func (r *daemonRebuildRoutes) workspaceSnapshot(cm *config.ConfigManager, gc *co
 		cached = cached && r.snapshotConfig == gc && r.snapshotRevision == revision
 		r.snapshotMu.Unlock()
 		if track || !cached {
-			if r.beforePairingReadForTest != nil {
-				r.beforePairingReadForTest()
+			read := observeRebuildWorkspace
+			if r.readPairingWorkspaceForTest != nil {
+				read = r.readPairingWorkspaceForTest
 			}
-			value = observeRebuildWorkspace(repo.RepoEntry)
+			value = read(repo.RepoEntry)
 			if !track {
 				r.snapshotMu.Lock()
 				if r.snapshotConfig == gc && r.snapshotRevision == revision && cm.Global() == gc && gc.RepoRevision() == revision {

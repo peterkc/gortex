@@ -764,10 +764,10 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 			}, nil)
 			pair, err := firstRebuildPair(next, func(pair rebuildPair) bool { return c.rebuild.pairings[pair] == nil })
 			if err != nil {
-				if c.rebuild.isSelected(pair.root) && !slices.ContainsFunc(repos, func(repo rebuildPairingRepo) bool {
+				if pair.kind != rebuildWorkspaceFileError && c.rebuild.isSelected(pair.root) && !slices.ContainsFunc(repos, func(repo rebuildPairingRepo) bool {
 					return repo.root == pair.root && repo.RebuildFull
 				}) {
-					err = fmt.Errorf("apply the disable or removal in a separate reload before adding the pairing: %w", err)
+					err = fmt.Errorf("apply the disable or removal in a separate reload with unpaired settings, then add the pairing: %w", err)
 				}
 				c.rebuild.configMutation.Unlock()
 				c.logger.Warn("daemon: checked rebuild reload refused", zap.String("root", pair.root), zap.Error(err))

@@ -111,8 +111,14 @@ func TestDaemonRebuildWorkspaceSnapshotSkipsDefaultAndReusesRoster(t *testing.T)
 	require.NoError(t, err)
 	routes := &daemonRebuildRoutes{}
 	canonical, reads, values := 0, 0, 0
-	routes.beforeCanonicalSnapshotForTest = func() { canonical++ }
-	routes.beforePairingReadForTest = func() { reads++ }
+	routes.canonicalSnapshotReposForTest = func(entries []config.RepoEntry) []rebuildPairingRepo {
+		canonical++
+		return canonicalPairingRepos(entries)
+	}
+	routes.readPairingWorkspaceForTest = func(entry config.RepoEntry) config.WorkspaceObservation {
+		reads++
+		return observeRebuildWorkspace(entry)
+	}
 	b := config.RepoEntry{Path: f.b, Name: "b"}
 	check := func() {
 		routes.checkWorkspacePairing(cm, b, func() config.WorkspaceObservation {
@@ -437,15 +443,84 @@ func TestDaemonRebuildWorkspaceSnapshotReadsOutsideCacheLock(t *testing.T) {
 	f.configure(t, true, false)
 	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
 	require.NoError(t, err)
-	routes := newDaemonRebuildRoutes(cm.Global())
-	assertUnlocked := func() {
+	assertUnlocked := func(t *testing.T, routes *daemonRebuildRoutes) {
+		t.Helper()
 		require.True(t, routes.snapshotMu.TryLock(), "workspace I/O must not hold the cache lock")
 		routes.snapshotMu.Unlock()
 	}
-	routes.beforeCanonicalSnapshotForTest = assertUnlocked
-	routes.beforePairingReadForTest = assertUnlocked
-	routes.workspaceSnapshot(cm, cm.Global(), false)
-	routes.workspaceSnapshot(cm, cm.Global(), true)
+	t.Run("canonical", func(t *testing.T) {
+		routes := newDaemonRebuildRoutes(cm.Global())
+		routes.canonicalSnapshotReposForTest = func(entries []config.RepoEntry) []rebuildPairingRepo {
+			assertUnlocked(t, routes)
+			return canonicalPairingRepos(entries)
+		}
+		routes.canonicalSnapshot(cm, cm.Global(), cm.Global().RepoRevision())
+	})
+	t.Run("workspace_read", func(t *testing.T) {
+		routes := newDaemonRebuildRoutes(cm.Global())
+		routes.readPairingWorkspaceForTest = func(entry config.RepoEntry) config.WorkspaceObservation {
+			assertUnlocked(t, routes)
+			return observeRebuildWorkspace(entry)
+		}
+		for _, track := range []bool{false, true} {
+			routes.workspaceSnapshot(cm, cm.Global(), track)
+		}
+	})
+}
+
+func TestDaemonRebuildWorkspaceSnapshotDoesNotInstallStaleRoster(t *testing.T) {
+	for _, arm := range []string{"canonical", "fallback"} {
+		t.Run(arm, func(t *testing.T) {
+			f := newSwitchFixture(t)
+			f.configure(t, true, false)
+			cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+			require.NoError(t, err)
+			gc := cm.Global()
+			routes := newDaemonRebuildRoutes(gc)
+			revision := gc.RepoRevision()
+			add := sync.OnceFunc(func() {
+				require.NoError(t, gc.AddRepo(config.RepoEntry{Path: t.TempDir(), Name: "added"}))
+			})
+			if arm == "canonical" {
+				routes.canonicalSnapshotReposForTest = func(entries []config.RepoEntry) []rebuildPairingRepo {
+					add()
+					return canonicalPairingRepos(entries)
+				}
+				routes.canonicalSnapshot(cm, gc, revision)
+				require.Nil(t, routes.snapshotConfig, "do not install canonical roots for a changed roster")
+			} else {
+				routes.readPairingWorkspaceForTest = func(entry config.RepoEntry) config.WorkspaceObservation {
+					add()
+					return observeRebuildWorkspace(entry)
+				}
+				routes.workspaceSnapshot(cm, gc, false)
+				require.Same(t, gc, routes.snapshotConfig, "the canonical snapshot was installed before the read")
+				require.Equal(t, revision, routes.snapshotRevision)
+				require.Empty(t, routes.snapshotFallback, "do not install a workspace read after the roster changes")
+			}
+			require.Greater(t, gc.RepoRevision(), revision)
+			repos, _ := routes.workspaceSnapshot(cm, gc, false)
+			require.Len(t, repos, 3, "the next check must see the new repository")
+			require.Equal(t, gc.RepoRevision(), routes.snapshotRevision)
+		})
+	}
+}
+
+func TestDaemonRebuildReloadReadErrorOmitsSeparateReloadHint(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	f.configure(t, false, false)
+	path := filepath.Join(f.b, ".gortex.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("workspace: ["), 0o600))
+	c := &realController{configManager: cm, rebuild: routes, logger: zap.NewNop()}
+	_, err = c.Reload(t.Context())
+	var refusal *config.RebuildPairingError
+	require.ErrorAs(t, err, &refusal)
+	require.Contains(t, err.Error(), path)
+	require.NotContains(t, err.Error(), "apply the disable or removal in a separate reload")
 }
 
 func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
