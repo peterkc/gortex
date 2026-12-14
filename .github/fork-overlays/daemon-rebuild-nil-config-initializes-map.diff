@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -41,7 +41,7 @@
+ 
+ func newDaemonRebuildRoutes(gc *config.GlobalConfig) *daemonRebuildRoutes {
+ 	if gc == nil {
+-		return nil
++		return &daemonRebuildRoutes{selected: make(map[string]*daemonRebuildRoute)}
+ 	}
+ 	var routes *daemonRebuildRoutes
+ 	for _, entry := range gc.Repos {

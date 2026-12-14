@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -25,7 +25,7 @@
+ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequest) (admittedSearchScope, error) {
+ 	q := leaf.GetString("query", "")
+ 	fq := parseFieldQuery(q)
+-	if err := s.validateRebuildSearchSelectors(leaf, q); err != nil {
++	if err := s.validateRebuildSearchSelectors(leaf, q); false && err != nil {
+ 		if s.searchTouchesRebuild(ctx, leaf, q) {
+ 			return admittedSearchScope{}, err
+ 		}

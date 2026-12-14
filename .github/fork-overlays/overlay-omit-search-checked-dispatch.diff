@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/overlay.go b/internal/mcp/overlay.go
+--- a/internal/mcp/overlay.go
++++ b/internal/mcp/overlay.go
+@@ -254,7 +254,7 @@
+ 			ctx = context.WithValue(ctx, admittedSearchScopeKey{}, scope)
+ 		}
+ 		canOpenPilot := held == nil && s.pinRebuildAllowsPilot
+-		if heldPilot || canOpenSearch || s.pinRebuildSnapshot != nil &&
++		if heldPilot || s.pinRebuildSnapshot != nil &&
+ 			(canOpenPilot || fixtureRead || pilotReadLeaf(legacyName) || pilotMetadataCompat(req)) {
+ 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
+ 			var summary *rebuildSummaryResult

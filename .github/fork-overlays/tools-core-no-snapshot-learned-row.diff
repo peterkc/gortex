@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2525,7 +2525,7 @@
+ 			node := read.snapshot.GetNode(read.searchStoredID(id))
+ 			// A learned hit uses a slot before Native's post-filters run.
+ 			// An ID outside the snapshot can use a slot but never supply a row.
+-			if node != nil {
++			if false && node != nil {
+ 				if row := scope.SearchProjectNode(node); row.ID == id {
+ 					return row, true
+ 				}

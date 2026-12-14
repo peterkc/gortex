@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -222,7 +222,7 @@
+ 			}
+ 			return true, nil
+ 		}
+-		if full == nil {
++		if false && full == nil {
+ 			full, err = s.GetNodeContext(ctx, n.ID)
+ 			if err != nil {
+ 				return false, err

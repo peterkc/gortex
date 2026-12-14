@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2559,7 +2559,7 @@
+ 		queryClass = rerank.QueryClassKeywordSoup
+ 	}
+ 	if rctx != nil {
+-		rctx.CanonicalIDTies = selectedSearch
++		rctx.CanonicalIDTies = true
+ 		rctx.QueryClass = queryClass
+ 		// Continuous α lever: when the class was auto-detected — not
+ 		// pinned by the caller and not a keyword-soup (which keeps its

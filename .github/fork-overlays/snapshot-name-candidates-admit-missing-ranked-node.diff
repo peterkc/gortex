@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -257,7 +257,7 @@
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if n == nil {
++			if false && n == nil {
+ 				return nil, invalid("missing ranked node")
+ 			}
+ 			out = append(out, n)

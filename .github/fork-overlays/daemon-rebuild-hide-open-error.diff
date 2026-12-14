@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -133,7 +133,7 @@
+ 	entry.mu.Lock()
+ 	route, err := entry.route, entry.openErr
+ 	entry.mu.Unlock()
+-	if err != nil {
++	if false && err != nil {
+ 		return pin, err
+ 	}
+ 	if route == nil {

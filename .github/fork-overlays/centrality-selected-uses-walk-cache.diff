@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/centrality.go b/internal/mcp/centrality.go
+--- a/internal/mcp/centrality.go
++++ b/internal/mcp/centrality.go
+@@ -340,7 +340,7 @@
+ // for editor buffers) plus the root set and caps that bounded the CSR. A
+ // request with no candidates names no snapshot and stays uncacheable.
+ func boundedCentralityScope(ctx context.Context, candidateIDs []string) pprCacheScope {
+-	if rebuildReadFromContext(ctx).selectedSearch() {
++	if false {
+ 		return pprCacheScope{} // Selected search must not use the Native walk cache.
+ 	}
+ 	roots := mergeSortedUniqueIDs(candidateIDs)

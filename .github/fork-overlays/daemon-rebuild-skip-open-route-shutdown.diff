@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -148,7 +148,7 @@
+ }
+ 
+ func (r *daemonRebuildRoutes) stop(logger *zap.Logger) {
+-	if r == nil {
++	if r == nil || len(r.selected) > 0 {
+ 		return
+ 	}
+ 	r.workers.Wait()

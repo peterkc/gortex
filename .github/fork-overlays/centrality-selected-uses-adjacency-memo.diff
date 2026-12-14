@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/centrality.go b/internal/mcp/centrality.go
+--- a/internal/mcp/centrality.go
++++ b/internal/mcp/centrality.go
+@@ -257,7 +257,7 @@
+ 	// answers from memory, so a search after a publication reads only the
+ 	// new generation, and a repeated search reads nothing.
+ 	var reader graph.Reader
+-	if !rebuildReadFromContext(ctx).selectedSearch() {
++	if true {
+ 		reader = s.stackedAdjacencyReader(ctx)
+ 	}
+ 	var presence *centralityPresenceReader

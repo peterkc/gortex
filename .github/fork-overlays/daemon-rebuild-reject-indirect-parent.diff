@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -110,7 +110,7 @@
+ 		return nil, "", "", err
+ 	}
+ 	state := pathkey.CanonicalPath(platform.DataDir())
+-	if rel, err := filepath.Rel(root, state); err != nil || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
++	if rel, err := filepath.Rel(root, state); err != nil || rel != ".." && (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel != "..") {
+ 		return nil, "", "", fmt.Errorf("rebuild route state must be outside the selected checkout")
+ 	}
+ 	dir := filepath.Join(state, "rebuild", fmt.Sprintf("%x", sha256.Sum256([]byte(root))))

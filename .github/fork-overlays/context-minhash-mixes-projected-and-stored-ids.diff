@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -458,7 +458,7 @@
+ 		if cand == nil || cand.Node == nil {
+ 			continue
+ 		}
+-		c.candidateIDs[c.graphNodeID(cand.Node.ID)] = struct{}{}
++		c.candidateIDs[cand.Node.ID] = struct{}{}
+ 		ids = append(ids, cand.Node.ID)
+ 	}
+ 	if timing != nil {

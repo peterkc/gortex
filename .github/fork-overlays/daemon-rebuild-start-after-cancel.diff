@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -59,7 +59,7 @@
+ func (r *daemonRebuildRoutes) start(ctx context.Context, root string, cfg config.IndexConfig, logger *zap.Logger) {
+ 	root = pathkey.CanonicalExistingRoot(root)
+ 	entry := r.selected[root]
+-	if entry == nil || ctx.Err() != nil {
++	if entry == nil {
+ 		return
+ 	}
+ 	entry.start.Do(func() {

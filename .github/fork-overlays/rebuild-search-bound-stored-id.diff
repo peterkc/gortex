@@ -1,0 +1,13 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -205,8 +205,7 @@
+ // searchProjectedIDLowerBound is the least possible spelling of a row at
+ // or after id: canonical/unowned, repo source, or a repo stdlib stub.
+ func (r *rebuildRead) searchProjectedIDLowerBound(id string) string {
+-	prefix := r.checkout.searchPrefix
+-	return min(id, prefix+searchSourceSep+id, prefix+searchStubSep+id)
++	return id
+ }
+ 
+ // projectSearchRowIdentity spells a row copy as the Native producer would.

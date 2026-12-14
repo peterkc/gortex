@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1417,7 +1417,7 @@
+ 			if key.Kind == graph.KindContract || (key.Kind == graph.KindModule && key.FilePath == "") {
+ 				node = e.g.GetNode(key.ID)
+ 				if node == nil {
+-					continue
++					return false
+ 				}
+ 			}
+ 			sortID := opts.SearchProjectedID(node)

@@ -1,0 +1,20 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1383,12 +1383,12 @@
+ 				if ctx.Err() != nil {
+ 					return false
+ 				}
++				score, ok := substringScore(key.ID, key.Name, key.Kind, query, lower)
++				if !ok {
++					continue
++				}
+ 				if !opts.searchAllows(&graph.Node{ID: key.ID, Kind: key.Kind, Name: key.Name, FilePath: key.FilePath,
+ 					RepoPrefix: key.RepoPrefix, WorkspaceID: key.WorkspaceID, ProjectID: key.ProjectID}) {
+-					continue
+-				}
+-				score, ok := substringScore(key.ID, key.Name, key.Kind, query, lower)
+-				if !ok {
+ 					continue
+ 				}
+ 				candidate := substringCandidate{id: key.ID, sortID: key.ID, nameLen: len(key.Name), score: score}

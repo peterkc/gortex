@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2652,7 +2652,7 @@
+ 		offset = total
+ 	}
+ 	page := nodes[offset:end]
+-	if !selectedSearch {
++	if !selectedSearch || selectedSearch {
+ 		page = s.withAbsPaths(ctx, page)
+ 	}
+ 	if err := ctx.Err(); err != nil {

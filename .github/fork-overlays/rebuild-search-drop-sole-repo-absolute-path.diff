@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -258,7 +258,7 @@
+ 		// Native resolves unowned attribution against a sole tracked repo.
+ 		// Synthetic buckets are not files; no worktree stat is needed.
+ 		row.AbsoluteFilePath = ""
+-		if root, ok := s.multiIndexer.RepoRoot(""); ok {
++		if root, ok := s.multiIndexer.RepoRoot(""); false && ok {
+ 			row.AbsoluteFilePath = filepath.Join(root, filepath.FromSlash(row.FilePath))
+ 		}
+ 	}

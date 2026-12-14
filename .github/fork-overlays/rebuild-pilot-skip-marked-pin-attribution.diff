@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -153,7 +153,7 @@
+ 			return nil, nil, false
+ 		}
+ 		pin, err = s.pinRebuildSearch(ctx, scope.root)
+-		if pin.pilot {
++		if false && pin.pilot {
+ 			pin.searchPrefix = scope.prefix
+ 			if idx := s.multiIndexer.GetIndexer(scope.prefix); idx != nil {
+ 				pin.searchWorkspace, pin.searchProject = idx.WorkspaceID(), idx.ProjectID()

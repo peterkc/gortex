@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_search_context.go b/internal/mcp/tools_search_context.go
+--- a/internal/mcp/tools_search_context.go
++++ b/internal/mcp/tools_search_context.go
+@@ -109,7 +109,7 @@
+ 		}
+ 		for _, term := range cleanedExpansion {
+ 			matches := nameMap[term]
+-			if scope.SearchProjectNode != nil {
++			if false && scope.SearchProjectNode != nil {
+ 				scope.SortSearchNodesByID(matches)
+ 			}
+ 			for _, node := range matches {

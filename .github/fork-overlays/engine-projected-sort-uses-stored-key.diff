@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1287,7 +1287,7 @@
+ 	keys := make(map[*graph.Node]string, len(nodes))
+ 	for _, node := range nodes {
+ 		if node != nil {
+-			keys[node] = opts.SearchProjectedID(node)
++			keys[node] = node.ID
+ 		}
+ 	}
+ 	sort.SliceStable(nodes, func(i, j int) bool { return keys[nodes[i]] < keys[nodes[j]] })

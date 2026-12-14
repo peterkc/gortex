@@ -1,0 +1,11 @@
+diff --git a/internal/graph/store_pebble/snapshot_node_keys.go b/internal/graph/store_pebble/snapshot_node_keys.go
+--- a/internal/graph/store_pebble/snapshot_node_keys.go
++++ b/internal/graph/store_pebble/snapshot_node_keys.go
+@@ -96,7 +96,6 @@
+ 		if err != nil {
+ 			// A bounded centrality build can only return scores; retain a
+ 			// failed physical read for the snapshot owner's exactness check.
+-			s.retain(err)
+ 			return nil, err
+ 		}
+ 		if found {
