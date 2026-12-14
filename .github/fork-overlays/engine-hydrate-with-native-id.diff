@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1471,7 +1471,7 @@
+ 			continue
+ 		}
+ 		sortID := node.ID
+-		if projectID := opts.SearchProjectedID; projectID != nil {
++		if projectID := opts.SearchProjectedID; false && projectID != nil {
+ 			sortID = projectID(node)
+ 		}
+ 		score, ok := substringScore(sortID, node.Name, node.Kind, query, lower)

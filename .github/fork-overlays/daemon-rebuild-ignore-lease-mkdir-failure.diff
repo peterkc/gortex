@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -115,7 +115,7 @@
+ 	}
+ 	dir := filepath.Join(state, "rebuild", fmt.Sprintf("%x", sha256.Sum256([]byte(root))))
+ 	leases := filepath.Join(dir, "leases")
+-	if err := os.MkdirAll(leases, 0o700); err != nil {
++	if err := os.MkdirAll(leases, 0o700); false && err != nil {
+ 		return nil, "", "", err
+ 	}
+ 	route, err := store_pebble.OpenLiveRoute(dir, observed, indexer.VerifyRebuildFrozenInputs)

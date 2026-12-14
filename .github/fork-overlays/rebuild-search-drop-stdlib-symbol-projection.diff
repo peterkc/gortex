@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -221,7 +221,7 @@
+ 		switch {
+ 		case row.Kind == graph.KindModule && isSearchStdlibModuleID(row.ID) && row.Meta["role"] == "stdlib":
+ 			r.projectSearchRepoStub(row)
+-		case row.Kind == graph.KindFunction && isSearchStdlibSymbolID(row.ID):
++		case false && row.Kind == graph.KindFunction && isSearchStdlibSymbolID(row.ID):
+ 			r.projectSearchRepoStub(row)
+ 		}
+ 		return

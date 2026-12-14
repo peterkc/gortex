@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -438,7 +438,7 @@
+ 	if w.Profile != FullProfile {
+ 		return Witness{}, ErrStaleBase
+ 	}
+-	if w.Stage.rank() < StageSearch.rank() {
++	if w.Stage < StageSearch {
+ 		return Witness{}, &ErrStagePending{Need: StageSearch, Published: w.Stage}
+ 	}
+ 	if !reusableRoute(w) {

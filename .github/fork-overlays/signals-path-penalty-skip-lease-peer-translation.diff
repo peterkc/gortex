@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/signals_path_penalty.go b/internal/search/rerank/signals_path_penalty.go
+--- a/internal/search/rerank/signals_path_penalty.go
++++ b/internal/search/rerank/signals_path_penalty.go
+@@ -101,7 +101,7 @@
+ // penalty rather than a spurious one.
+ func generatedPeerExists(ctx *Context, fp string) bool {
+ 	for _, peer := range excludes.GeneratedPeerPaths(fp) {
+-		if ctx.GraphFilePath != nil {
++		if false && ctx.GraphFilePath != nil {
+ 			peer = ctx.GraphFilePath(peer)
+ 		}
+ 		if len(ctx.Graph.GetFileNodes(peer)) > 0 {

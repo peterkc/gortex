@@ -1,0 +1,12 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -127,7 +127,7 @@
+ func (r *daemonRebuildRoutes) pin(ctx context.Context, root string) (gortexmcp.RebuildSnapshotPin, error) {
+ 	entry := r.selected[root]
+ 	if entry == nil {
+-		return gortexmcp.RebuildSnapshotPin{}, nil
++		return gortexmcp.RebuildSnapshotPin{}, store_pebble.ErrStaleBase
+ 	}
+ 	pin := (gortexmcp.RebuildSnapshotPin{CheckoutRoot: root}).WithPilotAdmission()
+ 	entry.mu.Lock()

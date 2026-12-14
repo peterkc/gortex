@@ -1,0 +1,15 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -51,6 +51,11 @@
+ 		repo = inlineRepo
+ 	}
+ 	prefix, repoScope := strings.CutPrefix(resolved.Applied, "repo:")
++	if !repoScope && len(resolved.RepoAllow) == 1 {
++		for repo := range resolved.RepoAllow {
++			return repo
++		}
++	}
+ 	if repo == "*" || !repoScope || len(resolved.RepoAllow) != 1 || !resolved.RepoAllow[prefix] {
+ 		return ""
+ 	}

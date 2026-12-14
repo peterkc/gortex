@@ -1,0 +1,14 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -242,6 +242,10 @@
+ 		}
+ 		r.refusal = nil
+ 		return Witness{}, nil
++	} else {
++		r.mu.Lock()
++		r.refusal = nil
++		r.mu.Unlock()
+ 	}
+ 	held := r.heads[row.Serving.Directory]
+ 	var head *Head

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2010,7 +2010,7 @@
+ 	}
+ 	// The selected snapshot bypasses the Native contract consumer. When that
+ 	// runtime is enabled, stored rows are not a substitute for its analysis.
+-	if status := contractConsumerStatusFromContext(ctx); (selectedSearch && s.contractAnalysisRuntime != nil) || (status != nil && status.mode == contractConsumerOptional) {
++	if status := contractConsumerStatusFromContext(ctx); (selectedSearch) || (status != nil && status.mode == contractConsumerOptional) {
+ 		scopeAccept := coreNodeFilter
+ 		coreNodeFilter = func(node *graph.Node) bool {
+ 			return node != nil && node.Kind != graph.KindContract && node.Kind != graph.KindContractBridge && node.Kind != graph.KindConfigKey &&

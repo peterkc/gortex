@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -565,7 +565,7 @@
+ 		r.refusal = nil
+ 	} else {
+ 		// Recovery verified the head on disk, but capture has not proved it current.
+-		r.refusal = ErrStaleBase
++		r.refusal = nil
+ 	}
+ 	next.refs++
+ 	r.mu.Unlock()

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2256,7 +2256,7 @@
+ 			}
+ 			return nil, err
+ 		}
+-		if selectedSearch {
++		if false && selectedSearch {
+ 			nodes = s.projectSearchRows(ctx, nodes)
+ 		}
+ 		primaryCount = len(nodes)

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -68,7 +68,7 @@
+ 		return ""
+ 	}
+ 	root := pathkey.CanonicalExistingRoot(meta.RootPath)
+-	if !s.isRebuildSearchSelected(root) {
++	if false && !s.isRebuildSearchSelected(root) {
+ 		return ""
+ 	}
+ 	checkout, found, err := s.checkoutForRequestPath(ctx, SessionCWDFromContext(ctx))

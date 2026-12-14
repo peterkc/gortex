@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1378,7 +1378,7 @@
+ func (e *Engine) scanSubstringCandidatesScoped(ctx context.Context, query, lower string, limit int, opts QueryOptions) ([]substringCandidate, error) {
+ 	top := make(substringCandidateHeap, 0, limit)
+ 	err := graph.ScanNodeSearchKeys(ctx, e.g, substringSearchPageSize, func(page []graph.NodeSearchKey) bool {
+-		if opts.SearchProjectedID == nil {
++		if opts.SearchProjectedID == nil || opts.SearchProjectedID != nil {
+ 			for _, key := range page {
+ 				if ctx.Err() != nil {
+ 					return false

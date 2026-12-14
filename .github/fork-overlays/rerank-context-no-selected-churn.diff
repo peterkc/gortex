@@ -1,0 +1,11 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -44,6 +44,7 @@
+ 			// hook applies only to reads from the leased graph.
+ 			rctx.AnalysisMetricsOf = s.rerankAnalysisMetrics
+ 			s.setLearnedRerankSignals(rctx, query)
++			rctx.ChurnOf = nil
+ 			s.setBoundedRerankCentrality(ctx, rctx)
+ 			setSymbolSemanticCosine(ctx, rctx, query, getEmbedder)
+ 		}

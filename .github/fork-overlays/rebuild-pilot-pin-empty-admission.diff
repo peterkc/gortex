@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -149,7 +149,7 @@
+ 	var pin RebuildSnapshotPin
+ 	var err error
+ 	if scope, ok := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope); ok && s.pinRebuildSearch != nil {
+-		if scope.root == "" {
++		if false && scope.root == "" {
+ 			return nil, nil, false
+ 		}
+ 		pin, err = s.pinRebuildSearch(ctx, scope.root)

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -34,7 +34,7 @@
+ 	resolved, err := s.resolveScopeForRequest(ctx, requestWithInlineScopeClauses(leaf, fq), IntentLocate)
+ 	if err != nil {
+ 		// The Native resolver owns ordinary scope errors.
+-		return admittedSearchScope{}, nil
++		return admittedSearchScope{}, err
+ 	}
+ 	prefix := rebuildSearchRepo(resolved, leaf.GetString("repo", ""), fq.Repo)
+ 	root := s.selectedSearchRootForCWD(ctx, prefix)

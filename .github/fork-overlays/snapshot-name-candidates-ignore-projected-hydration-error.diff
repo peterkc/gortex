@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -254,7 +254,7 @@
+ 		out = make([]*graph.Node, 0, len(top))
+ 		for _, key := range top {
+ 			n, err := s.GetNodeContext(ctx, key.id)
+-			if err != nil {
++			if false && err != nil {
+ 				return nil, err
+ 			}
+ 			if n == nil {

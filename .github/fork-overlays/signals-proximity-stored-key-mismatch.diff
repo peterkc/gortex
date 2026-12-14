@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/signals_proximity.go b/internal/search/rerank/signals_proximity.go
+--- a/internal/search/rerank/signals_proximity.go
++++ b/internal/search/rerank/signals_proximity.go
+@@ -31,7 +31,7 @@
+ 	if ctx == nil || c == nil || c.Node == nil || ctx.centralityScores == nil {
+ 		return 0
+ 	}
+-	return ctx.centralityScores[ctx.graphNodeID(c.Node.ID)]
++	return ctx.centralityScores[c.Node.ID]
+ }
+ 
+ // defaultCentralitySeeds caps how many of the strongest candidates seed
