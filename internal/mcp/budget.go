@@ -647,35 +647,20 @@ func decodeCursor(cursor string) int {
 	if cursor == "" {
 		return 0
 	}
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0
+	}
 	var p struct {
 		Offset int `json:"offset"`
 	}
-	if err := unmarshalOffsetCursor(cursor, &p); err != nil {
+	if err := json.Unmarshal(raw, &p); err != nil {
 		return 0
 	}
 	if p.Offset < 0 {
 		return 0
 	}
 	return p.Offset
-}
-
-func unmarshalOffsetCursor(cursor string, payload any) error {
-	raw, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(raw, payload)
-}
-
-func isLegacyZeroCursor(cursor string) bool {
-	if cursor == "0" {
-		return true
-	}
-	// Missing or null offsets must not inherit decodeCursor's zero fallback.
-	var p struct {
-		Offset *int `json:"offset"`
-	}
-	return unmarshalOffsetCursor(cursor, &p) == nil && p.Offset != nil && *p.Offset == 0
 }
 
 // applyOffsetLimit slices a generic []any according to offset/limit

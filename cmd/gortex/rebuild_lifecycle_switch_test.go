@@ -399,15 +399,19 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 				})
 			}
 		})
-		t.Run("selected_cursor_zero", func(t *testing.T) {
+		t.Run("selected_cursor_decoding_to_zero", func(t *testing.T) {
 			for _, format := range formats {
 				t.Run(format, func(t *testing.T) {
 					args := legacyArgs(format, false)
 					delete(args, "cursor")
 					result, first := firstSearchReply(t, c, args)
 					require.NotEqual(t, true, result["isError"], "%s", first)
+					// Native serves every cursor that decodes to offset 0 as the first page,
+					// malformed ones included, so the selected reply must match it.
 					for _, tc := range []struct{ name, cursor string }{
 						{"literal", "0"}, {"encoded", "eyJvZmZzZXQiOjB9"}, // {"offset":0}
+						{"bad_encoding", "not-a-cursor"}, {"empty_object", "e30"},
+						{"null_offset", "eyJvZmZzZXQiOm51bGx9"}, {"negative", "eyJvZmZzZXQiOi0xfQ"},
 					} {
 						t.Run(tc.name, func(t *testing.T) {
 							args["cursor"] = tc.cursor
@@ -415,21 +419,6 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 							require.NotEqual(t, true, result["isError"], "%s", text)
 							require.Equal(t, first, text)
 						})
-					}
-				})
-			}
-		})
-		t.Run("selected_malformed_cursor", func(t *testing.T) {
-			for _, format := range formats {
-				t.Run(format, func(t *testing.T) {
-					args := legacyArgs(format, false)
-					result, stale := firstSearchReply(t, c, args)
-					require.Equal(t, true, result["isError"], "%s", stale)
-					for _, cursor := range []string{"not-a-cursor", "e30", "eyJvZmZzZXQiOm51bGx9", "eyJvZmZzZXQiOi0xfQ"} { // bad encoding, {}, null, -1
-						args["cursor"] = cursor
-						result, text := firstSearchReply(t, c, args)
-						require.Equal(t, true, result["isError"], "%s: %s", cursor, text)
-						require.Equal(t, stale, text, "%s", cursor)
 					}
 				})
 			}
