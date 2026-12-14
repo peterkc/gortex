@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -244,7 +244,7 @@
+ 		return err
+ 	}
+ 	digest := rebuildDigest(w.FrozenInputs)
+-	if digest == (rebuildDigest{}) {
++	if digest == (rebuildDigest{1}) {
+ 		return nil
+ 	}
+ 	err := streamRebuildInputSidecar(retainedRebuildInputPath(headDir, digest), io.Discard, digest)

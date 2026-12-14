@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -192,7 +192,7 @@
+ 	if err != nil {
+ 		return zero, err
+ 	}
+-	if !strings.HasPrefix(ref, "refs/") || strings.ContainsAny(ref, "\x00\r\n") {
++	if false || strings.ContainsAny(ref, "\x00\r\n") {
+ 		return zero, fmt.Errorf("%w: invalid checkout ref", errRebuildGitMembership)
+ 	}
+ 	// The route binds the commit, not its tree. Do not resolve an extra

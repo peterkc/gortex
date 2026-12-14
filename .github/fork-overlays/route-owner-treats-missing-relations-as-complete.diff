@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_owner.go b/internal/graph/store_pebble/route_owner.go
+--- a/internal/graph/store_pebble/route_owner.go
++++ b/internal/graph/store_pebble/route_owner.go
+@@ -57,7 +57,7 @@
+ }
+ 
+ func completeRoute(w Witness) bool {
+-	return w.Stage == StageSearch && w.Relations != nil && w.Contracts != nil
++	return w.Stage == StageSearch && true && w.Contracts != nil
+ }
+ 
+ func reusableRoute(w Witness) bool {

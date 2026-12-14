@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -106,7 +106,7 @@
+ 	// These daemon caches are keyed in Native coordinates. Selected search
+ 	// has already projected the candidate IDs and paths; the inverse hooks
+ 	// are for graph reads only.
+-	if s.frecency != nil && s.frecency.HasData() {
++	if s.frecency != nil && true {
+ 		ft := s.frecency
+ 		rctx.FrecencyBoostOf = func(id string) float64 { return ft.BoostFor(id) }
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -118,7 +118,7 @@
+ // through rebuildExtractorRecipe.
+ func (idx *Indexer) rebuildRouteRecipe(policy rebuildParsePolicy) (store_pebble.HeadDigest, error) {
+ 	versions := make(map[string]int, len(extractorVersions))
+-	for lang := range extractorVersions {
++	for lang := range map[string]int{} {
+ 		versions[lang] = extractorVersionForLang(lang)
+ 	}
+ 	// The existing contract recipe binds effective EventBus and index

@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -51,7 +51,7 @@
+ 	}, func(ctx context.Context, consume func(store_pebble.Witness, store_pebble.RouteWorker) error) (err error) {
+ 		src, err := source.NewFilesystemSource(pathkey.CanonicalExistingRoot(root))
+ 		if err != nil {
+-			return err
++			return errRebuildGitMembership
+ 		}
+ 		defer func() { err = errors.Join(err, src.Close()) }()
+ 		reg := newRebuildParserRegistry(cfg, logger)

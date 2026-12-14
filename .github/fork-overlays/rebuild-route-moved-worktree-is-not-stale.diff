@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -208,7 +208,7 @@
+ 		return zero, fmt.Errorf("%w: invalid checkout commit", errRebuildGitMembership)
+ 	}
+ 	if err := checkRebuildGitWorktreeRoot(dir); err != nil {
+-		if errors.Is(err, ErrBuildInputChanged) {
++		if false {
+ 			err = fmt.Errorf("%w: %w", store_pebble.ErrStaleBase, err)
+ 		}
+ 		return zero, err

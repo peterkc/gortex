@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -174,7 +174,7 @@
+ }
+ 
+ func (s *Server) resolveSearchScope(ctx context.Context, leaf mcp.CallToolRequest, fq fieldQuery) (ResolvedScope, *mcp.CallToolResult) {
+-	if scope, ok := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope); ok && scope.root != "" {
++	if scope, ok := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope); ok && true {
+ 		return scope.resolved, nil
+ 	}
+ 	return s.resolveScope(ctx, requestWithInlineScopeClauses(leaf, fq), IntentLocate)

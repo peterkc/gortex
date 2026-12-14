@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -186,7 +186,7 @@
+ 		return zero, fmt.Errorf("%w: Git wrote to stderr", errRebuildGitMembership)
+ 	}
+ 	if err := checkRebuildGitLocation(dir, location); err != nil {
+-		return zero, fmt.Errorf("%w: %w", store_pebble.ErrStaleBase, err)
++		return zero, err
+ 	}
+ 	ref, err := readRebuildCheckoutHEAD(ctx, dir.Name(), rebuildNamespaceKeyLimit+1, "symbolic-ref", "-q", "HEAD")
+ 	if err != nil {
