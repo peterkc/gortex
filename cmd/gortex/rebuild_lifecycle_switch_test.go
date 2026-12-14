@@ -399,6 +399,41 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 				})
 			}
 		})
+		t.Run("selected_cursor_zero", func(t *testing.T) {
+			for _, format := range formats {
+				t.Run(format, func(t *testing.T) {
+					args := legacyArgs(format, false)
+					delete(args, "cursor")
+					result, first := firstSearchReply(t, c, args)
+					require.NotEqual(t, true, result["isError"], "%s", first)
+					for _, tc := range []struct{ name, cursor string }{
+						{"literal", "0"}, {"encoded", "eyJvZmZzZXQiOjB9"}, // {"offset":0}
+					} {
+						t.Run(tc.name, func(t *testing.T) {
+							args["cursor"] = tc.cursor
+							result, text := firstSearchReply(t, c, args)
+							require.NotEqual(t, true, result["isError"], "%s", text)
+							require.Equal(t, first, text)
+						})
+					}
+				})
+			}
+		})
+		t.Run("selected_malformed_cursor", func(t *testing.T) {
+			for _, format := range formats {
+				t.Run(format, func(t *testing.T) {
+					args := legacyArgs(format, false)
+					result, stale := firstSearchReply(t, c, args)
+					require.Equal(t, true, result["isError"], "%s", stale)
+					for _, cursor := range []string{"not-a-cursor", "e30", "eyJvZmZzZXQiOm51bGx9", "eyJvZmZzZXQiOi0xfQ"} { // bad encoding, {}, null, -1
+						args["cursor"] = cursor
+						result, text := firstSearchReply(t, c, args)
+						require.Equal(t, true, result["isError"], "%s: %s", cursor, text)
+						require.Equal(t, stale, text, "%s", cursor)
+					}
+				})
+			}
+		})
 		t.Run("native_legacy_cursor", func(t *testing.T) {
 			for _, format := range formats {
 				result, text := firstSearchReply(t, c, legacyArgs(format, true))

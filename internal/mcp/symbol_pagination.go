@@ -310,8 +310,8 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 	raw := req.GetString("cursor", "")
 	cursor, newCursor := parseSymbolCursor(raw)
 	if !newCursor {
-		// Selected pages must carry a sequence bound to their publication.
-		if raw != "" && rebuildReadFromContext(ctx).selectedSearch() {
+		// Only continuations need a sequence bound to the selected publication.
+		if raw != "" && rebuildReadFromContext(ctx).selectedSearch() && !isLegacyZeroCursor(raw) {
 			return symbolPageError("query, scope, or view changed"), nil, true
 		}
 		return nil, nil, false
