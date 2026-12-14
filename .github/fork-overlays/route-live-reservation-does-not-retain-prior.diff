@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -411,7 +411,7 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	if held != nil {
++	if false && held != nil {
+ 		r.mu.Lock()
+ 		held.refs++
+ 		r.mu.Unlock()

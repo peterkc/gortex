@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -135,7 +135,7 @@
+ 		}
+ 		stale = checked.Stage != 0
+ 		currentReady, switched, err = r.runCandidate(ctx, activation, observe, current, run, stale)
+-		if switched {
++		if !switched {
+ 			diagnostic = err
+ 			return nil
+ 		}

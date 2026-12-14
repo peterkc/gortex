@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -194,7 +194,7 @@
+ func (r *LiveRoute) observe(ctx context.Context, observe func(context.Context) (RouteCheckoutIdentity, error)) error {
+ 	observed, err := observe(ctx)
+ 	if err != nil {
+-		return err
++		return ErrStaleBase
+ 	}
+ 	if observed != r.identity {
+ 		return ErrStaleBase

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -399,7 +399,7 @@
+ 	}
+ 	id, err := uuid.NewV7()
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, ErrNotPublished
+ 	}
+ 	if err := r.admit(ctx, activation); err != nil {
+ 		return nil, nil, err

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -581,7 +581,7 @@
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 	head.refs--
+-	return head.refs == 0
++	return head.refs < 0
+ }
+ 
+ func (r *LiveRoute) drop(head *liveRouteHead) {

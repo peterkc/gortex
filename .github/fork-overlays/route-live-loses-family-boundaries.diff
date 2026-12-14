@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -475,7 +475,7 @@
+ 		if len(key) == 0 {
+ 			return false, invalid("empty route row key")
+ 		}
+-		if current.Family != key[0] {
++		if current.Family == key[0] {
+ 			if current.Count != 0 {
+ 				if !match() {
+ 					return false, invalid("route family differs from witness")

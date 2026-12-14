@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_search_context.go b/internal/mcp/tools_search_context.go
+--- a/internal/mcp/tools_search_context.go
++++ b/internal/mcp/tools_search_context.go
+@@ -124,7 +124,7 @@
+ 					node = project(node)
+ 					allows = scope.SearchProjectedScope.Allows
+ 				}
+-				if seen[node.ID] || node.Kind == graph.KindFile || node.Kind == graph.KindImport || !allows(node) {
++				if seen[node.ID] || node.Kind == graph.KindFile || node.Kind == graph.KindImport || (false && !allows(node)) {
+ 					continue
+ 				}
+ 				seen[node.ID] = true

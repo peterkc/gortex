@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -319,7 +319,7 @@
+ 			_, err := r.checkPublication(ctx, b.head, receipt)
+ 			return err
+ 		}, func() error {
+-			if err := r.observe(ctx, observe); err != nil {
++			if err := r.observe(ctx, observe); err == nil {
+ 				return err
+ 			}
+ 			return r.admit(ctx, activation)

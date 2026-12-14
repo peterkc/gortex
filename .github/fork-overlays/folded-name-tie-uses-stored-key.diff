@@ -1,0 +1,12 @@
+diff --git a/internal/graph/folded_name_candidates.go b/internal/graph/folded_name_candidates.go
+--- a/internal/graph/folded_name_candidates.go
++++ b/internal/graph/folded_name_candidates.go
+@@ -39,7 +39,7 @@
+ 	if len(a.Name) != len(b.Name) {
+ 		return len(a.Name) < len(b.Name)
+ 	}
+-	return a.sortID < b.sortID
++	return a.ID < b.ID
+ }
+ 
+ type foldedNameHeap []foldedNameKey

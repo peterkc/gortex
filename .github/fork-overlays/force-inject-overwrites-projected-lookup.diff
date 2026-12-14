@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/force_inject.go b/internal/mcp/force_inject.go
+--- a/internal/mcp/force_inject.go
++++ b/internal/mcp/force_inject.go
+@@ -96,7 +96,7 @@
+ 		return nodes
+ 	}
+ 
+-	if lookup == nil {
++	if true {
+ 		getNode := s.readerFor(ctx).GetNode
+ 		lookup = func(id string) (*graph.Node, bool) {
+ 			n := getNode(id)

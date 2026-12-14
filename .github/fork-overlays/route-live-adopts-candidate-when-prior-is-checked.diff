@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -370,7 +370,7 @@
+ 			return false, nil
+ 		}
+ 		_, err := r.checkPublication(ctx, b.prior, row.Publication)
+-		return false, err
++		return true, err
+ 	default:
+ 		return false, ErrStaleBase
+ 	}

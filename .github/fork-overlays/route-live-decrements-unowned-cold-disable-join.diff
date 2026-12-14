@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -650,7 +650,7 @@
+ 		active.cancel()
+ 	}
+ 	r.drop(head)
+-	if head != nil && !stopping {
++	if true && !stopping {
+ 		r.joined.Done()
+ 	}
+ }

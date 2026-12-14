@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1239,7 +1239,7 @@
+ 			RepoAllow:             opts.RepoAllow,
+ 			FullNode:              opts.SearchFullNameNodes,
+ 			ProjectedID:           opts.SearchProjectedID,
+-			ProjectedIDLowerBound: opts.SearchProjectedIDLowerBound,
++			ProjectedIDLowerBound: nil,
+ 			Accept: func(n *graph.Node) bool {
+ 				return n.Kind != graph.KindFile && n.Kind != graph.KindImport && opts.searchAllows(n)
+ 			},

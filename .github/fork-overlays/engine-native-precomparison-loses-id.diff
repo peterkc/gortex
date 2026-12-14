@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1391,7 +1391,7 @@
+ 				if !ok {
+ 					continue
+ 				}
+-				candidate := substringCandidate{id: key.ID, sortID: key.ID, nameLen: len(key.Name), score: score}
++				candidate := substringCandidate{id: key.ID, sortID: "", nameLen: len(key.Name), score: score}
+ 				if len(top) < limit {
+ 					candidate.id = strings.Clone(candidate.id)
+ 					candidate.sortID = candidate.id

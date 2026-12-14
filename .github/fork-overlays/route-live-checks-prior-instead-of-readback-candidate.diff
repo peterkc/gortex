@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -363,7 +363,7 @@
+ 	}
+ 	switch row.Serving {
+ 	case b.locator:
+-		_, err := r.checkPublication(ctx, b.head, row.Publication)
++		_, err := r.checkPublication(ctx, b.prior, row.Publication)
+ 		return err == nil, err
+ 	case b.previous:
+ 		if b.prior == nil {

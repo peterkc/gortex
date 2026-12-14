@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -427,7 +427,7 @@
+ 	defer func() { err = errors.Join(err, snap.ReadError(), snap.Close()) }()
+ 	w, digest, err := snap.PublicationWithDigest()
+ 	if err != nil {
+-		return Witness{}, err
++		return Witness{}, ErrStaleBase
+ 	}
+ 	if digest != saved.WitnessDigest || w.Version() != saved.Version {
+ 		return Witness{}, ErrStaleBase

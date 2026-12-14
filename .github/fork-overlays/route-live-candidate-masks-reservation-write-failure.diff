@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -409,7 +409,7 @@
+ 	// after committing, or a revoked worker may still own the handle.
+ 	b, err := r.owner.reserve(ctx, id.String(), prior, current, row)
+ 	if err != nil {
+-		return nil, nil, err
++		return nil, nil, ErrNotPublished
+ 	}
+ 	if held != nil {
+ 		r.mu.Lock()

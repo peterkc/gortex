@@ -1,0 +1,11 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -52,6 +52,7 @@
+ 			routes = &daemonRebuildRoutes{selected: make(map[string]*daemonRebuildRoute)}
+ 		}
+ 		routes.selected[pathkey.CanonicalExistingRoot(entry.Path)] = &daemonRebuildRoute{}
++		break
+ 	}
+ 	return routes
+ }

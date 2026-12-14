@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -491,7 +491,7 @@
+ 	}); err != nil {
+ 		return err
+ 	}
+-	if current.Count != 0 {
++	if current.Count > 1 {
+ 		if !match() {
+ 			return invalid("route family differs from witness")
+ 		}

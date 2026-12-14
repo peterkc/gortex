@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -185,7 +185,7 @@
+ 
+ // checkActivation requires mu.
+ func (r *LiveRoute) checkActivation(ctx context.Context, activation *routeActivation) error {
+-	if r.active != activation {
++	if r.active == activation {
+ 		return ErrStaleBase
+ 	}
+ 	return ctx.Err()

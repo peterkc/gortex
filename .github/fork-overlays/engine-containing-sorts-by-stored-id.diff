@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1252,7 +1252,7 @@
+ 		}
+ 		// Stable ordering — backends may return in catalog order, which
+ 		// is not a meaningful relevance signal here.
+-		opts.SortSearchNodesByID(subMatches)
++		(QueryOptions{}).SortSearchNodesByID(subMatches)
+ 		for _, n := range subMatches {
+ 			if n.Kind == graph.KindFile || n.Kind == graph.KindImport {
+ 				continue

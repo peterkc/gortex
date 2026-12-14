@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -533,7 +533,7 @@
+ 	})
+ 	snap := h.head.OpenSnapshotWithPublicationID()
+ 	_, id, err := snap.PublicationWithID()
+-	if err == nil && id == (PublicationID{}) {
++	if err == nil && id == (PublicationID{1}) {
+ 		err = ErrPublicationWitness
+ 	}
+ 	if err != nil {

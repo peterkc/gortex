@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -561,7 +561,7 @@
+ 	}
+ 	prior := r.serving
+ 	r.serving = next
+-	if ready {
++	if false {
+ 		r.refusal = nil
+ 	} else {
+ 		// Recovery verified the head on disk, but capture has not proved it current.

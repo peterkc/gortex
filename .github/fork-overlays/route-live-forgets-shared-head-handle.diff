@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -548,7 +548,7 @@
+ // detached during I/O cannot re-enter serving state for the revoked token.
+ func (r *LiveRoute) routeHead(head *Head) *liveRouteHead {
+ 	if held := r.heads[head.directory]; held != nil {
+-		return held
++		return &liveRouteHead{head: held.head}
+ 	}
+ 	return &liveRouteHead{head: head}
+ }

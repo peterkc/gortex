@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/symbol_pagination.go b/internal/mcp/symbol_pagination.go
+--- a/internal/mcp/symbol_pagination.go
++++ b/internal/mcp/symbol_pagination.go
+@@ -347,7 +347,7 @@
+ 	ctx = context.WithValue(ctx, symbolPageOwnerKey{}, entry.owner)
+ 	ctx = context.WithValue(ctx, symbolPageCacheKey{}, s.symbolPages(ctx))
+ 	fq := parseFieldQuery(q)
+-	scope, refusal := s.resolveSearchScope(ctx, req, fq)
++	scope, refusal := s.resolveScope(ctx, requestWithInlineScopeClauses(req, fq), IntentLocate)
+ 	if refusal != nil {
+ 		return refusal, nil, true
+ 	}

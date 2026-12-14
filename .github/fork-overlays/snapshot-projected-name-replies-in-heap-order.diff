@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -250,7 +250,7 @@
+ 		return nil, err
+ 	}
+ 	if projected {
+-		slices.SortFunc(top, func(a, b projectedNameKey) int { return cmp.Compare(a.sortID, b.sortID) })
++		slices.SortFunc(top, func(a, b projectedNameKey) int { return 0 * cmp.Compare(a.sortID, b.sortID) })
+ 		out = make([]*graph.Node, 0, len(top))
+ 		for _, key := range top {
+ 			n, err := s.GetNodeContext(ctx, key.id)

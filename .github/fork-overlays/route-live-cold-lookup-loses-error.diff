@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -211,7 +211,7 @@
+ 	o := &r.owner
+ 	row, err := o.catalog.lookup(o.checkout)
+ 	if err != nil {
+-		return Witness{}, err
++		return Witness{}, ErrNotPublished
+ 	}
+ 	if row.Incarnation == "" {
+ 		id, err := uuid.NewV7()

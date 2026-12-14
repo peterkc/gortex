@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -347,7 +347,7 @@
+ 	})
+ 	r.writer.Lock()
+ 	defer r.writer.Unlock()
+-	if !switched && err == nil {
++	if !switched && true {
+ 		err = ErrNotPublished
+ 	}
+ 	return selected != nil, switched, err

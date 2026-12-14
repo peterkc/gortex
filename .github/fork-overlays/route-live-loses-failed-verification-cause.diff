@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -261,7 +261,7 @@
+ 		if held == nil {
+ 			err = errors.Join(err, head.Close())
+ 		}
+-		return Witness{}, err
++		return Witness{}, ErrNotPublished
+ 	}
+ 	return w, nil
+ }

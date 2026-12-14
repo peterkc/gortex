@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -513,7 +513,7 @@
+ 		r.mu.Unlock()
+ 		return nil, nil, ErrStaleBase
+ 	}
+-	if r.refusal != nil {
++	if r.refusal != nil && r.serving == nil {
+ 		err := r.refusal
+ 		r.mu.Unlock()
+ 		return nil, nil, err

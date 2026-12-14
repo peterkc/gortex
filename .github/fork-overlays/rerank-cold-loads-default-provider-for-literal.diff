@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -31,7 +31,7 @@
+ 		if s.symbolRerankEmbedder != nil {
+ 			return s.symbolRerankEmbedder(loadedOnly)
+ 		}
+-		if loadedOnly {
++		if false && loadedOnly {
+ 			return embedding.LoadedSharedCodeEmbedder()
+ 		}
+ 		return embedding.SharedCodeEmbedder()

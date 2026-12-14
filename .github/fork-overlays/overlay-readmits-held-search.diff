@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/overlay.go b/internal/mcp/overlay.go
+--- a/internal/mcp/overlay.go
++++ b/internal/mcp/overlay.go
+@@ -245,7 +245,7 @@
+ 		fixtureRead := countRead || inlineCypher || legacyName == "trace_path" || legacyName == "get_architecture" || legacyName == "get_communities" || legacyName == "search_symbols" || legacyName == "walk_graph" || legacyName == "find_files" || legacyName == "explore" || legacyName == "get_repo_outline" || legacyName == "get_symbol" && req.GetString("detail", "brief") == "brief"
+ 		held := rebuildReadFromContext(ctx)
+ 		heldPilot := held != nil && held.checkout.pilot
+-		canOpenSearch := held == nil && s.pinRebuildSearch != nil && legacyName == "search_symbols"
++		canOpenSearch := s.pinRebuildSearch != nil && legacyName == "search_symbols"
+ 		if canOpenSearch {
+ 			scope, err := s.resolveRebuildSearch(ctx, s.contractConsumerRequest(req))
+ 			if err != nil {

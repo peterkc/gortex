@@ -1,0 +1,11 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -287,6 +287,7 @@
+ 		r.dropLocked(prior)
+ 		r.dropLocked(selected)
+ 		if b.head == nil {
++			err = ErrNotPublished
+ 			return // the serving route took the handle
+ 		}
+ 		if r.admit(context.WithoutCancel(ctx), activation) != nil || uncertain {

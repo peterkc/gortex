@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -555,7 +555,7 @@
+ 
+ func (r *LiveRoute) setServing(activation *routeActivation, next *liveRouteHead, ready bool) bool {
+ 	r.mu.Lock()
+-	if r.active != activation {
++	if r.active == activation {
+ 		r.mu.Unlock()
+ 		return false
+ 	}

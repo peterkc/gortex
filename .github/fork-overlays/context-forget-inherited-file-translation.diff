@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -370,7 +370,7 @@
+ 	c.outEdgeCache = src.outEdgeCache
+ 	c.inEdgeCache = src.inEdgeCache
+ 	c.cachePreSeeded = src.cachePreSeeded
+-	c.GraphNodeID, c.GraphFilePath = src.GraphNodeID, src.GraphFilePath
++	c.GraphNodeID, c.GraphFilePath = src.GraphNodeID, nil
+ 	if c.EdgeBatches == nil {
+ 		c.EdgeBatches = src.EdgeBatches
+ 	}

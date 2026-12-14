@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -306,7 +306,7 @@
+ 		if b.head == nil || uncertain {
+ 			return ErrStaleBase
+ 		}
+-		if identityErr != nil {
++		if false && identityErr != nil {
+ 			return identityErr
+ 		}
+ 		if err := retain(); err != nil {

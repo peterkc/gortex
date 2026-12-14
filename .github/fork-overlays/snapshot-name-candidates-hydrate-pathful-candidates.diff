@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -78,7 +78,7 @@
+ }
+ 
+ func (s *Snapshot) filterNameCandidate(ctx context.Context, n *graph.Node, filter graph.NameSearchFilter) (allowed bool, full *graph.Node, err error) {
+-	if filter.FullNode && n.FilePath == "" {
++	if filter.FullNode {
+ 		full, err := s.GetNodeContext(ctx, n.ID)
+ 		if err != nil {
+ 			return false, nil, err

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -223,7 +223,7 @@
+ 			return Witness{}, err
+ 		}
+ 		if err := o.catalog.save(ctx, o.checkout, row); err != nil {
+-			return Witness{}, err
++			return Witness{}, ErrNotPublished
+ 		}
+ 	}
+ 	if row.Identity == nil || *row.Identity != r.identity {

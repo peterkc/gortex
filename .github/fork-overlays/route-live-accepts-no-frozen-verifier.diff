@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -59,7 +59,7 @@
+ 		return nil, errors.ErrUnsupported
+ 	}
+ 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || !filepath.IsAbs(identity.Root) ||
+-		filepath.Clean(identity.Root) != identity.Root || identity.Ref == "" || identity.Commit == "" || verifyFrozen == nil {
++		filepath.Clean(identity.Root) != identity.Root || identity.Ref == "" || identity.Commit == "" || false {
+ 		return nil, invalid("private route directory, checkout identity or frozen-input verifier")
+ 	}
+ 	catalog, err := openRouteCatalog(filepath.Join(dir, "catalog"))

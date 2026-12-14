@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -386,7 +386,7 @@
+ 	}
+ 	held := r.serving
+ 	var prior *Head
+-	if held != nil {
++	if held != nil && held.refs < 0 {
+ 		prior = held.head
+ 	}
+ 	if stale {
