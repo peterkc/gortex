@@ -237,28 +237,29 @@ func (s *Server) returnPreparedSubGraph(ctx context.Context, req mcp.CallToolReq
 	// or TOON table fails downstream parsers while looking successful.
 	switch req.GetString("format", "") {
 	case "mermaid":
-		return mcp.NewToolResultText(renderDiagramWithinBudget(ctx, req, sg, func(t *query.SubGraph) string {
+		return s.returnNativeMarkerDiagram(ctx, req, sg, "%% ", func(t *query.SubGraph) string {
 			text := t.ToMermaid()
 			if note := subGraphBudgetNote(t, sg); note != "" {
 				text += "%% " + note + "\n"
 			}
 			return text
-		})), nil
+		}), nil
 	case "dot":
-		return mcp.NewToolResultText(renderDiagramWithinBudget(ctx, req, sg, func(t *query.SubGraph) string {
+		return s.returnNativeMarkerDiagram(ctx, req, sg, "// ", func(t *query.SubGraph) string {
 			text := t.ToDot()
 			if note := subGraphBudgetNote(t, sg); note != "" {
 				text += "// " + note + "\n"
 			}
 			return text
-		})), nil
+		}), nil
 	}
 	if isCompact(req) {
 		// Compact is a caller-facing renderer, not an escape hatch from
 		// the byte/token budget: a request routed here (including
 		// compact over a gcx session default) keeps the same
 		// effectiveBudget cap every other format path enforces.
-		return mcp.NewToolResultText(textWithinBudget(req, compactSubGraph(sg))), nil
+		res := mcp.NewToolResultText(textWithinBudget(req, compactSubGraph(sg)))
+		return s.markNativeRelationText(ctx, res, sg, nativeRelationCompactNodes, nativeMarkerLine), nil
 	}
 	read := rebuildReadFromContext(ctx)
 	pinnedCallers := read != nil && read.checkout.pilot && req.Params.Name == "get_callers"
@@ -273,7 +274,8 @@ func (s *Server) returnPreparedSubGraph(ctx context.Context, req mcp.CallToolReq
 		if pinnedCallers {
 			return s.gcxResponseWithBudget(req)(encodeSubGraphWithLinkStatus(tool, sg, getter, rebuildCallerLinkStatus))
 		}
-		return s.gcxResponseWithBudget(req)(encodeSubGraph(tool, sg, getter))
+		res, err := s.gcxResponseWithBudget(req)(encodeSubGraph(tool, sg, getter))
+		return s.markNativeRelationText(ctx, res, sg, nativeRelationGCXNodes, nativeMarkerGCX), err
 	}
 	if s.isTOON(ctx, req) {
 		if getter == nil {
@@ -286,9 +288,11 @@ func (s *Server) returnPreparedSubGraph(ctx context.Context, req mcp.CallToolReq
 			return returnRebuildGraphTOON(req, read, sg, render), nil
 		}
 		render := func(t *query.SubGraph) string { return subGraphToTOON(t, getter) }
-		return mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, render)), nil
+		res := mcp.NewToolResultText(renderSubGraphWithinBudget(req, sg, render))
+		return s.markNativeRelationText(ctx, res, sg, nativeRelationTOONNodes, nativeMarkerLine), nil
 	}
-	return s.respondJSONOrTOON(ctx, req, sg)
+	res, err := s.respondJSONOrTOON(ctx, req, sg)
+	return s.markNativeRelationJSON(ctx, res, sg), err
 }
 
 // trimBudgetMarker closes a budget-trimmed compact payload; package
@@ -365,9 +369,14 @@ func renderSubGraphWithinBudget(req mcp.CallToolRequest, sg *query.SubGraph, ren
 // budget is available or even an empty rendering overflows, return
 // the full rendering so the caller can apply its own fallback.
 func fitSubGraphRender(budget int, sg *query.SubGraph, render func(*query.SubGraph) string) string {
+	text, _ := fitSubGraphShape(budget, sg, render)
+	return text
+}
+
+func fitSubGraphShape(budget int, sg *query.SubGraph, render func(*query.SubGraph) string) (string, *query.SubGraph) {
 	full := render(sg)
 	if budget <= 0 || len(full) <= budget {
-		return full
+		return full, sg
 	}
 	trial := *sg
 	trial.Truncated = true
@@ -375,25 +384,26 @@ func fitSubGraphRender(budget int, sg *query.SubGraph, render func(*query.SubGra
 	trial.TotalNodes = max(sg.TotalNodes, len(sg.Nodes))
 	// One fit predicate for both stages: the largest prefix count whose
 	// rendering fits, with set() mutating the trial to the candidate.
-	largestFit := func(n int, set func(int)) string {
+	largestFit := func(n int, set func(int)) (string, *query.SubGraph) {
 		fit := ""
+		var selected query.SubGraph
 		lo, hi := 0, n
 		for lo < hi {
 			mid := (lo + hi + 1) / 2
 			set(mid)
 			if text := render(&trial); len(text) <= budget {
-				lo, fit = mid, text
+				lo, fit, selected = mid, text, trial
 			} else {
 				hi = mid - 1
 			}
 		}
-		return fit
+		return fit, &selected
 	}
-	if fit := largestFit(len(sg.Edges), func(m int) {
+	if fit, selected := largestFit(len(sg.Edges), func(m int) {
 		trial.Edges = sg.Edges[:m]
 		trial.Nodes = nodesForEdgePage(sg, trial.Edges)
 	}); fit != "" {
-		return fit
+		return fit, selected
 	}
 	// No edge prefix fits — the shape a node-heavy result with few or
 	// zero edges produces. Cut a node prefix over the edge-touched
@@ -402,16 +412,16 @@ func fitSubGraphRender(budget int, sg *query.SubGraph, render func(*query.SubGra
 	// that keeps at least one node.
 	trial.Edges = nil
 	baseNodes := edgeIncidentFirst(sg)
-	if fit := largestFit(len(baseNodes), func(m int) {
+	if fit, selected := largestFit(len(baseNodes), func(m int) {
 		trial.Nodes = baseNodes[:m]
 	}); fit != "" {
-		return fit
+		return fit, selected
 	}
 	trial.Nodes = nil
 	if text := render(&trial); len(text) <= budget {
-		return text
+		return text, &trial
 	}
-	return full
+	return full, sg
 }
 
 // edgeIncidentFirst orders the subgraph's nodes with the ones its
@@ -1155,13 +1165,17 @@ func stripNonDefinitionNodes(sg *query.SubGraph) *query.SubGraph {
 }
 
 // compactSubGraph formats a SubGraph as compact text.
+func compactSubGraphNodeLine(n *graph.Node) string {
+	return fmt.Sprintf("%s %s %s:%d\n", n.Kind, qualifiedName(n), n.FilePath, n.StartLine)
+}
+
 func compactSubGraph(sg *query.SubGraph) string {
 	var b strings.Builder
 	for _, n := range sg.Nodes {
 		if n.Kind == graph.KindFile || n.Kind == graph.KindImport {
 			continue
 		}
-		fmt.Fprintf(&b, "%s %s %s:%d\n", n.Kind, qualifiedName(n), n.FilePath, n.StartLine)
+		b.WriteString(compactSubGraphNodeLine(n))
 	}
 	if sg.Truncated {
 		fmt.Fprintf(&b, "... truncated (%d total)\n", sg.TotalNodes)
@@ -1843,6 +1857,20 @@ func (s *Server) handleGetSymbol(ctx context.Context, req mcp.CallToolRequest) (
 
 func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolRequest) (searchResult *mcp.CallToolResult, searchErr error) {
 	read := rebuildReadFromContext(ctx)
+	if read == nil && s.nativeMarkerOn() && ctx.Value(nativeMarkerSearchObservationKey{}) == nil && !isCompact(req) && !s.isGCX(ctx, req) && !s.isTOON(ctx, req) {
+		observer := &nativeMarkerSearchObservation{}
+		// The pagination call closes its private context after its work joins.
+		// Custody is read after that boundary, under the original request.
+		requestCtx := ctx
+		ctx = context.WithValue(ctx, nativeMarkerSearchObservationKey{}, observer)
+		defer func() {
+			if searchErr == nil && s.nativeMarkerSearchBroad(requestCtx, req, observer.scope) {
+				searchResult = placeNativeMarker(requestCtx, searchResult, func(ctx context.Context, final *mcp.CallToolResult) *mcp.CallToolResult {
+					return s.markNativeSymbolJSON(ctx, final, observer)
+				})
+			}
+		}()
+	}
 	var failureMu sync.Mutex
 	var pinnedSearchErr error
 	failedChannels := make(map[string]bool)
@@ -2695,7 +2723,11 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 
 	if isCompact(req) {
 		publishSearchState()
-		return decorateResultWithScope(decorateIndexFileFailureResult(mcp.NewToolResultText(compactNodes(page)), indexWarning), resolved), nil
+		result := mcp.NewToolResultText(compactNodes(page))
+		if s.nativeMarkerOn() && s.nativeMarkerSearchBroad(ctx, req, resolved) {
+			result = s.markNativeSymbolText(ctx, result, page)
+		}
+		return decorateResultWithScope(decorateIndexFileFailureResult(result, indexWarning), resolved), nil
 	}
 
 	if s.isGCX(ctx, req) {
@@ -2704,6 +2736,15 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 			return nil, ctxErr
 		}
 		publishSearchState()
+		if err == nil && s.nativeMarkerOn() && s.nativeMarkerSearchBroad(ctx, req, resolved) {
+			candidates := nativeSymbolTextNodes(page)
+			res = placeNativeMarker(ctx, res, func(ctx context.Context, final *mcp.CallToolResult) *mcp.CallToolResult {
+				if s.nativeGraphMarker(ctx, nativeGCXSymbolRows(final, candidates)) {
+					return nativeMarkerText(final, nativeMarkerGCX)
+				}
+				return final
+			})
+		}
 		return withScopeResult(decorateIndexFileFailureResult(res, indexWarning), err, resolved)
 	}
 
@@ -2719,7 +2760,11 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 				return nil, ctxErr
 			}
 			publishSearchState()
-			return decorateResultWithScope(decorateIndexFileFailureResult(mcp.NewToolResultText(string(data)), indexWarning), resolved), nil
+			res := mcp.NewToolResultText(string(data))
+			if s.nativeMarkerOn() && s.nativeMarkerSearchBroad(ctx, req, resolved) {
+				res = s.markNativeSymbolText(ctx, res, page)
+			}
+			return decorateResultWithScope(decorateIndexFileFailureResult(res, indexWarning), resolved), nil
 		}
 	}
 
@@ -2763,6 +2808,9 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		if term, identifier := searchSymbolsContentFallbackTerm(q); identifier {
 			if section := s.searchSymbolsContentFallback(ctx, term, resolved, scope); section != nil {
 				resp["content_matches"] = section
+				if observer, _ := ctx.Value(nativeMarkerSearchObservationKey{}).(*nativeMarkerSearchObservation); observer != nil {
+					observer.literal = section.producer
+				}
 			}
 		}
 		if err := ctx.Err(); err != nil {
@@ -2917,7 +2965,20 @@ func (s *Server) handleSearchSymbols(ctx context.Context, req mcp.CallToolReques
 		return s.publishSymbolPage(ctx, req, resp, nodes, rerankBreakdown, pageHorizon, pageMore, resolved, q)
 	}
 	publishSearchState()
-	return s.respondScopedJSONOrTOON(ctx, req, resp, resolved)
+	if ctx.Value(nativeMarkerSearchObservationKey{}) == nil {
+		return s.respondScopedJSONOrTOON(ctx, req, resp, resolved)
+	}
+	fit := &symbolBudgetObservation{positions: make([]int, len(page))}
+	for i := range fit.positions {
+		fit.positions[i] = i
+	}
+	result, err := s.respondScopedJSONOrTOON(context.WithValue(ctx, symbolBudgetObservationKey{}, fit), req, resp, resolved)
+	retained := make([]*graph.Node, 0, len(fit.positions))
+	for _, position := range fit.positions {
+		retained = append(retained, page[position])
+	}
+	observeNativeSymbolMarker(ctx, retained, resolved)
+	return result, err
 }
 
 // encodeRerankBreakdown converts a candidate slice into a JSON-ready
@@ -3325,7 +3386,7 @@ func (s *Server) handleGetCallers(ctx context.Context, req mcp.CallToolRequest) 
 		}
 	}
 	annotateProxyFreshness(sg)
-	return s.returnScopedSubGraph(ctx, req, sg, resolved)
+	return s.returnScopedSubGraph(s.withNativeRelationMarker(ctx, req, resolved), req, sg, resolved)
 }
 
 // annotateCallerConcurrency attaches a ConcurrencyAnnotation to every

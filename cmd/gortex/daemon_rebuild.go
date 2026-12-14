@@ -28,6 +28,7 @@ type daemonRebuildRoutes struct {
 	afterTrackCheckForTest func()
 	mu                     sync.RWMutex
 	selected               map[string]*daemonRebuildRoute
+	selectionGeneration    uint64
 	retained               map[string]*daemonRebuildRoute // Disabled owners can still have readers.
 	workers                sync.WaitGroup
 	stopping               bool
@@ -504,6 +505,7 @@ func (r *daemonRebuildRoutes) applySelection(gc *config.GlobalConfig, logger *za
 		entry.openErr = nil
 		entry.mu.Unlock()
 		delete(r.selected, root)
+		r.selectionGeneration++
 		r.retained[root] = entry
 	}
 	if next != nil {
@@ -518,6 +520,7 @@ func (r *daemonRebuildRoutes) applySelection(gc *config.GlobalConfig, logger *za
 				delete(r.retained, root)
 			}
 			r.selected[root] = entry
+			r.selectionGeneration++
 		}
 	}
 	for pair := range r.pairings {
@@ -631,6 +634,12 @@ func openDaemonRebuildRoute(ctx context.Context, root string) (*store_pebble.Liv
 	}
 	route, err := store_pebble.OpenLiveRoute(dir, observed, indexer.VerifyRebuildFrozenInputs)
 	return route, exe, leases, err
+}
+
+func (r *daemonRebuildRoutes) markerGeneration() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.selectionGeneration
 }
 
 func (r *daemonRebuildRoutes) hasSelection() bool {

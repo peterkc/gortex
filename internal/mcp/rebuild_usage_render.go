@@ -16,11 +16,17 @@ import (
 type usageFitInputKey struct{}
 
 func (s *Server) returnUsageReply(ctx context.Context, req mcp.CallToolRequest, sg *query.SubGraph, getter graph.NodeGetter, scope ResolvedScope, read *rebuildRead) (*mcp.CallToolResult, error) {
+	if read == nil {
+		ctx = s.withNativeRelationMarker(ctx, req, scope)
+	}
 	if strings.EqualFold(strings.TrimSpace(req.GetString("group_by", "")), "file") {
 		grouped := groupUsagesByFile(sg)
 		format := req.GetString("format", "")
 		jsonFormat := format == "json" || (format == "" && !s.isTOON(ctx, req) && !s.isGCX(ctx, req))
 		if read == nil || len(sg.Edges) == 0 || !jsonFormat {
+			if nativeRelationMarkerEnabled(ctx) {
+				return s.returnNativeMarkerGroups(ctx, req, grouped, sg, scope)
+			}
 			return s.respondScopedJSONOrTOON(ctx, req, grouped, scope)
 		}
 		res, err := finishRebuildUsageGroups(req, read, fitNativeJSON(ctx, req, grouped))
@@ -28,7 +34,7 @@ func (s *Server) returnUsageReply(ctx context.Context, req mcp.CallToolRequest, 
 	}
 	if s.isGCX(ctx, req) && !isCompact(req) {
 		res, err := s.gcxResponseWithBudget(req)(encodeFindUsages(sg, getter))
-		return withScopeResult(res, err, scope)
+		return withScopeResult(s.markNativeRelationText(ctx, res, sg, nativeRelationGCXNodes, nativeMarkerGCX), err, scope)
 	}
 	if read == nil {
 		sg.Nodes = s.withAbsPaths(ctx, sg.Nodes)
@@ -49,7 +55,7 @@ func (s *Server) returnUsageReply(ctx context.Context, req mcp.CallToolRequest, 
 			return withScopeResult(finishRebuildUsageJSON(req, read, payload, fitted), nil, scope)
 		}
 		res, err := mcp.NewToolResultJSON(fitted)
-		return withScopeResult(res, err, scope)
+		return withScopeResult(s.markNativeRelationJSON(ctx, res, sg), err, scope)
 	}
 	if read != nil && s.isTOON(ctx, req) && !isCompact(req) && format != "mermaid" && format != "dot" {
 		return withScopeResult(returnRebuildGraphTOON(req, read, sg, func(t *query.SubGraph) string {

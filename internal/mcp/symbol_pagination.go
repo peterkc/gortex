@@ -16,6 +16,7 @@ import (
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/search/rerank"
+	"github.com/zzet/gortex/internal/storage"
 )
 
 // A sequence holds values only: no graph readers, leases, SQL connections or
@@ -64,6 +65,7 @@ type symbolPageSequence struct {
 	query                      string
 	owner                      *sessionState
 	scope                      ResolvedScope
+	literalProducer            storage.Checkout
 	template                   map[string]any
 	storage                    *symbolPageStorage
 	retired                    atomic.Bool
@@ -236,6 +238,9 @@ func (s *Server) symbolPageIdentity(ctx context.Context, req mcplib.CallToolRequ
 	} else if OverlayViewFromContext(ctx) != nil {
 		identity["overlay_reader"] = fmt.Sprintf("%p", OverlayViewFromContext(ctx))
 	}
+	if s.rebuildMarkerGeneration != nil && s.nativeMarkerSearchBroad(ctx, req, scope) {
+		identity["native_marker_generation"] = s.rebuildMarkerGeneration()
+	}
 	known := false
 	if read := rebuildReadFromContext(ctx); read != nil {
 		identity["publication"] = read.witness
@@ -366,6 +371,9 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 	if identity != entry.identity {
 		return symbolPageError("query, scope, or view changed"), nil, true
 	}
+	if observer, _ := ctx.Value(nativeMarkerSearchObservationKey{}).(*nativeMarkerSearchObservation); observer != nil {
+		observer.literal = entry.literalProducer
+	}
 	if read := rebuildReadFromContext(ctx); read != nil {
 		// The sequence and this request have the same query and publication.
 		read.markDeclarationSearch(fq)
@@ -385,6 +393,7 @@ func (s *Server) continueSymbolPage(ctx context.Context, req mcplib.CallToolRequ
 		}
 		recordLastSearchFromNodes(entry.owner, entry.query, replay.nodes)
 		captureLocalizationSearchSymbols(ctx, replay.nodes)
+		observeNativeSymbolMarker(ctx, replay.nodes, scope)
 		return cloneSymbolResult(replay.result), nil, true
 	}
 	if cursor.Page != entry.nextPage {
@@ -514,6 +523,9 @@ func (s *Server) publishSymbolPage(ctx context.Context, req mcplib.CallToolReque
 	entry.horizon = horizon
 	entry.more = more
 	entry.template = copiedTemplate
+	if observer, _ := ctx.Value(nativeMarkerSearchObservationKey{}).(*nativeMarkerSearchObservation); observer != nil {
+		entry.literalProducer = observer.literal
+	}
 	if refill == nil && entry.pending == 0 && !entry.more {
 		// A terminal first page has no continuation ownership to retain.
 		return result, nil
@@ -669,6 +681,7 @@ func (s *Server) renderSymbolSequence(ctx context.Context, req mcplib.CallToolRe
 		}
 		published = append(published, &node)
 	}
+	observeNativeSymbolMarker(ctx, published, entry.scope)
 	remaining := stage.pending - len(returned)
 	if entry.nextPage > 0 && (remaining > 0 || more) && rebuildReadFromContext(ctx) == nil && !symbolPageRevisionKnown(s.readerFor(ctx)) {
 		return symbolPageError("view has no authoritative mutation revision"), nil

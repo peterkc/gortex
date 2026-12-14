@@ -74,6 +74,7 @@ type exploreSourceLiteralSearch struct {
 	backend          string
 	owned            bool
 	lookupRepoPrefix string
+	producerRoot     string
 	err              error
 }
 
@@ -973,6 +974,7 @@ func finalizeExploreSourceLiteralSearch(
 		overlayScan.matches, result.matches, covered, maxHits,
 	)
 	result.matches = merged
+	result.producerRoot = ""
 	result.incomplete = result.incomplete || overlayIncomplete || overlayScan.incomplete || mergeIncomplete || err != nil
 	result.err = err
 	if overlayPresent {
@@ -1072,6 +1074,7 @@ func (s *Server) searchExploreSourceLiteralDurable(
 				backend:          "multi",
 				owned:            true,
 				lookupRepoPrefix: durable.RepoPrefix,
+				producerRoot:     durable.ProducerRoot,
 			}
 		}
 		if durable.Configured {
@@ -1088,6 +1091,7 @@ func (s *Server) searchExploreSourceLiteralDurable(
 			backend:          "direct",
 			owned:            true,
 			lookupRepoPrefix: s.indexer.RepoPrefix(),
+			producerRoot:     s.indexer.RootPath(),
 		}
 	}
 	return result

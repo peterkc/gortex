@@ -8,6 +8,7 @@ import (
 
 	"github.com/zzet/gortex/internal/query"
 	"github.com/zzet/gortex/internal/search/trigram"
+	"github.com/zzet/gortex/internal/storage"
 )
 
 const (
@@ -28,11 +29,12 @@ const (
 // contract, which reads the captured graph page rather than the wire body —
 // still sees the exact empty page an unresolved identifier produced.
 type searchSymbolsContentFallbackSection struct {
-	Reason  string              `json:"reason"`
-	Query   string              `json:"query"`
-	Note    string              `json:"note"`
-	Count   int                 `json:"count"`
-	Matches []enrichedTextMatch `json:"matches"`
+	Reason   string              `json:"reason"`
+	Query    string              `json:"query"`
+	Note     string              `json:"note"`
+	Count    int                 `json:"count"`
+	Matches  []enrichedTextMatch `json:"matches"`
+	producer storage.Checkout
 }
 
 // searchSymbolsContentFallbackTerm reports the exact identifier an empty
@@ -118,11 +120,16 @@ func (s *Server) searchSymbolsContentFallback(
 	if len(enriched) == 0 {
 		return nil
 	}
+	var producer storage.Checkout
+	if s.nativeMarkerOn() && search.producerRoot != "" {
+		producer = s.nativeMarkerLiteralProducer(ctx, search.producerRoot, search.lookupRepoPrefix, exact)
+	}
 	return &searchSymbolsContentFallbackSection{
-		Reason:  searchSymbolsContentFallbackReason,
-		Query:   term,
-		Note:    searchSymbolsContentFallbackNote,
-		Count:   len(enriched),
-		Matches: enriched,
+		producer: producer,
+		Reason:   searchSymbolsContentFallbackReason,
+		Query:    term,
+		Note:     searchSymbolsContentFallbackNote,
+		Count:    len(enriched),
+		Matches:  enriched,
 	}
 }

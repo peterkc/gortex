@@ -548,6 +548,7 @@ func (s *Server) handleFacade(ctx context.Context, facade string, req mcpgo.Call
 	localizationAuthToken := localizationauth.TakeArgument(input)
 	operation := facadeRequestOperation(facade, req)
 	terminal := s.localizationFor(ctx)
+	replay := s.nativeLocalizeReplayIdentity(ctx, facade)
 	freshLocalizeFlow := facade == "explore" && operation == "localize"
 	newUserTask, invalidBoundary := parseLocalizationNewUserBoundary(facade, operation, req.GetArguments())
 	if invalidBoundary != nil {
@@ -564,7 +565,7 @@ func (s *Server) handleFacade(ctx context.Context, facade string, req mcpgo.Call
 	recoveryGeneration := uint64(0)
 	if !newUserBoundaryFlow {
 		var blocked *mcpgo.CallToolResult
-		blocked, recoveryGeneration = terminal.interceptAnswerReady(facade, operation, req.GetArguments())
+		blocked, recoveryGeneration = terminal.interceptAnswerReady(facade, operation, req.GetArguments(), replay)
 		if blocked != nil {
 			s.recordFacadeTelemetry(facade, operation, facadeOutcomeBlocked, time.Since(started))
 			publishLocalizationAuthReceipt(localizationAuthToken, blocked)
@@ -635,7 +636,7 @@ func (s *Server) handleFacade(ctx context.Context, facade string, req mcpgo.Call
 	taskBoundaryFinished := false
 	if transactionalBoundaryFlow {
 		var blocked *mcpgo.CallToolResult
-		taskBoundaryReservation, blocked = terminal.beginLocalize(boundaryTask, newUserTask)
+		taskBoundaryReservation, blocked = terminal.beginLocalize(boundaryTask, newUserTask, replay)
 		if blocked != nil {
 			s.recordFacadeTelemetry(facade, operation, facadeOutcomeBlocked, time.Since(started))
 			publishLocalizationAuthReceipt(localizationAuthToken, blocked)
@@ -657,7 +658,7 @@ func (s *Server) handleFacade(ctx context.Context, facade string, req mcpgo.Call
 		}
 	}()
 	if !transactionalBoundaryFlow {
-		blocked, reservation := terminal.authorizeWithToken(facade, operation, req.GetArguments())
+		blocked, reservation := terminal.authorizeWithToken(facade, operation, req.GetArguments(), replay)
 		if blocked != nil {
 			s.recordFacadeTelemetry(facade, operation, facadeOutcomeBlocked, time.Since(started))
 			publishLocalizationAuthReceipt(localizationAuthToken, blocked)

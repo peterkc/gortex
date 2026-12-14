@@ -439,6 +439,7 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		}
 		ctx = s.captureToolFreshness(ctx)
 		ctx, req = s.reserveToolFreshnessBudget(ctx, req.Params.Name, req)
+		ctx, nativeReply := captureNativeMarkerReply(ctx, legacyName)
 		res, hErr := s.invokeAcknowledgedLeaf(ctx, req, h)
 		if hErr == nil && res != nil && !res.IsError && lateExactnessRefusalIsSafe(req.Params.Name) {
 			if err := contractCoreReadError(ctx); err != nil {
@@ -575,6 +576,7 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 			if _, reserved := ctx.Value(toolFreshnessBudgetKey{}).(int); reserved {
 				res = fitToolFreshnessBudget(ctx, req, res)
 			}
+			res = nativeReply.finish(ctx, res)
 		}
 		return res, hErr
 	})))

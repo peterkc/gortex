@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/zzet/gortex/internal/graph"
 )
 
@@ -29,13 +30,14 @@ var localizationDeclarationExcludedKinds = []graph.NodeKind{
 // without that capability fails closed instead of falling back to full-row
 // GetFileNodes decoding.
 type localizationFileDeclarationCache struct {
-	ctx             context.Context
-	reader          graph.Reader
-	bounded         graph.BoundedFileNodeReader
-	scope           graph.LocalizationNodeScope
-	budget          *localizationFileRequestBudget
-	byFile          map[string]localizationFileDeclarations
-	definitionLimit int
+	ctx                  context.Context
+	reader               graph.Reader
+	bounded              graph.BoundedFileNodeReader
+	scope                graph.LocalizationNodeScope
+	budget               *localizationFileRequestBudget
+	byFile               map[string]localizationFileDeclarations
+	definitionLimit      int
+	finishNativeEnvelope func(*mcp.CallToolResult) *mcp.CallToolResult
 }
 
 func newLocalizationFileDeclarationCache(

@@ -161,6 +161,8 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 	attribution := firstSearchAttribution{"a", "a"}
 	ready := "daemon: checked rebuild route ready"
 	nativeReady := `"msg":"daemon: warmup step complete","step":"workspace_backfill_after_derived"`
+	t.Run("native_marker", testNativeMarkerSwitch)
+	t.Run("native_marker_packing", testNativeMarkerPacking)
 	t.Run("enable_disable_reenable", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		f.configure(t, false, false)
@@ -427,7 +429,19 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 			for _, format := range formats {
 				result, text := firstSearchReply(t, c, legacyArgs(format, true))
 				require.NotEqual(t, true, result["isError"], "%s: %s", format, text)
-				require.Equal(t, nativeLegacy[format], text, format)
+				// Broad Native still serves the same legacy page. Opt-in adds
+				// only the marker because this continuation retains A's row.
+				before := nativeLegacy[format]
+				switch format {
+				case "json":
+					require.Equal(t, before[:len(before)-1]+`,"index_backend":"native"}`, text)
+				case "gcx":
+					header, rows, ok := strings.Cut(before, "\n")
+					require.True(t, ok)
+					require.Equal(t, header+" index_backend=native\n"+rows, text)
+				default:
+					require.Equal(t, "index_backend: native\n"+before, text)
+				}
 			}
 		})
 		t.Run("selected_v2_cursor", func(t *testing.T) {
@@ -437,6 +451,28 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 			require.NotEqual(t, true, result["isError"], "%#v", next)
 			require.Equal(t, page["results"], next["results"])
 			requireFirstSearchRiders(t, next, f.checkedHead(t))
+		})
+		t.Run("selected_v2_cached_reply", func(t *testing.T) {
+			fresh := markerSession(t, d, f.a)
+			_, body := callFirstSearch(t, fresh, args)
+			requireFirstSearchRiders(t, body, f.checkedHead(t))
+			cursor, ok := body["next_cursor"].(string)
+			require.True(t, ok)
+			require.NotEmpty(t, cursor)
+			nextArgs := make(map[string]any, len(args)+1)
+			for key, value := range args {
+				nextArgs[key] = value
+			}
+			nextArgs["cursor"] = cursor
+			wire, text := markerRawCall(t, fresh, "search", nextArgs)
+			var next map[string]any
+			require.NoError(t, json.Unmarshal([]byte(text), &next))
+			requireFirstSearchRiders(t, next, f.checkedHead(t))
+			require.Equal(t, page["results"], next["results"])
+			require.NotContains(t, string(wire), "index_backend")
+			replayed, replayText := markerRawCall(t, fresh, "search", nextArgs)
+			require.Equal(t, text, replayText)
+			require.Equal(t, string(wire), string(replayed))
 		})
 		d.stop(t)
 	})

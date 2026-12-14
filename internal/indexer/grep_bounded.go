@@ -109,11 +109,12 @@ func (mi *MultiIndexer) GrepTextForRepoBounded(
 }
 
 type BoundedRepoLiteralResult struct {
-	Matches    []trigram.Match
-	Incomplete bool
-	Owned      bool
-	Configured bool
-	RepoPrefix string
+	Matches      []trigram.Match
+	Incomplete   bool
+	Owned        bool
+	Configured   bool
+	RepoPrefix   string
+	ProducerRoot string
 }
 
 // GrepLiteralForRepoBounded is the single-repository bridge for the
@@ -134,11 +135,12 @@ func (mi *MultiIndexer) GrepLiteralForRepoBounded(
 	matches, incomplete := idx.GrepLiteralBounded(ctx, query, limit, maxFiles)
 	graphPrefix := idx.RepoPrefix()
 	return BoundedRepoLiteralResult{
-		Matches:    stampGrepMatchPaths(graphPrefix, matches),
-		Incomplete: incomplete,
-		Owned:      true,
-		Configured: true,
-		RepoPrefix: graphPrefix,
+		Matches:      stampGrepMatchPaths(graphPrefix, matches),
+		Incomplete:   incomplete,
+		Owned:        true,
+		Configured:   true,
+		RepoPrefix:   graphPrefix,
+		ProducerRoot: idx.RootPath(),
 	}
 }
 
