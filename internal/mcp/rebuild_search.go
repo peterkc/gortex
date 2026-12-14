@@ -59,18 +59,18 @@ func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequ
 			cwd := SessionCWDFromContext(ctx)
 			checkout, found, lookupErr := s.checkoutForRequestPath(ctx, cwd)
 			var cwdPrefix string
-			if lookupErr != nil && cwd != "" {
-				if candidate := s.multiIndexer.RepoForFile(cwd); candidate != "" && candidate != prefix {
-					return admittedSearchScope{}, &rebuildSearchScopeRefusal{code: "read_error", message: lookupErr.Error()}
+			if lookupErr == nil && found {
+				if !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
+					// Linked checkouts of this repository still use their Native view.
+					cwdPrefix = s.repoPrefixForCheckout(ctx, checkout)
 				}
-			}
-			if lookupErr == nil && found && !pathkey.EqualPaths(pathkey.CanonicalExistingRoot(checkout.RootPath), root) {
-				// Linked checkouts of this repository still use their Native view.
-				cwdPrefix = s.repoPrefixForCheckout(ctx, checkout)
-			} else if lookupErr == nil && !found && cwd != "" {
+			} else if cwd != "" {
 				candidate := s.multiIndexer.RepoForFile(cwd)
 				// Containment alone cannot bind an unregistered nested checkout.
-				if meta := s.multiIndexer.GetMetadata(candidate); meta != nil && checkoutControlRootOwnsPath(meta.RootPath, cwd) == nil {
+				if meta := s.multiIndexer.GetMetadata(candidate); meta != nil && candidate != prefix && checkoutControlRootOwnsPath(meta.RootPath, cwd) == nil {
+					if lookupErr != nil {
+						return admittedSearchScope{}, &rebuildSearchScopeRefusal{code: "read_error", message: lookupErr.Error()}
+					}
 					cwdPrefix = candidate
 				}
 			}

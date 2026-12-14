@@ -183,19 +183,52 @@ func (f failingRebuildSearchCatalog) CheckoutsByRootPaths(context.Context, []str
 
 func TestRebuildSearchWrongRootCatalogErrorRefuses(t *testing.T) {
 	a, b := pathkey.CanonicalExistingRoot(t.TempDir()), pathkey.CanonicalExistingRoot(t.TempDir())
+	gitInitWorktreeRepo(t, a)
+	gitInitWorktreeRepo(t, b)
 	s, _ := newWorktreeMCPServer(t, config.RepoEntry{Path: a, Name: "a"}, config.RepoEntry{Path: b, Name: "b"})
+	nested := filepath.Join(b, "linked-a")
+	gitInit(t, a, "worktree", "add", "-q", "-b", "linked-a", nested)
 	store, err := store_sqlite.Open(filepath.Join(t.TempDir(), "catalog.sqlite"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	s.SetMaterializer(&graphview.Materializer{Store: store, Catalog: failingRebuildSearchCatalog{store.Catalog()}})
+	catalog := store.Catalog()
+	ctx := t.Context()
+	require.NoError(t, catalog.UpsertRepositoryFamily(ctx, store_sqlite.RepositoryFamily{
+		FamilyID: "family-b", CommonDirIdentity: filepath.Join(b, ".git"), State: "ready",
+	}))
+	require.NoError(t, catalog.UpsertCheckout(ctx, store_sqlite.Checkout{
+		CheckoutID: "checkout-b", FamilyID: "family-b", Incarnation: "inc-b",
+		RootPath: b, GitDir: filepath.Join(b, ".git"), State: store_sqlite.CheckoutStateReady,
+		DesiredMode: store_sqlite.CheckoutModeDedicated, EffectiveMode: store_sqlite.CheckoutModeDedicated,
+	}))
+	s.SetMaterializer(&graphview.Materializer{Store: store, Catalog: catalog})
+	checkout, found, err := s.checkoutForRequestPath(ctx, b)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "checkout-b", checkout.CheckoutID)
+	s.SetMaterializer(&graphview.Materializer{Store: store, Catalog: failingRebuildSearchCatalog{catalog}})
 	s.isRebuildSearchSelected = func(root string) bool { return root == a }
-	var req mcp.CallToolRequest
-	req.Params.Arguments = map[string]any{"repo": "a", "query": "Keeper"}
-	_, err = s.resolveRebuildSearch(WithSessionCWD(t.Context(), b), req)
-	var refusal *rebuildSearchScopeRefusal
-	require.ErrorAs(t, err, &refusal)
-	require.Equal(t, ErrorCode("read_error"), refusal.code)
-	require.Contains(t, refusal.message, "catalog read failed")
+
+	t.Run("owned_path_refuses", func(t *testing.T) {
+		var req mcp.CallToolRequest
+		req.Params.Arguments = map[string]any{"repo": "a", "query": "name:Canonical"}
+		_, err := s.resolveRebuildSearch(WithSessionCWD(t.Context(), b), req)
+		var refusal *rebuildSearchScopeRefusal
+		require.ErrorAs(t, err, &refusal)
+		require.Equal(t, ErrorCode("read_error"), refusal.code)
+		require.Contains(t, refusal.message, "catalog read failed")
+	})
+	t.Run("unregistered_nested_worktree_stays_native", func(t *testing.T) {
+		require.Equal(t, "b", s.multiIndexer.RepoForFile(nested), "containment alone points to B")
+		ctx := WithSessionCWD(t.Context(), nested)
+		args := map[string]any{"repo": "a", "query": "name:Canonical", "assist": "off", "format": "json"}
+		baseline := callToolFrame(t, s, ctx, "search_symbols", args)
+		s.pinRebuildSearch = func(context.Context, string) (RebuildSnapshotPin, error) {
+			t.Fatal("an unregistered nested worktree must not pin Full")
+			return RebuildSnapshotPin{}, nil
+		}
+		require.Equal(t, baseline, callToolFrame(t, s, ctx, "search_symbols", args), "an unregistered nested worktree must keep the Native answer")
+	})
 }
 
 func TestRebuildSearchWithoutSelectionSkipsResolution(t *testing.T) {

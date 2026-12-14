@@ -752,7 +752,7 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	if c.rebuild != nil {
 		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) config.WorkspaceObservation) (func(), error) {
 			c.rebuild.configMutation.Lock()
-			next := c.rebuild.pairingWithPending(gc, workspaceConfig, nil)
+			next := c.rebuild.pairingWithPending(gc.ReposSnapshot(), workspaceConfig, nil)
 			for pair, err := range next {
 				if c.rebuild.pairings[pair] != nil {
 					continue

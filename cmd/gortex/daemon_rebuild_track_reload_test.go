@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zzet/gortex/internal/config"
+	"github.com/zzet/gortex/internal/graph/store_pebble"
 	"github.com/zzet/gortex/internal/indexer"
 	"go.uber.org/zap"
 )
@@ -174,6 +175,54 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 			require.Zero(t, pending)
 		})
 	}
+}
+
+func TestDaemonRebuildTrackRefreshesWorkspaceSnapshotAfterAdd(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	gc, rev := cm.Global(), cm.Revision()
+	routes := newDaemonRebuildRoutes(gc)
+	added := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(added, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+	routes.afterWorkspaceSnapshotForTest = sync.OnceFunc(func() {
+		require.NoError(t, gc.AddRepo(config.RepoEntry{Path: added, Name: "added"}))
+		require.Same(t, gc, cm.Global())
+		require.Equal(t, rev, cm.Revision(), "adding in place does not change the manager epoch")
+	})
+	release, err := routes.admitTrack(cm, config.RepoEntry{Path: t.TempDir(), Name: "unrelated"})
+	if release != nil {
+		defer release()
+	}
+	var refusal *config.RebuildPairingError
+	require.ErrorAs(t, err, &refusal, "Track must re-read config for the repository added after the snapshot")
+	require.Contains(t, err.Error(), "shared workspace")
+}
+
+func TestDaemonRebuildReindexRefusesPairingWithPendingTrack(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	pending := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(pending, ".gortex.yaml"), []byte("workspace: pending\n"), 0o600))
+	release, err := routes.admitTrack(cm, config.RepoEntry{Path: pending, Name: "pending"})
+	require.NoError(t, err)
+	defer release()
+	require.Len(t, cm.Global().ReposSnapshot(), 2, "the admitted Track has not registered yet")
+	_, err = routes.pin(t.Context(), f.a)
+	require.ErrorIs(t, err, store_pebble.ErrStaleBase)
+
+	require.NoError(t, os.WriteFile(filepath.Join(f.a, ".gortex.yaml"), []byte("workspace: pending\n"), 0o600))
+	cm.LoadWorkspaceConfigChecked("a", f.a, func(observed config.WorkspaceObservation) func() {
+		return routes.checkReindexWorkspace(cm, f.a, observed, zap.NewNop())
+	})
+	_, err = routes.pin(t.Context(), f.a)
+	var refusal *config.RebuildPairingError
+	require.ErrorAs(t, err, &refusal, "the reindex pairs with the pending Track and must refuse selected reads")
+	require.Contains(t, err.Error(), "shared workspace")
 }
 
 func requireRebuildMutationLocked(t *testing.T, rebuild *daemonRebuildRoutes) {
