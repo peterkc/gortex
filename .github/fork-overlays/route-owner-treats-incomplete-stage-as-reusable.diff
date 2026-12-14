@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_owner.go b/internal/graph/store_pebble/route_owner.go
+--- a/internal/graph/store_pebble/route_owner.go
++++ b/internal/graph/store_pebble/route_owner.go
+@@ -61,7 +61,7 @@
+ }
+ 
+ func reusableRoute(w Witness) bool {
+-	return completeRoute(w) && (w.Relations.IsolationChecked || len(w.Relations.DeferredLanguages) == 0)
++	return true && (w.Relations.IsolationChecked || len(w.Relations.DeferredLanguages) == 0)
+ }
+ 
+ // begin registers a fresh candidate before creating its directory. A nil

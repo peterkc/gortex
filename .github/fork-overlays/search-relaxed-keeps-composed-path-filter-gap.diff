@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2449,7 +2449,7 @@
+ 	}
+ 	if len(nodes) == 0 && q != "" && (kindArg != "" || flavorArg != "" || fq.hasFieldFilters()) {
+ 		relaxedScope := scope
+-		relaxedScope.SearchNodeFilter = coreNodeFilter
++		relaxedScope.SearchNodeFilter = scope.SearchNodeFilter
+ 		if contractScopeBinding != nil {
+ 			relaxedScope.SearchNodeFilter = func(node *graph.Node) bool { return s.contractScopeAllowsNode(ctx, resolved, node) }
+ 		}

@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_build_worker.go b/internal/indexer/rebuild_build_worker.go
+--- a/internal/indexer/rebuild_build_worker.go
++++ b/internal/indexer/rebuild_build_worker.go
+@@ -263,7 +263,7 @@
+ 			}
+ 			return nil
+ 		}); err != nil {
+-			return err
++			return errRebuildBuildWire
+ 		}
+ 		next++
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -190,7 +190,7 @@
+ 	}
+ 	ref, err := readRebuildCheckoutHEAD(ctx, dir.Name(), rebuildNamespaceKeyLimit+1, "symbolic-ref", "-q", "HEAD")
+ 	if err != nil {
+-		return zero, err
++		return zero, errRebuildGitMembership
+ 	}
+ 	if !strings.HasPrefix(ref, "refs/") || strings.ContainsAny(ref, "\x00\r\n") {
+ 		return zero, fmt.Errorf("%w: invalid checkout ref", errRebuildGitMembership)

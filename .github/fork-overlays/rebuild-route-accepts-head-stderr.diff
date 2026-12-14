@@ -1,0 +1,12 @@
+diff --git a/internal/indexer/rebuild_route.go b/internal/indexer/rebuild_route.go
+--- a/internal/indexer/rebuild_route.go
++++ b/internal/indexer/rebuild_route.go
+@@ -227,7 +227,7 @@
+ 		}
+ 		return "", err
+ 	}
+-	if stderr {
++	if false && stderr {
+ 		return "", fmt.Errorf("%w: Git wrote to stderr", errRebuildGitMembership)
+ 	}
+ 	value, ok := strings.CutSuffix(string(out), "\n")
