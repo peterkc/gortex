@@ -161,7 +161,7 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 	attribution := firstSearchAttribution{"a", "a"}
 	ready := "daemon: checked rebuild route ready"
 	nativeReady := `"msg":"daemon: warmup step complete","step":"workspace_backfill_after_derived"`
-	t.Run("L1", func(t *testing.T) {
+	t.Run("enable_disable_reenable", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		f.configure(t, false, false)
 		d := startFirstSearchDaemon(t, f.root, f.a, "switch")
@@ -202,7 +202,7 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 		}
 		d.stop(t)
 	})
-	t.Run("L2", func(t *testing.T) {
+	t.Run("scope_and_store_isolation", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		f.configure(t, false, false)
 		for _, repo := range []struct{ root, name, peer, callee, foreign string }{
@@ -364,7 +364,7 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 			})
 		}
 	})
-	t.Run("L3", func(t *testing.T) {
+	t.Run("moved_ref_and_recovery_refusals", func(t *testing.T) {
 		f := newSwitchFixture(t)
 		f.configure(t, true, false)
 		d := startFirstSearchDaemon(t, f.root, f.a, "identity")
