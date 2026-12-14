@@ -52,6 +52,8 @@ var (
 )
 
 type daemonRebuildRoute struct {
+	repo config.RepoEntry // last applied configuration, guarded by the selection lock
+
 	// The selection lock protects start/cancel. open serializes opening the
 	// same store across activations; mu publishes the result to search.
 	cancel      context.CancelFunc
@@ -75,7 +77,7 @@ func newDaemonRebuildRoutes(gc *config.GlobalConfig) *daemonRebuildRoutes {
 		if routes == nil {
 			routes = &daemonRebuildRoutes{selected: make(map[string]*daemonRebuildRoute)}
 		}
-		routes.selected[pathkey.CanonicalExistingRoot(entry.Path)] = &daemonRebuildRoute{}
+		routes.selected[pathkey.CanonicalExistingRoot(entry.Path)] = &daemonRebuildRoute{repo: entry}
 	}
 	return routes
 }
@@ -197,10 +199,18 @@ func (r *daemonRebuildRoutes) pairingWithPending(entries []rebuildPairingRepo, w
 	}
 	entries = append([]rebuildPairingRepo(nil), entries...)
 	r.mu.RLock()
+	seen := make(map[string]bool, len(entries))
 	for i := range entries {
 		entry := &entries[i]
 		entry.RebuildFull = entry.RebuildFull || r.selected[entry.root] != nil
+		seen[entry.root] = true
 		delete(byRoot, entry.root)
+	}
+	for root, route := range r.selected {
+		if !seen[root] && route.repo.Path != "" {
+			entries = append(entries, rebuildPairingRepo{route.repo, root})
+			delete(byRoot, root)
+		}
 	}
 	r.mu.RUnlock()
 	for _, pending := range byRoot {
@@ -225,7 +235,16 @@ func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.
 		}
 	}
 	pairs := r.pairingWithPending(entries, func(repo rebuildPairingRepo) config.WorkspaceObservation {
-		return observed[repo.Path]
+		value, read := observed[repo.Path]
+		if published, ok := cm.LookupPublishedWorkspaceForRoot(repo.root); ok {
+			if !read {
+				return published
+			}
+			if value.Err == nil {
+				value.Err = published.Err
+			}
+		}
+		return value
 	}, pending)
 	pair, err := firstRebuildPair(pairs, func(pair rebuildPair) bool { return pair.root == root || pair.peer == root })
 	if err != nil {
@@ -252,7 +271,7 @@ func (r *daemonRebuildRoutes) lockWorkspaceSnapshot(cm *config.ConfigManager, pa
 		gc, revision := cm.Global(), cm.Revision()
 		entries, observed := r.workspaceSnapshot(cm, gc, track)
 		var root string
-		if path != "" && len(entries) != 0 {
+		if path != "" && (len(entries) != 0 || r.hasSelection()) {
 			root = r.snapshotRoot(path)
 		}
 		if r.afterWorkspaceSnapshotForTest != nil {
@@ -289,7 +308,7 @@ func (r *daemonRebuildRoutes) workspaceSnapshot(cm *config.ConfigManager, gc *co
 	}
 	observed := make(map[string]config.WorkspaceObservation, len(r.snapshotRepos))
 	for _, repo := range r.snapshotRepos {
-		published, bound := cm.LookupPublishedWorkspace(config.ResolvePrefix(repo.RepoEntry), repo.Path)
+		published, bound := cm.LookupPublishedWorkspaceForRoot(repo.root)
 		if bound && !track {
 			continue
 		}
@@ -350,7 +369,7 @@ func (r *daemonRebuildRoutes) checkWorkspacePairing(cm *config.ConfigManager, en
 		if pathkey.EqualPaths(repo.root, root) {
 			return value
 		}
-		if published, ok := cm.LookupPublishedWorkspace(config.ResolvePrefix(repo.RepoEntry), repo.Path); ok {
+		if published, ok := cm.LookupPublishedWorkspaceForRoot(repo.root); ok {
 			return published
 		}
 		return observed[repo.Path]
@@ -449,10 +468,12 @@ func (r *daemonRebuildRoutes) applySelection(gc *config.GlobalConfig, logger *za
 	}
 	if next != nil {
 		for root, entry := range next.selected {
-			if r.selected[root] != nil {
+			if active := r.selected[root]; active != nil {
+				active.repo = entry.repo
 				continue
 			}
 			if retained := r.retained[root]; retained != nil {
+				retained.repo = entry.repo
 				entry = retained
 				delete(r.retained, root)
 			}
@@ -527,7 +548,8 @@ func (s *daemonState) startRegisteredRebuildRoute(ctx context.Context, root, pre
 }
 
 func (r *daemonRebuildRoutes) startRegistered(root, prefix string, loadErr error, mi *indexer.MultiIndexer, cm *config.ConfigManager, logger *zap.Logger) {
-	if !r.isSelected(pathkey.CanonicalExistingRoot(root)) {
+	key := pathkey.CanonicalExistingRoot(root)
+	if !r.isSelected(key) {
 		return
 	}
 	meta := mi.GetMetadata(prefix)
@@ -536,7 +558,7 @@ func (r *daemonRebuildRoutes) startRegistered(root, prefix string, loadErr error
 	case err != nil:
 	case meta == nil:
 		err = fmt.Errorf("repository metadata missing for %q", prefix)
-	case !pathkey.EqualPaths(root, meta.RootPath):
+	case !pathkey.EqualPaths(key, pathkey.CanonicalExistingRoot(meta.RootPath)):
 		err = fmt.Errorf("registered root %q does not match", meta.RootPath)
 	default:
 		ctx := r.lifetime

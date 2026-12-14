@@ -32,6 +32,8 @@ type ConfigManager struct {
 	// still gets gitignore-respecting behaviour.
 	workspacePaths  map[string]string
 	workspaceErrors map[string]error
+	workspaceRoots  map[string]string // prefix → canonical root key
+	workspaceOwners map[string]string // canonical root key → last publishing prefix
 	mu              sync.RWMutex
 	// revision is a monotonically increasing epoch for immutable views built
 	// from global and per-repo config. Readers can cache those views and pay
@@ -71,6 +73,8 @@ func NewConfigManager(globalPath string) (*ConfigManager, error) {
 		workspace:       make(map[string]*Config),
 		workspacePaths:  make(map[string]string),
 		workspaceErrors: make(map[string]error),
+		workspaceRoots:  make(map[string]string),
+		workspaceOwners: make(map[string]string),
 		logger:          zap.NewNop(),
 		excludeCache:    newExcludeCache(),
 	}
@@ -166,7 +170,8 @@ type WorkspaceObservation struct {
 // release function runs after publishing the candidate.
 func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry) WorkspaceObservation) (func(), error)) error {
 	cm.mu.Lock()
-	path := cm.global.ConfigPath()
+	previous := cm.global
+	path := previous.ConfigPath()
 	known := make(map[string]string, len(cm.workspacePaths))
 	for prefix, repoPath := range cm.workspacePaths {
 		known[prefix] = repoPath
@@ -213,14 +218,21 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 	}
 
 	if check != nil {
-		for _, entry := range fresh.ReposSnapshot() {
-			root := pathkey.CanonicalExistingRoot(entry.Path)
-			if observed, ok := byRoot[root]; ok {
-				byRoot[entry.Path] = observed
-				continue
+		entries := fresh.ReposSnapshot()
+		for _, entry := range previous.ReposSnapshot() {
+			if entry.RebuildFull {
+				entries = append(entries, entry)
 			}
-			cfg, readErr := cm.readWorkspaceConfig(ResolvePrefix(entry), entry.Path)
-			byRoot[entry.Path] = WorkspaceObservation{Config: cfg, Err: readErr}
+		}
+		for _, entry := range entries {
+			root := pathkey.CanonicalExistingRoot(entry.Path)
+			observed, ok := byRoot[root]
+			if !ok {
+				cfg, readErr := cm.readWorkspaceConfig(ResolvePrefix(entry), entry.Path)
+				observed = WorkspaceObservation{Config: cfg, Err: readErr}
+				byRoot[root] = observed
+			}
+			byRoot[entry.Path] = observed
 		}
 		release, err := check(fresh, func(entry RepoEntry) WorkspaceObservation { return byRoot[entry.Path] })
 		if err != nil {
@@ -293,9 +305,10 @@ func (cm *ConfigManager) PrepareWorkspaceConfig(repoPrefix, repoPath string, loo
 	}
 	cm.excludeCache.forgetChain(repoPath)
 	cfg := cm.repoConfig(repoPrefix, workspace, repoPath, lookup)
+	root := workspaceRootKey(repoPath)
 	return cfg, func(prefix string) {
 		// Publish the same snapshot used to build cfg, even after a rekey.
-		cm.publishPreparedWorkspaceConfig(prefix, repoPath, workspace, readErr)
+		cm.publishPreparedWorkspaceConfig(prefix, repoPath, root, workspace, readErr)
 	}
 }
 
@@ -364,13 +377,28 @@ func (cm *ConfigManager) publishWorkspaceConfig(repoPrefix, repoPath string, cfg
 	// reindexed, or refreshed — re-discover where its git root is rather
 	// than trusting a shape memoized before the repo existed in this form.
 	cm.excludeCache.forgetChain(repoPath)
-	cm.publishPreparedWorkspaceConfig(repoPrefix, repoPath, cfg, readErr)
+	cm.publishPreparedWorkspaceConfig(repoPrefix, repoPath, workspaceRootKey(repoPath), cfg, readErr)
 }
 
-func (cm *ConfigManager) publishPreparedWorkspaceConfig(repoPrefix, repoPath string, cfg *Config, readErr error) {
+func workspaceRootKey(repoPath string) string {
+	if repoPath == "" {
+		return ""
+	}
+	return pathkey.IdentityKey(pathkey.CanonicalExistingRoot(repoPath))
+}
+
+func (cm *ConfigManager) publishPreparedWorkspaceConfig(repoPrefix, repoPath, root string, cfg *Config, readErr error) {
 	cm.mu.Lock()
 	cm.setWorkspaceErrorLocked(repoPrefix, readErr)
 	changed := false
+	if root != "" {
+		prior := cm.workspaceRoots[repoPrefix]
+		if prior != root && cm.workspaceOwners[prior] == repoPrefix {
+			delete(cm.workspaceOwners, prior)
+		}
+		cm.workspaceRoots[repoPrefix] = root
+		cm.workspaceOwners[root] = repoPrefix
+	}
 	if repoPath != "" && cm.workspacePaths[repoPrefix] != repoPath {
 		cm.workspacePaths[repoPrefix] = repoPath
 		changed = true
@@ -422,6 +450,18 @@ func (cm *ConfigManager) LookupPublishedWorkspace(prefix, repoPath string) (Work
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 	if path, ok := cm.workspacePaths[prefix]; !ok || path != repoPath {
+		return WorkspaceObservation{}, false
+	}
+	return WorkspaceObservation{Config: cm.workspace[prefix], Err: cm.workspaceErrors[prefix]}, true
+}
+
+// LookupPublishedWorkspaceForRoot is a memory-only lookup. The caller supplies
+// its already canonicalized root; the publication may use a different prefix.
+func (cm *ConfigManager) LookupPublishedWorkspaceForRoot(root string) (WorkspaceObservation, bool) {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	prefix, ok := cm.workspaceOwners[pathkey.IdentityKey(root)]
+	if !ok {
 		return WorkspaceObservation{}, false
 	}
 	return WorkspaceObservation{Config: cm.workspace[prefix], Err: cm.workspaceErrors[prefix]}, true

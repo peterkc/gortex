@@ -178,6 +178,112 @@ func TestDaemonRebuildStartRegisteredHonorsDaemonCancellation(t *testing.T) {
 	require.Nil(t, start, "a cancelled daemon must not start a checked route")
 }
 
+func TestDaemonRebuildPairingRetainsPublishedAliasObservation(t *testing.T) {
+	for _, arm := range []string{"alias", "alternate_prefix"} {
+		t.Run(arm, func(t *testing.T) {
+			f := newSwitchFixture(t)
+			root, prefix := f.b, "b"
+			if arm == "alias" {
+				f.b = filepath.Join(f.root, "alias-b")
+				require.NoError(t, os.Symlink(root, f.b))
+			} else {
+				prefix = "b@alternate"
+			}
+			f.configure(t, true, false)
+			cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+			require.NoError(t, err)
+			routes := newDaemonRebuildRoutes(cm.Global())
+			logger := zap.NewNop()
+			check := func(entry config.RepoEntry, value func() config.WorkspaceObservation) {
+				routes.checkWorkspacePairing(cm, entry, value, logger, nil)()
+			}
+			a := config.RepoEntry{Path: f.a, Name: "a"}
+			check(a, func() config.WorkspaceObservation { return config.WorkspaceObservation{} })
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+			cm.LoadWorkspaceConfig(prefix, root)
+			check(config.RepoEntry{Path: root, Name: prefix}, func() config.WorkspaceObservation { return cm.PublishedWorkspace(prefix, root) })
+			_, err = routes.pin(t.Context(), f.a)
+			require.ErrorIs(t, err, errors.ErrUnsupported)
+			check(a, func() config.WorkspaceObservation { return config.WorkspaceObservation{} })
+			_, err = routes.pin(t.Context(), f.a)
+			require.ErrorIs(t, err, errors.ErrUnsupported, "a peer recheck must keep the published pairing")
+		})
+	}
+}
+
+func TestDaemonRebuildStartRegisteredAcceptsCanonicalAlias(t *testing.T) {
+	startupPublicationEnv(t)
+	f := newSwitchFixture(t)
+	root := f.a
+	f.a = filepath.Join(f.root, "alias-a")
+	require.NoError(t, os.Symlink(root, f.a))
+	f.configure(t, true, false)
+	logger := zap.NewNop()
+	state, err := buildDaemonState(logger)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		state.rebuild.stop(logger)
+		require.NoError(t, state.shared.Close())
+	})
+	_, err = state.multiIndexer.TrackRepoCtx(t.Context(), config.RepoEntry{Path: f.a, Name: "a"})
+	require.NoError(t, err)
+	require.Equal(t, f.a, state.multiIndexer.GetMetadata("a").RootPath, "the live registration keeps the alias")
+	state.rebuild.lifetime = t.Context()
+	state.rebuild.startRegistered(root, "a", nil, state.multiIndexer, state.configManager, logger)
+	state.rebuild.mu.RLock()
+	start := state.rebuild.selected[root].cancel
+	state.rebuild.mu.RUnlock()
+	require.NotNil(t, start, "a cleared canonical key must start its registered alias")
+}
+
+func TestDaemonRebuildReloadRefusesNewPairWhileRemoving(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	applied := false
+	c := &realController{configManager: cm, lifecycle: &indexer.CheckoutLifecycle{}, rebuild: routes, logger: zap.NewNop(),
+		applyReloadForTest: func(context.Context) (indexer.ReloadResult, error) {
+			applied = true
+			return indexer.ReloadResult{}, errors.New("injected application failure")
+		}}
+	f.configure(t, false, true)
+	fresh, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	removed, err := fresh.Global().RemoveRepoAndSaveIfPresent(f.a)
+	require.NoError(t, err)
+	require.True(t, removed)
+	_, err = c.Reload(t.Context())
+	require.ErrorIs(t, err, errors.ErrUnsupported, "a removed but still-selected root must reject the new pairing before apply")
+	require.False(t, applied)
+	require.True(t, routes.isSelected(f.a))
+	require.NotNil(t, cm.Global().FindRepoByPath(f.a))
+}
+
+func TestDaemonRebuildTrackSeesConcurrentPublishedWorkspaceError(t *testing.T) {
+	f := newSwitchFixture(t)
+	f.configure(t, true, false)
+	path := filepath.Join(f.a, ".gortex.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("workspace: a\n"), 0o600))
+	cm, err := config.NewConfigManager(config.DefaultGlobalConfigPath())
+	require.NoError(t, err)
+	cm.LoadWorkspaceConfig("a", f.a)
+	routes := newDaemonRebuildRoutes(cm.Global())
+	routes.afterWorkspaceSnapshotForTest = sync.OnceFunc(func() {
+		revision := cm.Revision()
+		require.NoError(t, os.WriteFile(path, []byte("workspace: ["), 0o600))
+		cm.LoadWorkspaceConfig("a", f.a)
+		require.Equal(t, revision, cm.Revision(), "only the published read error changed")
+	})
+	release, err := routes.admitTrack(cm, config.RepoEntry{Path: t.TempDir(), Name: "third"})
+	if release != nil {
+		defer release()
+	}
+	require.ErrorIs(t, err, errors.ErrUnsupported, "Track must not miss a published read error after the snapshot")
+	require.Contains(t, err.Error(), path)
+}
+
 func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 	for _, arm := range []string{"disable_during_track", "track_first", "reload_first", "reload_check_first"} {
 		t.Run(arm, func(t *testing.T) {

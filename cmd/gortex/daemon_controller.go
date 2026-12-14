@@ -757,7 +757,9 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 			repos := canonicalPairingRepos(entries)
 			c.rebuild.configMutation.Lock()
 			next := c.rebuild.pairingWithPending(repos, func(repo rebuildPairingRepo) config.WorkspaceObservation {
-				return workspaceConfig(repo.RepoEntry)
+				entry := repo.RepoEntry
+				entry.Path = repo.root
+				return workspaceConfig(entry)
 			}, nil)
 			pair, err := firstRebuildPair(next, func(pair rebuildPair) bool { return c.rebuild.pairings[pair] == nil })
 			if err != nil {
