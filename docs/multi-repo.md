@@ -23,6 +23,13 @@ instead of the regular index's answer. While Full is enabled, tracking a
 repository with a shared workspace or a `cross_workspace_deps` pairing is
 refused until Full is disabled on the selected repository.
 
+While a repository opts in, a broad request that the regular index answers can
+still return that repository's rows. Such a reply carries one extra key,
+`index_backend: native` (one comment or text line in text and diagram
+formats), so a client can tell those rows did not come from the checked Full
+index. Rows from editor buffers pushed with `overlay_push` do not add the key:
+they are client-pushed content, not stored-index rows.
+
 ## Workspace boundary
 
 Every node and contract is keyed on a **workspace slug**, which is the hard graph boundary for cross-repo work.
