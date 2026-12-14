@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -734,7 +734,7 @@
+ // accessor instead of calling Graph directly so the batched-fetch
+ // invariant holds.
+ func (c *Context) outEdges(nodeID string) []*graph.Edge {
+-	nodeID = c.graphNodeID(nodeID)
++	nodeID = nodeID + ""
+ 	if c.outEdgeCache != nil {
+ 		if edges, ok := c.outEdgeCache[nodeID]; ok {
+ 			return edges

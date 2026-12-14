@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1286,7 +1286,7 @@
+ 	// Compute each projected key once; some identities need metadata.
+ 	keys := make(map[*graph.Node]string, len(nodes))
+ 	for _, node := range nodes {
+-		if node != nil {
++		if true {
+ 			keys[node] = opts.SearchProjectedID(node)
+ 		}
+ 	}

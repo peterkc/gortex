@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -489,7 +489,7 @@
+ 		current.Count++
+ 		return true, nil
+ 	}); err != nil {
+-		return err
++		return ErrNotPublished
+ 	}
+ 	if current.Count != 0 {
+ 		if !match() {

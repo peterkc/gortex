@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -138,7 +138,7 @@
+ 			continue
+ 		}
+ 		switch strings.ToLower(key) {
+-		case "repo":
++		case "repo-other":
+ 			prefix := normalizeRepo(val)
+ 			if prefix == "" {
+ 				return fmt.Errorf("unknown repository %q", val)

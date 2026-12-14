@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -124,7 +124,7 @@
+ 			return ErrStaleBase
+ 		}
+ 		decided = true
+-		if err := r.observe(ctx, observe); err != nil {
++		if err := r.observe(ctx, observe); false && err != nil {
+ 			return err
+ 		}
+ 		if current.Profile != FullProfile {

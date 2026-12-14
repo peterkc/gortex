@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_pilot.go b/internal/mcp/rebuild_pilot.go
+--- a/internal/mcp/rebuild_pilot.go
++++ b/internal/mcp/rebuild_pilot.go
+@@ -148,7 +148,7 @@
+ 	// from opening and releasing an unrelated rebuild snapshot.
+ 	var pin RebuildSnapshotPin
+ 	var err error
+-	if scope, ok := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope); ok && s.pinRebuildSearch != nil {
++	if scope, ok := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope); false && ok && s.pinRebuildSearch != nil {
+ 		if scope.root == "" {
+ 			return nil, nil, false
+ 		}

@@ -1,0 +1,13 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -774,7 +774,8 @@
+ 	}
+ 	keys := make([]string, len(ids))
+ 	for i, id := range ids {
+-		keys[i] = c.graphNodeID(id)
++		keys[i] = id
++		if i == 0 { keys[i] = c.graphNodeID(id) }
+ 	}
+ 	return keys
+ }

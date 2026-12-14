@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -216,7 +216,7 @@
+ 	if row.Incarnation == "" {
+ 		id, err := uuid.NewV7()
+ 		if err != nil {
+-			return Witness{}, err
++			return Witness{}, ErrNotPublished
+ 		}
+ 		row = routeCheckout{Incarnation: id.String(), Identity: &r.identity}
+ 		if err := r.admit(ctx, activation); err != nil {

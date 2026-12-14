@@ -1,0 +1,13 @@
+diff --git a/cmd/gortex/daemon_rebuild.go b/cmd/gortex/daemon_rebuild.go
+--- a/cmd/gortex/daemon_rebuild.go
++++ b/cmd/gortex/daemon_rebuild.go
+@@ -62,7 +62,8 @@
+ 	if entry == nil || ctx.Err() != nil {
+ 		return
+ 	}
+-	entry.start.Do(func() {
++	var again sync.Once
++	again.Do(func() {
+ 		r.workers.Go(func() {
+ 			route, exe, leases, err := openDaemonRebuildRoute(ctx, root)
+ 			entry.mu.Lock()

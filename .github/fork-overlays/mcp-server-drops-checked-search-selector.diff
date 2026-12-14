@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/server.go b/internal/mcp/server.go
+--- a/internal/mcp/server.go
++++ b/internal/mcp/server.go
+@@ -1997,7 +1997,7 @@
+ 		s.pinRebuildSnapshot = o.PinRebuildSnapshot
+ 		s.pinRebuildAllowsPilot = o.PinRebuildAllowsPilot
+ 		s.pinRebuildSearch = o.PinRebuildSearch
+-		s.isRebuildSearchSelected = o.IsRebuildSearchSelected
++		s.isRebuildSearchSelected = nil
+ 		s.multiIndexer = o.MultiIndexer
+ 		s.configManager = o.ConfigManager
+ 		s.lifecycle = o.CheckoutLifecycle

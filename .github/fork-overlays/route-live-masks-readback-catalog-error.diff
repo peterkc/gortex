@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -359,7 +359,7 @@
+ func (r *LiveRoute) checkSwitchReadback(ctx context.Context, b *routeBuild) (bool, error) {
+ 	row, err := b.owner.lookup()
+ 	if err != nil {
+-		return false, err
++		return false, ErrStaleBase
+ 	}
+ 	switch row.Serving {
+ 	case b.locator:

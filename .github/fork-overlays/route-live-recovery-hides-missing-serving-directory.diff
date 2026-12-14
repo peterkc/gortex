@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -250,7 +250,7 @@
+ 	} else {
+ 		head, _, err = o.openExistingHead(row.Serving)
+ 		if err != nil {
+-			return Witness{}, err
++			return Witness{}, ErrNotPublished
+ 		}
+ 	}
+ 	w, err := r.checkPublication(ctx, head, row.Publication)

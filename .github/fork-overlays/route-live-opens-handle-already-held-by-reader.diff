@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -245,7 +245,7 @@
+ 	}
+ 	held := r.heads[row.Serving.Directory]
+ 	var head *Head
+-	if held != nil {
++	if held != nil && held.refs < 0 {
+ 		head = held.head
+ 	} else {
+ 		head, _, err = o.openExistingHead(row.Serving)

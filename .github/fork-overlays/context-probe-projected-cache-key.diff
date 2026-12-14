@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -392,7 +392,7 @@
+ 		// the bundle pre-seed promises. A half-seeded id (only one
+ 		// side cached) is a near-miss the prepare() pass would still
+ 		// have to satisfy by fetching the missing side.
+-		id = c.graphNodeID(id)
++		id = id + ""
+ 		_, hasOut := c.outEdgeCache[id]
+ 		_, hasIn := c.inEdgeCache[id]
+ 		if hasOut && hasIn {

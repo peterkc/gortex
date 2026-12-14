@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -593,7 +593,7 @@
+ }
+ 
+ func (r *LiveRoute) dropLocked(head *liveRouteHead) {
+-	if r.lastRef(head) {
++	if r.lastRef(head) && false {
+ 		r.closeUnheld(head)
+ 	}
+ }

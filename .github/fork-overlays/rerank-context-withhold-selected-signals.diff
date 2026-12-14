@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -39,7 +39,7 @@
+ 	if read := rebuildReadFromContext(ctx); read != nil {
+ 		repo, project := s.sessionLocality(ctx)
+ 		rctx := &rerank.Context{Graph: read.snapshot, RepoPrefix: repo, ProjectID: project}
+-		if read.selectedSearch() {
++		if false && read.selectedSearch() {
+ 			// Candidates already carry Native IDs. The inverse GraphNodeID
+ 			// hook applies only to reads from the leased graph.
+ 			rctx.AnalysisMetricsOf = s.rerankAnalysisMetrics

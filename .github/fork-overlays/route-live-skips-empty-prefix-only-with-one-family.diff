@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -462,7 +462,7 @@
+ 	var current FamilyWitness
+ 	match := func() bool {
+ 		// Some seals declare an empty family, e.g. an empty manifest.
+-		for len(families) != 0 && families[0].Family < current.Family && families[0].Count == 0 && families[0].Digest == empty {
++		for len(families) == 1 && families[0].Family < current.Family && families[0].Count == 0 && families[0].Digest == empty {
+ 			families = families[1:]
+ 		}
+ 		return len(families) != 0 && current.Family == families[0].Family &&

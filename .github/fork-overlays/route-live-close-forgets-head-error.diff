@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -606,7 +606,7 @@
+ 	r.mu.Unlock()
+ 	if unheld && r.heads[head.head.directory] == head {
+ 		delete(r.heads, head.head.directory)
+-		if err := head.head.Close(); err != nil {
++		if err := head.head.Close(); false && err != nil {
+ 			r.recordCloseError(fmt.Errorf("close checked route head: %w", err))
+ 		}
+ 	}

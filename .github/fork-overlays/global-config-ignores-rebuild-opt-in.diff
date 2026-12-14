@@ -1,0 +1,12 @@
+diff --git a/internal/config/global.go b/internal/config/global.go
+--- a/internal/config/global.go
++++ b/internal/config/global.go
+@@ -38,7 +38,7 @@
+ 	// RebuildFull tells the daemon to serve repo-scoped symbol search for this
+ 	// checkout from its checked Full head. The daemon reads it only at startup.
+ 	// Non-daemon servers ignore it.
+-	RebuildFull bool `mapstructure:"rebuild_full" yaml:"rebuild_full,omitempty"`
++	RebuildFull bool `mapstructure:"rebuild_disabled" yaml:"rebuild_disabled,omitempty"`
+ 	// Exclude adds repo-specific ignore patterns layered on top of the
+ 	// global Exclude list (gitignore semantics).
+ 	Exclude []string `mapstructure:"exclude" yaml:"exclude,omitempty"`

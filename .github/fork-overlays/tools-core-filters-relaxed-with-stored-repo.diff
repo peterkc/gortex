@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2455,7 +2455,7 @@
+ 		}
+ 		relaxedScope.SearchPathPrefixes = nil
+ 		relaxedScope.SymbolSearchStats = nil
+-		relaxed := filterNodes(searchSymbolsScopedContext(ctx, requestEngine, q, fetchLimit, relaxedScope), resolved.RepoAllow)
++		relaxed := filterNodes(searchSymbolsScopedContext(ctx, requestEngine, q, fetchLimit, relaxedScope), allowed)
+ 		if err := ctx.Err(); err != nil {
+ 			return nil, err
+ 		}

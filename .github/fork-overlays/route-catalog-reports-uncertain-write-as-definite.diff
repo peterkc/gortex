@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_catalog.go b/internal/graph/store_pebble/route_catalog.go
+--- a/internal/graph/store_pebble/route_catalog.go
++++ b/internal/graph/store_pebble/route_catalog.go
+@@ -212,7 +212,7 @@
+ 		return err
+ 	}
+ 	if err := c.set(routeCatalogKey(checkout), raw, pebble.Sync); err != nil {
+-		return &routeSwitchWriteError{err}
++		return err
+ 	}
+ 	return nil
+ }

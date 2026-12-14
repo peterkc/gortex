@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -309,7 +309,7 @@
+ 		if identityErr != nil {
+ 			return identityErr
+ 		}
+-		if err := retain(); err != nil {
++		if err := retain(); false && err != nil {
+ 			return err
+ 		}
+ 		if err := r.admit(ctx, activation); err != nil {

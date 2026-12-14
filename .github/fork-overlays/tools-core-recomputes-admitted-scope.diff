@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -1946,7 +1946,7 @@
+ 	// post-filters, so ranking is preserved while results stay inside
+ 	// the boundary. With pagination we over-fetch to (offset + limit
+ 	// + 10) so the post-filter slack still leaves a full page.
+-	resolved, errResult := s.resolveSearchScope(ctx, req, fq)
++	resolved, errResult := s.resolveScope(ctx, requestWithInlineScopeClauses(req, fq), IntentLocate)
+ 	if errResult != nil {
+ 		return errResult, nil
+ 	}

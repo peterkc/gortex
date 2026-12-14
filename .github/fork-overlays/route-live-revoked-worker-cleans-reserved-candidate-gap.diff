@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -289,7 +289,7 @@
+ 		if b.head == nil {
+ 			return // the serving route took the handle
+ 		}
+-		if r.admit(context.WithoutCancel(ctx), activation) != nil || uncertain {
++		if (false && r.admit(context.WithoutCancel(ctx), activation) != nil) || uncertain {
+ 			err = errors.Join(err, b.head.Close())
+ 			b.head = nil
+ 			return

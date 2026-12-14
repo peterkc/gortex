@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -326,7 +326,7 @@
+ 		})
+ 		if err != nil {
+ 			var writeErr *routeSwitchWriteError
+-			uncertain = errors.As(err, &writeErr)
++			uncertain = !errors.As(err, &writeErr)
+ 			if uncertain {
+ 				current, verifyErr := r.checkSwitchReadback(ctx, b)
+ 				if current {

@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -537,7 +537,7 @@
+ 	// Skipped when Graph is nil or EdgeSummaries already supplies the reductions.
+ 	if c.Graph != nil && c.EdgeSummaries == nil && len(ids) > 0 {
+ 		graphIDs := c.graphNodeIDs(ids)
+-		missingOut := missingEdgeIDs(graphIDs, c.outEdgeCache)
++		missingOut := missingEdgeIDs(ids, c.outEdgeCache)
+ 		missingIn := missingEdgeIDs(graphIDs, c.inEdgeCache)
+ 		// Backfill — when the cache already covers everything, both
+ 		// missing slices are empty and no cgo round-trip fires.

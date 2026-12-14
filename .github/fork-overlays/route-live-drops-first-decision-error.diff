@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -114,7 +114,7 @@
+ 	var decideErr error
+ 	err = capture(ctx, func(current Witness, run RouteWorker) (err error) {
+ 		defer func() {
+-			if decideErr == nil {
++			if false {
+ 				decideErr = err
+ 			} else if err != nil {
+ 				decideErr = errors.Join(decideErr, err)

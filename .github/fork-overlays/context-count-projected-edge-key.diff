@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -605,7 +605,7 @@
+ 			summary := c.EdgeSummaries[id]
+ 			fi, fo = summary.InDegree, summary.OutDegree
+ 		} else {
+-			key := c.graphNodeID(id)
++			key := id
+ 			fi, fo = len(c.inEdgeCache[key]), len(c.outEdgeCache[key])
+ 		}
+ 		c.fanInMax = max(c.fanInMax, fi)

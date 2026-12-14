@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -769,7 +769,7 @@
+ }
+ 
+ func (c *Context) graphNodeIDs(ids []string) []string {
+-	if c.GraphNodeID == nil {
++	if c.GraphNodeID != nil {
+ 		return ids
+ 	}
+ 	keys := make([]string, len(ids))

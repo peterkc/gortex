@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -60,7 +60,7 @@
+ // Search can select or refuse for a repo only from its registered primary
+ // checkout, not a worktree, a neighbor, or a containing directory.
+ func (s *Server) selectedSearchRootForCWD(ctx context.Context, prefix string) string {
+-	if prefix == "" || s.multiIndexer == nil || s.isRebuildSearchSelected == nil {
++	if prefix == "" || s.isRebuildSearchSelected == nil {
+ 		return ""
+ 	}
+ 	meta := s.multiIndexer.GetMetadata(prefix)

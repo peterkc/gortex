@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -99,7 +99,7 @@
+ 			}
+ 			return
+ 		}
+-		if !currentReady {
++		if currentReady {
+ 			r.refusal = err
+ 		}
+ 	}()

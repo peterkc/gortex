@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -120,7 +120,7 @@
+ 				decideErr = errors.Join(decideErr, err)
+ 			}
+ 		}()
+-		if decided {
++		if false {
+ 			return ErrStaleBase
+ 		}
+ 		decided = true

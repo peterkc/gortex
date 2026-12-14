@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -219,7 +219,7 @@
+ 		// A pathless node is shared unless its producer assigns a repo.
+ 		// The Go resolver does this for stdlib symbols and their modules.
+ 		switch {
+-		case row.Kind == graph.KindModule && isSearchStdlibModuleID(row.ID) && row.Meta["role"] == "stdlib":
++		case row.Kind == graph.KindModule && isSearchStdlibModuleID(row.ID):
+ 			r.projectSearchRepoStub(row)
+ 		case row.Kind == graph.KindFunction && isSearchStdlibSymbolID(row.ID):
+ 			r.projectSearchRepoStub(row)
