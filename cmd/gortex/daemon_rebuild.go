@@ -166,7 +166,12 @@ func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.
 		}
 	}
 	for selected, err := range r.pairingWithPending(gc, func(repo config.RepoEntry) *config.Config {
-		return cm.LastGoodWorkspace(config.ResolvePrefix(repo), repo.Path)
+		if cfg := cm.LastGoodWorkspace(config.ResolvePrefix(repo), repo.Path); cfg != nil {
+			return cfg
+		}
+		// Reload can publish a repository before its workspace is cached.
+		cfg, _ := config.ParseWorkspaceFile(filepath.Join(repo.Path, ".gortex.yaml"))
+		return cfg
 	}, pending) {
 		return nil, fmt.Errorf("disable rebuild_full for %q before tracking %q: %w", selected, entry.Path, err)
 	}

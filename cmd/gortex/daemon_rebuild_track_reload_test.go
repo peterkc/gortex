@@ -34,8 +34,11 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 				return root
 			}
 			tracked := makeRepo("track")
-			if arm != "disable_during_track" {
+			switch arm {
+			case "track_first":
 				require.NoError(t, os.WriteFile(filepath.Join(tracked, ".gortex.yaml"), []byte("workspace: a\n"), 0o600))
+			case "reload_first":
+				require.NoError(t, os.WriteFile(filepath.Join(tracked, ".gortex.yaml"), []byte("workspace: shared-track\n"), 0o600))
 			}
 			logger := zap.NewNop()
 			state, err := buildDaemonState(logger)
@@ -78,13 +81,21 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 			}
 			if arm == "reload_first" {
 				f.configure(t, true, false)
+				newFull := makeRepo("new-full")
+				require.NoError(t, os.WriteFile(filepath.Join(newFull, ".gortex.yaml"), []byte("workspace: shared-track\n"), 0o600))
 				path := config.DefaultGlobalConfigPath()
 				data, err := os.ReadFile(path)
 				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(path, append(data, fmt.Sprintf("  - path: %q\n    name: other\n", blocked)...), 0o600))
+				data = append(data, fmt.Sprintf("  - path: %q\n    name: other\n  - path: %q\n    name: new-full\n    rebuild_full: true\n", blocked, newFull)...)
+				require.NoError(t, os.WriteFile(path, data, 0o600))
 				reload()
 				awaitTrackReload(t, entered)
-				require.True(t, state.configManager.Global().ReposSnapshot()[0].RebuildFull)
+				configured := state.configManager.Global().FindRepoByPath(newFull)
+				require.NotNil(t, configured, "reload has published the selected repository")
+				require.True(t, configured.RebuildFull)
+				require.Empty(t, configured.Workspace, "pairing is declared only in the repository file")
+				require.Nil(t, state.multiIndexer.GetMetadata("new-full"), "reload has not registered the selected repository yet")
+				require.Nil(t, state.configManager.LastGoodWorkspace("new-full", newFull), "the selected repository workspace is not cached yet")
 				track()
 				body := awaitTrackReload(t, trackReply)
 				require.Contains(t, string(body), "unsupported", "pairing track must refuse while reload is still applying")
@@ -93,6 +104,7 @@ func TestDaemonRebuildTrackReloadAdmission(t *testing.T) {
 				require.NoError(t, awaitTrackReload(t, reloadReply))
 				require.Nil(t, state.multiIndexer.GetMetadata("track"))
 				require.NotNil(t, state.multiIndexer.GetMetadata("other"))
+				require.NotNil(t, state.multiIndexer.GetMetadata("new-full"))
 			} else {
 				track()
 				awaitTrackReload(t, entered)
