@@ -747,16 +747,16 @@ func (c *realController) Reload(ctx context.Context) (json.RawMessage, error) {
 	if c.configManager == nil {
 		return nil, fmt.Errorf("config manager not initialized")
 	}
-	var check func(*config.GlobalConfig, func(config.RepoEntry) *config.Config) error
+	var check func(*config.GlobalConfig, func(config.RepoEntry) *config.Config) (func(), error)
 	if c.rebuild != nil {
-		c.rebuild.configMutation.Lock()
-		defer c.rebuild.configMutation.Unlock()
-		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) *config.Config) error {
-			for root, err := range rebuildPairingRefusals(gc, workspaceConfig) {
+		check = func(gc *config.GlobalConfig, workspaceConfig func(config.RepoEntry) *config.Config) (func(), error) {
+			c.rebuild.configMutation.Lock()
+			for root, err := range c.rebuild.pairingWithPending(gc, workspaceConfig, nil) {
+				c.rebuild.configMutation.Unlock()
 				c.logger.Warn("daemon: checked rebuild reload refused", zap.String("root", root), zap.Error(err))
-				return err
+				return nil, err
 			}
-			return nil
+			return c.rebuild.configMutation.Unlock, nil
 		}
 	}
 	if err := c.configManager.ReloadChecked(check); err != nil {

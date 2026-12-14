@@ -151,8 +151,9 @@ func (cm *ConfigManager) Reload() error {
 }
 
 // ReloadChecked validates the same candidate workspace configs that Reload
-// will publish. The callback runs without the manager lock.
-func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry) *Config) error) error {
+// will publish. The callback runs without the manager lock. A returned
+// release function runs after publishing the candidate.
+func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry) *Config) (func(), error)) error {
 	cm.mu.Lock()
 	path := cm.global.ConfigPath()
 	known := make(map[string]string, len(cm.workspacePaths))
@@ -198,14 +199,18 @@ func (cm *ConfigManager) ReloadChecked(check func(*GlobalConfig, func(RepoEntry)
 	}
 
 	if check != nil {
-		if err := check(fresh, func(entry RepoEntry) *Config {
+		release, err := check(fresh, func(entry RepoEntry) *Config {
 			if cfg, ok := byRoot[pathkey.CanonicalExistingRoot(entry.Path)]; ok {
 				return cfg
 			}
 			cfg, _ := cm.readWorkspaceConfig(ResolvePrefix(entry), entry.Path)
 			return cfg
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if release != nil {
+			defer release()
 		}
 	}
 

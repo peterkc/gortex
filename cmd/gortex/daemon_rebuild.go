@@ -20,9 +20,10 @@ import (
 )
 
 type daemonRebuildRoutes struct {
-	// Track (including detached MCP work) and reload serialize changes to
-	// the same configured pairing set. Search never takes this lock.
+	// configMutation serializes the configure/pending membership check.
+	// Neither indexing nor applying a published reload holds this lock.
 	configMutation sync.Mutex
+	pendingTracks  map[*pendingRebuildTrack]bool
 	mu             sync.RWMutex
 	selected       map[string]*daemonRebuildRoute
 	retained       map[string]*daemonRebuildRoute // Disabled owners can still have readers.
@@ -122,27 +123,62 @@ func rebuildPairingRefusals(gc *config.GlobalConfig, workspaceConfig func(config
 	return refused
 }
 
+type pendingRebuildTrack struct {
+	entry     config.RepoEntry
+	workspace *config.Config
+}
+
+// pairingWithPending includes admitted tracks only for checking, not for
+// publication. The caller holds configMutation.
+func (r *daemonRebuildRoutes) pairingWithPending(gc *config.GlobalConfig, workspace func(config.RepoEntry) *config.Config, extra *pendingRebuildTrack) map[string]error {
+	entries := gc.ReposSnapshot()
+	byRoot := make(map[string]*pendingRebuildTrack, len(r.pendingTracks)+1)
+	for pending := range r.pendingTracks {
+		byRoot[pending.entry.Path] = pending
+	}
+	if extra != nil {
+		byRoot[extra.entry.Path] = extra
+	}
+	for _, entry := range entries {
+		delete(byRoot, pathkey.CanonicalExistingRoot(entry.Path))
+	}
+	for _, pending := range byRoot {
+		entries = append(entries, pending.entry)
+	}
+	return rebuildPairingRefusals(&config.GlobalConfig{Repos: entries}, func(entry config.RepoEntry) *config.Config {
+		if pending := byRoot[entry.Path]; pending != nil {
+			return pending.workspace
+		}
+		return workspace(entry)
+	})
+}
+
 func (r *daemonRebuildRoutes) admitTrack(cm *config.ConfigManager, entry config.RepoEntry) (func(), error) {
+	entry.Path = pathkey.CanonicalExistingRoot(entry.Path)
+	workspace, _ := config.ParseWorkspaceFile(filepath.Join(entry.Path, ".gortex.yaml"))
+	pending := &pendingRebuildTrack{entry: entry, workspace: workspace}
 	r.configMutation.Lock()
-	entries := cm.Global().ReposSnapshot()
-	root := pathkey.CanonicalExistingRoot(entry.Path)
-	for _, existing := range entries {
-		if pathkey.EqualPaths(pathkey.CanonicalExistingRoot(existing.Path), root) {
-			return r.configMutation.Unlock, nil // already configured; no new pair
+	defer r.configMutation.Unlock()
+	gc := cm.Global()
+	for _, existing := range gc.ReposSnapshot() {
+		if pathkey.EqualPaths(pathkey.CanonicalExistingRoot(existing.Path), entry.Path) {
+			return func() {}, nil // already configured; no new pair
 		}
 	}
-	candidate := &config.GlobalConfig{Repos: append(entries, entry)}
-	for selected, err := range rebuildPairingRefusals(candidate, func(repo config.RepoEntry) *config.Config {
-		if repo.Path == entry.Path {
-			cfg, _ := config.ParseWorkspaceFile(filepath.Join(repo.Path, ".gortex.yaml"))
-			return cfg
-		}
-		return cm.GetRepoConfig(config.ResolvePrefix(repo))
-	}) {
+	for selected, err := range r.pairingWithPending(gc, func(repo config.RepoEntry) *config.Config {
+		return cm.LastGoodWorkspace(config.ResolvePrefix(repo), repo.Path)
+	}, pending) {
+		return nil, fmt.Errorf("disable rebuild_full for %q before tracking %q: %w", selected, entry.Path, err)
+	}
+	if r.pendingTracks == nil {
+		r.pendingTracks = make(map[*pendingRebuildTrack]bool)
+	}
+	r.pendingTracks[pending] = true
+	return func() {
+		r.configMutation.Lock()
+		delete(r.pendingTracks, pending)
 		r.configMutation.Unlock()
-		return nil, fmt.Errorf("disable rebuild_full for %q before tracking %q: %w", selected, root, err)
-	}
-	return r.configMutation.Unlock, nil
+	}, nil
 }
 
 // applySelection is serialized by the controller. Revoke before the next
