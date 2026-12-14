@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2220,7 +2220,7 @@
+ 		}
+ 	}
+ 	if selectedSearch {
+-		rctx.GraphNodeID = read.searchStoredID
++		rctx.GraphNodeID = nil
+ 		rctx.GraphFilePath = func(path string) string {
+ 			return strings.TrimPrefix(path, read.checkout.searchPrefix+searchSourceSep)
+ 		}

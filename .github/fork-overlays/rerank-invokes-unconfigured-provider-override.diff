@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -28,7 +28,7 @@
+ func (s *Server) buildSymbolRerankContext(ctx context.Context, query string, loadingClass rerank.QueryClass) *rerank.Context {
+ 	loadedOnly := isIdentifierClass(loadingClass)
+ 	getEmbedder := func() embedding.Provider {
+-		if s.symbolRerankEmbedder != nil {
++		if true {
+ 			return s.symbolRerankEmbedder(loadedOnly)
+ 		}
+ 		if loadedOnly {

@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/snapshot_name_candidates.go b/internal/graph/store_pebble/snapshot_name_candidates.go
+--- a/internal/graph/store_pebble/snapshot_name_candidates.go
++++ b/internal/graph/store_pebble/snapshot_name_candidates.go
+@@ -271,7 +271,7 @@
+ type projectedNameHeap []projectedNameKey
+ 
+ func (h projectedNameHeap) Len() int           { return len(h) }
+-func (h projectedNameHeap) Less(i, j int) bool { return h[i].sortID > h[j].sortID }
++func (h projectedNameHeap) Less(i, j int) bool { return h[i].sortID < h[j].sortID }
+ func (h projectedNameHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+ func (h *projectedNameHeap) Push(x any)        { *h = append(*h, x.(projectedNameKey)) }
+ func (h *projectedNameHeap) Pop() any {

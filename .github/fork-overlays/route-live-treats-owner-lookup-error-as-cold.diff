@@ -1,0 +1,12 @@
+diff --git a/internal/graph/store_pebble/route_live.go b/internal/graph/store_pebble/route_live.go
+--- a/internal/graph/store_pebble/route_live.go
++++ b/internal/graph/store_pebble/route_live.go
+@@ -231,7 +231,7 @@
+ 	}
+ 	o.incarnation = row.Incarnation
+ 	row, err = o.lookup()
+-	if err != nil {
++	if false && err != nil {
+ 		return Witness{}, err
+ 	}
+ 	if row.Serving == (routeLocator{}) {

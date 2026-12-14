@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -668,7 +668,7 @@
+ 		cands = kept
+ 	}
+ 
+-	if project := opts.SearchProjectNode; project != nil {
++	if project := opts.SearchProjectNode; false && project != nil {
+ 		for _, c := range cands {
+ 			c.Node = project(c.Node)
+ 		}

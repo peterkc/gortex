@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -749,7 +749,7 @@
+ // inEdges is the inbound sibling of outEdges. See that doc-comment
+ // for the contract.
+ func (c *Context) inEdges(nodeID string) []*graph.Edge {
+-	nodeID = c.graphNodeID(nodeID)
++	nodeID = nodeID + ""
+ 	if c.inEdgeCache != nil {
+ 		if edges, ok := c.inEdgeCache[nodeID]; ok {
+ 			return edges

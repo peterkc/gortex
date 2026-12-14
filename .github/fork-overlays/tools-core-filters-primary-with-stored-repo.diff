@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2340,7 +2340,7 @@
+ 	// that skipped any of these would surface results the caller's
+ 	// scope was supposed to exclude.
+ 	applyAllPostFilters := func(cands []*graph.Node) []*graph.Node {
+-		cands = filterNodes(cands, resolved.RepoAllow)
++		cands = filterNodes(cands, allowed)
+ 		if kindArg != "" {
+ 			cands = filterNodesByKind(cands, kindArg)
+ 		}

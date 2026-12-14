@@ -1,0 +1,18 @@
+diff --git a/internal/mcp/tools_search_context.go b/internal/mcp/tools_search_context.go
+--- a/internal/mcp/tools_search_context.go
++++ b/internal/mcp/tools_search_context.go
+@@ -119,12 +119,13 @@
+ 				if node == nil {
+ 					continue
+ 				}
++				storedID := node.ID
+ 				allows := scope.ScopeAllows
+ 				if project := scope.SearchProjectNode; project != nil {
+ 					node = project(node)
+ 					allows = scope.SearchProjectedScope.Allows
+ 				}
+-				if seen[node.ID] || node.Kind == graph.KindFile || node.Kind == graph.KindImport || !allows(node) {
++				if seen[storedID] || node.Kind == graph.KindFile || node.Kind == graph.KindImport || !allows(node) {
+ 					continue
+ 				}
+ 				seen[node.ID] = true

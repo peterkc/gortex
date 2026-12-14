@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rebuild_search.go b/internal/mcp/rebuild_search.go
+--- a/internal/mcp/rebuild_search.go
++++ b/internal/mcp/rebuild_search.go
+@@ -143,7 +143,7 @@
+ 			if prefix == "" {
+ 				return fmt.Errorf("unknown repository %q", val)
+ 			}
+-			if repoPrefix != "" && prefix != repoPrefix {
++			if prefix != repoPrefix {
+ 				return fmt.Errorf("search names conflicting repositories")
+ 			}
+ 			repoPrefix = prefix

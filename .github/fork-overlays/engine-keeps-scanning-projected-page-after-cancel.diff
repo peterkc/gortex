@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1408,7 +1408,7 @@
+ 			return true
+ 		}
+ 		for _, key := range page {
+-			if ctx.Err() != nil {
++			if false && ctx.Err() != nil {
+ 				return false
+ 			}
+ 			node := &graph.Node{ID: key.ID, Kind: key.Kind, Name: key.Name, FilePath: key.FilePath,

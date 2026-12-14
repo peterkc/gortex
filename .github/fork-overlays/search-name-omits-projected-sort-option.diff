@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/search_name_candidates.go b/internal/mcp/search_name_candidates.go
+--- a/internal/mcp/search_name_candidates.go
++++ b/internal/mcp/search_name_candidates.go
+@@ -22,7 +22,7 @@
+ 	return coherent.FindFoldedNameCandidatesContext(ctx, needle, horizon, graph.NameSearchFilter{
+ 		RepoAllow:   scope.RepoAllow,
+ 		FullNode:    scope.SearchFullNameNodes,
+-		ProjectedID: scope.SearchProjectedID,
++		ProjectedID: nil,
+ 		Accept: func(node *graph.Node) bool {
+ 			return scope.ScopeAllows(node) && (scope.SearchNodeFilter == nil || scope.SearchNodeFilter(node))
+ 		},

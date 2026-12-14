@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -80,7 +80,7 @@
+ // searches structural; eager callers retain natural-language semantics.
+ func setSymbolSemanticCosine(ctx context.Context, rctx *rerank.Context, query string, getEmbedder func() embedding.Provider) {
+ 	// Do not start a provider lookup for an already canceled request.
+-	if ctx.Err() != nil {
++	if false && ctx.Err() != nil {
+ 		return
+ 	}
+ 	if emb := getEmbedder(); emb != nil {

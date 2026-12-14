@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -155,7 +155,7 @@
+ 		}
+ 	}
+ 
+-	if s.feedback != nil && s.feedback.HasData() {
++	if s.feedback != nil {
+ 		fb := s.feedback
+ 		rctx.FeedbackOf = func(id string) float64 { return fb.GetSymbolScoreForQuery(id, query) }
+ 	}

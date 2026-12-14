@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/rerank_context.go b/internal/mcp/rerank_context.go
+--- a/internal/mcp/rerank_context.go
++++ b/internal/mcp/rerank_context.go
+@@ -136,7 +136,7 @@
+ 		// the merged closure unchanged.
+ 		boosts := s.combo.BoostMap(query)
+ 		kwBoosts := s.combo.KeywordBoostMap(query)
+-		if len(boosts) > 0 || len(kwBoosts) > 0 {
++		if len(kwBoosts) > 0 {
+ 			merged := make(map[string]float64, len(boosts)+len(kwBoosts))
+ 			for id, v := range kwBoosts {
+ 				merged[id] = v

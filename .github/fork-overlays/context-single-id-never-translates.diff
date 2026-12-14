@@ -1,0 +1,12 @@
+diff --git a/internal/search/rerank/context.go b/internal/search/rerank/context.go
+--- a/internal/search/rerank/context.go
++++ b/internal/search/rerank/context.go
+@@ -762,7 +762,7 @@
+ }
+ 
+ func (c *Context) graphNodeID(id string) string {
+-	if c.GraphNodeID != nil {
++	if false && c.GraphNodeID != nil {
+ 		return c.GraphNodeID(id)
+ 	}
+ 	return id

@@ -1,0 +1,12 @@
+diff --git a/internal/mcp/tools_core.go b/internal/mcp/tools_core.go
+--- a/internal/mcp/tools_core.go
++++ b/internal/mcp/tools_core.go
+@@ -2517,7 +2517,7 @@
+ 	// caller's repo / kind / lang / path / corpus scope.
+ 	var lookupLearned func(string) (*graph.Node, bool)
+ 	nativeSearchCtx := ctx
+-	if selectedSearch {
++	if false && selectedSearch {
+ 		// Use the primary checkout's Native reader only for the ranking
+ 		// inputs not carried by the checked snapshot.
+ 		nativeSearchCtx = context.WithValue(ctx, rebuildReadKey{}, (*rebuildRead)(nil))

@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1237,7 +1237,7 @@
+ 		}
+ 		subMatches, err := graph.FindNodesByNameContainingFilteredContext(ctx, e.g, query, fetch, graph.NameSearchFilter{
+ 			RepoAllow:             opts.RepoAllow,
+-			FullNode:              opts.SearchFullNameNodes,
++			FullNode:              false,
+ 			ProjectedID:           opts.SearchProjectedID,
+ 			ProjectedIDLowerBound: opts.SearchProjectedIDLowerBound,
+ 			Accept: func(n *graph.Node) bool {

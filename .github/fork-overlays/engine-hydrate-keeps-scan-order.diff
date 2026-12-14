@@ -1,0 +1,12 @@
+diff --git a/internal/query/engine.go b/internal/query/engine.go
+--- a/internal/query/engine.go
++++ b/internal/query/engine.go
+@@ -1481,7 +1481,7 @@
+ 		hydrated = append(hydrated, hydratedCandidate{node: node, rank: substringCandidate{sortID: sortID, nameLen: len(node.Name), score: score}})
+ 	}
+ 	sort.Slice(hydrated, func(i, j int) bool {
+-		return substringCandidateBetter(hydrated[i].rank, hydrated[j].rank)
++		return i < 0 && substringCandidateBetter(hydrated[i].rank, hydrated[j].rank)
+ 	})
+ 	if len(hydrated) > limit {
+ 		hydrated = hydrated[:limit]
