@@ -165,6 +165,7 @@ func buildDaemonStateWithUpgradeCheckpoint(logger *zap.Logger, checkpoint func(s
 	sharedConfig.PinRebuildSearch = rebuild.pin
 	sharedConfig.IsRebuildSearchSelected = rebuild.isSelected
 	sharedConfig.HasRebuildSearchSelection = rebuild.hasSelection
+	sharedConfig.RebuildMarkerGeneration = rebuild.markerGeneration
 	configureDaemonUpgradeCheckpoint(&sharedConfig, checkpoint)
 	ss, err := serverstack.NewSharedServer(sharedConfig)
 	if err != nil {

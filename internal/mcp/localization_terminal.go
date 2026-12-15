@@ -337,7 +337,8 @@ type localizationTerminalState struct {
 	// contract is inactive or predates digest capture. Promotions through
 	// finishReservedRead keep it — the evidence was stashed when the
 	// contract was armed, before the permitted read ran.
-	digest *localizationEvidenceDigest
+	digest       *localizationEvidenceDigest
+	nativeReplay nativeLocalizeReplayIdentity
 }
 
 type localizationReservation struct {
@@ -345,6 +346,7 @@ type localizationReservation struct {
 	generation             uint64
 	pendingCompletion      localizationCompletion
 	pendingTaskFingerprint string
+	nativeReplay           nativeLocalizeReplayIdentity
 	staged                 bool
 }
 
@@ -386,6 +388,7 @@ func (s *localizationTerminalState) reset() {
 	s.taskFingerprint = ""
 	s.taskLead = ""
 	s.digest = nil
+	s.nativeReplay = nativeLocalizeReplayIdentity{}
 	// Keep an in-flight reservation until its owner finishes. Its captured
 	// generation is now stale, so finishLocalize cannot commit it, while a
 	// second localization cannot race ahead of the still-running handler.
@@ -549,6 +552,7 @@ func (s *localizationTerminalState) commitLocalizationLocked(completion localiza
 	// The digest follows the contract: an inactive commit (keepOpenForTask)
 	// carries nil and clears it; every localize commit replaces it.
 	s.digest = completion.digest
+	s.nativeReplay = nativeLocalizeReplayIdentity{}
 }
 
 func (s *localizationTerminalState) completionLocked() localizationCompletion {
@@ -621,12 +625,13 @@ func (s *localizationTerminalState) releaseLocalizationAdvisoryLocked(
 // validity, and consumes an unsupported advisory recovery attempt before a
 // schema error can create an unbounded retry loop. Non-navigation facades stay
 // untouched.
-func (s *localizationTerminalState) interceptAnswerReady(facade, operation string, arguments map[string]any) (*mcpgo.CallToolResult, uint64) {
+func (s *localizationTerminalState) interceptAnswerReady(facade, operation string, arguments map[string]any, replay ...nativeLocalizeReplayIdentity) (*mcpgo.CallToolResult, uint64) {
 	if s == nil || !localizationNavigationFacade(facade) {
 		return nil, 0
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.discardStaleNativeReplayLocked(replay)
 	if s.reservation != nil {
 		return localizationInProgressResult(), 0
 	}
@@ -1460,7 +1465,7 @@ func localizationRecoveryRejectedResult(completion localizationCompletion, facad
 // its returned completion; task and explicit direct-read boundaries stage
 // inactive navigation. The old contract remains live until finishLocalize
 // commits the successful replacement.
-func (s *localizationTerminalState) beginLocalize(task string, newUserTask bool) (uint64, *mcpgo.CallToolResult) {
+func (s *localizationTerminalState) beginLocalize(task string, newUserTask bool, replay ...nativeLocalizeReplayIdentity) (uint64, *mcpgo.CallToolResult) {
 	if s == nil {
 		return 0, nil
 	}
@@ -1470,6 +1475,7 @@ func (s *localizationTerminalState) beginLocalize(task string, newUserTask bool)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.discardStaleNativeReplayLocked(replay)
 	if s.reservation != nil {
 		return 0, localizationInProgressResult()
 	}
@@ -1504,6 +1510,9 @@ func (s *localizationTerminalState) beginLocalize(task string, newUserTask bool)
 	}
 	token := s.nextReservation
 	s.reservation = &localizationReservation{token: token, generation: s.generation}
+	if len(replay) != 0 {
+		s.reservation.nativeReplay = replay[0]
+	}
 	return token, nil
 }
 
@@ -1526,6 +1535,7 @@ func (s *localizationTerminalState) finishLocalize(token uint64, success bool) b
 		return false
 	}
 	s.commitLocalizationLocked(reservation.pendingCompletion, reservation.pendingTaskFingerprint)
+	s.nativeReplay = reservation.nativeReplay
 	return true
 }
 
@@ -1584,13 +1594,14 @@ func (s *localizationTerminalState) authorize(facade, operation string, argument
 	return blocked, token != 0
 }
 
-func (s *localizationTerminalState) authorizeWithToken(facade, operation string, arguments map[string]any) (*mcpgo.CallToolResult, uint64) {
+func (s *localizationTerminalState) authorizeWithToken(facade, operation string, arguments map[string]any, replay ...nativeLocalizeReplayIdentity) (*mcpgo.CallToolResult, uint64) {
 	if s == nil || !localizationNavigationFacade(facade) {
 		return nil, 0
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.discardStaleNativeReplayLocked(replay)
 	if s.reservation != nil {
 		return localizationInProgressResult(), 0
 	}

@@ -88,6 +88,7 @@ type SharedServerConfig struct {
 	IsRebuildSearchSelected func(string) bool
 
 	HasRebuildSearchSelection func() bool
+	RebuildMarkerGeneration   func() uint64
 	// Set only by the acceptance-tagged per-invocation configurator.
 	upgradeHook    backend.UpgradeHook
 	Embedder       EmbedderRequest
@@ -913,6 +914,7 @@ func NewSharedServer(cfg SharedServerConfig) (*SharedServer, error) {
 		IsRebuildSearchSelected: cfg.IsRebuildSearchSelected,
 
 		HasRebuildSearchSelection: cfg.HasRebuildSearchSelection,
+		RebuildMarkerGeneration:   cfg.RebuildMarkerGeneration,
 	}}
 
 	eng := query.NewEngine(g)

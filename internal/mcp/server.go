@@ -149,6 +149,7 @@ type Server struct {
 	isRebuildSearchSelected func(string) bool
 
 	hasRebuildSearchSelection func() bool
+	rebuildMarkerGeneration   func() uint64
 	// connSessions tracks daemon-socket connections registered as live
 	// mcp-go client sessions so server-initiated notifications reach
 	// them (ConnectSession / DisconnectSession / WithClientSession in
@@ -1514,6 +1515,7 @@ type MultiRepoOptions struct {
 	IsRebuildSearchSelected func(string) bool
 
 	HasRebuildSearchSelection func() bool
+	RebuildMarkerGeneration   func() uint64
 	// Catalog pairs with g when this server builds its checkout lifecycle.
 	Catalog indexer.CheckoutCatalog
 	// EditAckMode is startup policy; empty inherits global config, then full.
@@ -2003,6 +2005,7 @@ func NewServer(engine *query.Engine, g graph.Store, idx *indexer.Indexer, watche
 		s.pinRebuildSearch = o.PinRebuildSearch
 		s.isRebuildSearchSelected = o.IsRebuildSearchSelected
 		s.hasRebuildSearchSelection = o.HasRebuildSearchSelection
+		s.rebuildMarkerGeneration = o.RebuildMarkerGeneration
 		s.multiIndexer = o.MultiIndexer
 		s.configManager = o.ConfigManager
 		s.lifecycle = o.CheckoutLifecycle

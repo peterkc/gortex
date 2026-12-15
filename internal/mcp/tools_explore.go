@@ -3176,9 +3176,31 @@ func (s *Server) handleExplore(ctx context.Context, req mcp.CallToolRequest) (*m
 		outlineProvider := newExploreTaskPageOutlineProvider(
 			ctx, eng.Reader(), task, declarationScope,
 		)
-		return mcp.NewToolResultText(s.renderExploreTask(task, targets, budget, outlineProvider)), nil
+		text := s.renderExploreTask(task, targets, budget, outlineProvider)
+		res := mcp.NewToolResultText(text)
+		if s.nativeMarkerOn() && s.nativeMarkerBroad(ctx, req, resolved, "") {
+			res = placeNativeMarker(ctx, res, func(ctx context.Context, final *mcp.CallToolResult) *mcp.CallToolResult {
+				if s.nativeExploreMarker(ctx, task, targets) {
+					return nativeMarkerText(final, nativeMarkerLine)
+				}
+				return final
+			})
+		}
+		return res, nil
 	}
 	declarations := newLocalizationFileDeclarationCache(ctx, eng.Reader(), declarationScope)
+	if s.nativeMarkerOn() && s.nativeMarkerBroad(ctx, req, resolved, "") {
+		declarations.finishNativeEnvelope = func(res *mcp.CallToolResult) *mcp.CallToolResult {
+			return placeNativeMarker(ctx, res, func(ctx context.Context, final *mcp.CallToolResult) *mcp.CallToolResult {
+				body, ok := singleTextContent(final)
+				var page struct{ Evidence []localizationEvidence }
+				if ok && json.Unmarshal([]byte(body), &page) == nil && s.nativeLocalizeMarker(ctx, eng.Reader(), page.Evidence) {
+					return appendNativeJSONMarker(final)
+				}
+				return final
+			})
+		}
+	}
 	symbolTargets = targets[len(artifactTargets):]
 	// An implementation-intent query expands abstract seeds into their
 	// concrete implementors before terminality is judged, so the envelope
@@ -4837,6 +4859,9 @@ func buildLocalizationExploreResultForTaskFinalizedWithOutlineAndDeclarations(
 		return mcp.NewToolResultError("encode localization result: " + err.Error()), nil, nil, envelope.Completion
 	}
 	result := attachLocalizationHostEnvelope(mcp.NewToolResultText(string(body)), envelope.Completion, digest)
+	if declarations != nil && declarations.finishNativeEnvelope != nil {
+		result = declarations.finishNativeEnvelope(result)
+	}
 	return result, append([]string(nil), envelope.Symbols...), digest, envelope.Completion
 }
 
