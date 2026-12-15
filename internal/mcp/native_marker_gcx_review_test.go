@@ -8,6 +8,7 @@ import (
 	wire "github.com/gortexhq/gcx-go"
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
+	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/graphview"
 )
 
@@ -63,4 +64,31 @@ func TestNativeMarkerSymbolsGCXContractProseDoesNotWitnessTrimmedRow(t *testing.
 	require.Contains(t, servedBody, "Contract analysis is rebuilding")
 	require.LessOrEqual(t, len(servedBody), cap)
 	require.Equal(t, servedBody, body(pending.finish(ctx, served)), "contract prose must not witness the trimmed selected symbol")
+}
+
+func TestNativeGCXSymbolRowsRejectsExcessRows(t *testing.T) {
+	nodes := []*graph.Node{
+		newTestNode("a.go::First", "First", graph.KindFunction, "a.go", 1),
+		newTestNode("b.go::Extra", "Extra", graph.KindFunction, "b.go", 1),
+	}
+	candidates := nodes[:1]
+	payload, err := encodeSearchSymbols(nodes, len(nodes), len(nodes))
+	require.NoError(t, err)
+	body := string(payload)
+	reply := mcplib.NewToolResultText(body)
+
+	decoder := wire.NewDecoder(strings.NewReader(body))
+	header, err := decoder.Header()
+	require.NoError(t, err)
+	require.Equal(t, "search_symbols", header.Tool)
+	rows, err := decoder.All()
+	require.NoError(t, err)
+	require.Len(t, rows, 2, "the reply must have an extra row beyond the single candidate")
+	require.Equal(t, candidates[0].ID, rows[0]["id"], "the first row must match the candidate prefix")
+
+	var retained []*graph.Node
+	require.NotPanics(t, func() {
+		retained = nativeGCXSymbolRows(reply, candidates)
+	}, "excess GCX rows must be rejected without panicking")
+	require.Empty(t, retained, "excess GCX rows must not witness a native marker")
 }

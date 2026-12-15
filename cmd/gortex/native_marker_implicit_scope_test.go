@@ -113,7 +113,7 @@ func TestNativeMarkerImplicitParentScope(t *testing.T) {
 		require.True(t, result.IsError)
 		require.NotContains(t, string(wire), `"head_id"`)
 		require.NotContains(t, string(wire), `"scope_applied":"repos:2"`)
-		t.Logf("explicit comma selector refusal: %s", body)
+		require.Contains(t, body, `repo/project/ref filter resolves to nothing inside the active workspace "a", "b"`)
 	})
 	d.stop(t)
 }
