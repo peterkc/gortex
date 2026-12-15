@@ -1,0 +1,5 @@
+# Practice list: two rows copied from the first-third list, to try the matrix
+# workflow before the full lists. It gives no test credit.
+race false
+overlay centrality-selected-uses-adjacency-memo 8b05086ce06eea5c4c18b391fcd4050f2de94f338cc3bec6ac7aa0edad397eac TestRebuildSearchCentralityCacheScope ./internal/mcp rebuild_search_round_test.go:574
+overlay route-live-clear-before-activation f63dc4f871293c07fcef1ab2cb67bc84670a18544665e10fd9e35c81460c095c TestLiveRouteColdRecoveryRefusal ./internal/graph/store_pebble route_live_fix_test.go:524
