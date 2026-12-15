@@ -1,0 +1,16 @@
+group ./cmd/gortex
+group ./internal/config
+group ./internal/graph
+group build:./internal/graph/overlaytest
+group ./internal/graph/store_pebble
+group build:./internal/graph/store_pebble/pebbletest
+group ./internal/graph/store_sqlite
+group ./internal/graph/storetest
+group timeout=100 ./internal/indexer
+group ./internal/indexer/merkle
+group ./internal/indexer/source
+group ./internal/mcp
+group ./internal/mcp/streamable
+group ./internal/query
+group ./internal/search/rerank
+group ./internal/serverstack
