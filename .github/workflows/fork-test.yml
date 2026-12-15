@@ -18,6 +18,9 @@ name: fork-test
 # filters and other directives are not allowed. `#` starts a comment.
 #   group ./internal/graph build:./internal/testless
 #   group ./internal/indexer
+# A long package may set its own limit right after `group`, from 40 to 300
+# minutes; its job limit is that plus 10. Without it, test/job are 40/45.
+#   group timeout=100 ./internal/slow
 #
 # Matrix: .github/fork-matrix.txt. List 1 to 256 overlays, one per line:
 #   overlay example 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef TestOpen ./internal/graph graph_test.go:42
@@ -271,10 +274,18 @@ jobs:
             while IFS= read -r line || [[ -n "$line" ]]; do
               read -ra fields <<<"${line%%#*}"
               (( ${#fields[@]} > 0 )) || continue
-              if [[ "${fields[0]}" != group || "${#fields[@]}" -lt 2 ]]; then
+              first_pkg=1 timeout=40 job_timeout=45
+              if [[ "${fields[0]}" == group && "${fields[1]:-}" == timeout=* ]]; then
+                timeout="${fields[1]#timeout=}"
+                if [[ ! "$timeout" =~ ^[1-9][0-9]{0,2}$ ]] || (( timeout < 40 || timeout > 300 )); then
+                  echo "::error::group timeout must be a whole number of minutes from 40 to 300: $line"; exit 1
+                fi
+                first_pkg=2 job_timeout=$((timeout + 10))
+              fi
+              if [[ "${fields[0]}" != group || "${#fields[@]}" -le "$first_pkg" ]]; then
                 echo "::error::expected 'group' followed by explicit packages: $line"; exit 1
               fi
-              for entry in "${fields[@]:1}"; do
+              for entry in "${fields[@]:first_pkg}"; do
                 pkg="${entry#build:}"
                 if [[ ! "$pkg" =~ $package_re || "$pkg" == *.go || "$pkg" == *...* ]]; then
                   echo "::error::not an explicit package: $entry"; exit 1
@@ -282,12 +293,14 @@ jobs:
                 [[ -z "${seen[$pkg]:-}" ]] || { echo "::error::package listed twice: $pkg"; exit 1; }
                 seen[$pkg]=1
               done
-              whole_groups+=("${fields[*]:1}")
+              whole_groups+=("$timeout $job_timeout ${fields[*]:first_pkg}")
             done < "$list"
             (( ${#whole_groups[@]} > 0 && ${#whole_groups[@]} <= 256 )) || { echo "::error::list 1 to 256 groups"; exit 1; }
-            groups="$(printf '%s\n' "${whole_groups[@]}" | jq -cRn '[inputs | split(" ") |
-              {pkgs: map(select(startswith("build:") | not)), build: map(select(startswith("build:")) | ltrimstr("build:"))}]')"
-            matrix="$(jq -c '{include: [range(length) | {os: "ubuntu-24.04", group: .}]}' <<<"$groups")"
+            groups="$(printf '%s\n' "${whole_groups[@]}" | jq -cRn '[inputs | split(" ") as $fields | $fields[2:] |
+              {pkgs: map(select(startswith("build:") | not)), build: map(select(startswith("build:")) | ltrimstr("build:")),
+               timeout: ($fields[0] | tonumber), job_timeout: ($fields[1] | tonumber)}]')"
+            matrix="$(jq -c '{include: [to_entries[] |
+              {os: "ubuntu-24.04", group: .key, timeout: .value.timeout, job_timeout: .value.job_timeout}]}' <<<"$groups")"
             {
               echo "head=$head"
               echo "mode=$mode"
@@ -586,7 +599,7 @@ jobs:
           tee -a "$GITHUB_STEP_SUMMARY"
     name: test (${{ matrix.os }}, group ${{ matrix.group }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout) }}
+    timeout-minutes: ${{ matrix.job_timeout || fromJSON(needs.plan.outputs.job_timeout) }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -971,6 +984,9 @@ jobs:
           jqr() { jq -r "$@" <<<"$GROUPS_JSON" | tr -d '\r'; }
           mapfile -t pkgs < <(jqr ".[$GROUP].pkgs[]")
           if [[ "$DIRECT_MODE" == whole ]]; then
+            if ! t="$(jqr -e ".[$GROUP].timeout | numbers | select(. >= 40 and . <= 300 and . == floor)")"; then
+              echo "::error::missing or invalid whole test timeout for group $GROUP (expected 40 to 300 minutes)"; exit 1
+            fi
             mapfile -t build_only < <(jqr ".[$GROUP].build[]")
             bash -c "$CHECK_DIRECT_HEAD"
             if (( ${#build_only[@]} )); then
@@ -987,9 +1003,9 @@ jobs:
               if length == $n and all(.[]; ((.TestGoFiles // []) + (.XTestGoFiles // [])) | length > 0)
               then map(.ImportPath) else error("whole test packages must load and have test files") end')"
             json="$RUNNER_TEMP/go-test.json"
-            echo "go test -json -count=1 -timeout=40m ${pkgs[*]}"
+            echo "go test -json -count=1 -timeout=${t}m ${pkgs[*]}"
             bash -c "$CHECK_DIRECT_HEAD"
-            go test -json -count=1 -timeout=40m "${pkgs[@]}" | tee "$json" |
+            go test -json -count=1 -timeout=${t}m "${pkgs[@]}" | tee "$json" |
               jq --unbuffered -rj 'select(.Action == "output" or .Action == "build-output") | .Output'
             # Build output can name dependencies and test variants, so only a
             # build failure counts there, whatever package it names.
