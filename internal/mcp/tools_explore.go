@@ -3180,7 +3180,8 @@ func (s *Server) handleExplore(ctx context.Context, req mcp.CallToolRequest) (*m
 		res := mcp.NewToolResultText(text)
 		if s.nativeMarkerOn() && s.nativeMarkerBroad(ctx, req, resolved, "") {
 			res = placeNativeMarker(ctx, res, func(ctx context.Context, final *mcp.CallToolResult) *mcp.CallToolResult {
-				if s.nativeExploreMarker(ctx, task, targets) {
+				body, ok := singleTextContent(final)
+				if ok && body == text && s.nativeExploreMarker(ctx, task, targets) {
 					return nativeMarkerText(final, nativeMarkerLine)
 				}
 				return final
@@ -3191,10 +3192,22 @@ func (s *Server) handleExplore(ctx context.Context, req mcp.CallToolRequest) (*m
 	declarations := newLocalizationFileDeclarationCache(ctx, eng.Reader(), declarationScope)
 	if s.nativeMarkerOn() && s.nativeMarkerBroad(ctx, req, resolved, "") {
 		declarations.finishNativeEnvelope = func(res *mcp.CallToolResult) *mcp.CallToolResult {
+			original, _ := singleTextContent(res)
 			return placeNativeMarker(ctx, res, func(ctx context.Context, final *mcp.CallToolResult) *mcp.CallToolResult {
 				body, ok := singleTextContent(final)
-				var page struct{ Evidence []localizationEvidence }
-				if ok && json.Unmarshal([]byte(body), &page) == nil && s.nativeLocalizeMarker(ctx, eng.Reader(), page.Evidence) {
+				var before, after nativeLocalizationProjection
+				if !ok || json.Unmarshal([]byte(original), &before) != nil {
+					return final
+				}
+				after = before
+				if body != original {
+					// Decode into empty slices so omitted fields never inherit rows.
+					after = nativeLocalizationProjection{}
+					if json.Unmarshal([]byte(body), &after) != nil {
+						return final
+					}
+				}
+				if s.nativeLocalizeMarker(ctx, eng.Reader(), targets, before, after) {
 					return appendNativeJSONMarker(final)
 				}
 				return final

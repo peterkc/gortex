@@ -652,25 +652,11 @@ func testNativeMarkerSwitch(t *testing.T) {
 					}
 				})
 			}
-			t.Run("selected_full", func(t *testing.T) {
-				_, probe := read(t, "a", "json")
-				var check struct {
-					Freshness struct {
-						Head string `json:"head_id"`
-					}
-					Index struct{ Profile string }
-				}
-				require.NoError(t, json.Unmarshal([]byte(probe), &check))
-				if check.Freshness.Head == "" {
-					t.Skip("checked non-search route not present on this head; no selected Full evidence")
-				}
-				head := f.checkedHead(t)
-				require.Equal(t, head, check.Freshness.Head)
-				require.Equal(t, "full", check.Index.Profile)
+			t.Run("selected_native", func(t *testing.T) {
 				for _, format := range formats {
 					t.Run(format, func(t *testing.T) {
 						wire, body := read(t, "a", format)
-						require.Contains(t, body, head)
+						require.NotContains(t, string(wire), "head_id")
 						require.NotContains(t, string(wire), "index_backend")
 						require.Contains(t, body, "MarkerACall")
 						require.Contains(t, body, "MarkerAOnly")
@@ -680,43 +666,21 @@ func testNativeMarkerSwitch(t *testing.T) {
 		})
 	}
 
-	t.Run("summary_conditional", func(t *testing.T) {
-		_, probe := summary(t, "json", "")
-		var checked struct {
-			Freshness struct {
-				Head string `json:"head_id"`
-			}
-			Index struct{ Profile string }
-		}
-		require.NoError(t, json.Unmarshal([]byte(probe), &checked))
-		if checked.Freshness.Head == "" {
-			t.Skip("conditional Full summary requires the checked non-search route; Native is not evidence")
-		}
-		head := f.checkedHead(t)
-		require.Equal(t, head, checked.Freshness.Head)
-		require.Equal(t, "full", checked.Index.Profile)
+	t.Run("native_summary_conditional", func(t *testing.T) {
 		for _, format := range []string{"json", "gcx", "toon"} {
 			t.Run(format, func(t *testing.T) {
-				wire, full := summary(t, format, oldSummaryTags[format])
-				require.Contains(t, full, head)
-				require.Contains(t, full, "MarkerAOnly")
-				require.NotContains(t, string(wire), "index_backend")
-				tag := summaryTag(t, full)
-				require.NotEqual(t, oldSummaryTags[format], tag)
-				wire, hit := summary(t, format, tag)
-				var short struct {
-					NotModified bool   `json:"not_modified"`
-					Tag         string `json:"etag"`
-					Nodes       json.RawMessage
-					Freshness   struct {
-						Head string `json:"head_id"`
-					}
+				tag := oldSummaryTags[format]
+				wire, body := summary(t, format, tag)
+				var result struct {
+					NotModified bool            `json:"not_modified"`
+					Tag         string          `json:"etag"`
+					Nodes       json.RawMessage `json:"nodes"`
 				}
-				require.NoError(t, json.Unmarshal([]byte(hit), &short))
-				require.True(t, short.NotModified)
-				require.Equal(t, tag, short.Tag)
-				require.Equal(t, head, short.Freshness.Head)
-				require.Empty(t, short.Nodes)
+				require.NoError(t, json.Unmarshal([]byte(body), &result))
+				require.True(t, result.NotModified)
+				require.Equal(t, tag, result.Tag)
+				require.Empty(t, result.Nodes)
+				require.NotContains(t, string(wire), "head_id")
 				require.NotContains(t, string(wire), "index_backend")
 			})
 		}

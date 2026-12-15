@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	wire "github.com/gortexhq/gcx-go"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/zzet/gortex/internal/graph"
 	"github.com/zzet/gortex/internal/pathkey"
@@ -182,7 +183,7 @@ func (s *Server) nativeMarkerBroad(ctx context.Context, req mcp.CallToolRequest,
 	if repo == "*" {
 		return true
 	}
-	return repo == "" && (scope.Applied == "workspace" || strings.HasPrefix(scope.Applied, "workspace:"))
+	return repo == "" && (scope.implicitParentCeiling || scope.Applied == "workspace" || strings.HasPrefix(scope.Applied, "workspace:"))
 }
 
 func (s *Server) nativeMarkerLiteralProducer(ctx context.Context, root, prefix string, matches []trigram.Match) storage.Checkout {
@@ -247,21 +248,25 @@ func nativeGCXSymbolRows(res *mcp.CallToolResult, candidates []*graph.Node) []*g
 		return nil
 	}
 	body, ok := res.Content[0].(mcp.TextContent)
-	if !ok || !strings.HasPrefix(body.Text, "GCX1 tool=search_symbols ") {
+	if !ok {
 		return nil
 	}
-	_, rows, _ := strings.Cut(body.Text, "\n")
-	count := 0
-	for line := range strings.SplitSeq(rows, "\n") {
-		if line != "" && !strings.HasPrefix(line, "#") {
-			count++
+	decoder := wire.NewDecoder(strings.NewReader(body.Text))
+	header, err := decoder.Header()
+	if err != nil || header.Tool != "search_symbols" {
+		return nil
+	}
+	rows, err := decoder.All()
+	if err != nil || len(rows) > len(candidates) {
+		return nil
+	}
+	// Budget fitting trims a suffix. A short decoded row could be decorator prose.
+	for i, row := range rows {
+		if row["id"] != candidates[i].ID {
+			return nil
 		}
 	}
-	// Symbols encodes one section and the budget trims only a suffix.
-	if count > len(candidates) {
-		return nil
-	}
-	return candidates[:count]
+	return candidates[:len(rows)]
 }
 
 func (s *Server) nativeExploreMarker(ctx context.Context, task string, targets []exploreTarget) bool {
@@ -277,14 +282,58 @@ func (s *Server) nativeExploreMarker(ctx context.Context, task string, targets [
 	return s.nativeGraphMarker(ctx, printed)
 }
 
-func (s *Server) nativeLocalizeMarker(ctx context.Context, reader graph.NodeGetter, evidence []localizationEvidence) bool {
-	rows := make([]*graph.Node, 0, len(evidence))
-	for _, row := range evidence {
-		if n := reader.GetNode(row.ID); n != nil && (row.File == n.FilePath || row.File == nodeDisplayPath(n)) {
-			rows = append(rows, n)
+type nativeLocalizationProjection struct {
+	Files    []string
+	Symbols  []string
+	Evidence []localizationEvidence
+}
+
+func (s *Server) nativeLocalizeMarker(ctx context.Context, reader graph.NodeGetter, targets []exploreTarget, before, after nativeLocalizationProjection) bool {
+	rows := make([]*graph.Node, 0, len(before.Evidence))
+	for i, original := range before.Evidence {
+		// The renderer aligns these three lists, but freshness fitting trims
+		// their suffixes independently. A file or symbol can still be visible
+		// when its evidence row is gone. Its displayed path is not custody.
+		evidence := i < len(after.Evidence) && after.Evidence[i].ID == original.ID && after.Evidence[i].File == original.File
+		symbol := i < len(after.Symbols) && after.Symbols[i] == original.ID
+		file := i < len(after.Files) && after.Files[i] == original.File
+		if evidence || symbol || file {
+			if n := reader.GetNode(original.ID); n != nil && original.File == nodeDisplayPath(n) {
+				rows = append(rows, n)
+			}
+		}
+		if !evidence || len(after.Evidence[i].Callers)+len(after.Evidence[i].Callees) == 0 {
+			continue
+		}
+		for _, target := range targets {
+			if target.node == nil || target.node.ID != original.ID {
+				continue
+			}
+			row := after.Evidence[i]
+			rows = appendNativeLocalizeNeighbors(rows, target.callers, row.Callers)
+			rows = appendNativeLocalizeNeighbors(rows, target.callees, row.Callees)
+			break
 		}
 	}
 	return s.nativeGraphMarker(ctx, rows)
+}
+
+// Use the hydrated producer endpoints in rendered order, not a lookup by the
+// displayed ID. The formatter can clip an ID before emitting it.
+func appendNativeLocalizeNeighbors(rows, nodes []*graph.Node, printed []string) []*graph.Node {
+	for _, node := range nodes {
+		if node == nil || node.ID == "" {
+			continue
+		}
+		if len(printed) == 0 {
+			break
+		}
+		if compactLocalizationField(node.ID, localizationMaxNeighborIDRunes) == printed[0] {
+			rows = append(rows, node)
+		}
+		printed = printed[1:]
+	}
+	return rows
 }
 
 // Identity is copied into the terminal reservation, never into replay evidence.

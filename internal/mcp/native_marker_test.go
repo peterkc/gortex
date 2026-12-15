@@ -859,7 +859,6 @@ func testNativeRelationPressure(t *testing.T, tool string) {
 				} else {
 					require.Equal(t, native, marked)
 				}
-				t.Logf("retained=%s cap=%d native=%d uncut=%d", keep, cap, len(native), len(uncut))
 			}
 		})
 	}
@@ -1059,7 +1058,6 @@ func TestNativeMarkerUsages(t *testing.T) {
 			require.Contains(t, capped, `"_dropped_tier_2_groups":2`)
 			require.Contains(t, capped, `"_truncated_by_budget":true`)
 			require.Equal(t, capped, read(t, edges, len(uncut)-1, true))
-			t.Logf("uncut=%d cap=%d capped=%s", len(uncut), len(uncut)-1, capped)
 		})
 	})
 }

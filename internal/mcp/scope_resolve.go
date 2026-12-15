@@ -15,10 +15,11 @@ import (
 )
 
 type ResolvedScope struct {
-	WorkspaceID string
-	ProjectID   string
-	RepoAllow   map[string]bool
-	Applied     string
+	WorkspaceID           string
+	ProjectID             string
+	RepoAllow             map[string]bool
+	Applied               string
+	implicitParentCeiling bool
 }
 
 type ToolIntent string
@@ -282,6 +283,9 @@ func (s *Server) applyIntentDefault(ctx context.Context, resolved ResolvedScope,
 	resolved.Applied = "workspace"
 	if len(ceiling) > 0 {
 		resolved.Applied = appliedForRepoSet(ceiling)
+		// Only the contained-repo session path installs a ceiling. Keep
+		// this implicit default distinct from an explicit selection.
+		resolved.implicitParentCeiling = true
 	}
 	if intent != IntentLocate {
 		return resolved

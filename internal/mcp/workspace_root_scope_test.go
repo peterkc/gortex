@@ -90,6 +90,27 @@ func nodeNamed(t *testing.T, g graph.Store, name string) *graph.Node {
 	return nil
 }
 
+func TestNativeMarkerParentCeilingIsNotLocalOrExplicitScope(t *testing.T) {
+	f := newContainedFixture(t)
+	for _, tc := range []struct {
+		name, cwd, repo, applied string
+		wantBroad                bool
+	}{
+		{"implicit_parent", f.parent, "", "repos:2", true},
+		{"explicit_repo", f.parent, "repo-a", "repo:repo-a", false},
+		{"local_parent", filepath.Dir(f.outsider), "", "repo:repo-c", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := makeReq("search_symbols", map[string]any{"repo": tc.repo})
+			ctx := sessionCtx(tc.name, tc.cwd)
+			scope, refusal := f.srv.resolveSearchScope(ctx, req, fieldQuery{})
+			require.Nil(t, refusal)
+			require.Equal(t, tc.applied, scope.Applied)
+			require.Equal(t, tc.wantBroad, f.srv.nativeMarkerSearchBroad(ctx, req, scope))
+		})
+	}
+}
+
 // TestContainedSession_BindsToContainedRepos is the #418 repro at the
 // scope layer: a session opened at a parent above two repos in different
 // workspaces binds — to the repos it contains, not to a workspace slug.
