@@ -978,9 +978,9 @@ jobs:
                 length == $n and all(.[]; ((.TestGoFiles // []) + (.XTestGoFiles // [])) | length == 0)' >/dev/null || {
                 echo "::error::build-only packages must load and have no test files: ${build_only[*]}"; exit 1
               }
-              mkdir -p "$RUNNER_TEMP/build-only"
               echo "Build only (no test credit): ${build_only[*]}"
-              go build -o "$RUNNER_TEMP/build-only/" "${build_only[@]}"
+              # -o /dev/null compiles every listed package, main or not, and writes nothing.
+              go build -o /dev/null "${build_only[@]}"
             fi
             (( ${#pkgs[@]} )) || exit 0
             expected="$(go list -json "${pkgs[@]}" | jq -ces --argjson n "${#pkgs[@]}" '
