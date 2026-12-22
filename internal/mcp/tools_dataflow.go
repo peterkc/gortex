@@ -134,11 +134,13 @@ func (s *Server) handleTracePath(ctx context.Context, req mcp.CallToolRequest) (
 		}
 		// Request scope options are not part of the native trace_path schema.
 		session, bound := s.sessionScopeOptions(ctx)
-		if bound && !rebuildFileScopeAllows(session, read.checkout) {
+		if bound && !rebuildFileScopeAllows(read.storedReadScope(session), read.checkout) {
 			return symbolNotFoundGuidance(source), nil
 		}
 		reader = &baseGraphReader{base: read.snapshot, repoPrefix: read.checkout.RepoPrefix}
-		if s.rebuildWorkspaceHasOtherRepo(read.checkout) {
+		if read.selectedSearch() {
+			reader = newRebuildTraceReader(reader, read, s.graph.GetNode, source, sink)
+		} else if s.rebuildWorkspaceHasOtherRepo(read.checkout) {
 			read.partial, read.coverage = true, rebuildCountCrossRepoCoverage
 		}
 	} else {

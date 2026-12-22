@@ -63,8 +63,10 @@ func (s *Server) returnRebuildCallers(ctx context.Context, req mcp.CallToolReque
 		}
 	}
 	// These rows already belong to this read; do not make another node slice.
-	for _, n := range sg.Nodes {
-		n.AbsoluteFilePath = read.absoluteFilePath(n)
+	if !read.selectedSearch() {
+		for _, n := range sg.Nodes {
+			n.AbsoluteFilePath = read.absoluteFilePath(n)
+		}
 	}
 	payload := fitNativeJSON(ctx, req, rebuildCallerJSONPayload(sg))
 	rider := read.freshnessFields(read.partial, read.coverage)

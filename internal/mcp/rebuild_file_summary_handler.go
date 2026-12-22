@@ -11,16 +11,24 @@ import (
 )
 
 func (s *Server) handleRebuildFileSummary(ctx context.Context, req mcp.CallToolRequest, read *rebuildRead, path string) (*mcp.CallToolResult, error) {
+	selected, _ := ctx.Value(admittedSearchScopeKey{}).(admittedSearchScope)
+	if selected.file != "" {
+		path = selected.file
+	}
 	file, ok := rebuildSummaryPath(read.checkout, path)
 	if !ok {
 		return fileNotIndexedGuidance(path, fileNotIndexedState{}), nil
 	}
-	allowed, err := s.resolveRepoFilter(ctx, req)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+	opts := queryOptionsForResolvedScope(selected.resolved)
+	if selected.file == "" {
+		allowed, err := s.resolveRepoFilter(ctx, req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		opts = query.QueryOptions{RepoAllow: allowed}
 	}
 	session, bound := s.sessionScopeOptions(ctx)
-	if !read.allowsScopes(query.QueryOptions{RepoAllow: allowed}, session, bound) {
+	if !read.allowsScopes(read.storedReadScope(opts), read.storedReadScope(session), bound) {
 		return newRecoverableResult(RecoverableGuidance{
 			Condition:      ErrCodeFileNotIndexed,
 			Message:        fmt.Sprintf("cannot check %q with the current repo/project/ref scope. Check the request filter or change the active scope.", file),
@@ -43,6 +51,14 @@ func (s *Server) handleRebuildFileSummary(ctx context.Context, req mcp.CallToolR
 	sg = stripNonDefinitionNodes(sg)
 	if len(sg.Nodes) == 0 {
 		return fileNotIndexedGuidance(file, fileNotIndexedState{Indexed: true}), nil
+	}
+	if err := s.projectRebuildSubGraph(read, sg); err != nil {
+		return nil, err
+	}
+	if read.selectedSearch() {
+		for i, path := range dependents {
+			dependents[i] = read.checkout.searchPrefix + "/" + path
+		}
 	}
 	return s.returnFileSummary(ctx, req, sg, dependents, rebuildSummaryETag(ctx), "")
 }

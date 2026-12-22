@@ -497,10 +497,13 @@ func CallExternal() { lib.Send(); fmt.Println("fixture"); _ = exec.Command("fixt
 	var nativeContractResults any
 	var nativeExternal []any
 	var nativeAttribution firstSearchAttribution
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(root, "w"), Net: "unix"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	d := startFirstSearchDaemon(t, root, cwd, "switch")
+	d.awaitLog(t, `"msg":"daemon: warmup step complete","step":"workspace_backfill_after_derived"`)
+	c := d.session(t)
 	if !t.Run("native_default_off", func(t *testing.T) {
-		native := startFirstSearchDaemon(t, root, cwd, "native")
-		native.awaitLog(t, `"msg":"daemon: warmup step complete","step":"workspace_backfill_after_derived"`)
-		c := native.session(t)
 		nativeAttribution = requireFirstSearchRow(t, c, search, a, "", firstSearchAttribution{})
 		nativeExternal = externalRows(t, c)
 		for _, stub := range stubs {
@@ -532,18 +535,13 @@ func CallExternal() { lib.Send(); fmt.Println("fixture"); _ = exec.Command("fixt
 			}
 			nativePath[path] = payload
 		}
-		native.stop(t)
 	}) {
 		return
 	}
 	nativeRows := firstSearchNativeRows(t, root)
 	require.NoError(t, os.WriteFile(global, []byte(cfg+"    rebuild_full: true\n"), 0o600))
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(root, "w"), Net: "unix"})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = listener.Close() })
-	d := startFirstSearchDaemon(t, root, cwd, "selected")
-	d.awaitLog(t, "daemon: graph queryable")
-	c := d.session(t)
+	fixture := switchFixture{root: root}
+	require.True(t, fixture.reload(t).OK)
 	serving := func(t *testing.T) []string {
 		t.Helper()
 		paths, err := filepath.Glob(filepath.Join(platform.DataDir(), "rebuild", "*", "*", "publication-id"))
@@ -622,6 +620,22 @@ func CallExternal() { lib.Send(); fmt.Println("fixture"); _ = exec.Command("fixt
 			})
 		}
 	})
+	if !t.Run("after_disable_reload", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(global, []byte(cfg), 0o600))
+		require.True(t, fixture.reload(t).OK)
+		require.Equal(t, nativeRows, firstSearchNativeRows(t, root))
+		for _, path := range pathsToSearch {
+			require.Equal(t, nativePath[path], pathPayload(t, c, path, ""), "Native route for %q", path)
+		}
+		require.NoError(t, os.WriteFile(global, []byte(cfg+"    rebuild_full: true\n"), 0o600))
+		require.True(t, fixture.reload(t).OK)
+		require.Eventually(t, func() bool {
+			return strings.Count(d.logs(), "daemon: checked rebuild route ready") == 2
+		}, 15*time.Second, 10*time.Millisecond)
+		requireFirstSearchRow(t, c, search, a, lines[0], nativeAttribution)
+	}) {
+		return
+	}
 	t.Run("failed_open", func(t *testing.T) {
 		cursorSearch := map[string]any{"operation": "symbols", "query": "FixtureCursor", "assist": "off", "format": "json", "limit": 1}
 		first, body := callFirstSearch(t, c, cursorSearch)

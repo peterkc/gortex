@@ -31,6 +31,7 @@ type admittedSearchScopeKey struct{}
 type admittedSearchScope struct {
 	resolved     ResolvedScope
 	root, prefix string
+	file         string
 }
 
 func (s *Server) resolveRebuildSearch(ctx context.Context, leaf mcp.CallToolRequest) (admittedSearchScope, error) {
@@ -323,18 +324,25 @@ func (r *rebuildRead) searchProjectedIDLowerBound(id string) string {
 
 // projectSearchRowIdentity spells a row copy as the Native producer would.
 func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
-	if r == nil || r.checkout.searchPrefix == "" || row.RepoPrefix != r.checkout.RepoPrefix {
+	if r != nil {
+		ProjectRebuildRowIdentity(row, r.checkout.RepoPrefix, r.checkout.searchPrefix, r.checkout.searchWorkspace, r.checkout.searchProject)
+	}
+}
+
+// ProjectRebuildRowIdentity projects a caller-owned row under the wire identity
+// of its Native checkout. It does not change snapshot keys or establish ownership.
+func ProjectRebuildRowIdentity(row *graph.Node, storedOwner, prefix, workspace, project string) {
+	if prefix == "" || row.RepoPrefix != storedOwner {
 		return
 	}
-	prefix := r.checkout.searchPrefix
 	if row.FilePath == "" {
 		// A pathless node is shared unless its producer assigns a repo.
 		// The Go resolver does this for stdlib symbols and their modules.
 		switch {
 		case row.Kind == graph.KindModule && isSearchStdlibModuleID(row.ID) && row.Meta["role"] == "stdlib":
-			r.projectSearchRepoStub(row)
+			projectSearchRepoStub(row, prefix, workspace, project)
 		case row.Kind == graph.KindFunction && isSearchStdlibSymbolID(row.ID):
-			r.projectSearchRepoStub(row)
+			projectSearchRepoStub(row, prefix, workspace, project)
 		}
 		return
 	}
@@ -347,17 +355,17 @@ func (r *rebuildRead) projectSearchRowIdentity(row *graph.Node) {
 	}
 	row.FilePath = prefix + "/" + row.FilePath
 	row.RepoPrefix = prefix
-	row.WorkspaceID = r.checkout.searchWorkspace
-	row.ProjectID = r.checkout.searchProject
+	row.WorkspaceID = workspace
+	row.ProjectID = project
 }
 
 // Native warmup backfills missing workspace and project slugs for repo-owned
 // resolver stubs as well as for source rows.
-func (r *rebuildRead) projectSearchRepoStub(row *graph.Node) {
-	row.ID = r.checkout.searchPrefix + searchStubSep + row.ID
-	row.RepoPrefix = r.checkout.searchPrefix
-	row.WorkspaceID = r.checkout.searchWorkspace
-	row.ProjectID = r.checkout.searchProject
+func projectSearchRepoStub(row *graph.Node, prefix, workspace, project string) {
+	row.ID = prefix + searchStubSep + row.ID
+	row.RepoPrefix = prefix
+	row.WorkspaceID = workspace
+	row.ProjectID = project
 }
 
 // projectSearchRow copies a selected candidate. Absolute attribution must

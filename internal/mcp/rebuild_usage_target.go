@@ -15,7 +15,7 @@ type rebuildUsageTargets struct {
 
 func (r rebuildCallerRows) usageTargets(ctx context.Context, requested string) (rebuildUsageTargets, error) {
 	walk := rebuildUsageAliasWalk{ctx: ctx, rows: r}
-	ids := r.read.symbolIDs(requested)
+	ids := r.read.relationTargetIDs(requested)
 	for _, id := range ids {
 		direct := walk.GetNode(id)
 		if walk.err != nil {

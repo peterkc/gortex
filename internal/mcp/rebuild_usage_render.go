@@ -38,7 +38,7 @@ func (s *Server) returnUsageReply(ctx context.Context, req mcp.CallToolRequest, 
 	}
 	if read == nil {
 		sg.Nodes = s.withAbsPaths(ctx, sg.Nodes)
-	} else {
+	} else if !read.selectedSearch() {
 		// Each node came from this read, so do not copy the F4 list.
 		for _, n := range sg.Nodes {
 			n.AbsoluteFilePath = read.absoluteFilePath(n)

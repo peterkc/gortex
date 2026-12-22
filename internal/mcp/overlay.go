@@ -247,8 +247,28 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 		held := rebuildReadFromContext(ctx)
 		heldPilot := held != nil && held.checkout.pilot
 		canOpenSearch := held == nil && s.pinRebuildSearch != nil && legacyName == "search_symbols"
-		if canOpenSearch {
-			scope, err := s.resolveRebuildSearch(ctx, s.contractConsumerRequest(req))
+		canOpenRelation := held == nil && s.pinRebuildSearch != nil && (legacyName == "get_callers" || legacyName == "find_usages")
+		canOpenSummary := held == nil && s.pinRebuildSearch != nil && legacyName == "get_file_summary"
+		canOpenTrace := held == nil && s.pinRebuildSearch != nil && legacyName == "trace_path"
+		canOpenExplore := held == nil && s.pinRebuildSearch != nil && (legacyName == "explore" || legacyName == "smart_context")
+		if canOpenSearch || canOpenRelation || canOpenSummary || canOpenTrace || canOpenExplore {
+			leaf := s.contractConsumerRequest(req)
+			resolve := s.resolveRebuildSearch
+			switch {
+			case canOpenRelation:
+				resolve = func(ctx context.Context, leaf mcp.CallToolRequest) (admittedSearchScope, error) {
+					return s.resolveRebuildScoped(ctx, leaf, IntentReach)
+				}
+			case canOpenSummary:
+				resolve = s.resolveRebuildSummary
+			case canOpenTrace:
+				resolve = s.resolveRebuildTrace
+			case canOpenExplore:
+				resolve = func(ctx context.Context, leaf mcp.CallToolRequest) (admittedSearchScope, error) {
+					return s.resolveRebuildScoped(ctx, leaf, IntentLocate)
+				}
+			}
+			scope, err := resolve(ctx, leaf)
 			if err != nil {
 				var refusal *rebuildSearchScopeRefusal
 				if errors.As(err, &refusal) {
@@ -259,7 +279,7 @@ func (s *Server) wrapToolHandlerMode(h mcpserver.ToolHandlerFunc, injectOverlay 
 			ctx = context.WithValue(ctx, admittedSearchScopeKey{}, scope)
 		}
 		canOpenPilot := held == nil && s.pinRebuildAllowsPilot
-		if heldPilot || canOpenSearch || s.pinRebuildSnapshot != nil &&
+		if heldPilot || canOpenSearch || canOpenRelation || canOpenSummary || canOpenTrace || canOpenExplore || s.pinRebuildSnapshot != nil &&
 			(canOpenPilot || fixtureRead || pilotReadLeaf(legacyName) || pilotMetadataCompat(req)) {
 			unsupported := selector.Kind != graphview.SelectorAuto || freshness.requireFresh || freshness.requireExact
 			var summary *rebuildSummaryResult

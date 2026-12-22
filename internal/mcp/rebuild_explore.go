@@ -31,7 +31,7 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	if err := read.snapshot.RequireStage(stage); err != nil {
 		return nil, err
 	}
-	resolved, refusal := s.resolveScope(ctx, req, IntentLocate)
+	resolved, refusal := s.rebuildAdmittedScope(ctx, req, IntentLocate)
 	if refusal != nil {
 		return refusal, nil
 	}
@@ -52,8 +52,9 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 		return nil, fmt.Errorf("pinned Explore declaration query shape: %w", errors.ErrUnsupported)
 	}
 	read.partial = true
-	opts := queryOptionsForResolvedScope(resolved)
+	opts := read.storedReadScope(queryOptionsForResolvedScope(resolved))
 	session, bound := s.sessionScopeOptions(ctx)
+	session = read.storedReadScope(session)
 	allowed := rebuildFileScopeAllows(opts, read.checkout) && (!bound || rebuildFileScopeAllows(session, read.checkout))
 	if allowed && read.checkout.RepoPrefix != "" {
 		opts.RepoAllow = map[string]bool{read.checkout.RepoPrefix: true}
@@ -115,6 +116,13 @@ func (s *Server) handleRebuildExplore(ctx context.Context, req mcp.CallToolReque
 	}
 	if err := errors.Join(ctx.Err(), read.snapshot.ReadError()); err != nil {
 		return nil, err
+	}
+	if read.selectedSearch() {
+		nodes = s.projectSearchRows(ctx, nodes)
+		for i := range targets {
+			targets[i].callers = s.projectSearchRows(ctx, targets[i].callers)
+			targets[i].callees = s.projectSearchRows(ctx, targets[i].callees)
+		}
 	}
 	instruction, heading := rebuildExploreHitInstruction, "DECLARATION-ONLY"
 	scope := "declarations"

@@ -16,12 +16,13 @@ func (s *Server) handleRebuildUsages(ctx context.Context, req mcp.CallToolReques
 	if err != nil {
 		return mcp.NewToolResultError("id is required"), nil
 	}
-	resolved, invalid := s.resolveScope(ctx, req, IntentReach)
+	resolved, invalid := s.rebuildAdmittedScope(ctx, req, IntentReach)
 	if invalid != nil {
 		return invalid, nil
 	}
-	opts := queryOptionsForResolvedScope(resolved)
+	opts := read.storedReadScope(queryOptionsForResolvedScope(resolved))
 	session, scoped := s.sessionScopeOptions(ctx)
+	session = read.storedReadScope(session)
 	if !read.allowsScopes(opts, session, scoped) {
 		return symbolNotFoundGuidance(requested), nil
 	}
@@ -49,7 +50,20 @@ func (s *Server) handleRebuildUsages(ctx context.Context, req mcp.CallToolReques
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.returnUsageReply(ctx, req, sg, walk, resolved, read)
+	if err := s.projectRebuildSubGraph(read, sg); err != nil {
+		return nil, err
+	}
+	var getter graph.NodeGetter = walk
+	if read.selectedSearch() {
+		getter = rebuildCallerNodeGetter(func(id string) *graph.Node {
+			n := walk.GetNode(read.searchStoredID(id))
+			if n == nil {
+				return nil
+			}
+			return s.projectSearchRow(read, n)
+		})
+	}
+	res, err := s.returnUsageReply(ctx, req, sg, getter, resolved, read)
 	if walk.err != nil {
 		return nil, walk.err
 	}

@@ -161,6 +161,7 @@ func TestRebuildB4LifecycleSwitch(t *testing.T) {
 	attribution := firstSearchAttribution{"a", "a"}
 	ready := "daemon: checked rebuild route ready"
 	nativeReady := `"msg":"daemon: warmup step complete","step":"workspace_backfill_after_derived"`
+	t.Run("checked_reads", testSelectedReads)
 	t.Run("native_marker", testNativeMarkerSwitch)
 	t.Run("native_marker_packing", testNativeMarkerPacking)
 	t.Run("enable_disable_reenable", func(t *testing.T) {

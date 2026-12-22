@@ -18,12 +18,13 @@ func (s *Server) handleRebuildCallers(ctx context.Context, req mcp.CallToolReque
 	if err != nil {
 		return mcp.NewToolResultError("id is required"), nil
 	}
-	resolved, refusal := s.resolveScope(ctx, req, IntentReach)
+	resolved, refusal := s.rebuildAdmittedScope(ctx, req, IntentReach)
 	if refusal != nil {
 		return refusal, nil
 	}
-	opts := queryOptionsForResolvedScope(resolved)
+	opts := read.storedReadScope(queryOptionsForResolvedScope(resolved))
 	session, bound := s.sessionScopeOptions(ctx)
+	session = read.storedReadScope(session)
 	if !read.allowsScopes(opts, session, bound) {
 		return symbolNotFoundGuidance(target), nil
 	}
@@ -99,6 +100,9 @@ func (s *Server) handleRebuildCallers(ctx context.Context, req mcp.CallToolReque
 			sg.DynamicBoundaries = dynamic
 		}
 	}
+	if err := s.projectRebuildSubGraph(read, sg); err != nil {
+		return nil, err
+	}
 	return s.returnRebuildCallers(ctx, req, read, resolved, sg)
 }
 
@@ -125,12 +129,19 @@ func rebuildCallersCheckLanguage(n *graph.Node) error {
 }
 
 func (r rebuildCallerRows) resolveTarget(ctx context.Context, target string) (*graph.Node, []map[string]any, error) {
-	for _, id := range r.read.symbolIDs(target) {
+	for _, id := range r.read.relationTargetIDs(target) {
 		n, err := r.read.snapshot.GetNodeContext(ctx, id)
 		if err != nil {
 			return nil, nil, err
 		}
 		if r.owns(n) {
+			if r.read.selectedSearch() && strings.Contains(target, "::") && r.read.searchStoredID(target) != target {
+				row := *n
+				r.read.projectSearchRowIdentity(&row)
+				if row.ID != target {
+					continue
+				}
+			}
 			return n, nil, rebuildCallersCheckLanguage(n)
 		}
 	}
@@ -140,7 +151,9 @@ func (r rebuildCallerRows) resolveTarget(ctx context.Context, target string) (*g
 	var seed *graph.Node
 	var candidates []map[string]any
 	appendCandidate := func(n *graph.Node) {
-		candidates = append(candidates, map[string]any{"id": n.ID, "name": n.Name, "kind": string(n.Kind), "file_path": n.FilePath})
+		row := *n
+		r.read.projectSearchRowIdentity(&row)
+		candidates = append(candidates, map[string]any{"id": row.ID, "name": row.Name, "kind": string(row.Kind), "file_path": row.FilePath})
 	}
 	err := r.read.snapshot.VisitExactNameContext(ctx, target, func(n *graph.Node) error {
 		if !r.owns(n) || !nodeIsDefinitionKind(n.Kind) {

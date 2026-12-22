@@ -89,7 +89,7 @@ func rebuildPilotAllowsRequest(req, leaf mcp.CallToolRequest, read *rebuildRead,
 		case rerank.QueryClassConcept:
 			return requireRank || read.witness.Stage == store_pebble.StageSearch
 		case rerank.QueryClassSymbol:
-			return requireRank && sourceDeclarationQueryText(needle) && !strings.ContainsAny(needle, ".:")
+			return (requireRank || read.selectedSearch()) && sourceDeclarationQueryText(needle) && !strings.ContainsAny(needle, ".:")
 		}
 	}
 	return false
