@@ -90,9 +90,17 @@ func (s *Server) nativeGraphMarker(ctx context.Context, nodes []*graph.Node) boo
 	if catalog == nil || !fileReceipts || s.multiIndexer == nil || s.isRebuildSearchSelected == nil {
 		return false
 	}
+	var editor graph.OverlayLayerReader
+	if view := OverlayViewFromContext(ctx); view != nil {
+		editor = view.LayerReader()
+	}
 	pathsByRepo := make(map[string][]string)
 	for _, node := range nodes {
 		if !nativeMarkerSourceNode(node) {
+			continue
+		}
+		// Only stored rows can vote or fail the stored-receipt check.
+		if editor != nil && (editor.HasFile(node.FilePath) || editor.OwnsNodeIdentity(node.ID)) {
 			continue
 		}
 		if node.RepoPrefix == "" || node.FilePath == "" {

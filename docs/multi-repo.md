@@ -27,8 +27,10 @@ While a repository opts in, a broad request that the regular index answers can
 still return that repository's rows. Such a reply carries one extra key,
 `index_backend: native` (one comment or text line in text and diagram
 formats), so a client can tell those rows did not come from the checked Full
-index. Rows from editor buffers pushed with `overlay_push` do not add the key:
-they are client-pushed content, not stored-index rows.
+index. Rows from pushed editor buffers are client-pushed content, not
+stored-index rows. They never add or remove `index_backend`: a reply carries
+the key when the opted-in repository's saved row survives in it, whatever
+buffer rows it also holds. A reply with only buffer rows carries no key.
 
 ## Workspace boundary
 
